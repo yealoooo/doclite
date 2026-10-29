@@ -47,8 +47,8 @@ export function checkProjectDescription(value: string): string {
 // ---------- 扫描参数建议（M11-5，settings.scan_hint） ----------
 
 export const SCAN_COLOR_MODES: ColorMode[] = ['color', 'gray', 'bw']
-export const SCAN_FORMATS: ScanFormat[] = ['jpeg', 'png', 'tiff']
-export const SCAN_FORMAT_LABEL: Record<ScanFormat, string> = { jpeg: 'JPEG', png: 'PNG', tiff: 'TIFF' }
+export const SCAN_FORMATS: ScanFormat[] = ['jpeg', 'png', 'tiff', 'bmp', 'gif', 'webp']
+export const SCAN_FORMAT_LABEL: Record<ScanFormat, string> = { jpeg: 'JPEG', png: 'PNG', tiff: 'TIFF', bmp: 'BMP', gif: 'GIF', webp: 'WebP' }
 export const MIN_SCAN_DPI = 100
 export const MAX_SCAN_DPI = 1200
 

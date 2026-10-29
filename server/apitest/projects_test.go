@@ -368,9 +368,9 @@ func TestProjectSettings(t *testing.T) {
 	if h := scanHint(); h["color_mode"] != nil || h["dpi"] != nil || h["format"] != nil || len(h) != 3 {
 		t.Fatalf("没设时：%v", h)
 	}
-	admin.Patch(path, map[string]any{"settings": map[string]any{"x": 1, "scan_hint": map[string]any{"color_mode": "color", "dpi": 300, "format": nil}}}).
+	admin.Patch(path, map[string]any{"settings": map[string]any{"x": 1, "scan_hint": map[string]any{"color_mode": "color", "dpi": 300, "format": "webp"}}}).
 		Expect(200).JSON(&d2)
-	if h := scanHint(); h["color_mode"] != "color" || h["dpi"] != float64(300) || h["format"] != nil {
+	if h := scanHint(); h["color_mode"] != "color" || h["dpi"] != float64(300) || h["format"] != "webp" {
 		t.Fatalf("设了以后：%v", h)
 	}
 	if !strings.Contains(QueryValue[string](env, `SELECT detail::text FROM audit_logs WHERE target_id = $1 ORDER BY id DESC LIMIT 1`, d.ID), "scan_hint") {
@@ -379,7 +379,7 @@ func TestProjectSettings(t *testing.T) {
 
 	// settings 不变、没有实际变化：不写审计。
 	n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1", d.ID)
-	admin.Patch(path, map[string]any{"settings": map[string]any{"scan_hint": map[string]any{"format": nil, "dpi": 300, "color_mode": "color"}, "x": 1}}).Expect(200)
+	admin.Patch(path, map[string]any{"settings": map[string]any{"scan_hint": map[string]any{"format": "webp", "dpi": 300, "color_mode": "color"}, "x": 1}}).Expect(200)
 	if QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1", d.ID) != n {
 		t.Fatal("settings 没变也写了审计")
 	}

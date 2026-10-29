@@ -37,10 +37,10 @@ const (
 	TitleKey = "title"
 )
 
-// 扫描参数建议（scan_hint）的取值：颜色沿用 file_snapshots.color_mode 的取值，DPI 是整数范围，格式是常见的三种。
+// 扫描参数建议（scan_hint）的取值：颜色沿用 file_snapshots.color_mode 的取值，DPI 是整数范围，格式是能上传的六种。
 var (
 	ScanColorModes = []string{"color", "gray", "bw"}
-	ScanFormats    = []string{"jpeg", "png", "tiff"}
+	ScanFormats    = []string{"jpeg", "png", "tiff", "bmp", "gif", "webp"}
 )
 
 // 扫描参数建议的 DPI 范围。
@@ -222,7 +222,7 @@ func validateScanHint(v any) error {
 	}
 	if f := m["format"]; f != nil {
 		if s, ok := f.(string); !ok || !slices.Contains(ScanFormats, s) {
-			return settingsError("scan_hint.format 只能是 jpeg、png 或 tiff")
+			return settingsError("scan_hint.format 只能是 jpeg、png、tiff、bmp、gif 或 webp")
 		}
 	}
 	return nil

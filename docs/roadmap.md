@@ -504,4 +504,9 @@
   - web 的产物包在 worktree 里重新打过（版本仍是 0.1.0）；`web/release/` 不提交，合并后在主目录 `cd web && npm run release` 覆盖同版本的包，客户端再按 WEB_VERSION 取。
   - 32 位 BMP 用 V4/V5 文件头时 `x/image/bmp` 按文件里的 alpha 解；有的软件把 alpha 全写成 0，这种图看图和导出都会是全透明（铺白后是白页），和解码器的行为一致，没有特别处理。
   - GIF、WebP 的 DPI 为空，导出 PDF 按 300 DPI 算页面尺寸。
-- **遗留：** 热文件夹的"写完判定"只查 JPEG、PNG 的文件尾，BMP、GIF、WebP 和 TIFF 一样不查；项目的"扫描参数建议"里的格式仍只有 JPEG、PNG、TIFF（不在这次范围）。
+- **遗留（M11-8 已做）：** 热文件夹的"写完判定"只查 JPEG、PNG 的文件尾，BMP、GIF、WebP 和 TIFF 一样不查；项目的"扫描参数建议"里的格式仍只有 JPEG、PNG、TIFF（不在这次范围）。
+
+### [x] M11-8 M11-7 的两项遗留（用户 2026-10-29）
+- **热文件夹写完判定**（`client/internal/upload/settle.go`）：GIF 最后一个字节要是结束标记 `3B`；BMP 文件长度不短于文件头里写的长度（偏移 2，是 0 就不查）；WebP 不短于 RIFF 头的长度 + 8。只写了魔数或文件头开头几个字节的算不完整。TIFF 仍然不查。重扫件选文件后的检查用的是同一个函数。
+- **扫描参数建议的格式**：加 BMP、GIF、WebP（server `ScanFormats`、web `SCAN_FORMATS`），项目编辑里的格式选项从 4 个变成 7 个。
+- requirements 3.4、5.4、第 6 节"热文件夹"已同步。

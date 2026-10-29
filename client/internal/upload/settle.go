@@ -2,14 +2,15 @@ package upload
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"os"
+	"slices"
 	"time"
 )
 
 // 写完判定（requirements 第 6 节"热文件夹"）：大小和修改时间 2 秒不变 → 能独占打开（Windows；macOS 跳过）→
-// 文件尾完整（JPEG 有 FF D9、PNG 有 IEND）；60 秒还不完整就记失败。规则和上一版、页面（lib/rescan.ts 的
-// tailComplete）一致。
+// 文件尾完整（JPEG 有 FF D9、PNG 有 IEND、GIF 以 3B 结尾、BMP 和 WebP 够文件头里写的长度）；60 秒还不完整就记失败。
 const (
 	// SettleQuiet：大小和修改时间这么久不变才往下判。
 	SettleQuiet = 2 * time.Second
@@ -24,13 +25,21 @@ var (
 	jpegEOI   = []byte{0xFF, 0xD9}
 	pngMagic  = []byte("\x89PNG\r\n\x1a\n")
 	// pngIEND 是 IEND 块的类型和 CRC。
-	pngIEND = []byte{0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82}
+	pngIEND   = []byte{0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82}
+	gifMagic  = []byte("GIF8")
+	bmpMagic  = []byte("BM")
+	riffMagic = []byte("RIFF")
+	webpMagic = []byte("WEBP")
+	// gifTrailer 是 GIF 的结束标记。
+	gifTrailer = byte(0x3B)
 )
 
 // TailComplete 判断文件尾是否完整：JPEG（魔数 FF D8 FF）要在最后 4 KiB + 2 字节里有 EOI；PNG 要在最后 4 KiB + 12 字节
-// 里有 IEND 块（含 CRC）；TIFF 和别的格式不查。空文件、只写了魔数开头几个字节的算不完整。只读开头 8 字节和末尾几 KiB。
+// 里有 IEND 块（含 CRC）；GIF 最后一个字节是结束标记 3B；BMP 不短于文件头里的文件长度（偏移 2，没写是 0，不查）；
+// WebP 不短于 RIFF 头里的长度 + 8；TIFF 和别的格式不查。空文件、只写了魔数或文件头开头几个字节的算不完整。
+// 只读开头 12 字节和末尾几 KiB。
 func TailComplete(r io.ReaderAt, size int64) (bool, error) {
-	head := make([]byte, min(size, 8))
+	head := make([]byte, min(size, 12))
 	if _, err := r.ReadAt(head, 0); err != nil && err != io.EOF {
 		return false, err
 	}
@@ -39,10 +48,32 @@ func TailComplete(r io.ReaderAt, size int64) (bool, error) {
 	switch {
 	case bytes.HasPrefix(head, jpegMagic):
 		marker, window = jpegEOI, tailSlack+2
-	case len(head) == 8 && bytes.Equal(head, pngMagic):
+	case bytes.HasPrefix(head, pngMagic):
 		marker, window = pngIEND, tailSlack+12
-	case len(head) < 8 && (bytes.HasPrefix(pngMagic, head) || bytes.HasPrefix(jpegMagic, head[:min(len(head), 3)])):
-		// 只写了开头几个字节（含空文件）。
+	case bytes.HasPrefix(head, gifMagic):
+		last := make([]byte, 1)
+		if _, err := r.ReadAt(last, size-1); err != nil && err != io.EOF {
+			return false, err
+		}
+		return last[0] == gifTrailer, nil
+	case bytes.HasPrefix(head, bmpMagic):
+		if len(head) < 6 {
+			return false, nil
+		}
+		want := int64(binary.LittleEndian.Uint32(head[2:6]))
+		return size >= want, nil
+	case bytes.HasPrefix(head, riffMagic):
+		if len(head) < 12 {
+			return false, nil
+		}
+		if !bytes.Equal(head[8:12], webpMagic) {
+			return true, nil
+		}
+		return size >= int64(binary.LittleEndian.Uint32(head[4:8]))+8, nil
+	case slices.ContainsFunc([][]byte{jpegMagic, pngMagic, gifMagic, bmpMagic, riffMagic}, func(m []byte) bool {
+		return bytes.HasPrefix(m, head)
+	}):
+		// 只写了魔数开头几个字节（含空文件）。
 		return false, nil
 	default:
 		return true, nil

@@ -235,7 +235,7 @@ export interface MyProject {
 }
 
 /** 扫描参数建议的格式。 */
-export type ScanFormat = 'jpeg' | 'png' | 'tiff'
+export type ScanFormat = 'jpeg' | 'png' | 'tiff' | 'bmp' | 'gif' | 'webp'
 
 /** 扫描参数建议：没设的项为 null。 */
 export interface ScanHint {

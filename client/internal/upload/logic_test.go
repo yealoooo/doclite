@@ -125,6 +125,16 @@ func TestTailComplete(t *testing.T) {
 	jpeg := append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, bytes.Repeat([]byte{1}, 10000)...)
 	png := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte{1}, 10000)...)
 	iend := []byte{0, 0, 0, 0, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82}
+	sample := func(name string) []byte {
+		b, err := os.ReadFile(filepath.Join(samplesDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	gif, bmp, webp := sample("gif-single.gif"), sample("bmp-rgb24.bmp"), sample("webp-lossy.webp")
+	bmpNoSize := slices.Clone(bmp[:len(bmp)-100])
+	copy(bmpNoSize[2:6], []byte{0, 0, 0, 0})
 	cases := []struct {
 		name string
 		data []byte
@@ -136,10 +146,20 @@ func TestTailComplete(t *testing.T) {
 		{"jpeg EOI 后面太多", append(append(slices.Clone(jpeg), 0xFF, 0xD9), make([]byte, 5000)...), false},
 		{"png 完整", append(slices.Clone(png), iend...), true},
 		{"png 没写完", png, false},
+		{"gif 完整", gif, true},
+		{"gif 没写完", gif[:len(gif)-1], false},
+		{"bmp 完整", bmp, true},
+		{"bmp 没写完", bmp[:len(bmp)-100], false},
+		{"bmp 没写文件长度不查", bmpNoSize, true},
+		{"webp 完整", webp, true},
+		{"webp 没写完", webp[:len(webp)-10], false},
 		{"tiff 不查", []byte("II*\x00abc"), true},
 		{"空文件", nil, false},
 		{"只有 png 开头", []byte("\x89PN"), false},
 		{"只有 jpeg 开头", []byte{0xFF, 0xD8}, false},
+		{"只有 gif 开头", []byte("GI"), false},
+		{"只有 bmp 开头", []byte("BM\x10"), false},
+		{"只有 riff 头", []byte("RIFF\x10\x00\x00\x00WE"), false},
 	}
 	for _, c := range cases {
 		got, err := TailComplete(bytes.NewReader(c.data), int64(len(c.data)))
