@@ -122,7 +122,7 @@ API 测试连远程的数据库和 S3，一个请求要几次网络往返，全�
 ```sh
 cd server && gofmt -l . && go vet ./... && go test ./internal/...   # 格式、vet、单元测试（不连远程，几秒）
 cd server && go test -run 'Review|Rescan' ./apitest/               # 改到的模块的 API 测试（写法见下面）
-cd server && go test -timeout 60m ./...                            # 定版本前：全部（API 测试 84 个 + 单元测试）
+cd server && go test -timeout 60m ./...                            # 定版本前：全部（API 测试 92 个 + 单元测试）
 cd client && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && go test ./...   # 客户端的纯逻辑（Mac 上要 cgo，Wails 需要）
 cd web && npm run build                                            # vue-tsc 类型检查 + 构建
 ```
@@ -136,6 +136,7 @@ cd web && npm run build                                            # vue-tsc 类
 - 存储迁移：`go test -run 'StorageMigrate' ./apitest/`
 - 文件目录、上传：`go test -run 'Folder|Upload|TestPermsFiles' ./apitest/`
 - 审核（分配、审核、重扫）：`go test -run 'Review|Rescan' ./apitest/`
+- 修图、恢复旧版本：`go test -run 'Image' ./apitest/`
 - 归类（分类、条目、档号、挂接、看板）：`go test -run 'Catalog|ArchiveNo|TestItem' ./apitest/`
 - 导出：`go test -run 'Export' ./apitest/`
 - 许可证：`go test -run 'License' ./apitest/`

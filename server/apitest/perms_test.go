@@ -48,10 +48,10 @@ func TestBuiltinRoleMenus(t *testing.T) {
 	t.Parallel()
 	env := NewEnv(t)
 	want := map[string]string{
-		"manager":   "dashboard,files,scan,review,review_assign,catalog,export",
-		"scanner":   "files,scan",
-		"reviewer":  "files,review",
-		"cataloger": "files,catalog",
+		"manager":   "dashboard,files,scan,image,review,review_assign,catalog,export",
+		"scanner":   "files,scan,image",
+		"reviewer":  "files,image,review",
+		"cataloger": "files,image,catalog",
 		"none":      "",
 	}
 	for name, menus := range want {
@@ -71,12 +71,12 @@ func TestBuiltinRoleMenus(t *testing.T) {
 	env.CreateUser("multi2", "scanner", "ua")
 	var got []myMenu
 	env.Login("multi", DefaultPassword).Get("/api/me/menus").Expect(200).JSON(&got)
-	if len(got) != 3 || got[0].MenuCode != "files" || got[1].MenuCode != "review" || got[2].MenuCode != "catalog" {
+	if len(got) != 4 || got[0].MenuCode != "files" || got[1].MenuCode != "image" || got[2].MenuCode != "review" || got[3].MenuCode != "catalog" {
 		t.Fatalf("并集：%+v", got)
 	}
 	env.Login("multi2", DefaultPassword).Get("/api/me/menus").Expect(200).JSON(&got)
-	if len(got) != 3 || got[2].MenuCode != "system.users" || got[2].ParentCode == nil || *got[2].ParentCode != "system" ||
-		got[2].RoutePath == nil || *got[2].RoutePath != "/system/users" || got[2].MenuName != "用户" {
+	if len(got) != 4 || got[3].MenuCode != "system.users" || got[3].ParentCode == nil || *got[3].ParentCode != "system" ||
+		got[3].RoutePath == nil || *got[3].RoutePath != "/system/users" || got[3].MenuName != "用户" {
 		t.Fatalf("system.users：%+v", got)
 	}
 }

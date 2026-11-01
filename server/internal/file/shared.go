@@ -30,6 +30,8 @@ const (
 	ActionLink           = "link"
 	ActionUnlink         = "unlink"
 	ActionExport         = "export"
+	ActionEdit           = "edit"
+	ActionRestore        = "restore"
 )
 
 // 快照类型（file_snapshots.snapshot_type）。
@@ -37,6 +39,8 @@ const (
 	SnapshotOriginal = "original"
 	SnapshotRescan   = "rescan"
 	SnapshotCopy     = "copy"
+	SnapshotEdit     = "edit"
+	SnapshotRestore  = "restore"
 )
 
 // Log 是一条文件日志。Detail 存当时的名字（文件名、文件夹名）和从根文件夹起的文件夹路径（folder_path），
@@ -148,7 +152,10 @@ type Snapshot struct {
 	FileID       uuid.UUID
 	VersionNo    int
 	SnapshotType string
-	// ParentSnapshotID、EditOps：复制时记来源快照（edit_ops 是 JSON），其他为 nil。
+	// BaseSnapshotID 是这一版的原图（requirements 5.12）：edit、restore 才有；original、rescan、copy 为 nil，自己就是原图。
+	BaseSnapshotID *uuid.UUID
+	// ParentSnapshotID：复制时是来源快照，修图时是修图时的当前版本，恢复时是被恢复的那一版；其他为 nil。
+	// EditOps（JSON）：复制记来源；修图是 {engine, settings, batch_id?}；恢复是 {source_snapshot_id, source_version_no, settings?}。
 	ParentSnapshotID *uuid.UUID
 	EditOps          []byte
 	StorageProfileID uuid.UUID
@@ -167,12 +174,21 @@ type Snapshot struct {
 	CreatedAt     time.Time
 }
 
-const snapshotColumns = `s.id, s.file_id, s.version_no, s.snapshot_type, s.parent_snapshot_id, s.edit_ops,
+// OriginalID 是这一版的原图（base_snapshot_id；为空时是它自己）。
+func (s *Snapshot) OriginalID() uuid.UUID {
+	if s.BaseSnapshotID != nil {
+		return *s.BaseSnapshotID
+	}
+	return s.ID
+}
+
+const snapshotColumns = `s.id, s.file_id, s.version_no, s.snapshot_type, s.base_snapshot_id, s.parent_snapshot_id, s.edit_ops,
   s.storage_profile_id, s.storage_key, s.cover_key, s.content_sha256, s.file_size, s.mime_type, s.upload_name, s.width_px, s.height_px, s.dpi, s.color_mode, s.created_by, s.created_at`
 
 func scanSnapshot(sc pgx.Row, extra ...any) (*Snapshot, error) {
 	var s Snapshot
-	dest := []any{&s.ID, &s.FileID, &s.VersionNo, &s.SnapshotType, &s.ParentSnapshotID, &s.EditOps, &s.StorageProfileID, &s.StorageKey, &s.CoverKey,
+	dest := []any{&s.ID, &s.FileID, &s.VersionNo, &s.SnapshotType, &s.BaseSnapshotID, &s.ParentSnapshotID, &s.EditOps,
+		&s.StorageProfileID, &s.StorageKey, &s.CoverKey,
 		&s.ContentSHA256, &s.FileSize, &s.MimeType, &s.UploadName, &s.WidthPx, &s.HeightPx, &s.DPI, &s.ColorMode,
 		&s.CreatedBy, &s.CreatedAt}
 	if err := sc.Scan(append(dest, extra...)...); err != nil {
@@ -213,8 +229,19 @@ CROSS JOIN LATERAL (SELECT * FROM file_snapshots x WHERE x.file_id = f.id ORDER 
 	return out, rows.Err()
 }
 
+// SnapshotOf 是文件 fileID 的快照 snapshotID；不是这个文件的（或不存在）为 nil。
+func SnapshotOf(ctx context.Context, q db.Querier, fileID, snapshotID uuid.UUID) (*Snapshot, error) {
+	s, err := scanSnapshot(q.QueryRow(ctx, `SELECT `+snapshotColumns+` FROM file_snapshots s WHERE s.id = $1 AND s.file_id = $2`,
+		snapshotID, fileID))
+	if db.IsNoRows(err) {
+		return nil, nil
+	}
+	return s, err
+}
+
 // InsertCopy 在调用方的事务里为复制建一个新文件：files 行和 v1 copy 快照（requirements 5.5）。复用源快照的存储、
-// 对象 key、封面 key、sha、大小和规格，不复制字节；parent_snapshot_id 指向源快照，edit_ops 记来源，upload_name 为空。
+// 对象 key、封面 key、sha、大小和规格，不复制字节；parent_snapshot_id 指向源快照，edit_ops 记来源，upload_name 为空；
+// base_snapshot_id 为空：复制一页修过的图，新文件的 v1 自己就是原图（requirements 5.12）。
 // 源快照所在存储的检查（不是 disabled）由调用方先做（storage.Service.LockForReuse）。返回新快照的 id。
 func InsertCopy(ctx context.Context, q db.Querier, newFileID uuid.UUID, src *Snapshot, createdBy uuid.UUID) (uuid.UUID, error) {
 	ops, err := json.Marshal(map[string]any{"source_file_id": src.FileID, "source_snapshot_id": src.ID})
@@ -223,7 +250,7 @@ func InsertCopy(ctx context.Context, q db.Querier, newFileID uuid.UUID, src *Sna
 	}
 	snap := *src
 	snap.ID, snap.FileID, snap.VersionNo, snap.SnapshotType = db.NewID(), newFileID, 1, SnapshotCopy
-	snap.ParentSnapshotID, snap.EditOps, snap.UploadName, snap.CreatedBy = &src.ID, ops, nil, &createdBy
+	snap.BaseSnapshotID, snap.ParentSnapshotID, snap.EditOps, snap.UploadName, snap.CreatedBy = nil, &src.ID, ops, nil, &createdBy
 	return snap.ID, InsertSnapshot(ctx, q, &snap)
 }
 

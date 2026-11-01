@@ -203,12 +203,28 @@ type ApproveManyResult struct {
 }
 
 // ApproveMany 批量通过（1–500 个，一个事务）：依次查 不存在、已删除、不在这个项目里 404 → 不是待审核 409 invalid_state
-// → 不是分给自己的 403 not_assignee，有一类就整体不做（details.ids 是这一类的全部 file_id）。
-func (s *Service) ApproveMany(ctx context.Context, userID, projectID uuid.UUID, fileIDs []uuid.UUID) (*ApproveManyResult, error) {
+// → 不是分给自己的 403 not_assignee →（带了 snapshotIDs 时）当前快照不是审核员看到的那个 409 conflict，有一类就整体不做
+// （details.ids 是这一类的全部 file_id）。
+//
+// snapshotIDs 是每个文件审核员看到的 snapshot_id（键是 file_id，2026-11-01 加：修图、恢复会在审核期间出新版本）；
+// 为 nil 时不查（旧客户端）。带了就要和 file_ids 一一对应，缺了或多了 400。
+func (s *Service) ApproveMany(ctx context.Context, userID, projectID uuid.UUID, fileIDs []uuid.UUID,
+	snapshotIDs map[uuid.UUID]uuid.UUID) (*ApproveManyResult, error) {
 	if len(fileIDs) == 0 || len(fileIDs) > httpx.MaxBatchIDs {
 		return nil, httpx.Invalid("批量通过一次 1–%d 个", httpx.MaxBatchIDs)
 	}
 	ids := xslices.Unique(fileIDs)
+	if snapshotIDs != nil {
+		ok := len(snapshotIDs) == len(ids)
+		for _, id := range ids {
+			if _, has := snapshotIDs[id]; !has {
+				ok = false
+			}
+		}
+		if !ok {
+			return nil, httpx.Invalid("snapshot_ids 要给 file_ids 里每个文件各一个（看到的 snapshot_id），不能多也不能少")
+		}
+	}
 	var out *ApproveManyResult
 	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		locked, err := s.lockFiles(ctx, tx, projectID, ids)
@@ -234,6 +250,18 @@ func (s *Service) ApproveMany(ctx context.Context, userID, projectID uuid.UUID, 
 		if len(notMine) > 0 {
 			return notAssignee("有 " + strconv.Itoa(len(notMine)) + " 个文件没有分给你（可能刚被改派给别人），请刷新待办").
 				WithDetails(map[string]any{"ids": notMine})
+		}
+		if snapshotIDs != nil {
+			var stale []uuid.UUID
+			for _, f := range locked.list {
+				if snapshotIDs[f.FileID] != f.SnapshotID {
+					stale = append(stale, f.FileID)
+				}
+			}
+			if len(stale) > 0 {
+				return httpx.Conflict("", "有 "+strconv.Itoa(len(stale))+" 页刚有了新版本（可能刚被修图或恢复），请看过再通过").
+					WithDetails(map[string]any{"ids": stale})
+			}
 		}
 		items, err := s.finish(ctx, tx, projectID, userID, locked.list, resultApproved, nil, nil, true)
 		if err != nil {

@@ -137,7 +137,8 @@ func TestUsersCRUD(t *testing.T) {
 	// 改了角色，菜单马上变（不用重新登录）。
 	var menus []myMenu
 	alice.Get("/api/me/menus").Expect(200).JSON(&menus)
-	if len(menus) != 3 || menus[0].MenuCode != "files" || menus[1].MenuCode != "scan" || menus[2].MenuCode != "catalog" {
+	if len(menus) != 4 || menus[0].MenuCode != "files" || menus[1].MenuCode != "scan" || menus[2].MenuCode != "image" ||
+		menus[3].MenuCode != "catalog" {
 		t.Fatalf("改角色后的菜单：%+v", menus)
 	}
 

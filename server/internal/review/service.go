@@ -1,4 +1,4 @@
-// Package review 是审核分配和审核（requirements 5.8）、重扫和待重扫（5.6）。
+// Package review 是审核分配和审核（requirements 5.8）、重扫和待重扫（5.6）、修图和恢复旧版本（5.12）。
 //
 // 表：file_reviews（一行是一次分配和它的结果：open / done / cancelled）。审核状态和轮次在 folder_files 上
 // （review_status、review_round），属于 internal/folder，经 folder.Service 的 SetReviewStatus、SetReviewStatusAndRound 写。
@@ -9,13 +9,14 @@
 //	pending --通过/驳回--> approved / rejected
 //	rejected --重扫--> pending（最近一次驳回它的人仍能审）或 unassigned（不能再审：停用、没有 review 菜单、失去授权）
 //	approved --撤回通过--> pending（最近一次通过它的人仍能审）或 unassigned，轮次不变
+//	rejected --修图、恢复--> 同重扫（轮次 +1）；其余状态修图、恢复后不变
 //	任意 --删除--> 软删除，取消进行中的分配（internal/folder 做）
 //
 // 加锁（requirements 3.6）：写操作在一个事务里依次 文件树共享锁（project.LockFileTree）→（按文件夹、按子树时）
 // 不加锁地挑候选 → files 行按 id 升序（file.LockFiles）→ 锁住之后重读 folder_files、当前快照、open 的分配 → 写。
 // **不拿归类锁、不锁条目行**：审核不等归类。folder_files、file_reviews 的行不另外锁：同一个文件上改它们的写操作
 // （分配、改派、审核、撤回、重扫、删除、挂接）都先锁 files 行，部分唯一索引 ux_file_reviews_open 兜底。
-// 重扫另外按 file_id 用进程内的互斥串行（定版本号 → 传 S3 → 写库），见 rescan.go。
+// 重扫、修图、恢复另外按 file_id 用同一个进程内的互斥串行（定版本号 → 传 S3 → 写库），见 rescan.go。
 //
 // "最近一次通过 / 驳回"按 file_reviews 的 id（UUIDv7）倒序取；新行的 id 在锁住 files 行之后生成，同一个文件上递增。
 // 一个文件同时只有一行 open。
@@ -86,8 +87,8 @@ type Service struct {
 	auth    *auth.Service
 	folders *folder.Service
 	files   *file.Service
-	// rescans：同一个文件的重扫串行（进程内，硬性规则 16）。
-	rescans keyedMutex
+	// versions：同一个文件的重扫、修图、恢复串行（进程内，硬性规则 16）。
+	versions keyedMutex
 	// summaries 是按文件夹的状态计数的短时缓存（queries.go 的 Summary）。
 	summaries *memo.Cache[summaryKey, *Summary]
 }

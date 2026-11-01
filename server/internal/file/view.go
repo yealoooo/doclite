@@ -3,6 +3,7 @@ package file
 import (
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,19 +20,22 @@ import (
 type ImageFields struct {
 	SnapshotID uuid.UUID `json:"snapshot_id"`
 	VersionNo  int       `json:"version_no"`
-	WidthPx    *int      `json:"width_px"`
-	HeightPx   *int      `json:"height_px"`
-	DPI        *int      `json:"dpi"`
-	ColorMode  *string   `json:"color_mode"`
-	FileSize   int64     `json:"file_size"`
-	MimeType   string    `json:"mime_type"`
+	// SnapshotType 是 original、rescan、copy、edit、restore（batch 的是 M12 加的：当前版本是 edit、restore 的算修过）。
+	SnapshotType string  `json:"snapshot_type"`
+	WidthPx      *int    `json:"width_px"`
+	HeightPx     *int    `json:"height_px"`
+	DPI          *int    `json:"dpi"`
+	ColorMode    *string `json:"color_mode"`
+	FileSize     int64   `json:"file_size"`
+	MimeType     string  `json:"mime_type"`
 	// ContentSHA256 是小写 hex。
 	ContentSHA256 string `json:"content_sha256"`
 	storage.ImageURLs
 }
 
 func imageFields(s *Snapshot, urls storage.ImageURLs) ImageFields {
-	return ImageFields{SnapshotID: s.ID, VersionNo: s.VersionNo, WidthPx: s.WidthPx, HeightPx: s.HeightPx, DPI: s.DPI,
+	return ImageFields{SnapshotID: s.ID, VersionNo: s.VersionNo, SnapshotType: s.SnapshotType, WidthPx: s.WidthPx,
+		HeightPx: s.HeightPx, DPI: s.DPI,
 		ColorMode: s.ColorMode, FileSize: s.FileSize, MimeType: s.MimeType, ContentSHA256: hex.EncodeToString(s.ContentSHA256),
 		ImageURLs: urls}
 }
@@ -107,15 +111,35 @@ func (s *Service) Batch(ctx context.Context, userID uuid.UUID, fileIDs []uuid.UU
 // SnapshotItem 是 snapshots 的一个版本。
 type SnapshotItem struct {
 	ImageFields
-	SnapshotType string     `json:"snapshot_type"`
-	UploadName   *string    `json:"upload_name"`
-	CreatedAt    time.Time  `json:"created_at"`
-	CreatedBy    *uuid.UUID `json:"created_by"`
+	UploadName *string    `json:"upload_name"`
+	CreatedAt  time.Time  `json:"created_at"`
+	CreatedBy  *uuid.UUID `json:"created_by"`
 	// CreatedByName 是创建人现在的显示名；null 表示系统。
 	CreatedByName      *string   `json:"created_by_name"`
 	StorageProfileID   uuid.UUID `json:"storage_profile_id"`
 	StorageProfileName string    `json:"storage_profile_name"`
 	StorageKey         string    `json:"storage_key"`
+	// BaseSnapshotID 是这一版的原图（edit、restore 才有；其余为 null，自己就是原图），requirements 5.12。
+	BaseSnapshotID *uuid.UUID `json:"base_snapshot_id"`
+	// ParentSnapshotID：copy 是来源快照，edit 是修图时的当前版本，restore 是被恢复的那一版；其余为 null。
+	ParentSnapshotID *uuid.UUID `json:"parent_snapshot_id"`
+	// EditOps 原样给（JSON 对象或 null）：edit 是 {engine, settings, batch_id?}，restore 是
+	// {source_snapshot_id, source_version_no, settings?}，copy 是 {source_file_id, source_snapshot_id}。
+	EditOps json.RawMessage `json:"edit_ops"`
+	// Review 是审过这一版的最近一次结果；没审过为 null。
+	Review *SnapshotReview `json:"review"`
+}
+
+// SnapshotReview 是审过某一版的一次结果（file_reviews 里 done 的一行）。
+type SnapshotReview struct {
+	// Result 是 approved 或 rejected。
+	Result        string    `json:"result"`
+	RejectReasons []string  `json:"reject_reasons"`
+	Comment       *string   `json:"comment"`
+	ReviewerID    uuid.UUID `json:"reviewer_id"`
+	// ReviewerName 是审核人现在的显示名。
+	ReviewerName string    `json:"reviewer_name"`
+	ReviewedAt   time.Time `json:"reviewed_at"`
 }
 
 // SnapshotsResponse 是 `GET /api/files/{fid}/snapshots` 的响应。
@@ -160,9 +184,10 @@ func (s *Service) Snapshots(ctx context.Context, userID, fileID uuid.UUID) (*Sna
 	out := &SnapshotsResponse{FileID: fileID, ProjectID: f.ProjectID, Snapshots: make([]SnapshotItem, len(rows))}
 	for i, r := range rows {
 		sn := r.Snapshot
-		out.Snapshots[i] = SnapshotItem{ImageFields: imageFields(sn, urls[i]), SnapshotType: sn.SnapshotType,
-			UploadName: sn.UploadName, CreatedAt: sn.CreatedAt, CreatedBy: sn.CreatedBy, CreatedByName: r.CreatedByName,
-			StorageProfileID: sn.StorageProfileID, StorageProfileName: r.ProfileName, StorageKey: sn.StorageKey}
+		out.Snapshots[i] = SnapshotItem{ImageFields: imageFields(sn, urls[i]), UploadName: sn.UploadName,
+			CreatedAt: sn.CreatedAt, CreatedBy: sn.CreatedBy, CreatedByName: r.CreatedByName,
+			StorageProfileID: sn.StorageProfileID, StorageProfileName: r.ProfileName, StorageKey: sn.StorageKey,
+			BaseSnapshotID: sn.BaseSnapshotID, ParentSnapshotID: sn.ParentSnapshotID, EditOps: sn.EditOps, Review: r.Review}
 	}
 	return out, nil
 }

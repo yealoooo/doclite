@@ -9,6 +9,7 @@ const (
 	MenuDashboard      = "dashboard"
 	MenuFiles          = "files"
 	MenuScan           = "scan"
+	MenuImage          = "image" // 图像处理（修图，迁移 0009）
 	MenuReview         = "review"
 	MenuReviewAssign   = "review_assign"
 	MenuCatalog        = "catalog"

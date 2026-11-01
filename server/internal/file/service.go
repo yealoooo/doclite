@@ -8,11 +8,12 @@
 //   - [LockFiles]：按 id 升序锁 files 行（每个文件的写锁，requirements 3.6）；
 //   - [WriteLogs]：写 file_logs；
 //   - [Current]、[CurrentOf]：文件的当前快照（max(version_no)）；
-//   - [InsertCopy]：复制文件时新建 file_id 和 v1 copy 快照；[InsertSnapshot]：追加快照；
+//   - [InsertCopy]：复制文件时新建 file_id 和 v1 copy 快照；[InsertSnapshot]：追加快照；[SnapshotOf]：文件的某一版；
 //   - [FolderPaths]：文件夹的路径（只读）。
 //
 // 上传的流程见 upload.go；重扫（M3-1）复用 [Service.UploadBody]、[Service.Receive]、[Service.Stage]（传到存储）、
-// [Service.Lock]（入库事务里的存储配置行和内容锁）、[Service.FindDuplicate]、[InsertSnapshot]。
+// [Service.Lock]（入库事务里的存储配置行和内容锁）、[Service.FindDuplicate]、[InsertSnapshot]。修图（M12，在 review）
+// 另用 [Service.ReceiveForm]（字段不同）、[Service.LockStorage]（不拿内容锁）；恢复旧版本用 [Service.LockReuse]。
 package file
 
 import (

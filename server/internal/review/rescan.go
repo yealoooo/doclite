@@ -2,6 +2,7 @@ package review
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"sync"
 
@@ -10,25 +11,29 @@ import (
 
 	"doclite/server/internal/file"
 	"doclite/server/internal/folder"
+	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
 )
 
-// 重扫（requirements 5.6、5.8）：`POST /api/files/{fid}/rescan`，请求格式同上传（file.Service.Receive）。
+// 重扫（requirements 5.6、5.8）：`POST /api/files/{fid}/rescan`，请求格式同上传（file.Service.Receive）。修图、恢复旧版本
+// （5.12，edit.go）也走这里的 [Service.addVersion]：
 //
-//  1. 同一个文件的重扫串行：进程内按 file_id 的互斥（硬性规则 16），包住"定版本号 → 传 S3 → 写库"；
-//  2. 预判（不加锁）：不是已驳回 409 invalid_state（客户端据此认为上一次已经成功）；和项目里别的文件或自己的当前版本
-//     内容相同 409 duplicate_content（和自己更早的版本相同放行）；记下当前版本号 v；
-//  3. 事务外把原图和封面传到默认存储，key 是 v+1；
-//  4. 短事务：文件树共享锁 → files 行 → 重读：已删除 404、不是已驳回 409 invalid_state、版本号不是 v 409 conflict →
-//     存储配置行 → 内容锁 → 复查重 → 追加 rescan 快照、轮次 +1、分回最近一次驳回它的人（不能再审时 → 待分配、
-//     日志记 skipped_reviewer）→ 记 rescan；
+//  1. 同一个文件的重扫、修图、恢复串行：进程内按 file_id 的互斥（硬性规则 16），包住"定版本号 → 传 S3 → 写库"；
+//  2. 预判（不加锁）：重扫不是已驳回 409 invalid_state（details 带现在的审核状态和当前版本：上一次重扫已经成功，或者
+//     刚被修图、恢复旧版本后回去审核了）；修图、恢复的当前版本号不是
+//     expected_version_no 409 conflict；记下当前版本号 v；
+//  3. 事务外把原图和封面传到默认存储，key 是 v+1（重扫先查重：和项目里别的文件（当前版本或它的原图）或自己的当前版本
+//     内容相同 409 duplicate_content，和自己更早的版本相同放行）；恢复不传对象；
+//  4. 短事务：文件树共享锁 → files 行 → 重读：已删除 404、同第 2 步的检查 → 存储配置行（重扫另拿内容锁、复查重；恢复
+//     另拿内容锁、重读被恢复的那一版）→ 追加快照 →（已驳回时）轮次 +1、分回最近一次驳回它的人（不能再审时 → 待分配、
+//     日志记 skipped_reviewer）→ 记日志；
 //  5. 提交后发 files.changed。写库失败留下的对象只记警告（孤儿对象）。
 //
-// 断网重试不适用于重扫：成功之后文件已经不是已驳回，重试得到 409 invalid_state。
+// 断网重试不适用于重扫：成功之后文件已经不是已驳回，重试得到 409 invalid_state；修图重试得到 409 conflict。
 
 // RescanResponse 是重扫的响应（201）：字段同上传（file_name 不变，renamed 总是 false），另加所在文件夹、审核状态、
-// 重扫后的轮次和分给的审核人（没分配时为 null）。
+// 重扫后的轮次和分给的审核人（没分配时为 null）。修图、恢复的响应也是它。
 type RescanResponse struct {
 	file.IngestResponse
 	FolderID     uuid.UUID  `json:"folder_id"`
@@ -37,9 +42,25 @@ type RescanResponse struct {
 	ReviewerID   *uuid.UUID `json:"reviewer_id"`
 }
 
-// Rescan 把收好的重扫件追加为文件的新版本（项目授权已经查过）。ctx 要已经脱离请求的取消（context.WithoutCancel）。
-func (s *Service) Rescan(ctx context.Context, userID, projectID, fileID uuid.UUID, u *file.Upload) (*RescanResponse, error) {
-	unlock := s.rescans.Lock(fileID)
+// newVersion 是给一个文件追加一版的一种做法（重扫、修图、恢复），由 [Service.addVersion] 执行。
+type newVersion struct {
+	// action 是日志的 action。
+	action string
+	// expected 是要求的当前版本号；0 表示用预判时读到的（重扫）。
+	expected int
+	// check 在预判（不加锁）和锁住 files 行重读之后各调一次：状态、当前版本号是不是 want。
+	check func(ctx context.Context, q db.Querier, f *fileState, want int) error
+	// stage 在事务外把新版本的对象传到存储；恢复不传对象，为 nil。
+	stage func(ctx context.Context, version int) (*file.Staged, error)
+	// insert 在事务里（check 之后）拿存储配置行（和内容锁）、插入新快照（版本号 f.VersionNo + 1）并返回它。
+	insert func(ctx context.Context, tx pgx.Tx, f *fileState, st *file.Staged) (*file.Snapshot, error)
+	// detail 是日志 detail 里另加的项（insert 里还可以往里加）。
+	detail map[string]any
+}
+
+// addVersion 按 nv 给文件追加一版（步骤见本文件开头；项目授权已经查过）。ctx 要已经脱离请求的取消（context.WithoutCancel）。
+func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid.UUID, nv newVersion) (*RescanResponse, error) {
+	unlock := s.versions.Lock(fileID)
 	defer unlock()
 
 	pre, err := rereadFiles(ctx, s.pool, projectID, []uuid.UUID{fileID})
@@ -49,17 +70,18 @@ func (s *Service) Rescan(ctx context.Context, userID, projectID, fileID uuid.UUI
 	if len(pre) == 0 {
 		return nil, errFileNotFound
 	}
-	if err := checkRescannable(pre[0], pre[0].VersionNo); err != nil {
+	want := nv.expected
+	if want == 0 {
+		want = pre[0].VersionNo
+	}
+	if err := nv.check(ctx, s.pool, pre[0], want); err != nil {
 		return nil, err
 	}
-	if err := s.files.FindDuplicate(ctx, s.pool, projectID, u.SHA256, &fileID); err != nil {
-		return nil, err
-	}
-	version := pre[0].VersionNo + 1
-
-	st, err := s.files.Stage(ctx, projectID, fileID, version, u)
-	if err != nil {
-		return nil, err
+	var st *file.Staged
+	if nv.stage != nil {
+		if st, err = nv.stage(ctx, want+1); err != nil {
+			return nil, err
+		}
 	}
 
 	var out *RescanResponse
@@ -72,59 +94,104 @@ func (s *Service) Rescan(ctx context.Context, userID, projectID, fileID uuid.UUI
 		if f == nil {
 			return errFileNotFound
 		}
-		if err := checkRescannable(f, version-1); err != nil {
+		if err := nv.check(ctx, tx, f, want); err != nil {
 			return err
 		}
-		if err := s.files.Lock(ctx, tx, projectID, st); err != nil {
-			return err
-		}
-		if err := s.files.FindDuplicate(ctx, tx, projectID, u.SHA256, &fileID); err != nil {
-			return err
-		}
-		snap := st.Snapshot(file.SnapshotRescan, userID)
-		if err := file.InsertSnapshot(ctx, tx, snap); err != nil {
-			return err
-		}
-		last, err := latestResult(ctx, tx, fileID, resultRejected)
+		snap, err := nv.insert(ctx, tx, f, st)
 		if err != nil {
 			return err
 		}
-		next, err := s.reassignBack(ctx, tx, projectID, f, last)
-		if err != nil {
-			return err
+		status, round := f.Status, f.Round
+		var reviewer *uuid.UUID
+		if f.Open != nil {
+			reviewer = &f.Open.ReviewerID
 		}
-		round := f.Round + 1
-		if err := s.folders.SetReviewStatusAndRound(ctx, tx, fileID, next.status, round); err != nil {
-			return err
+		var next *backTo
+		if f.Status == folder.ReviewRejected {
+			last, err := latestResult(ctx, tx, fileID, resultRejected)
+			if err != nil {
+				return err
+			}
+			if next, err = s.reassignBack(ctx, tx, projectID, f, last); err != nil {
+				return err
+			}
+			status, round, reviewer = next.status, f.Round+1, next.reviewerID
+			if err := s.folders.SetReviewStatusAndRound(ctx, tx, fileID, status, round); err != nil {
+				return err
+			}
 		}
 		if err := s.withPaths(ctx, tx, []*fileState{f}); err != nil {
 			return err
 		}
 		d := map[string]any{"folder": f.FolderName, "folder_path": f.FolderPath, "file_name": f.FileName,
-			"upload_name": u.FileName, "version_no": version, "review_round": round, "review_status": next.status}
-		next.describe(d)
-		if err := file.WriteLogs(ctx, tx, file.Log{ProjectID: projectID, FileID: fileID, Action: file.ActionRescan,
+			"version_no": snap.VersionNo, "review_round": round, "review_status": status}
+		maps.Copy(d, nv.detail)
+		if next != nil {
+			next.describe(d)
+		}
+		if err := file.WriteLogs(ctx, tx, file.Log{ProjectID: projectID, FileID: fileID, Action: nv.action,
 			OperatorID: userID, Detail: d}); err != nil {
 			return err
 		}
-		r := st.Response(snap)
+		r := file.SnapshotResponse(snap)
 		r.FolderFileID, r.FileName, r.SortNo = f.FolderFileID, f.FileName, f.SortNo
-		out = &RescanResponse{IngestResponse: r, FolderID: f.FolderID, ReviewStatus: next.status, ReviewRound: round,
-			ReviewerID: next.reviewerID}
+		out = &RescanResponse{IngestResponse: r, FolderID: f.FolderID, ReviewStatus: status, ReviewRound: round,
+			ReviewerID: reviewer}
 		ev.Add(filesChanged(projectID, []*fileState{f}))
 		return nil
 	})
 	if err != nil {
-		st.Orphans(ctx)
+		if st != nil {
+			st.Orphans(ctx)
+		}
 		return nil, err
 	}
 	return out, nil
 }
 
+// Rescan 把收好的重扫件追加为文件的新版本（rescan 快照、轮次 +1、分回审核人；项目授权已经查过）。ctx 要已经脱离
+// 请求的取消（context.WithoutCancel）。
+func (s *Service) Rescan(ctx context.Context, userID, projectID, fileID uuid.UUID, u *file.Upload) (*RescanResponse, error) {
+	return s.addVersion(ctx, userID, projectID, fileID, newVersion{
+		action: file.ActionRescan,
+		check: func(_ context.Context, _ db.Querier, f *fileState, want int) error {
+			return checkRescannable(f, want)
+		},
+		stage: func(ctx context.Context, version int) (*file.Staged, error) {
+			if err := s.files.FindDuplicate(ctx, s.pool, projectID, u.SHA256, &fileID); err != nil {
+				return nil, err
+			}
+			return s.files.Stage(ctx, projectID, fileID, version, u)
+		},
+		insert: func(ctx context.Context, tx pgx.Tx, _ *fileState, st *file.Staged) (*file.Snapshot, error) {
+			if err := s.files.Lock(ctx, tx, projectID, st); err != nil {
+				return nil, err
+			}
+			if err := s.files.FindDuplicate(ctx, tx, projectID, u.SHA256, &fileID); err != nil {
+				return nil, err
+			}
+			snap := st.Snapshot(file.SnapshotRescan, userID)
+			return snap, file.InsertSnapshot(ctx, tx, snap)
+		},
+		detail: map[string]any{"upload_name": u.FileName},
+	})
+}
+
+// NotRejectedDetails 是重扫 409 invalid_state 的 details：文件现在的审核状态和当前版本。离开"已驳回"的除了重扫，还有
+// 修图、恢复旧版本（requirements 5.12），客户端据此区分"上一次重扫已经成功"（当前版本是 rescan）和"刚被修图、恢复后回去
+// 审核了"（edit、restore）。
+type NotRejectedDetails struct {
+	ReviewStatus string `json:"review_status"`
+	VersionNo    int    `json:"version_no"`
+	SnapshotType string `json:"snapshot_type"`
+}
+
 // checkRescannable：不是已驳回 409 invalid_state；当前版本号不是 version 409 conflict。
 func checkRescannable(f *fileState, version int) error {
 	if f.Status != folder.ReviewRejected {
-		return httpx.InvalidState("文件不是已驳回的，不需要重扫（上一次重扫可能已经成功），请刷新")
+		return httpx.InvalidState("文件现在不是已驳回的，不需要重扫（可能上一次重扫已经成功，或者刚被修图、恢复旧版本后回去" +
+			"审核了），请刷新").WithDetails(NotRejectedDetails{ReviewStatus: f.Status, VersionNo: f.VersionNo,
+			SnapshotType: f.SnapshotType})
 	}
 	if f.VersionNo != version {
 		return httpx.Conflict("", "文件的版本刚刚变了（现在是 v"+strconv.Itoa(f.VersionNo)+"），请刷新后重试")

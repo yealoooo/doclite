@@ -24,8 +24,8 @@ import (
 // 上传入库（requirements 5.6）：
 //
 //  1. [Service.Receive]：原图流式写进临时文件同时算 sha（超限 413、sha 不符 400）→ 读文件头 → 校验封面；
-//  2. 预判重复：同一文件夹里 upload_name 和 sha 都相同 → 200 返回已有文件（断网重试）；同项目里当前版本 sha 相同 →
-//     409 duplicate_content；
+//  2. 预判重复：同一文件夹里（当前版本或它的原图）upload_name 和 sha 都相同 → 200 返回已有文件（断网重试）；同项目里当前版本或当前版本的
+//     原图（修过的页，requirements 5.12）sha 相同 → 409 duplicate_content；
 //  3. 文件夹已封存（归档了）409 folder_archived（这里不加锁先查一次，第 4 步锁住文件夹行之后再查）；事务外把原图和
 //     封面传到默认存储（key 按硬性规则 7）；
 //  4. 短事务：文件树共享锁 → 目标文件夹行（封存检查，领名字和 sort_no）→ 存储配置行（仍是 active 的默认）→ 内容锁 →
@@ -78,7 +78,7 @@ func keysFor(pathPrefix, projectCode string, fileID uuid.UUID, versionNo int, fo
 // metaOriginalName 是原图对象的自定义元数据（x-amz-meta-original-name）：原始文件名，URL 编码。
 const metaOriginalName = "original-name"
 
-// Staged 是已经传到存储、还没入库的一个版本（上传是 v1，重扫是当前版本 + 1）。入库没成功时调 [Staged.Orphans]。
+// Staged 是已经传到存储、还没入库的一个版本（上传是 v1，重扫、修图是当前版本 + 1）。入库没成功时调 [Staged.Orphans]。
 type Staged struct {
 	fileID    uuid.UUID
 	versionNo int
@@ -88,7 +88,8 @@ type Staged struct {
 }
 
 // Stage 把原图和封面（有的话）传到默认存储（事务外），key 按硬性规则 7。对象带 `Cache-Control: private,
-// max-age=<预签名有效期>, immutable`，原图的元数据里存原始文件名。封面传失败时，已经传上去的原图记成孤儿对象。
+// max-age=<预签名有效期>, immutable`，原图的元数据里存原始文件名（修图没有文件名，不存）。封面传失败时，已经传上去的
+// 原图记成孤儿对象。
 func (s *Service) Stage(ctx context.Context, projectID, fileID uuid.UUID, versionNo int, u *Upload) (*Staged, error) {
 	target, err := s.storage.DefaultTarget(ctx)
 	if err != nil {
@@ -101,9 +102,12 @@ func (s *Service) Stage(ctx context.Context, projectID, fileID uuid.UUID, versio
 	st := &Staged{fileID: fileID, versionNo: versionNo, target: target, upload: u,
 		keys: keysFor(target.PathPrefix, code, fileID, versionNo, u.Info.Format)}
 	cc := fmt.Sprintf("private, max-age=%d, immutable", int64(s3.PresignExpiry(target.URLExpireHours).Seconds()))
+	var meta map[string]string
+	if u.FileName != "" {
+		meta = map[string]string{metaOriginalName: url.PathEscape(u.FileName)}
+	}
 	err = target.Client.Put(ctx, st.keys.Original, u.Original(), s3.PutOptions{
-		ContentType: u.Info.Format.MIME(), CacheControl: cc,
-		Metadata: map[string]string{metaOriginalName: url.PathEscape(u.FileName)},
+		ContentType: u.Info.Format.MIME(), CacheControl: cc, Metadata: meta,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("原图传到存储失败：%w", err)
@@ -121,23 +125,61 @@ func (s *Service) Stage(ctx context.Context, projectID, fileID uuid.UUID, versio
 // Lock 在入库的事务里拿存储配置行（仍是 active 的默认）和内容锁（requirements 3.6：在文件树锁、文件夹行或 files 行
 // 之后），之后在锁内复查重、插入快照。
 func (s *Service) Lock(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, st *Staged) error {
-	if err := s.storage.LockForSnapshot(ctx, tx, st.target.ProfileID); err != nil {
+	if err := s.LockStorage(ctx, tx, st); err != nil {
 		return err
 	}
 	return project.LockContent(ctx, tx, projectID, st.upload.SHA256)
 }
 
-// Snapshot 是这个版本要插入的快照（snapshotType 是 original 或 rescan）。
+// LockStorage 同 [Service.Lock]，只拿存储配置行、不拿内容锁（修图不查重，requirements 5.12）。
+func (s *Service) LockStorage(ctx context.Context, tx pgx.Tx, st *Staged) error {
+	return s.storage.LockForSnapshot(ctx, tx, st.target.ProfileID)
+}
+
+// LockReuse 在恢复旧版本的事务里（已锁住 files 行）拿被恢复的那一版 src 所在的存储配置行（不是 disabled，否则 409
+// storage_unavailable，同复制）和内容锁，锁内重读它，返回重读到的。存储迁移（M7-2）改快照位置也先拿这把内容锁，所以
+// 恢复出的新快照不会指向一个已经迁走的位置（同 folder.CopyFolderFile）；重读到的存储变了，再查一次它没有停用。
+func (s *Service) LockReuse(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, src *Snapshot) (*Snapshot, error) {
+	if err := s.lockReuse(ctx, tx, src.StorageProfileID); err != nil {
+		return nil, err
+	}
+	if err := project.LockContent(ctx, tx, projectID, src.ContentSHA256); err != nil {
+		return nil, err
+	}
+	moved, err := SnapshotOf(ctx, tx, src.FileID, src.ID)
+	if err != nil {
+		return nil, err
+	}
+	if moved.StorageProfileID != src.StorageProfileID {
+		if err := s.lockReuse(ctx, tx, moved.StorageProfileID); err != nil {
+			return nil, err
+		}
+	}
+	return moved, nil
+}
+
+func (s *Service) lockReuse(ctx context.Context, tx pgx.Tx, profileID uuid.UUID) error {
+	err := s.storage.LockForReuse(ctx, tx, profileID)
+	if e, ok := httpx.AsError(err); ok && e.Code == storage.CodeStorageUnavailable {
+		return httpx.Conflict(storage.CodeStorageUnavailable, "这一版所在的存储已停用，不能恢复")
+	}
+	return err
+}
+
+// Snapshot 是这个版本要插入的快照（snapshotType 是 original、rescan 或 edit；修图没有文件名，upload_name 为空）。
 func (st *Staged) Snapshot(snapshotType string, createdBy uuid.UUID) *Snapshot {
 	u := st.upload
-	var cover *string
+	var cover, uploadName *string
 	if u.Cover != nil {
 		cover = &st.keys.Cover
+	}
+	if u.FileName != "" {
+		uploadName = &u.FileName
 	}
 	w, h := u.Info.Width, u.Info.Height
 	snap := &Snapshot{ID: db.NewID(), FileID: st.fileID, VersionNo: st.versionNo, SnapshotType: snapshotType,
 		StorageProfileID: st.target.ProfileID, StorageKey: st.keys.Original, CoverKey: cover, ContentSHA256: u.SHA256,
-		FileSize: u.Size, MimeType: u.Info.Format.MIME(), UploadName: &u.FileName, WidthPx: &w, HeightPx: &h,
+		FileSize: u.Size, MimeType: u.Info.Format.MIME(), UploadName: uploadName, WidthPx: &w, HeightPx: &h,
 		CreatedBy: &createdBy}
 	if u.Info.DPI > 0 {
 		d := u.Info.DPI
@@ -151,10 +193,13 @@ func (st *Staged) Snapshot(snapshotType string, createdBy uuid.UUID) *Snapshot {
 }
 
 // Response 是入库的响应里和快照有关的字段（文件名、位置由调用方填）。
-func (st *Staged) Response(snap *Snapshot) IngestResponse {
-	return IngestResponse{FileID: st.fileID, SnapshotID: snap.ID, VersionNo: st.versionNo, WidthPx: snap.WidthPx,
+func (st *Staged) Response(snap *Snapshot) IngestResponse { return SnapshotResponse(snap) }
+
+// SnapshotResponse 是上传、重扫、修图、恢复的响应里和新快照有关的字段（文件名、位置由调用方填）。
+func SnapshotResponse(snap *Snapshot) IngestResponse {
+	return IngestResponse{FileID: snap.FileID, SnapshotID: snap.ID, VersionNo: snap.VersionNo, WidthPx: snap.WidthPx,
 		HeightPx: snap.HeightPx, DPI: snap.DPI, ColorMode: snap.ColorMode, FileSize: snap.FileSize,
-		HasCover: snap.CoverKey != nil, Warnings: st.upload.Warnings()}
+		HasCover: snap.CoverKey != nil, Warnings: warnings(derefInt(snap.DPI))}
 }
 
 // Orphans 记下传上去但没有入库的对象（requirements 5.6：只记警告）。
@@ -270,8 +315,9 @@ func retriedResponse(ctx context.Context, q db.Querier, ffID uuid.UUID, u *Uploa
 	return r, nil
 }
 
-// FindDuplicate：项目里未删除的文件当前版本的 sha 和 sha 相同时返回 409 duplicate_content（details 是那个文件的位置），
-// 没有时返回 nil。self 不为 nil 时（重扫）优先报它自己；别的项目里有相同内容不算。
+// FindDuplicate：项目里未删除的文件当前版本或当前版本的原图的 sha 和 sha 相同时返回 409 duplicate_content（details
+// 是那个文件的位置），没有时返回 nil。self 不为 nil 时（重扫）优先报它自己，它只比当前版本（和自己更早的版本相同放行）；
+// 别的项目里有相同内容不算。
 func (s *Service) FindDuplicate(ctx context.Context, q db.Querier, projectID uuid.UUID, sha []byte, self *uuid.UUID) error {
 	c, err := findSameContent(ctx, q, projectID, sha, self)
 	if err != nil || c == nil {
@@ -288,6 +334,9 @@ func duplicateError(ctx context.Context, q db.Querier, c *sameContent, self *uui
 	}
 	where := path + "/" + c.FileName
 	msg := "项目里已有内容相同的文件：" + where
+	if c.Original {
+		msg = "项目里已有内容相同的文件（它修图之前的原图）：" + where
+	}
 	if self != nil && c.FileID == *self {
 		msg = "和这个文件现在的版本内容相同，等于没有重扫：" + where
 	}

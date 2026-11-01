@@ -44,7 +44,7 @@ func TestRolesCRUD(t *testing.T) {
 	if strings.Join(codes, ",") != "admin,manager,scanner,reviewer,cataloger" {
 		t.Fatalf("角色顺序：%v", codes)
 	}
-	wantAdminMenus := "dashboard,files,scan,review,review_assign,catalog,export,system.users,system.roles,system.projects,system.storage,system.license,system.audit"
+	wantAdminMenus := "dashboard,files,scan,image,review,review_assign,catalog,export,system.users,system.roles,system.projects,system.storage,system.license,system.audit"
 	if a := roles[0]; !a.IsBuiltin || a.UserCount != 1 || strings.Join(a.MenuCodes, ",") != wantAdminMenus || a.RoleName != "系统管理员" {
 		t.Fatalf("admin 角色：%+v", a)
 	}
@@ -130,8 +130,9 @@ func TestRolesCRUD(t *testing.T) {
 	// 全部菜单（含分组）。
 	var menus []menuItem
 	admin.Get("/api/system/menus").Expect(200).JSON(&menus)
-	if len(menus) != 14 || menus[0].MenuCode != "dashboard" || menus[7].MenuCode != "system" || menus[7].MenuType != "group" ||
-		menus[8].ParentCode == nil || *menus[8].ParentCode != "system" {
+	if len(menus) != 15 || menus[0].MenuCode != "dashboard" || menus[3].MenuCode != "image" || menus[3].RoutePath == nil ||
+		*menus[3].RoutePath != "/image" || menus[3].MenuName != "图像处理" || menus[8].MenuCode != "system" ||
+		menus[8].MenuType != "group" || menus[9].ParentCode == nil || *menus[9].ParentCode != "system" {
 		t.Fatalf("全部菜单：%+v", menus)
 	}
 }

@@ -30,9 +30,12 @@ type fileState struct {
 	SortNo       int
 	Status       string
 	Round        int
-	// SnapshotID、VersionNo 是当前快照（max(version_no)）。
-	SnapshotID uuid.UUID
-	VersionNo  int
+	// SnapshotID、VersionNo、SnapshotType 是当前快照（max(version_no)），BaseSnapshotID 是它的原图（为空时是它自己，
+	// requirements 5.12）。
+	SnapshotID     uuid.UUID
+	VersionNo      int
+	SnapshotType   string
+	BaseSnapshotID *uuid.UUID
 	// Open 是 open 的那一行分配；没有为 nil。
 	Open *openRow
 	// FolderName、FolderPath 由 Service.withPaths 填（日志用）。
@@ -55,11 +58,12 @@ func rereadFiles(ctx context.Context, q db.Querier, projectID uuid.UUID, ids []u
 		return nil, nil
 	}
 	rows, err := q.Query(ctx, `SELECT ff.file_id, ff.id, ff.project_id, ff.folder_id, f.path_code, ff.file_name, ff.sort_no,
-  ff.review_status, ff.review_round, s.id, s.version_no, r.id, r.reviewer_id, u.display_name, r.assigned_by
+  ff.review_status, ff.review_round, s.id, s.version_no, s.snapshot_type, s.base_snapshot_id, r.id, r.reviewer_id,
+  u.display_name, r.assigned_by
 FROM folder_files ff
 JOIN folders f ON f.id = ff.folder_id AND f.deleted_at IS NULL
 JOIN projects p ON p.id = ff.project_id AND p.deleted_at IS NULL
-CROSS JOIN LATERAL (SELECT x.id, x.version_no FROM file_snapshots x WHERE x.file_id = ff.file_id
+CROSS JOIN LATERAL (SELECT x.id, x.version_no, x.snapshot_type, x.base_snapshot_id FROM file_snapshots x WHERE x.file_id = ff.file_id
                     ORDER BY x.version_no DESC LIMIT 1) s
 LEFT JOIN file_reviews r ON r.file_id = ff.file_id AND r.status = 'open'
 LEFT JOIN users u ON u.id = r.reviewer_id
@@ -75,7 +79,8 @@ ORDER BY f.path_code, ff.sort_no, ff.file_id`, ids, projectID)
 		var openID, reviewer, assignedBy *uuid.UUID
 		var reviewerName *string
 		if err := rows.Scan(&f.FileID, &f.FolderFileID, &f.ProjectID, &f.FolderID, &f.PathCode, &f.FileName, &f.SortNo,
-			&f.Status, &f.Round, &f.SnapshotID, &f.VersionNo, &openID, &reviewer, &reviewerName, &assignedBy); err != nil {
+			&f.Status, &f.Round, &f.SnapshotID, &f.VersionNo, &f.SnapshotType, &f.BaseSnapshotID, &openID, &reviewer, &reviewerName,
+			&assignedBy); err != nil {
 			return nil, err
 		}
 		if openID != nil {

@@ -29,7 +29,7 @@ import (
 //
 //	GET  /api/me/reviews?project_id=&folder_id=&state=&low_dpi=&limit=&cursor= → 200 MyReviews
 //	POST /api/files/{fid}/review                           {result, reject_reasons?, comment?, snapshot_id?} → 200 ReviewedFile
-//	POST /api/projects/{pid}/reviews:approve               {file_ids} → 200 ApproveManyResult
+//	POST /api/projects/{pid}/reviews:approve               {file_ids, snapshot_ids?: {file_id: snapshot_id}} → 200 ApproveManyResult
 //
 // review 或 review_assign：
 //
@@ -40,6 +40,12 @@ import (
 //
 //	POST /api/files/{fid}/rescan                           multipart（同上传）→ 201 RescanResponse
 //	GET  /api/projects/{pid}/rescans?folder_id=&limit=&cursor= → 200 RescanList
+//
+// image、files、scan、review 任一（修图，edit.go）：
+//
+//	POST /api/files/{fid}/edit                             multipart（expected_version_no、edit_ops、content_sha256?、
+//	                                                       cover?、file）→ 201 RescanResponse
+//	POST /api/files/{fid}/restore                          {snapshot_id, expected_version_no} → 201 RescanResponse
 //
 // 能进项目即可：
 //
@@ -57,6 +63,7 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	review := g.AnyMenu(auth.MenuReview)
 	either := g.AnyMenu(auth.MenuReview, auth.MenuReviewAssign)
 	scanOrFiles := g.AnyMenu(auth.MenuScan, auth.MenuFiles)
+	editors := g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview)
 	pid := auth.PathProject("pid")
 
 	r.Handle("POST /api/projects/{pid}/review-assignments", g.InProject(assign, pid), h.assign)
@@ -76,6 +83,10 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	// 重扫：最外层是 UploadBody（出错时先读完请求体、空闲超时），鉴权和项目授权的错误也会先读完再返回。
 	r.Handle("POST /api/files/{fid}/rescan", httpx.Chain(h.svc.files.UploadBody(), g.InProject(scanOrFiles, h.fileProject)), h.rescan)
 	r.Handle("GET /api/projects/{pid}/rescans", g.InProject(scanOrFiles, pid), h.rescans)
+
+	// 修图：同重扫，最外层是 UploadBody。
+	r.Handle("POST /api/files/{fid}/edit", httpx.Chain(h.svc.files.UploadBody(), g.InProject(editors, h.fileProject)), h.edit)
+	r.Handle("POST /api/files/{fid}/restore", g.InProject(editors, h.fileProject), h.restore)
 
 	r.Handle("GET /api/projects/{pid}/review-settings", g.InProject(g.Login(), pid), h.settings)
 }
@@ -260,12 +271,14 @@ func (h *Handler) review(w http.ResponseWriter, r *http.Request) error {
 func (h *Handler) approveMany(w http.ResponseWriter, r *http.Request) error {
 	var in struct {
 		FileIDs []uuid.UUID `json:"file_ids"`
+		// SnapshotIDs（可选）：每个文件看到的 snapshot_id，键是 file_id；不带（或 null）时不查。
+		SnapshotIDs map[uuid.UUID]uuid.UUID `json:"snapshot_ids"`
 	}
 	if err := httpx.ReadJSON(r, &in); err != nil {
 		return err
 	}
 	ctx := r.Context()
-	res, err := h.svc.ApproveMany(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), in.FileIDs)
+	res, err := h.svc.ApproveMany(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), in.FileIDs, in.SnapshotIDs)
 	if err != nil {
 		return err
 	}
@@ -313,6 +326,55 @@ func (h *Handler) rescan(w http.ResponseWriter, r *http.Request) error {
 	// 收完请求体之后，"传 S3 → 写库 → 发事件"不受客户端断开影响（重扫的进程内锁也跟着走到提交之后）。
 	ctx := context.WithoutCancel(r.Context())
 	res, err := h.svc.Rescan(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), fid, u)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusCreated, res)
+	return nil
+}
+
+func (h *Handler) edit(w http.ResponseWriter, r *http.Request) error {
+	fid, err := httpx.PathUUID(r, "fid")
+	if err != nil {
+		return err
+	}
+	ctx := r.Context()
+	projectID := auth.ProjectID(ctx)
+	var in EditForm
+	// 收封面和原图之前先查参数、文件和版本号（requirements 5.12 的检查顺序：版本 409 在内容 400 之前）。
+	u, err := h.svc.files.ReceiveForm(r, editFields, func(v map[string]string) error {
+		var err error
+		if in, err = parseEditForm(v); err != nil {
+			return err
+		}
+		return h.svc.checkEditable(ctx, projectID, fid, in.ExpectedVersionNo)
+	})
+	if err != nil {
+		return err
+	}
+	defer u.Close()
+	// 收完请求体之后，"传 S3 → 写库 → 发事件"不受客户端断开影响（同重扫）。
+	ctx = context.WithoutCancel(ctx)
+	res, err := h.svc.Edit(ctx, auth.Current(ctx).UserID, projectID, fid, in, u)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusCreated, res)
+	return nil
+}
+
+func (h *Handler) restore(w http.ResponseWriter, r *http.Request) error {
+	fid, err := httpx.PathUUID(r, "fid")
+	if err != nil {
+		return err
+	}
+	var in RestoreInput
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		return err
+	}
+	// 解析完请求之后不受客户端断开影响（同修图）。
+	ctx := context.WithoutCancel(r.Context())
+	res, err := h.svc.Restore(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), fid, in)
 	if err != nil {
 		return err
 	}

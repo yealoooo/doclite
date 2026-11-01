@@ -1,0 +1,229 @@
+package review
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"strconv"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"doclite/server/internal/file"
+	"doclite/server/internal/platform/db"
+	"doclite/server/internal/platform/httpx"
+)
+
+// 修图和恢复旧版本（requirements 5.12）。server 不做图像处理（硬性规则 11）：修图由客户端从原图按参数生成、作为新版本
+// 上传；恢复不传字节，新快照复用被恢复那一版的对象。两样都走 [Service.addVersion]（和重扫同一个按文件的互斥、同样分回
+// 审核人）：
+//
+//	POST /api/files/{fid}/edit     multipart：expected_version_no、edit_ops、content_sha256?、cover?、file → 201 RescanResponse
+//	POST /api/files/{fid}/restore  {snapshot_id, expected_version_no} → 201 RescanResponse
+//
+// 检查顺序：菜单 403 → 项目 404 / 403 → 参数 400 → 文件已删除 404 →（恢复：那一版不是这个文件的 404 → 已是当前版本
+// 409 invalid_state）→ 当前版本号不是 expected_version_no 409 conflict →（修图：内容 400，文件头、封面；恢复：那一版
+// 所在的存储停用 409 storage_unavailable）。
+//
+// 新快照：修图 edit（新对象 v<no>，parent = 修图时的当前版本，base = 当前版本的原图，edit_ops 原样存，upload_name 为空，
+// 不查重，事务里只拿存储配置行）；恢复 restore（存储、key、封面 key、sha、大小、规格照抄那一版，parent = 那一版，base =
+// 那一版的原图，edit_ops = {source_snapshot_id, source_version_no, settings?}；事务里同复制拿那一版的存储配置行和内容锁、
+// 锁内重读）。审核状态只有已驳回的会变（同重扫：轮次 +1、分回）；日志 edit / restore，批量时带 batch_id，恢复带
+// from_version_no。
+
+// EditForm 是修图请求里的两个文本字段。
+type EditForm struct {
+	ExpectedVersionNo int
+	// EditOps 是 edit_ops 原文：JSON 对象，有 settings 对象（里面的内容 server 不解释）；≤ 4 KiB 由 multipart 文本字段的
+	// 上限保证（file.Service.ReceiveForm，超过 400）。
+	EditOps []byte
+	// BatchID 是 edit_ops.batch_id（批量处理时有，日志里带上）；没有为 nil。
+	BatchID any
+}
+
+// editFields 是修图请求在 content_sha256 之前的必填文本字段（按顺序）。
+var editFields = []string{"expected_version_no", "edit_ops"}
+
+// parseEditForm 检查修图请求的两个文本字段（参数 400）。
+func parseEditForm(v map[string]string) (EditForm, error) {
+	var out EditForm
+	n, err := strconv.Atoi(strings.TrimSpace(v["expected_version_no"]))
+	if err != nil || n < 1 {
+		return out, httpx.Invalid("expected_version_no 要是正整数（打开修图时的当前版本号）")
+	}
+	raw := []byte(v["edit_ops"])
+	var ops map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &ops); err != nil || ops == nil {
+		return out, httpx.Invalid("edit_ops 要是 JSON 对象")
+	}
+	if st := bytes.TrimSpace(ops["settings"]); len(st) == 0 || st[0] != '{' {
+		return out, httpx.Invalid("edit_ops 里要有 settings 对象")
+	}
+	if badJSONBEscape(raw) {
+		return out, httpx.Invalid("edit_ops 里不能有 \\u0000 或不成对的代理项转义（\\uD800–\\uDFFF）")
+	}
+	if b, ok := ops["batch_id"]; ok {
+		_ = json.Unmarshal(b, &out.BatchID)
+	}
+	out.ExpectedVersionNo, out.EditOps = n, raw
+	return out, nil
+}
+
+// badJSONBEscape：合法的 JSON raw 里有 jsonb 存不了的转义（\u0000、不成对的代理项）。合法的 JSON 里反斜杠只出现在字符串
+// 里，\u 后面一定是 4 位十六进制。
+func badJSONBEscape(raw []byte) bool {
+	hex4 := func(i int) (uint64, bool) { // raw[i:] 是不是 \uXXXX，是的话返回 XXXX
+		if i+6 > len(raw) || raw[i] != '\\' || raw[i+1] != 'u' {
+			return 0, false
+		}
+		v, err := strconv.ParseUint(string(raw[i+2:i+6]), 16, 16)
+		return v, err == nil
+	}
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' {
+			continue
+		}
+		c, ok := hex4(i)
+		if !ok {
+			i++ // \" \\ 之类：跳过转义的那个字符
+			continue
+		}
+		switch {
+		case c == 0, c >= 0xDC00 && c <= 0xDFFF:
+			return true
+		case c >= 0xD800 && c <= 0xDBFF:
+			lo, ok := hex4(i + 6)
+			if !ok || lo < 0xDC00 || lo > 0xDFFF {
+				return true
+			}
+			i += 6
+		}
+		i += 5
+	}
+	return false
+}
+
+// checkVersion：当前版本号不是 want 409 conflict。
+func checkVersion(f *fileState, want int) error {
+	if f.VersionNo != want {
+		return httpx.Conflict("", "这一页已经有新版本（v"+strconv.Itoa(f.VersionNo)+"），请重新打开再修")
+	}
+	return nil
+}
+
+// checkEditable 是修图收封面和原图之前的检查（不加锁，[Service.Edit] 里还会再查）：文件已删除 404、当前版本号不是
+// want 409 conflict。
+func (s *Service) checkEditable(ctx context.Context, projectID, fileID uuid.UUID, want int) error {
+	pre, err := rereadFiles(ctx, s.pool, projectID, []uuid.UUID{fileID})
+	if err != nil {
+		return err
+	}
+	if len(pre) == 0 {
+		return errFileNotFound
+	}
+	return checkVersion(pre[0], want)
+}
+
+// Edit 把收好的修图结果追加为文件的新版本（edit 快照；项目授权已经查过）。ctx 要已经脱离请求的取消。
+func (s *Service) Edit(ctx context.Context, userID, projectID, fileID uuid.UUID, in EditForm, u *file.Upload) (*RescanResponse, error) {
+	detail := map[string]any{}
+	if in.BatchID != nil {
+		detail["batch_id"] = in.BatchID
+	}
+	return s.addVersion(ctx, userID, projectID, fileID, newVersion{
+		action:   file.ActionEdit,
+		expected: in.ExpectedVersionNo,
+		check: func(_ context.Context, _ db.Querier, f *fileState, want int) error {
+			return checkVersion(f, want)
+		},
+		stage: func(ctx context.Context, version int) (*file.Staged, error) {
+			return s.files.Stage(ctx, projectID, fileID, version, u)
+		},
+		insert: func(ctx context.Context, tx pgx.Tx, f *fileState, st *file.Staged) (*file.Snapshot, error) {
+			if err := s.files.LockStorage(ctx, tx, st); err != nil {
+				return nil, err
+			}
+			base := f.SnapshotID
+			if f.BaseSnapshotID != nil {
+				base = *f.BaseSnapshotID
+			}
+			snap := st.Snapshot(file.SnapshotEdit, userID)
+			snap.BaseSnapshotID, snap.ParentSnapshotID, snap.EditOps = &base, &f.SnapshotID, in.EditOps
+			return snap, file.InsertSnapshot(ctx, tx, snap)
+		},
+		detail: detail,
+	})
+}
+
+// RestoreInput 是恢复旧版本的请求。
+type RestoreInput struct {
+	// SnapshotID 是要恢复的那一版。
+	SnapshotID *uuid.UUID `json:"snapshot_id"`
+	// ExpectedVersionNo 是打开时的当前版本号。
+	ExpectedVersionNo *int `json:"expected_version_no"`
+}
+
+// Restore 把文件的一个旧版本恢复为当前版本（追加 restore 快照，复用那一版的对象；项目授权已经查过）。
+func (s *Service) Restore(ctx context.Context, userID, projectID, fileID uuid.UUID, in RestoreInput) (*RescanResponse, error) {
+	if in.SnapshotID == nil {
+		return nil, httpx.Invalid("缺少 snapshot_id（要恢复的那一版）")
+	}
+	if in.ExpectedVersionNo == nil || *in.ExpectedVersionNo < 1 {
+		return nil, httpx.Invalid("expected_version_no 要是正整数（打开时的当前版本号）")
+	}
+	var src *file.Snapshot
+	detail := map[string]any{}
+	return s.addVersion(ctx, userID, projectID, fileID, newVersion{
+		action:   file.ActionRestore,
+		expected: *in.ExpectedVersionNo,
+		check: func(ctx context.Context, q db.Querier, f *fileState, want int) error {
+			var err error
+			if src, err = file.SnapshotOf(ctx, q, fileID, *in.SnapshotID); err != nil {
+				return err
+			}
+			if src == nil {
+				return httpx.NotFound("要恢复的版本")
+			}
+			if src.ID == f.SnapshotID {
+				return httpx.InvalidState("这一版已经是当前版本，不用恢复")
+			}
+			return checkVersion(f, want)
+		},
+		insert: func(ctx context.Context, tx pgx.Tx, f *fileState, _ *file.Staged) (*file.Snapshot, error) {
+			from, err := s.files.LockReuse(ctx, tx, projectID, src)
+			if err != nil {
+				return nil, err
+			}
+			snap, err := restoredSnapshot(from, f.VersionNo+1, userID)
+			if err != nil {
+				return nil, err
+			}
+			detail["from_version_no"] = from.VersionNo
+			return snap, file.InsertSnapshot(ctx, tx, snap)
+		},
+		detail: detail,
+	})
+}
+
+// restoredSnapshot 是恢复 from 得到的第 version 版：存储、对象 key、封面 key、sha、大小和规格照抄（不复制字节），
+// parent = from，base = from 的原图，edit_ops = {source_snapshot_id, source_version_no, settings?}（settings 照抄 from 的，
+// 没有就不写：恢复后再打开显示那一版的参数），upload_name 为空。
+func restoredSnapshot(from *file.Snapshot, version int, userID uuid.UUID) (*file.Snapshot, error) {
+	ops := map[string]any{"source_snapshot_id": from.ID, "source_version_no": from.VersionNo}
+	var old map[string]json.RawMessage
+	if json.Unmarshal(from.EditOps, &old) == nil {
+		if st, ok := old["settings"]; ok && string(st) != "null" {
+			ops["settings"] = st
+		}
+	}
+	raw, err := json.Marshal(ops)
+	if err != nil {
+		return nil, err
+	}
+	snap := *from
+	base := from.OriginalID()
+	snap.ID, snap.VersionNo, snap.SnapshotType = db.NewID(), version, file.SnapshotRestore
+	snap.BaseSnapshotID, snap.ParentSnapshotID, snap.EditOps, snap.UploadName, snap.CreatedBy = &base, &from.ID, raw, nil, &userID
+	return &snap, nil
+}

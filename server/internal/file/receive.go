@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,6 +32,9 @@ import (
 // 不是 multipart、缺字段、顺序不对、重复、多余、文本 > 4 KiB、请求体不完整或 60 秒收不到数据 → 400 invalid_input；
 // 原图超限 413；封面超过 256 KiB 400 invalid_cover；sha 对不上 400 checksum_mismatch。
 // 各部分的 Content-Type 不看（格式按魔数识别）。
+//
+// 修图（requirements 5.12）的请求把 file_name 换成两个必填文本字段 expected_version_no、edit_ops，其余相同
+// （[Service.ReceiveForm]）。
 
 // 上限。
 const (
@@ -40,9 +44,8 @@ const (
 	drainSlack = 2 << 20
 )
 
-var fieldOrder = []string{"file_name", "content_sha256", "cover", "file"}
-
-const fieldOrderHint = "字段应依次为 file_name、content_sha256（可选）、cover（可选）、file，每个最多一次"
+// tailFields 是各种请求共同的最后几个字段（前面是各自必填的文本字段）。
+var tailFields = []string{"content_sha256", "cover", "file"}
 
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -115,12 +118,10 @@ func (u *Upload) Close() {
 // Original 是原图的内容（从头读）。
 func (u *Upload) Original() *io.SectionReader { return io.NewSectionReader(u.tmp, 0, u.Size) }
 
-// Warnings 是响应的 warnings：DPI 未知 dpi_unknown，低于 200 low_dpi。
-func (u *Upload) Warnings() []string { return warnings(u.Info.DPI) }
-
 // LowDPI 是"DPI 低于这个值给提示"（参照 DA/T 31）。
 const LowDPI = 200
 
+// warnings 是响应的 warnings：DPI 未知 dpi_unknown，低于 200 low_dpi。
 func warnings(dpi int) []string {
 	switch {
 	case dpi <= 0:
@@ -134,14 +135,23 @@ func warnings(dpi int) []string {
 // errIdle 是请求体空闲超时（[Service.UploadBody] 的读取器返回）。
 var errIdle = errors.New("上传的请求体超过 60 秒没有收到数据")
 
-// Receive 读上传的 multipart 请求：原图流式写进临时文件同时算 sha256，再读原图的文件头、校验封面。
-// 出错时临时文件已删除；成功时调用方用完 Close。重扫（M3-1）用同一个函数读请求。
+// Receive 读上传、重扫的 multipart 请求：原图流式写进临时文件同时算 sha256，再读原图的文件头、校验封面。
+// 出错时临时文件已删除；成功时调用方用完 Close。
 //
 // 路由要套 [Service.UploadBody]（出错时先读完剩余的请求体再返回、空闲超时）。
 func (s *Service) Receive(r *http.Request) (*Upload, error) {
+	return s.ReceiveForm(r, []string{"file_name"}, nil)
+}
+
+// ReceiveForm 同 [Service.Receive]，最前面的必填文本字段是 lead（按顺序各一次）：file_name 按文件名规则校验、放进
+// Upload.FileName；别的原样交给 check。check 在收封面和原图之前调用（修图的检查顺序：参数 400、文件 404、版本 409
+// 在内容 400 之前，requirements 5.12），返回错误就不再往下收；为 nil 时不调。
+func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values map[string]string) error) (*Upload, error) {
+	order := append(slices.Clone(lead), tailFields...)
+	hint := "字段应依次为 " + strings.Join(lead, "、") + "、content_sha256（可选）、cover（可选）、file，每个最多一次"
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return nil, httpx.Invalid("上传要用 multipart/form-data（%s）", fieldOrderHint)
+		return nil, httpx.Invalid("上传要用 multipart/form-data（%s）", hint)
 	}
 	u := &Upload{}
 	ok := false
@@ -150,8 +160,9 @@ func (s *Service) Receive(r *http.Request) (*Upload, error) {
 			u.Close()
 		}
 	}()
+	values := map[string]string{}
 	var clientSHA string
-	next := 0 // fieldOrder 里下一个允许的位置
+	next := 0 // order 里下一个允许的位置
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -161,16 +172,22 @@ func (s *Service) Receive(r *http.Request) (*Upload, error) {
 			return nil, bodyError(err)
 		}
 		name := part.FormName()
-		idx := indexOf(fieldOrder, name)
+		idx := indexOf(order, name)
 		switch {
 		case idx < 0:
-			return nil, httpx.Invalid("不认识的字段 %q：%s", name, fieldOrderHint)
-		case next == 0 && idx != 0:
-			return nil, httpx.Invalid("第一个字段要是 file_name：%s", fieldOrderHint)
+			return nil, httpx.Invalid("不认识的字段 %q：%s", name, hint)
 		case idx < next:
-			return nil, httpx.Invalid("字段 %s 重复或顺序不对：%s", name, fieldOrderHint)
+			return nil, httpx.Invalid("字段 %s 重复或顺序不对：%s", name, hint)
+		case idx > next && next < len(lead):
+			return nil, httpx.Invalid("缺少字段 %s：%s", order[next], hint)
 		}
 		next = idx + 1
+		if check != nil && idx > len(lead) { // 到了 cover 或 file
+			if err := check(values); err != nil {
+				return nil, err
+			}
+			check = nil
+		}
 		switch name {
 		case "file_name":
 			v, err := readText(part, name)
@@ -207,15 +224,24 @@ func (s *Service) Receive(r *http.Request) (*Upload, error) {
 				if err != nil {
 					return nil, bodyError(err)
 				}
-				return nil, httpx.Invalid("file 后面不能再有字段：%s", fieldOrderHint)
+				return nil, httpx.Invalid("file 后面不能再有字段：%s", hint)
 			}
+		default:
+			v, err := readText(part, name)
+			if err != nil {
+				return nil, err
+			}
+			values[name] = v
 		}
 		if name == "file" {
 			break
 		}
 	}
-	if next < len(fieldOrder) {
-		return nil, httpx.Invalid("缺少原图（file 字段）：%s", fieldOrderHint)
+	switch {
+	case next < len(lead):
+		return nil, httpx.Invalid("缺少字段 %s：%s", order[next], hint)
+	case next < len(order):
+		return nil, httpx.Invalid("缺少原图（file 字段）：%s", hint)
 	}
 	if clientSHA != "" && clientSHA != hex.EncodeToString(u.SHA256) {
 		return nil, httpx.NewError(http.StatusBadRequest, CodeChecksumMismatch,
