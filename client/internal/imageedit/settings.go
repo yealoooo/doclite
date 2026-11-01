@@ -3,10 +3,10 @@
 // PNG、1 位 PNG、TIFF Deflate，DPI 照抄原图）。纯算法加编码，不依赖壳；解码用 internal/imgdecode，读像素、转正
 // 用 internal/tiles（和封面、切块同一套），内存预算和它们共用（tiles.MemoryBudget）。
 //
-// M12-2 只有旋转、手动纠斜、裁剪和涂白；去噪点、背景白化、二值化（M12-5）收到开着的值时报"暂不支持"。
-// M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）和批量处理每页的参数合并（batch.go）。
-// 同一组参数生成两次结果逐字节一样：几何变换全用整数运算（纠斜的三角函数只在开头算一次、换成定点数），
-// 多线程只按行分工，压缩器是确定的。
+// M12-2 有旋转、手动纠斜、裁剪和涂白；M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）和批量处理每页的
+// 参数合并（batch.go）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）。
+// 同一组参数生成两次结果逐字节一样：几何变换、清理全用整数运算（纠斜的三角函数只在开头算一次、换成定点数；清理用
+// 查表和定点数），多线程只按行分工，压缩器是确定的。
 package imageedit
 
 import (
@@ -29,7 +29,8 @@ type Settings struct {
 	Deskew *Deskew `json:"deskew,omitempty"`
 	// Crop 是裁剪框（旋转、纠斜之后的像素）：cut 裁掉框外，fill 框外涂白、尺寸不变。
 	Crop *Crop `json:"crop,omitempty"`
-	// 以下三项是 M12-5 的：despeckle、whiten 是 small / medium / large，binarize.threshold 0 = 自动、1–255 手动。
+	// 清理（M12-5，cleanup.go）：despeckle、whiten 是 small / medium / large，binarize.threshold 0 = 自动、1–255 手动
+	// （亮度低于阈值的算黑）。
 	Despeckle *string   `json:"despeckle,omitempty"`
 	Whiten    *string   `json:"whiten,omitempty"`
 	Binarize  *Binarize `json:"binarize,omitempty"`
@@ -67,10 +68,9 @@ const MaxDeskew = 15.0
 
 // 错误码（Error.Code）。解码失败时是 imgdecode 的 Kind：unsupported_format、unsupported、corrupt、io。
 const (
-	CodeInvalidSettings = "invalid_settings"  // 参数不对（含裁剪框超出旋转、纠斜后的图）
-	CodeNotSupportedYet = "not_supported_yet" // 去噪点、背景白化、二值化（这一版还没有）
-	CodeTooLarge        = "too_large"         // 超过内存预算、像素上限：这张图太大，不能在本机修
-	CodeCanceled        = "canceled"          // ctx 到期或取消
+	CodeInvalidSettings = "invalid_settings" // 参数不对（含裁剪框超出旋转、纠斜后的图）
+	CodeTooLarge        = "too_large"        // 超过内存预算、像素上限：这张图太大，不能在本机修
+	CodeCanceled        = "canceled"         // ctx 到期或取消
 )
 
 // Error 是引擎的错误：Code 见上，Msg 是给人看的中文（不带本机路径）。
@@ -90,8 +90,8 @@ func invalid(format string, args ...any) *Error { return errorf(CodeInvalidSetti
 // levels 是去噪点、背景白化的档位。
 var levels = map[string]bool{"small": true, "medium": true, "large": true}
 
-// ParseSettings 解析、校验页面给的 settings（JSON 对象）：不认识的键、类型不对、取值超出范围是 invalid_settings；
-// 去噪点、背景白化、二值化开着时是 not_supported_yet。裁剪框是否在图内要知道图的尺寸，见 [Settings.Check]。
+// ParseSettings 解析、校验页面给的 settings（JSON 对象）：不认识的键、类型不对、取值超出范围是 invalid_settings。
+// 裁剪框是否在图内要知道图的尺寸，见 [Settings.Check]。
 func ParseSettings(raw json.RawMessage) (Settings, error) {
 	var st Settings
 	raw = bytes.TrimSpace(raw)
@@ -129,9 +129,6 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 	}
 	if b := st.Binarize; b != nil && (b.Threshold < 0 || b.Threshold > 255) {
 		return Settings{}, invalid("二值化的阈值要在 0（自动）到 255 之间")
-	}
-	if st.Despeckle != nil || st.Whiten != nil || st.Binarize != nil {
-		return Settings{}, errorf(CodeNotSupportedYet, "这个版本的客户端还不能去噪点、背景白化、二值化")
 	}
 	return st, nil
 }

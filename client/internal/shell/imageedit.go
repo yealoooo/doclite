@@ -97,6 +97,8 @@ type EditPreview struct {
 	Format    string `json:"format"`
 	ColorMode string `json:"color_mode"`
 	DPI       *int   `json:"dpi"`
+	// BinarizeThreshold 是开了二值化时这次预览实际用的阈值（自动时是在缩小图上算出来的）；没开为 null。
+	BinarizeThreshold *int `json:"binarize_threshold"`
 	// Cached：缩小图已在内存里（没有重新取原图、解码）。
 	Cached    bool  `json:"cached"`
 	LoadMS    int64 `json:"load_ms"`
@@ -328,7 +330,7 @@ func (s *Shell) editPreview(ctx context.Context, fid, sid string, raw json.RawMe
 func (e *editState) renderPreview(pv *imageedit.Preview, st imageedit.Settings, beforeCrop, cached bool,
 	stillLatest func() bool) (*EditPreview, error) {
 	t := time.Now()
-	r, err := pv.Render(st, beforeCrop)
+	r, threshold, err := pv.Render(st, beforeCrop)
 	if err != nil {
 		return nil, err
 	}
@@ -346,6 +348,9 @@ func (e *editState) renderPreview(pv *imageedit.Preview, st imageedit.Settings, 
 	out := imageedit.OutputFor(info, st.Binarize != nil)
 	res := &EditPreview{URL: e.publish(data), Width: r.W, Height: r.H, Format: string(out.Format),
 		ColorMode: string(out.ColorMode()), DPI: dpiPtr(info.DPI), Cached: cached, RenderMS: renderMS, EncodeMS: encodeMS}
+	if threshold > 0 {
+		res.BinarizeThreshold = &threshold
+	}
 	res.FullWidth, res.FullHeight = imageedit.GeometrySize(info.Width, info.Height, st.Rotate)
 	res.OutputWidth, res.OutputHeight = st.OutputSize(info.Width, info.Height)
 	if !cached {

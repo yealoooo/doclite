@@ -39,11 +39,12 @@ func Open(path string) (*Source, error) {
 	return &Source{src: src, Info: src.Info}, nil
 }
 
-// Estimate 是全尺寸生成、输出成 out 时内存峰值的估算（字节）。几个阶段同时存活的数据（px 是像素数，R = px × 通道数）：
-// 解码（解出来的图 + TIFF 条带的缓冲，同 tiles.DecodeEstimate）→ 转正（解出来的图 + R）→ 旋转、纠斜、裁剪（每步 2R）
-// → 编码：JPEG、PNG 彩色要一份 RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，
-// 封面的 RGBA 在编码之前用完）。取最大的那段 ×2（Go 的垃圾回收留的余量）+ 16 MB。
-func (s *Source) Estimate(out Output) int64 {
+// Estimate 是全尺寸按 st 生成、输出成 out 时内存峰值的估算（字节）。几个阶段同时存活的数据（px 是像素数，
+// R = px × 通道数）：解码（解出来的图 + TIFF 条带的缓冲，同 tiles.DecodeEstimate）→ 转正（解出来的图 + R）→ 旋转、纠斜、
+// 裁剪（每步 2R）→ 清理（开了任何一项：上一步的图 + 自己的一份，2R；去噪点另有每像素 4 字节的块号）→ 编码：JPEG、
+// PNG 彩色要一份 RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，封面的 RGBA 在编码之前
+// 用完）。取最大的那段 ×2（Go 的垃圾回收留的余量）+ 16 MB。
+func (s *Source) Estimate(out Output, st Settings) int64 {
 	px := min(int64(s.Info.Width)*int64(s.Info.Height), 1<<40)
 	r := px * int64(out.Channels())
 	var conv int64
@@ -54,7 +55,14 @@ func (s *Source) Estimate(out Output) int64 {
 	if out.Format == imagehdr.TIFF && !out.Bilevel {
 		encode = r + max(conv, 2*r)
 	}
-	return max(tiles.DecodeEstimate(s.src)+2*r, 2*max(2*r, encode)+16<<20)
+	var clean int64
+	if st.hasCleanup() {
+		clean = 2 * r
+		if st.Despeckle != nil {
+			clean += 4 * px
+		}
+	}
+	return max(tiles.DecodeEstimate(s.src)+2*r, 2*max(2*r, encode, clean)+16<<20)
 }
 
 // previewEstimate 是解码后缩成预览用的缩小图时内存峰值的估算：解码、转正同 Estimate，缩小图很小。
@@ -126,6 +134,8 @@ type Product struct {
 	Settings Settings
 	// Width、Height 是生成的图的尺寸；DPI 是写进去的（0 表示没写）。
 	Width, Height, DPI int
+	// Threshold 是二值化实际用的阈值（没开为 0）。
+	Threshold int
 	// 各阶段的耗时：解码（含转正）、生成、编码（毫秒）。
 	DecodeMS, RenderMS, EncodeMS int64
 }
@@ -147,7 +157,8 @@ type GenerateOptions struct {
 	Cover func(img image.Image)
 	// Prepare（可为 nil）在解码之后、生成之前调用，拿到预览用的缩小图（长边 PreviewLongEdge，和 [LoadPreview] 得到的
 	// 逐像素一样，所以在它上面自动测的结果和修图窗口里一样），返回最终的参数（批量处理：合并、自动测）。返回错误时不再生成
-	// （批量里"参数没有变化"用它跳过）。返回的参数开没开二值化要和 st 一样（输出格式、内存预算按 st 定）。
+	// （批量里"参数没有变化"用它跳过）。返回的参数开没开去噪点、背景白化、二值化要和 st 一样（输出格式、内存预算按 st
+	// 定；批量要先把这几项合进 st，见 [WithCleanup]）。
 	Prepare func(pv *Preview) (Settings, error)
 }
 
@@ -172,7 +183,7 @@ func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions
 		return nil, err
 	}
 	out := OutputFor(s.Info, st.Binarize != nil)
-	need := s.Estimate(out)
+	need := s.Estimate(out, st)
 	if opt.Prepare != nil {
 		need += prepareExtra
 	}
@@ -201,8 +212,9 @@ func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions
 		if err != nil {
 			return nil, err
 		}
-		if (next.Binarize != nil) != (st.Binarize != nil) {
-			return nil, invalid("自动处理不能改二值化")
+		if (next.Binarize != nil) != (st.Binarize != nil) || (next.Despeckle != nil) != (st.Despeckle != nil) ||
+			(next.Whiten != nil) != (st.Whiten != nil) {
+			return nil, invalid("自动处理不能开关去噪点、背景白化、二值化")
 		}
 		if err := next.Check(s.Info.Width, s.Info.Height); err != nil {
 			return nil, err
@@ -210,7 +222,7 @@ func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions
 		st = next
 	}
 	p.Settings = st
-	r = Render(r, st, s.Info.Width, s.Info.Height, false)
+	r, p.Threshold = Render(r, st, s.Info, false)
 	if out.Bilevel {
 		threshold(r) // 生成的图归 Generate 所有，可以就地改
 	}
@@ -291,10 +303,12 @@ func PreviewSize(w, h, longEdge int) (int, int) {
 	return max(1, int(math.Round(float64(w)*f))), max(1, int(math.Round(float64(h)*f)))
 }
 
-// Render 在预览图上按参数算（裁剪框从全尺寸换算过来；beforeCrop 时停在裁剪之前）。不改 p.Img。
-func (p *Preview) Render(st Settings, beforeCrop bool) (*Raster, error) {
+// Render 在预览图上按参数算（裁剪框从全尺寸换算过来，清理的尺寸按缩小的比例换算；beforeCrop 时停在裁剪之前）。
+// 不改 p.Img。第二个返回值是二值化实际用的阈值（没开为 0）。
+func (p *Preview) Render(st Settings, beforeCrop bool) (*Raster, int, error) {
 	if err := st.Check(p.Info.Width, p.Info.Height); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	return Render(p.Img, st, p.Info.Width, p.Info.Height, beforeCrop), nil
+	r, t := Render(p.Img, st, p.Info, beforeCrop)
+	return r, t, nil
 }

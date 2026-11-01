@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"doclite/client/internal/imagecache"
+	"doclite/client/internal/imagehdr"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
 )
@@ -575,5 +576,55 @@ func TestBatchRestart(t *testing.T) {
 	defer e2.Shutdown()
 	if st2, _ := e2.Status(projectID, false); st2 == nil || st2.State != StateFinished || st2.Counts.Done != 2 {
 		t.Fatalf("再打开：%+v", st2)
+	}
+}
+
+// 批量开清理三项：每页的 settings 写上这三项（原来的旋转保留），开了二值化的结果是 1 位 PNG，已经是这几项的页跳过
+// （unchanged）。
+func TestBatchCleanup(t *testing.T) {
+	f := newFakeServer(t)
+	plainPage, edited, same := fileID(1), fileID(2), fileID(3)
+	f.add(plainPage, page(0, 1))
+	f.add(edited, page(0, 2))
+	f.add(same, page(0, 3))
+	f.mu.Lock()
+	for fid, settings := range map[string]string{
+		edited: `{"rotate":90,"whiten":"small"}`,
+		same:   `{"rotate":0,"despeckle":"medium","whiten":"medium","binarize":{"threshold":0}}`,
+	} {
+		ff := f.files[fid]
+		base := ff.snaps[0].id
+		ff.snaps = append(ff.snaps, &fakeSnap{id: f.newID(), typ: "edit", no: 2, base: &base, parent: &base,
+			ops: json.RawMessage(`{"engine":"doclite-client/1","settings":` + settings + `}`), data: ff.snaps[0].data})
+	}
+	f.mu.Unlock()
+	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	defer e.Shutdown()
+	ops := `{"despeckle":"medium","whiten":"medium","binarize":{"threshold":0}}`
+	st, err := e.Start(projectID, "清理", []string{plainPage, edited, same}, json.RawMessage(ops))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ := json.Marshal(st.Ops); string(raw) != ops {
+		t.Fatalf("ops：%s", raw)
+	}
+	st = wait(t, e)
+	if st.Counts.Done != 2 || st.Counts.Skipped != 1 || *pageOf(st, same).Reason != ReasonUnchanged {
+		t.Fatalf("做完：%+v", st.Counts)
+	}
+	for fid, rotate := range map[string]int{plainPage: 0, edited: 90} {
+		p := pageOf(st, fid).Settings
+		if p.Rotate != rotate || *p.Despeckle != "medium" || *p.Whiten != "medium" || p.Binarize == nil || p.Binarize.Threshold != 0 {
+			t.Errorf("%s 的 settings：%+v", fid, p)
+		}
+		edit := f.files[fid].edits[0]
+		data := []byte(edit["file"])
+		hdr, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
+		if err != nil || hdr.Format != imagehdr.PNG || hdr.ColorMode != imagehdr.ColorBW {
+			t.Errorf("%s：开了二值化应存 1 位 PNG：%+v %v", fid, hdr, err)
+		}
+		if !strings.Contains(edit["edit_ops"], `"binarize":{"threshold":0}`) {
+			t.Errorf("%s 的 edit_ops：%s", fid, edit["edit_ops"])
+		}
 	}
 }

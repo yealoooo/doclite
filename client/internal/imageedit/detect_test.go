@@ -186,7 +186,7 @@ func (f *fakeDetector) DetectCrop(deg int, angle float64) *Crop {
 }
 
 // 每页的合并：转（框跟着转，同 web 的 rotateCrop）、自动纠斜（< 0.3° 不纠、测不出不变）、自动去黑边（找不到不变）、
-// 只改打开的项；比较时不看 auto。
+// 去噪点、背景白化、二值化按 ops 写进去，只改打开的项；比较时不看 auto。
 func TestMerge(t *testing.T) {
 	// 原图 1000×600（转正后）。原来转了 90°（1000 宽变 600 宽）：W×H = 600×1000，框 (10, 20, 100, 200)。
 	cur := Settings{Rotate: 90, Deskew: &Deskew{Angle: 2}, Crop: &Crop{X: 10, Y: 20, W: 100, H: 200, Mode: CropFill}}
@@ -251,10 +251,33 @@ func TestMerge(t *testing.T) {
 		t.Fatal("Same 不对")
 	}
 
+	// 清理三项：按 ops 写进去（覆盖原来的档位），其他项不动；初始参数（WithCleanup）和合并的结果这三项一样。
+	withClean := cur
+	withClean.Whiten = level("small")
+	ops := Ops{Despeckle: level("medium"), Whiten: level("large"), Binarize: &Binarize{Threshold: 0}}
+	got = Merge(withClean, ops, 1000, 600, &fakeDetector{})
+	if *got.Despeckle != "medium" || *got.Whiten != "large" || got.Binarize == nil || got.Binarize.Threshold != 0 ||
+		*got.Crop != *cur.Crop || got.Rotate != 90 || *withClean.Whiten != "small" || Same(got, withClean) {
+		t.Fatalf("清理三项的合并：%+v", got)
+	}
+	if init := WithCleanup(withClean, ops); !Same(init, got) {
+		t.Fatalf("初始参数应和合并的结果一样：%+v", init)
+	}
+	if !Same(Merge(got, ops, 1000, 600, &fakeDetector{}), got) {
+		t.Fatal("已经是这几项的页应不变（跳过）")
+	}
+
 	// BatchOps 的写法。
 	ops, err := ParseOps(json.RawMessage(`{"rotate":270,"deskew":true,"crop":{"mode":"fill"},"despeckle":null}`))
-	if err != nil || ops.Rotate != 270 || !ops.Deskew || ops.Crop.Mode != CropFill {
+	if err != nil || ops.Rotate != 270 || !ops.Deskew || ops.Crop.Mode != CropFill || ops.Despeckle != nil {
 		t.Fatalf("ParseOps：%+v %v", ops, err)
+	}
+	ops, err = ParseOps(json.RawMessage(`{"despeckle":"small","whiten":"medium","binarize":{"threshold":128}}`))
+	if err != nil || *ops.Despeckle != "small" || *ops.Whiten != "medium" || ops.Binarize.Threshold != 128 {
+		t.Fatalf("ParseOps 清理三项：%+v %v", ops, err)
+	}
+	if raw, _ := json.Marshal(ops); string(raw) != `{"despeckle":"small","whiten":"medium","binarize":{"threshold":128}}` {
+		t.Fatalf("Ops 的 JSON：%s", raw)
 	}
 	if raw, _ := json.Marshal(Ops{Deskew: true}); string(raw) != `{"deskew":true}` {
 		t.Fatalf("Ops 的 JSON：%s", raw)
@@ -266,8 +289,9 @@ func TestMerge(t *testing.T) {
 		`{"crop":{"mode":"x"}}`:   CodeInvalidSettings,
 		`{"deskew":true,"x":1}`:   CodeInvalidSettings,
 		`[]`:                      CodeInvalidSettings,
-		`{"whiten":"medium"}`:     CodeNotSupportedYet,
-		`{"binarize":{"t":0}}`:    CodeNotSupportedYet,
+		`{"whiten":"huge"}`:       CodeInvalidSettings,
+		`{"binarize":{"t":0}}`:    CodeInvalidSettings,
+		`{"despeckle":null}`:      CodeInvalidSettings,
 		`{"deskew":true} {"a":1}`: CodeInvalidSettings,
 	} {
 		_, err := ParseOps(json.RawMessage(raw))

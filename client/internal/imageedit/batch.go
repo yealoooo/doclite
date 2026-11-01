@@ -21,6 +21,10 @@ type Ops struct {
 	Deskew bool `json:"deskew,omitempty"`
 	// Crop：每页自动去黑边，Mode 是 cut 或 fill。
 	Crop *OpsCrop `json:"crop,omitempty"`
+	// Despeckle、Whiten、Binarize：每页的这一项写成它（M12-5）。
+	Despeckle *string   `json:"despeckle,omitempty"`
+	Whiten    *string   `json:"whiten,omitempty"`
+	Binarize  *Binarize `json:"binarize,omitempty"`
 }
 
 // OpsCrop 是自动去黑边的方式。
@@ -28,16 +32,16 @@ type OpsCrop struct {
 	Mode string `json:"mode"`
 }
 
-// ParseOps 解析、校验页面给的 BatchOps：不认识的键、取值不对、一项都没开是 invalid_settings；去噪点、背景白化、二值化
-// 给了非 null 的值是 not_supported_yet。rotate 写 0 或 null、deskew 写 false 或 null、crop 写 null 都当没开。
+// ParseOps 解析、校验页面给的 BatchOps：不认识的键、取值不对、一项都没开是 invalid_settings。rotate 写 0 或 null、
+// deskew 写 false 或 null、crop、despeckle、whiten、binarize 写 null 都当没开。
 func ParseOps(raw json.RawMessage) (Ops, error) {
 	var in struct {
-		Rotate    *int             `json:"rotate"`
-		Deskew    *bool            `json:"deskew"`
-		Crop      *OpsCrop         `json:"crop"`
-		Despeckle *json.RawMessage `json:"despeckle"`
-		Whiten    *json.RawMessage `json:"whiten"`
-		Binarize  *json.RawMessage `json:"binarize"`
+		Rotate    *int      `json:"rotate"`
+		Deskew    *bool     `json:"deskew"`
+		Crop      *OpsCrop  `json:"crop"`
+		Despeckle *string   `json:"despeckle"`
+		Whiten    *string   `json:"whiten"`
+		Binarize  *Binarize `json:"binarize"`
 	}
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 || raw[0] != '{' {
@@ -67,12 +71,16 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 		}
 		ops.Crop = &OpsCrop{Mode: in.Crop.Mode}
 	}
-	for _, v := range []*json.RawMessage{in.Despeckle, in.Whiten, in.Binarize} {
-		if v != nil && string(bytes.TrimSpace(*v)) != "null" {
-			return Ops{}, errorf(CodeNotSupportedYet, "这个版本的客户端还不能批量去噪点、背景白化、二值化")
+	for _, v := range []*string{in.Despeckle, in.Whiten} {
+		if v != nil && !levels[*v] {
+			return Ops{}, invalid("去噪点、背景白化只能是 small、medium、large 或 null")
 		}
 	}
-	if ops.Rotate == 0 && !ops.Deskew && ops.Crop == nil {
+	if b := in.Binarize; b != nil && (b.Threshold < 0 || b.Threshold > 255) {
+		return Ops{}, invalid("二值化的阈值要在 0（自动）到 255 之间")
+	}
+	ops.Despeckle, ops.Whiten, ops.Binarize = in.Despeckle, in.Whiten, in.Binarize
+	if ops.Rotate == 0 && !ops.Deskew && ops.Crop == nil && ops.Despeckle == nil && ops.Whiten == nil && ops.Binarize == nil {
 		return Ops{}, invalid("批量处理至少要开一项")
 	}
 	return ops, nil
@@ -112,8 +120,8 @@ func RotateSettings(st Settings, delta, w, h int) Settings {
 }
 
 // Merge 按批量的参数改一页的 settings（BRIDGE.md"每页的合并"）：先转（框跟着转），再自动纠斜（在转过、没纠斜的图上测；
-// |角度| < 0.3 → 不纠斜，测不出 → 不变），再自动去黑边（在转过、纠斜之后的图上测；找不到 → 不变）。w×h 是转正后原图的
-// 全尺寸。不改 cur。
+// |角度| < 0.3 → 不纠斜，测不出 → 不变），再自动去黑边（在转过、纠斜之后的图上测；找不到 → 不变），最后写上去噪点、
+// 背景白化、二值化（[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的全尺寸。不改 cur。
 func Merge(cur Settings, ops Ops, w, h int, d Detector) Settings {
 	st := RotateSettings(cur, ops.Rotate, w, h)
 	if ops.Deskew {
@@ -135,7 +143,26 @@ func Merge(cur Settings, ops Ops, w, h int, d Detector) Settings {
 			st.Crop = c
 		}
 	}
-	return st
+	return WithCleanup(st, ops)
+}
+
+// WithCleanup 把批量参数里开着的去噪点、背景白化、二值化写进 st（其他项不动）。批量生成时先用它得到初始参数
+// （[GenerateOptions.Prepare] 不能开关这几项：输出格式、内存预算按初始参数定），合并的结果里这几项和它一样。不改 st。
+func WithCleanup(st Settings, ops Ops) Settings {
+	out := st.clone()
+	if ops.Despeckle != nil {
+		v := *ops.Despeckle
+		out.Despeckle = &v
+	}
+	if ops.Whiten != nil {
+		v := *ops.Whiten
+		out.Whiten = &v
+	}
+	if ops.Binarize != nil {
+		v := *ops.Binarize
+		out.Binarize = &v
+	}
+	return out
 }
 
 // Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样。批量里一样的页跳过（参数没有变化）。

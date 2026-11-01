@@ -118,7 +118,8 @@ func TestGeometry(t *testing.T) {
 		t.Fatal(err)
 	}
 	rot := rotate(src, 90)
-	cutImg := Render(src, st, 5, 3, false)
+	info := imagehdr.Info{Width: 5, Height: 3}
+	cutImg, _ := Render(src, st, info, false)
 	if cutImg.W != 2 || cutImg.H != 3 {
 		t.Fatalf("裁掉后 %d×%d，应为 2×3", cutImg.W, cutImg.H)
 	}
@@ -128,11 +129,11 @@ func TestGeometry(t *testing.T) {
 	if w, h := st.OutputSize(5, 3); w != 2 || h != 3 {
 		t.Fatalf("OutputSize = %d×%d", w, h)
 	}
-	if before := Render(src, st, 5, 3, true); before.W != 3 || before.H != 5 {
+	if before, _ := Render(src, st, info, true); before.W != 3 || before.H != 5 {
 		t.Fatal("停在裁剪之前应是旋转后的整张")
 	}
 	st.Crop.Mode = CropFill
-	filled := Render(src, st, 5, 3, false)
+	filled, _ := Render(src, st, info, false)
 	if filled.W != 3 || filled.H != 5 || px(filled, 0, 0, 0) != 255 || px(filled, 1, 2, 0) != px(rot, 1, 2, 0) {
 		t.Fatal("涂白应尺寸不变、框外白、框内不变")
 	}
@@ -165,7 +166,7 @@ func TestGeometry(t *testing.T) {
 	}
 }
 
-// 参数：requirements 5.12 的写法；不认识的键、超出范围的值不行；三个清理项这一版暂不支持；edit_ops 的写法。
+// 参数：requirements 5.12 的写法；不认识的键、超出范围的值不行；edit_ops 的写法（没开的项不写）。
 func TestSettings(t *testing.T) {
 	st, err := ParseSettings(json.RawMessage(`{"rotate":90,"deskew":{"angle":-3.2,"auto":true},
 		"crop":{"x":120,"y":80,"w":4700,"h":6850,"mode":"cut","auto":true},"despeckle":null,"whiten":null,"binarize":null}`))
@@ -184,6 +185,14 @@ func TestSettings(t *testing.T) {
 	if string(ops) != want {
 		t.Fatalf("edit_ops = %s", ops)
 	}
+	st, err = ParseSettings(json.RawMessage(`{"despeckle":"small","whiten":"large","binarize":{"threshold":0}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/1","settings":{"rotate":0,"despeckle":"small",`+
+		`"whiten":"large","binarize":{"threshold":0}}}` {
+		t.Fatalf("edit_ops = %s", ops)
+	}
 	ops, _ = EditOps(Settings{}, "0199c3aa-0000-7000-8000-000000000001")
 	if string(ops) != `{"engine":"doclite-client/1","settings":{"rotate":0},"batch_id":"0199c3aa-0000-7000-8000-000000000001"}` {
 		t.Fatalf("edit_ops = %s", ops)
@@ -196,8 +205,9 @@ func TestSettings(t *testing.T) {
 		`{"rotate":0,"sharpen":true}`:                       CodeInvalidSettings,
 		`null`:                                              CodeInvalidSettings,
 		`{"despeckle":"huge"}`:                              CodeInvalidSettings,
-		`{"despeckle":"medium"}`:                            CodeNotSupportedYet,
-		`{"binarize":{"threshold":0}}`:                      CodeNotSupportedYet,
+		`{"whiten":"Medium"}`:                               CodeInvalidSettings,
+		`{"binarize":{"threshold":256}}`:                    CodeInvalidSettings,
+		`{"binarize":{"t":0}}`:                              CodeInvalidSettings,
 	} {
 		_, err := ParseSettings(json.RawMessage(raw))
 		var e *Error
@@ -324,11 +334,11 @@ func TestDeterministic(t *testing.T) {
 	if pv.Img.W != 566 || pv.Img.H != 800 || pv.Info.Width != 1240 || pv.Info.Height != 1754 {
 		t.Fatalf("预览的缩小图 %d×%d（原图 %d×%d）", pv.Img.W, pv.Img.H, pv.Info.Width, pv.Info.Height)
 	}
-	r1, err := pv.Render(st, false)
+	r1, _, err := pv.Render(st, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r2, _ := pv.Render(st, false)
+	r2, _, _ := pv.Render(st, false)
 	if !bytes.Equal(r1.Pix, r2.Pix) || r1.W != 800 || r1.H != 566 {
 		t.Fatalf("预览两次不一样，或尺寸 %d×%d 不对", r1.W, r1.H)
 	}
