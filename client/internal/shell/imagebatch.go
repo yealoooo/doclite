@@ -1,0 +1,313 @@
+package shell
+
+// M12-4：自动检测和批量处理（requirements 5.12"图像处理页"；约定见 client/BRIDGE.md 的"自动检测、批量处理"）：
+//   - imageedit_detect：修图窗口的"自动""自动去黑边"，在预览的缩小图上测（同一张原图在窗口里和批量里是同一张缩小图，
+//     测出来一样）；
+//   - imageedit_batch_preview：合并一页的参数、自动测，画处理前后两张预览，不保存；
+//   - imageedit_batch_*：批量执行器在 internal/imagebatch（记录在数据目录的 imageedit/batches），事件 imageedit:batch。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"math"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+
+	"doclite/client/internal/imagebatch"
+	"doclite/client/internal/imageedit"
+	"doclite/client/internal/proxy"
+	"doclite/client/internal/upload"
+)
+
+// EditDetect 是 imageedit_detect 的结果（BRIDGE.md）。
+type EditDetect struct {
+	Deskew     *DetectDeskew `json:"deskew"`
+	Crop       *DetectBox    `json:"crop"`
+	FullWidth  int           `json:"full_width"`
+	FullHeight int           `json:"full_height"`
+	ElapsedMS  int64         `json:"elapsed_ms"`
+}
+
+// DetectDeskew：angle 为 nil 表示测不出。
+type DetectDeskew struct {
+	Angle *float64 `json:"angle"`
+}
+
+// DetectBox 是测出的纸面框（全尺寸、旋转纠斜之后的坐标）。
+type DetectBox struct {
+	X int `json:"x"`
+	Y int `json:"y"`
+	W int `json:"w"`
+	H int `json:"h"`
+}
+
+// BatchPreview 是 imageedit_batch_preview 的结果（BRIDGE.md）。
+type BatchPreview struct {
+	FileID         string             `json:"file_id"`
+	VersionNo      int64              `json:"version_no"`
+	Changed        bool               `json:"changed"`
+	SettingsBefore json.RawMessage    `json:"settings_before"`
+	SettingsAfter  imageedit.Settings `json:"settings_after"`
+	Before         *EditPreview       `json:"before"`
+	After          *EditPreview       `json:"after"`
+	ElapsedMS      int64              `json:"elapsed_ms"`
+}
+
+// batchesDir 是批次记录的目录。
+func batchesDir(dataDir string) string { return filepath.Join(dataDir, "imageedit", "batches") }
+
+func (s *Shell) registerImageBatchCommands() {
+	e := s.edit
+	e.batch, e.batchErr = imagebatch.New(imagebatch.Config{
+		Dir: batchesDir(s.cfg.DataDir), Log: s.log, API: s.uploads.api, Images: s.images, Server: s.proxy.Server,
+		Emit: func(ev imagebatch.Event) {
+			if app := s.app; app != nil {
+				app.Event.Emit("imageedit:batch", ev)
+			}
+		},
+	})
+	if e.batchErr != nil {
+		s.log.Error("批量修图的记录目录用不了", "err", e.batchErr)
+	}
+	executor := func() (*imagebatch.Executor, error) {
+		if e.batch == nil {
+			return nil, proxy.InternalDetail("批量修图不可用", e.batchErr)
+		}
+		return e.batch, nil
+	}
+
+	handle(s, "imageedit_detect", func(ctx context.Context, a struct {
+		FileID     string          `json:"fileId"`
+		SnapshotID string          `json:"snapshotId"`
+		Settings   json.RawMessage `json:"settings"`
+		Detect     []string        `json:"detect"`
+	}) (any, error) {
+		res, err := s.editDetect(ctx, strings.ToLower(a.FileID), strings.ToLower(a.SnapshotID), a.Settings, a.Detect)
+		if err != nil {
+			return nil, editError(err)
+		}
+		return res, nil
+	})
+
+	handle(s, "imageedit_batch_preview", func(ctx context.Context, a struct {
+		FileID string          `json:"fileId"`
+		Ops    json.RawMessage `json:"ops"`
+	}) (any, error) {
+		ex, err := executor()
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.batchPreview(ctx, ex, strings.ToLower(a.FileID), a.Ops)
+		if err != nil {
+			return nil, editError(err)
+		}
+		return res, nil
+	})
+
+	handle(s, "imageedit_batch_start", func(_ context.Context, a struct {
+		ProjectID string          `json:"projectId"`
+		Label     string          `json:"label"`
+		FileIDs   []string        `json:"fileIds"`
+		Ops       json.RawMessage `json:"ops"`
+	}) (any, error) {
+		ex, err := executor()
+		if err != nil {
+			return nil, err
+		}
+		return ex.Start(a.ProjectID, a.Label, a.FileIDs, a.Ops)
+	})
+
+	handle(s, "imageedit_batch_status", func(_ context.Context, a struct {
+		ProjectID string `json:"projectId"`
+		Pages     bool   `json:"pages"`
+	}) (any, error) {
+		ex, err := executor()
+		if err != nil {
+			return nil, err
+		}
+		st, err := ex.Status(a.ProjectID, a.Pages)
+		if err != nil || st == nil {
+			return nil, err // 没有为 null
+		}
+		return st, nil
+	})
+
+	handle(s, "imageedit_batch_pause", func(_ context.Context, a struct {
+		BatchID string `json:"batchId"`
+	}) (any, error) {
+		ex, err := executor()
+		if err != nil {
+			return nil, err
+		}
+		return ex.Pause(a.BatchID)
+	})
+
+	handle(s, "imageedit_batch_resume", func(_ context.Context, a struct {
+		BatchID     string `json:"batchId"`
+		RetryFailed bool   `json:"retryFailed"`
+	}) (any, error) {
+		ex, err := executor()
+		if err != nil {
+			return nil, err
+		}
+		return ex.Resume(a.BatchID, a.RetryFailed)
+	})
+
+	handle(s, "imageedit_batch_undo", func(_ context.Context, a struct {
+		BatchID string `json:"batchId"`
+	}) (any, error) {
+		ex, err := executor()
+		if err != nil {
+			return nil, err
+		}
+		return ex.Undo(a.BatchID)
+	})
+}
+
+// stopImageBatch：壳退出时暂停正在跑的一批、写好记录。
+func (s *Shell) stopImageBatch() {
+	if s.edit != nil && s.edit.batch != nil {
+		s.edit.batch.Shutdown()
+	}
+}
+
+// editDetect 是 imageedit_detect：在预览的缩小图上自动测（BRIDGE.md）。
+func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMessage, detect []string) (*EditDetect, error) {
+	started := time.Now()
+	if s.proxy.Server() == "" {
+		return nil, proxy.NotConfigured()
+	}
+	if err := checkIDs(fid, sid); err != nil {
+		return nil, err
+	}
+	st, err := imageedit.ParseSettings(raw)
+	if err != nil {
+		return nil, err
+	}
+	var wantDeskew, wantCrop bool
+	for _, d := range detect {
+		switch {
+		case d == "deskew" && !wantDeskew:
+			wantDeskew = true
+		case d == "crop" && !wantCrop:
+			wantCrop = true
+		default:
+			return nil, proxy.InvalidRequest("detect 只能是 deskew、crop，不重复")
+		}
+	}
+	if !wantDeskew && !wantCrop {
+		return nil, proxy.InvalidRequest("detect 至少要有一项")
+	}
+	if !s.images.Known(fid, sid) {
+		return nil, errEditNotFound
+	}
+	pv, _, err := s.editWork(ctx, fid, sid)
+	if err != nil {
+		return nil, err
+	}
+	res := &EditDetect{}
+	res.FullWidth, res.FullHeight = imageedit.GeometrySize(pv.Info.Width, pv.Info.Height, st.Rotate)
+	var angle float64
+	if st.Deskew != nil {
+		angle = st.Deskew.Angle
+	}
+	if wantDeskew {
+		res.Deskew = &DetectDeskew{}
+		angle = 0
+		if a, ok := pv.DetectDeskew(st.Rotate); ok {
+			res.Deskew.Angle = &a
+			if math.Abs(a) >= imageedit.DeskewMin {
+				angle = a
+			}
+		}
+	}
+	if wantCrop {
+		if c := pv.DetectCrop(st.Rotate, angle); c != nil {
+			res.Crop = &DetectBox{X: c.X, Y: c.Y, W: c.W, H: c.H}
+		}
+	}
+	res.ElapsedMS = time.Since(started).Milliseconds()
+	return res, nil
+}
+
+// batchPreview 是 imageedit_batch_preview：取一页的当前版本（同批量执行，也记来源）、合并、自动测，画处理前后两张预览。
+func (s *Shell) batchPreview(ctx context.Context, ex *imagebatch.Executor, fid string, rawOps json.RawMessage) (*BatchPreview, error) {
+	started := time.Now()
+	server := s.proxy.Server()
+	if server == "" {
+		return nil, proxy.NotConfigured()
+	}
+	if _, err := uuid.Parse(fid); err != nil {
+		return nil, proxy.InvalidRequest("文件 id 不对")
+	}
+	ops, err := imageedit.ParseOps(rawOps)
+	if err != nil {
+		return nil, err
+	}
+	e := s.edit
+	ctx, gen, done := e.begin(ctx, &e.batchPreview)
+	defer done()
+	stillLatest := func() bool { return e.latest(&e.batchPreview, gen) }
+
+	snaps, err := ex.Snapshots(ctx, server, fid)
+	if err != nil {
+		return nil, snapshotsError(ctx, err)
+	}
+	cur := snaps.Current()
+	if cur == nil {
+		return nil, editErr(proxy.KindInvalidRequest, "not_found", "这一页没有版本")
+	}
+	before, err := cur.Settings()
+	if err != nil {
+		return nil, err
+	}
+	pv, cached, err := s.editWork(ctx, fid, cur.Base())
+	if err != nil {
+		return nil, err
+	}
+	if !stillLatest() {
+		return nil, errSuperseded
+	}
+	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, pv)
+	res := &BatchPreview{FileID: fid, VersionNo: cur.VersionNo, Changed: !imageedit.Same(before, after),
+		SettingsBefore: json.RawMessage("{}"), SettingsAfter: after}
+	if raw, _ := json.Marshal(before); cur.SnapshotType == "edit" || cur.SnapshotType == "restore" {
+		res.SettingsBefore = raw
+	}
+	if res.Before, err = e.renderPreview(pv, before, false, cached, stillLatest); err != nil {
+		return nil, err
+	}
+	if res.After, err = e.renderPreview(pv, after, false, true, stillLatest); err != nil {
+		return nil, err
+	}
+	res.ElapsedMS = time.Since(started).Milliseconds()
+	res.Before.ElapsedMS, res.After.ElapsedMS = res.ElapsedMS, res.ElapsedMS
+	return res, nil
+}
+
+// snapshotsError 把批量预览取 snapshots 的错误换成给页面的错误：404 是 not_found，server 的其他拒绝带它的 code，
+// 连不上是 network。
+func snapshotsError(ctx context.Context, err error) error {
+	var ae *upload.APIError
+	var ne *upload.NetError
+	switch {
+	case ctx.Err() != nil:
+		if errors.Is(context.Cause(ctx), errSuperseded) {
+			return errSuperseded
+		}
+		return editErr(proxy.KindInvalidRequest, "canceled", "已取消")
+	case upload.ServerChanged(err):
+		return proxy.InvalidRequest("服务器地址换了")
+	case errors.As(err, &ae) && ae.Status == 404:
+		return editErr(proxy.KindInvalidRequest, "not_found", "这一页不存在或已删除")
+	case errors.As(err, &ae):
+		return editErr(proxy.KindInvalidRequest, ae.Code, ae.Message)
+	case errors.As(err, &ne):
+		return proxy.Network(ne.Msg)
+	}
+	return proxy.InternalDetail("取这一页的版本出错", err)
+}

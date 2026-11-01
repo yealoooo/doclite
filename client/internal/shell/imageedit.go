@@ -25,6 +25,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"doclite/client/internal/imagebatch"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/imageedit"
 	"doclite/client/internal/proxy"
@@ -34,8 +35,6 @@ import (
 const (
 	// editPreviewPrefix 是预览图的地址（在取图地址下面，assets.go 先分给 servePreview）。
 	editPreviewPrefix = imagecache.Prefix + "edit/"
-	// previewLongEdge：预览用的缩小图的长边。
-	previewLongEdge = 2400
 	// keepWorks：内存里留几张缩小图；keepPreviews：留几张生成好的预览图（页面可能还在取上一张）。
 	keepWorks    = 2
 	keepPreviews = 4
@@ -51,10 +50,13 @@ type editState struct {
 	// saving：正在保存（同时只做一个）。
 	saving atomic.Bool
 
+	// batch 是批量处理的执行器（M12-4，imagebatch.go）；记录目录建不了时为 nil，batchErr 是原因。
+	batch    *imagebatch.Executor
+	batchErr error
+
 	mu sync.Mutex
-	// gen 是最新的预览请求；cancel 让上一个请求不再等。
-	gen    uint64
-	cancel context.CancelCauseFunc
+	// preview、batchPreview 是最新的预览、批量预览请求（各自只保证最后一个）。
+	preview, batchPreview latestSlot
 	// works 是最近解码的缩小图（新的在前），flights 是正在解码的。
 	works   []editWork
 	flights map[string]*editFlight
@@ -191,6 +193,7 @@ func dpiPtr(dpi int) *int {
 
 func (s *Shell) registerImageEditCommands() {
 	s.edit = &editState{flights: map[string]*editFlight{}}
+	s.registerImageBatchCommands()
 
 	handle(s, "imageedit_preview", func(ctx context.Context, a struct {
 		FileID     string          `json:"fileId"`
@@ -254,31 +257,37 @@ func (s *Shell) registerImageEditCommands() {
 	})
 }
 
-// begin 登记一个新的预览请求：上一个请求不再等（superseded）。返回的 done 在请求结束时调用。
-func (e *editState) begin(ctx context.Context) (context.Context, uint64, func()) {
+// latestSlot 是"连续请求时只保证最后一个"：gen 是最新的请求，cancel 让上一个请求不再等。
+type latestSlot struct {
+	gen    uint64
+	cancel context.CancelCauseFunc
+}
+
+// begin 在 slot 上登记一个新的请求：上一个请求不再等（superseded）。返回的 done 在请求结束时调用。
+func (e *editState) begin(ctx context.Context, slot *latestSlot) (context.Context, uint64, func()) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	e.mu.Lock()
-	if e.cancel != nil {
-		e.cancel(errSuperseded)
+	if slot.cancel != nil {
+		slot.cancel(errSuperseded)
 	}
-	e.gen++
-	gen := e.gen
-	e.cancel = cancel
+	slot.gen++
+	gen := slot.gen
+	slot.cancel = cancel
 	e.mu.Unlock()
 	return ctx, gen, func() {
 		e.mu.Lock()
-		if e.gen == gen {
-			e.cancel = nil
+		if slot.gen == gen {
+			slot.cancel = nil
 		}
 		e.mu.Unlock()
 		cancel(nil)
 	}
 }
 
-func (e *editState) latest(gen uint64) bool {
+func (e *editState) latest(slot *latestSlot, gen uint64) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return e.gen == gen
+	return slot.gen == gen
 }
 
 func (s *Shell) editPreview(ctx context.Context, fid, sid string, raw json.RawMessage, beforeCrop bool) (*EditPreview, error) {
@@ -298,15 +307,26 @@ func (s *Shell) editPreview(ctx context.Context, fid, sid string, raw json.RawMe
 		return nil, errEditNotFound
 	}
 	e := s.edit
-	ctx, gen, done := e.begin(ctx)
+	ctx, gen, done := e.begin(ctx, &e.preview)
 	defer done()
 	pv, cached, err := s.editWork(ctx, fid, sid)
 	if err != nil {
 		return nil, err
 	}
-	if !e.latest(gen) {
+	if !e.latest(&e.preview, gen) {
 		return nil, errSuperseded
 	}
+	res, err := e.renderPreview(pv, st, beforeCrop, cached, func() bool { return e.latest(&e.preview, gen) })
+	if err != nil {
+		return nil, err
+	}
+	res.ElapsedMS = time.Since(started).Milliseconds()
+	return res, nil
+}
+
+// renderPreview 在缩小图上按参数算、编成 JPEG、留下（stillLatest 为 false 时不留，superseded）。
+func (e *editState) renderPreview(pv *imageedit.Preview, st imageedit.Settings, beforeCrop, cached bool,
+	stillLatest func() bool) (*EditPreview, error) {
 	t := time.Now()
 	r, err := pv.Render(st, beforeCrop)
 	if err != nil {
@@ -319,10 +339,9 @@ func (s *Shell) editPreview(ctx context.Context, fid, sid string, raw json.RawMe
 		return nil, err
 	}
 	encodeMS := time.Since(t).Milliseconds()
-	if !e.latest(gen) {
+	if !stillLatest() {
 		return nil, errSuperseded
 	}
-
 	info := pv.Info
 	out := imageedit.OutputFor(info, st.Binarize != nil)
 	res := &EditPreview{URL: e.publish(data), Width: r.W, Height: r.H, Format: string(out.Format),
@@ -332,7 +351,6 @@ func (s *Shell) editPreview(ctx context.Context, fid, sid string, raw json.RawMe
 	if !cached {
 		res.LoadMS = pv.LoadMS
 	}
-	res.ElapsedMS = time.Since(started).Milliseconds()
 	return res, nil
 }
 
@@ -394,7 +412,7 @@ func (s *Shell) loadEditWork(fid, sid string, f *editFlight) {
 	defer orig.Release()
 	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
 	defer cancel()
-	f.pv, f.err = imageedit.LoadPreview(ctx, orig.Path, previewLongEdge)
+	f.pv, f.err = imageedit.LoadPreview(ctx, orig.Path, imageedit.PreviewLongEdge)
 	if f.err == nil {
 		s.log.Debug("修图预览：解码原图", "snapshot_id", sid, "size", strconv.Itoa(f.pv.Img.W)+"×"+strconv.Itoa(f.pv.Img.H),
 			"ms", f.pv.LoadMS)

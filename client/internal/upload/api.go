@@ -395,3 +395,26 @@ type localError struct {
 
 func (e *localError) Error() string { return e.err.Error() }
 func (e *localError) Unwrap() error { return e.err }
+
+// GetJSON 带会话发 GET（path 在 /api/ 下，壳自己拼），返回 2xx 的响应体（≤ 4 MB）。M12-4 的批量修图用它取
+// `GET /api/files/{fid}/snapshots`。expect 是要发到的服务器：罐所属的服务器不是它时不发（[ServerChanged]）。
+// 失败时是 *APIError（server 拒绝）、*NetError（连不上）或服务器换了。
+func (c *Client) GetJSON(ctx context.Context, expect, path string) (json.RawMessage, error) {
+	var out json.RawMessage
+	_, err := c.do(ctx, request{method: http.MethodGet, path: path, expect: expect, out: &out})
+	return out, err
+}
+
+// PostJSON 带会话发 POST JSON（同 [Client.GetJSON]），M12-4 的撤销批量用它发 `POST /api/files/{fid}/restore`。
+func (c *Client) PostJSON(ctx context.Context, expect, path string, body any) (json.RawMessage, error) {
+	r, n := jsonBody(body)
+	var out json.RawMessage
+	_, err := c.do(ctx, request{method: http.MethodPost, path: path, expect: expect, body: r, length: n,
+		contentType: "application/json", out: &out})
+	return out, err
+}
+
+// ServerChanged：err 是"服务器地址换了（或还没配置），没有发"。
+func ServerChanged(err error) bool {
+	return errors.Is(err, errServerChanged) || errors.Is(err, errNoServer)
+}

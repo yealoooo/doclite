@@ -458,6 +458,38 @@ BatchPage = {
 | `invalid_request` | `not_found` | `batchId` 不在本机记录里（或不是这个服务器的） |
 | `invalid_request` | `invalid_state` | 这一批现在不能这样做（例如处理中撤销、撤销后继续） |
 
+**实现说明**（M12-4a，客户端；不改上面的约定）：
+
+- **检测的算法**（`internal/imageedit/detect.go`，都在长边 2400 的缩小图上）：
+  - 纠斜：灰度 → 阈值（Otsu，且至少比纸面暗 40）→ 去掉和图边连着的深色（黑边、底板）、红色（印章、红头）→ 只留字大小的连通块
+    （外接框高 ≤ 图高的 1/25：照片、大片深色、表格框线不算）→ −15°～15° 上做投影（相邻两行像素数之差的平方和），0.5° 粗找、
+    0.1° 细找、抛物线插值后按 0.1° 取整。测不出：字太少（空白页）、或最好的分数不到各角度中位数的 2 倍（照片、没有成行的字）。
+    `imageedit_detect` 给的是测出的原值（含 |angle| < 0.3 的），"< 0.3 不纠"只在批量的合并里做；
+  - 去黑边：纸面亮度 P（中间一块的 75% 分位）；比 0.75P 暗、和图边（或纠斜后补白的角）连着的算纸外。一条边算"有黑边"要：
+    至少 4 成的行（列）上纸外的深色 ≥ 长边的 0.3%（缩小图上约 7 像素，300 dpi 原图约 1 mm）、纸边是陡的（离纸边 3% 以内有比 0.5P
+    还暗的像素：书脊、折痕慢慢变暗的阴影不算）、纸边排成一条直线（稳健拟合的残差中位数 ≤ 长度的 0.5%：照片、图案不算）。
+    框的这条边取纸边位置的 90% 分位（偏里），再往里跳过纸边的阴影（亮度回到 0.9P，最多 2%），但不越过字（比 0.7P 暗、不在
+    纸外的像素，留 2 像素）；没黑边的边就是图边。换算到全尺寸时左上取下整、右下取上整。
+- **批量预览**取 snapshots 失败时：404 是 `invalid_request`、code `not_found`；server 的其他拒绝是 `invalid_request`，code、message
+  是 server 的；连不上是 `network`。`settings_after` 是规整后的写法（同 edit_ops 的 settings：`rotate` 总写，没开的项不写）。
+- **ops**：`rotate: 0`、`deskew: false` 和 null 都当没开；`BatchStatus.ops` 是规整后的（没开的项不写）。
+- **记录**：`<数据目录>/imageedit/batches/<batch_id>.json`（一批一个，写临时文件再改名），开始、暂停、继续、撤销、做完、退出时
+  立即写，页的变化最多每 0.5 秒写一次。没来得及写的页靠 server 补回：继续时这一页的当前版本是这一批生成的 edit
+  （`edit_ops.batch_id` 相同）就直接算 done（before 取它的上一版），不再上传；撤销时 409 `conflict` 而当前版本正好是
+  `after.version_no + 1`、恢复到 `before` 的 restore，算撤销成功。最多留最近 20 批，开新的一批时删最早的。
+- **命令的细节**：
+  - `finished` 而有 `failed` 的页时，`imageedit_batch_resume {retryFailed: true}` 重做这些页（running → 做完再 finished）；
+    `finished` 下不带 `retryFailed`、或没有 `failed` 的页是 `invalid_state`；
+  - 撤销做完时有 `undo` 为 `failed` 的页，状态仍是 `undone`（`counts.undo_failed > 0`），这时可以再调 `imageedit_batch_undo`，
+    只重做这些页（undoing → undone）；`undo_failed` 为 0 的 `undone` 再撤销是 `invalid_state`；
+  - 暂停已经停着、做完的批次原样返回状态（不报错）；暂停后还有页在处理（`counts.processing > 0`）时撤销是 `invalid_state`，
+    继续可以；
+  - 退出时最多等 3 秒让正在处理的页做完，之后取消，处理中的页回到 `pending`；
+  - `BatchPage` 不带页名（界面自己记）。
+- **failed 的 `error.code`**：server 的错误码原样（如 409 `storage_changed`、426 `client_upgrade_required`、5xx），另有壳的：
+  `network`（连不上）、`canceled`（处理超过 3 分钟）、`invalid_settings`（这一页现在的参数这个客户端认不了）、`project_mismatch`
+  （这一页不在这一批的项目里）、`invalid_response`、`io`、`shell_internal`。
+
 ### 设置页（能力 `settings`）
 
 客户端的设置页（web 的 `/settings`，只在客户端里出现）用：

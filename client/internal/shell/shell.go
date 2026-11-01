@@ -150,6 +150,7 @@ func Run(cfg Config) (int, error) {
 		},
 		OnShutdown: func() {
 			s.quitting.Store(true)
+			s.stopImageBatch()
 			s.stopUploads()
 			s.log.Info("壳退出")
 		},

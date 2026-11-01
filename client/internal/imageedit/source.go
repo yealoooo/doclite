@@ -122,6 +122,8 @@ func decodeError(err error) error {
 type Product struct {
 	Data   []byte
 	Output Output
+	// Settings 是生成用的参数（有 GenerateOptions.Prepare 时是它返回的）。
+	Settings Settings
 	// Width、Height 是生成的图的尺寸；DPI 是写进去的（0 表示没写）。
 	Width, Height, DPI int
 	// 各阶段的耗时：解码（含转正）、生成、编码（毫秒）。
@@ -143,7 +145,17 @@ type GenerateOptions struct {
 	// Cover 在生成之后、编码之前调用，拿到生成的图（灰度 *image.Gray、彩色 *image.RGBA；1 位黑白输出时是二值化后的
 	// 灰度图），这时还占着内存预算（壳用它生成封面）。可为 nil。
 	Cover func(img image.Image)
+	// Prepare（可为 nil）在解码之后、生成之前调用，拿到预览用的缩小图（长边 PreviewLongEdge，和 [LoadPreview] 得到的
+	// 逐像素一样，所以在它上面自动测的结果和修图窗口里一样），返回最终的参数（批量处理：合并、自动测）。返回错误时不再生成
+	// （批量里"参数没有变化"用它跳过）。返回的参数开没开二值化要和 st 一样（输出格式、内存预算按 st 定）。
+	Prepare func(pv *Preview) (Settings, error)
 }
+
+// PreviewLongEdge 是预览用的缩小图的长边（修图窗口的预览、自动检测都在它上面）。
+const PreviewLongEdge = 2400
+
+// prepareExtra 是 Prepare 另占的内存：缩小图（长边 2400，最多 3 通道）和自动检测的临时数据。
+const prepareExtra = 64 << 20
 
 // Generate 从原图全尺寸生成（保存用）：读文件头 → 核对参数 → 占内存预算 → 解码、转正 → 按参数生成 → 编码。
 func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions) (*Product, error) {
@@ -161,6 +173,9 @@ func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions
 	}
 	out := OutputFor(s.Info, st.Binarize != nil)
 	need := s.Estimate(out)
+	if opt.Prepare != nil {
+		need += prepareExtra
+	}
 	if err := s.acquire(ctx, need); err != nil {
 		return nil, err
 	}
@@ -180,6 +195,21 @@ func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions
 
 	progress(PhaseRendering)
 	t = time.Now()
+	if opt.Prepare != nil {
+		tw, th := PreviewSize(r.W, r.H, PreviewLongEdge)
+		next, err := opt.Prepare(&Preview{Img: downscale(r, tw, th), Info: s.Info})
+		if err != nil {
+			return nil, err
+		}
+		if (next.Binarize != nil) != (st.Binarize != nil) {
+			return nil, invalid("自动处理不能改二值化")
+		}
+		if err := next.Check(s.Info.Width, s.Info.Height); err != nil {
+			return nil, err
+		}
+		st = next
+	}
+	p.Settings = st
 	r = Render(r, st, s.Info.Width, s.Info.Height, false)
 	if out.Bilevel {
 		threshold(r) // 生成的图归 Generate 所有，可以就地改

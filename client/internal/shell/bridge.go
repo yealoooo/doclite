@@ -137,7 +137,7 @@ func (s *Shell) registerCommands() {
 	// M6-2：上传队列、热文件夹、重扫件（upload.go、hotfolder.go、rescan.go）。
 	s.initUploads()
 	s.registerImageCommands()
-	// M12-2：修图的预览和保存（imageedit.go，要用上面的图片缓存和上传的客户端）。
+	// M12-2：修图的预览和保存（imageedit.go，要用上面的图片缓存和上传的客户端）；M12-4：自动检测、批量处理（imagebatch.go）。
 	s.registerImageEditCommands()
 	// M7-11：设置页（settings.go）。
 	s.registerSettingsCommands()
@@ -272,6 +272,9 @@ func (s *Shell) applyServer(server string) error {
 	}
 	s.log.Info("换了服务器，会话已清空", "server", server)
 	s.setSessionState(func() { s.authRequired, s.upgradeRequired = false, false })
+	if s.edit != nil && s.edit.batch != nil {
+		s.edit.batch.ServerChanged(server) // 正在跑的一批属于原来的服务器：暂停
+	}
 	if s.onServerChanged != nil {
 		s.onServerChanged(server)
 	}
