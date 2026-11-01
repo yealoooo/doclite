@@ -11,7 +11,13 @@
 // - 右：文件标题、"上一轮因为某原因被驳回"、快照时间线（可以勾两个版本对比）、审核记录（已取消的默认隐藏）、文件信息
 //   （ReviewDetail）；底部是驳回原因面板、通过和驳回按钮、撤回通过（ReviewActions）。
 //
-// 全键盘（Q3，document 上绑，见 onKeydown）：← → ↑ ↓ 上一张、下一张；A 通过并跳到下一张待审；R 打开驳回面板
+// 修图（M12-3，requirements 5.12）：工具栏"修图"和键 E 打开修图窗口（ImageEditDialog，只在客户端里、有能力 imageedit 时；
+// 否则提示"请在客户端中使用 / 请升级客户端"）；保存（或恢复旧版本）后关窗，这里重取图片信息、版本和审核记录，看的是
+// 新版本，可以直接按 A。工具栏原来的 ⟲ ⟳ 只转视图、不保存，不变。
+// 批量通过带上每页看到的版本（snapshot_ids，M12-1：图片信息里的当前版本，没取过的先取）；409 conflict（有页刚有了新版本）
+// 提示"有 n 页刚有了新版本，请看过再通过"并刷新。
+//
+// 全键盘（Q3，document 上绑，见 onKeydown）：← → ↑ ↓ 上一张、下一张；A 通过并跳到下一张待审；E 修图；R 打开驳回面板
 // （1–9 勾选原因、Tab 到说明框、Enter 确认、Esc 取消）；空格 适合窗口和 100% 切换；+ − 0 缩放；[ ] 向左、向右旋转
 // （不保存）；C 打开或关闭对比；对比时 V 在同一位置切换看另一版（Q2 的"另给一个快捷键"，自定）；Esc 退出对比。
 // 焦点在输入框时字母键不触发；按住不放的重复按键（e.repeat）一律忽略；带 Ctrl/⌘/Alt 的不处理（留给浏览器）。
@@ -32,13 +38,13 @@
 // 截图脚本用的属性：data-testid=review-page（data-list、data-stream、data-current、data-phase（当前原图的状态）、
 // data-busy、data-compare、data-prepared（壳里最近一次提前切块的 file_id））；页头 other-projects（data-count）；
 // 标签 review-tab（data-state、data-count、aria-checked），review-tab-low-dpi；范围 review-scope；批量通过 batch-approve。
-import { Columns2Icon, DownloadIcon, LayersIcon, LoaderCircleIcon, RotateCwIcon, XIcon } from '@lucide/vue'
+import { Columns2Icon, DownloadIcon, LayersIcon, LoaderCircleIcon, RotateCwIcon, SlidersHorizontalIcon, XIcon } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
-import { getFileSnapshots } from '@/api/files'
+import { batchFiles, getFileSnapshots } from '@/api/files'
 import { getFolder } from '@/api/folders'
 import { errorMessage, HANDLE_ALL, isApiError, toastOpError } from '@/api/http'
 import {
@@ -51,6 +57,7 @@ import {
 } from '@/api/reviews'
 import type { FileReviews, MyReviewItem, MyReviewState, ProjectEvent, ReviewSettings, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
+import ImageEditDialog from '@/components/imageedit/ImageEditDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import CompareViewer, { type CompareSide, type CompareSideKey } from '@/components/viewer/CompareViewer.vue'
@@ -64,6 +71,7 @@ import { useSelection } from '@/composables/useSelection'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { shellImages } from '@/lib/client'
 import { formatSpec } from '@/lib/files'
+import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
 import { prepareTiles } from '@/lib/image-cache'
 import { currentOriginalUrl, openOriginal, urlFresh } from '@/lib/original'
 import { rejectReasonsText } from '@/lib/reject-reasons'
@@ -426,6 +434,12 @@ const detailForCurrent = computed(() => detail.fileId === currentId.value)
 const currentSnapshotId = computed(
   () => info.value?.snapshot_id ?? detail.snapshots?.[detail.snapshots.length - 1]?.snapshot_id ?? null,
 )
+/** 当前这一行审的是哪一版（files/{fid}/reviews 里同一行分配的 version_no）。 */
+const reviewedVersion = computed(() => {
+  const it = current.value
+  if (!it || !detailForCurrent.value || !detail.reviews) return null
+  return detail.reviews.reviews.find((r) => r.assignment_id === it.assignment_id)?.version_no ?? null
+})
 const prevReject = computed(() =>
   detailForCurrent.value && detail.reviews ? previousRejection(detail.reviews.reviews, currentSnapshotId.value) : null,
 )
@@ -722,7 +736,7 @@ async function onReviewError(e: unknown, it: MyReviewItem) {
   if (isApiError(e, 'not_assignee')) toast.error(`${name}已经不是分给你的了（可能刚被改派给别人），列表已刷新`, { id: `review-err-${it.file_id}` })
   else if (isApiError(e, 'invalid_state')) toast.error(`${name}的审核状态刚刚变了（可能已被审过、撤回或删除），列表已刷新`, { id: `review-err-${it.file_id}` })
   else if (isApiError(e, 'conflict')) {
-    toast.error(`${name}刚有了新版本（重扫），请看过新版本再审`, { id: `review-err-${it.file_id}` })
+    toast.error(`${name}刚有了新版本（重扫或修图），请看过新版本再审`, { id: `review-err-${it.file_id}` })
     images.invalidate([it.file_id])
   } else if (isApiError(e, 'invalid_input')) {
     rejectError.value = e.message
@@ -854,7 +868,7 @@ async function doBatch() {
   confirmBatch.loading = true
   for (const id of ids) busyIds.add(id)
   try {
-    const res = await approveMany(pid, ids, HANDLE_ALL)
+    const res = await approveMany(pid, ids, await seenSnapshots(ids), HANDLE_ALL)
     for (const r of res.items) list.applyReviewed(r)
     confirmBatch.open = false
     selection.clear()
@@ -865,7 +879,15 @@ async function doBatch() {
       await jumpAfterReview(cur)
     }
   } catch (e) {
-    if (isApiError(e) && BATCH_REASONS[e.code]) {
+    if (isApiError(e, 'conflict')) {
+      // M12-1：有页的当前版本不是看到的那一版（刚被修图、恢复或重扫）。
+      const bad = (e.details as { ids?: string[] } | undefined)?.ids ?? []
+      toast.error(`有 ${bad.length || '几'} 页刚有了新版本，请看过再通过（整批没有通过，列表已刷新）`)
+      confirmBatch.open = false
+      images.invalidate(bad.length ? bad : ids)
+      for (const id of ids) busyIds.delete(id)
+      await list.reload()
+    } else if (isApiError(e) && BATCH_REASONS[e.code]) {
       const bad = (e.details as { ids?: string[] } | undefined)?.ids ?? []
       toast.error(`有 ${bad.length || '几'} 个文件${BATCH_REASONS[e.code]}，整批没有通过，列表已刷新`)
       confirmBatch.open = false
@@ -878,6 +900,55 @@ async function doBatch() {
     confirmBatch.loading = false
     for (const id of ids) busyIds.delete(id)
   }
+}
+
+/**
+ * 每页看到的版本（批量通过的 snapshot_ids）：图片信息里的当前版本（列表的封面、查看器用的就是它）；没取过的（没滚到过）
+ * 现在取一次。有页已经取不到（刚被删除）时不带 snapshot_ids（server 要求一一对应），让 server 照旧报 404。
+ */
+async function seenSnapshots(ids: string[]): Promise<Record<string, string> | undefined> {
+  const out: Record<string, string> = {}
+  const missing: string[] = []
+  for (const id of ids) {
+    const sid = images.get(id)?.snapshot_id
+    if (sid) out[id] = sid
+    else missing.push(id)
+  }
+  if (missing.length) {
+    const res = await batchFiles(missing, HANDLE_ALL)
+    for (const it of res.items) out[it.file_id] = it.snapshot_id
+  }
+  return ids.every((id) => out[id]) ? out : undefined
+}
+
+// ---------- 修图（M12-3） ----------
+
+/** 修图窗口开着时才渲染。 */
+const editOpen = ref(false)
+const editTarget = ref<EditTarget[]>([])
+const editFileId = ref<string | null>(null)
+
+/** 工具栏"修图"、键 E：修当前这一页（只这一页，保存后关窗回到这里）。 */
+function openEdit() {
+  const it = current.value
+  if (!it) return
+  if (!imageEditAvailable()) {
+    toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
+    return
+  }
+  closeCompare()
+  editTarget.value = [
+    { file_id: it.file_id, file_name: it.file_name, review_status: it.review_status, review_round: it.review_round, page_no: it.sort_no },
+  ]
+  editFileId.value = it.file_id
+  editOpen.value = true
+}
+
+/** 修图窗口出了新版本：重取图片信息（查看器换成新版本）、版本和审核记录，列表刷新这一行。 */
+function onEdited(e: { fileId: string }) {
+  images.invalidate([e.fileId])
+  void list.refreshFiles([e.fileId])
+  if (currentId.value === e.fileId) void loadDetail(e.fileId, true)
 }
 
 // ---------- 下载原图 ----------
@@ -898,6 +969,7 @@ useReviewKeys({
   step: (delta) => void step(delta),
   approve: () => requestApprove(),
   openReject: () => requestReject(),
+  edit: () => openEdit(),
   toggleCompare,
   // 并排时第一次按 V：切到同位切换，直接显示左边（上一轮）；之后在两边之间切换（验收第 1 轮）。
   toggleSide: () => {
@@ -1325,6 +1397,18 @@ const emptyText = computed(() => {
                 退出对比<span class="font-mono text-2xs text-muted-foreground">C</span>
               </button>
             </template>
+            <span class="mx-1 h-4 w-px bg-border" />
+            <button
+              type="button"
+              class="viewer-tool"
+              :disabled="!current"
+              title="修图：旋转、纠斜、裁剪，保存为这一页的新版本（E）"
+              data-testid="review-edit"
+              @mousedown.prevent
+              @click="openEdit()"
+            >
+              <SlidersHorizontalIcon class="size-3.5" />修图<span class="font-mono text-2xs text-muted-foreground">E</span>
+            </button>
             <div class="flex-1" />
             <button
               type="button"
@@ -1452,6 +1536,7 @@ const emptyText = computed(() => {
           :blocked-hint="actionHint"
           :busy="!!current && busyIds.has(current.file_id)"
           :server-error="rejectError"
+          :reviewed-version="reviewedVersion"
           @approve="requestApprove()"
           @open-request="(reason) => requestReject(reason)"
           @reject="reject"
@@ -1461,12 +1546,21 @@ const emptyText = computed(() => {
       </aside>
     </div>
 
+    <!-- 修图（M12-3）：保存后关窗 -->
+    <ImageEditDialog
+      v-if="editOpen"
+      v-model:open="editOpen"
+      :files="editTarget"
+      :file-id="editFileId"
+      close-on-save
+      @saved="onEdited"
+    />
     <ConfirmDialog
       v-model:open="confirmBatch.open"
       :title="`批量通过 ${confirmBatch.ids.length} 个文件？`"
       :description="`只通过选中的里分给你、待审的 ${confirmBatch.ids.length} 个${
         confirmBatch.skipped ? `（另有 ${confirmBatch.skipped} 个不是待审，不处理）` : ''
-      }。每个文件按它现在的版本记为通过，各记一条通过日志；任何一个已经不能通过（被改派、审过、删除）时整批都不做。之后可以逐个撤回通过。`"
+      }。每个文件按你看到的版本记为通过，各记一条通过日志；任何一个已经不能通过（被改派、审过、删除）时整批都不做。之后可以逐个撤回通过。`"
       :confirm-text="`通过 ${confirmBatch.ids.length} 个`"
       :loading="confirmBatch.loading"
       @confirm="doBatch"

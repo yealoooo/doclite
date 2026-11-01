@@ -7,6 +7,7 @@
 // 截图脚本用的属性：data-testid=review-detail（data-file-id、data-state）；prev-reject（data-version）；
 // snapshot-item（data-version、data-current、data-picked）；compare-picked；review-record（data-status、data-result）；
 // show-cancelled。
+// - M12-3：审的不是当前版本时（修图、恢复不改已通过的状态）标题下写"审的是 v2，当前 v3"（testid review-reviewed-version）。
 // - M3-7：文件信息下面是"归类信息（只读，不影响审核）"（CatalogPlacementInfo，自己取 files/{fid}/catalog；
 //   `catalogRefresh` 变了重新取），只给档号、题名、第几页（用户决定 Q10）。testid catalog-info。
 import { AlertTriangleIcon, Columns2Icon, DownloadIcon, LoaderCircleIcon } from '@lucide/vue'
@@ -16,7 +17,7 @@ import type { FileImageItem, FileReviewRow, FileReviews, MyReviewItem, SnapshotI
 import CatalogPlacementInfo from '@/components/files/CatalogPlacementInfo.vue'
 import { StatusBadge } from '@/components/ui/status-badge'
 import { formatDateTime } from '@/lib/format'
-import { colorModeLabel, formatBytes, formatSpec, REVIEW_STATUS, snapshotTypeLabel } from '@/lib/files'
+import { colorModeLabel, formatBytes, formatSpec, REVIEW_STATUS, reviewedVersionNote, snapshotTypeLabel } from '@/lib/files'
 import type { StatusStyle } from '@/lib/status'
 import { rejectReasonsText } from '@/lib/reject-reasons'
 import { reviewRowLabel } from '@/lib/reviews'
@@ -102,6 +103,7 @@ function isComparing(sid: string): boolean {
   return !!props.comparing && props.comparing.includes(sid)
 }
 
+const reviewedNote = computed(() => reviewedVersionNote(props.snapshots, props.item?.review_status))
 const lowDpi = computed(() => props.info?.dpi != null && props.info.dpi < props.lowDpiThreshold)
 const formatName = computed(() => {
   const m = props.info?.mime_type ?? ''
@@ -145,6 +147,7 @@ function recordStatus(r: FileReviewRow): StatusStyle {
           >第 {{ props.item.review_round }} 轮</span>
         </div>
         <div class="mt-0.5 truncate text-xs text-muted-foreground" :title="`/${props.item.folder_path}`">/{{ props.item.folder_path }}</div>
+        <div v-if="reviewedNote" class="mt-0.5 text-xs text-warn" data-testid="review-reviewed-version">{{ reviewedNote }}</div>
       </div>
 
       <!-- 上一轮被驳回 -->

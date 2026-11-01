@@ -4,13 +4,16 @@
 // - 数据来自 `GET /api/projects/{pid}/rescans`（当前项目，按文件夹 path_code、sort_no 排序），`total` 做角标；
 //   一页 200 个，"加载更多"跟着 next_cursor 取（按 file_id 去重）。
 // - 每一项：封面（当前版本，经 image-info store 的 batch 取）、文件夹 / 文件名、项目里的位置、文件夹备注（原件位置）、
-//   审核人、驳回原因和说明、第几轮和版本号，"上传重扫件"打开 RescanDialog。
+//   审核人、驳回原因和说明、第几轮和版本号，"上传重扫件"打开 RescanDialog；旁边并排"修图"（M12-3，requirements 5.12：
+//   问题能修——倒置、歪斜、黑边——就修，修完回去再审、离开这个列表），打开修图窗口（只在客户端里、有能力 imageedit 时，
+//   否则提示），可以在列表的页之间上一页、下一页。
 // - 提示"重扫件不要扫进热文件夹"（热文件夹会把它当成新的一页）。
 // - 封面只取看得见的行（IntersectionObserver，上下各多取 300 px）。
 // - 实时：订阅当前项目的 SSE，files.changed、folders.changed、resync 和重连后去抖（300 ms，最多等 1 秒；上传期间
 //   连续不断时最多等 5 秒）重新取一次（取回已经加载的那么多，最多 2000 个）。重扫成功后对话框通知这里马上刷新。
-import { LoaderCircleIcon, RefreshCwIcon, ScanLineIcon, TriangleAlertIcon } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { LoaderCircleIcon, RefreshCwIcon, ScanLineIcon, SlidersHorizontalIcon, TriangleAlertIcon } from '@lucide/vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { toast } from 'vue-sonner'
 
 import { listRescans, RESCAN_PAGE_SIZE } from '@/api/rescans'
 import type { ProjectEvent, RescanItem } from '@/api/types'
@@ -19,6 +22,7 @@ import FileCover from '@/components/files/FileCover.vue'
 import RescanDialog from '@/components/files/RescanDialog.vue'
 import { Button } from '@/components/ui/button'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
+import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
 import { type RescanTarget, targetOfRescan, withinProject } from '@/lib/rescan'
 import { rejectReasonLabel } from '@/lib/reviews'
 import { useImageInfoStore } from '@/stores/image-info'
@@ -173,6 +177,31 @@ function openRescan(it: RescanItem) {
   dialogOpen.value = true
 }
 
+// ---------- 修图（M12-3） ----------
+
+// 修图窗口第一次打开时才加载，开着时才渲染。
+const ImageEditDialog = defineAsyncComponent(() => import('@/components/imageedit/ImageEditDialog.vue'))
+const editOpen = ref(false)
+const editFileId = ref<string | null>(null)
+const editFiles = computed<EditTarget[]>(() =>
+  items.value.map((it) => ({
+    file_id: it.file_id,
+    file_name: it.file_name,
+    review_status: 'rejected',
+    review_round: it.review_round,
+    page_no: it.sort_no,
+  })),
+)
+
+function openEdit(it: RescanItem) {
+  if (!imageEditAvailable()) {
+    toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
+    return
+  }
+  editFileId.value = it.file_id
+  editOpen.value = true
+}
+
 const badge = computed(() => (total.value === null ? '' : total.value > 999 ? '999+' : String(total.value)))
 </script>
 
@@ -252,6 +281,9 @@ const badge = computed(() => (total.value === null ? '' : total.value > 999 ? '9
               说明：{{ it.last_reject.comment }}
             </div>
             <div class="flex items-center gap-2 pt-1">
+              <Button size="xs" variant="outline" title="能修的问题（倒置、歪斜、黑边）直接修，修完回去再审" data-testid="rescan-item-edit" @click="openEdit(it)">
+                <SlidersHorizontalIcon />修图
+              </Button>
               <Button size="xs" variant="outline" data-testid="rescan-item-upload" @click="openRescan(it)">
                 <ScanLineIcon />上传重扫件
               </Button>
@@ -268,9 +300,11 @@ const badge = computed(() => (total.value === null ? '' : total.value > 999 ? '9
     </div>
 
     <div class="shrink-0 border-t px-4 py-2 text-2xs leading-relaxed text-muted-foreground">
-      重扫件追加到原来的文件（新版本），文件名、位置和归类都不变；上传后自动回到驳回它的审核人那里。
+      重扫件、修好的图都追加到原来的文件（新版本），文件名、位置和归类都不变；之后自动回到驳回它的审核人那里。
     </div>
 
     <RescanDialog v-model:open="dialogOpen" :target="target" :project-id="project.currentId" @finished="reload" />
+    <!-- 修图（M12-3）：修完回去再审，列表刷新后这一页离开 -->
+    <ImageEditDialog v-if="editOpen" v-model:open="editOpen" :files="editFiles" :file-id="editFileId" @saved="reload" />
   </aside>
 </template>

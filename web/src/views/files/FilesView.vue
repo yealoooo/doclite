@@ -19,6 +19,9 @@
 // - 上传（M1-12）：只在客户端里，调 `pick_and_enqueue_upload`（上传进度在 /scan 页看）；浏览器里提示"请在客户端中使用"。
 // - 查看原图（M2-4，Q11）：文件的右键菜单"查看原图"打开全屏的 OriginalViewerDialog（OpenSeadragon），可以在当前文件夹的
 //   文件之间切换、对比上一版。
+// - 修图（M12-3，requirements 5.12）：文件的右键菜单"修图…"、看原图对话框工具栏的"修图"打开修图窗口（ImageEditDialog；只在
+//   客户端里、有能力 imageedit 时，否则提示"请在客户端中使用 / 请升级客户端"），可以在当前文件夹的文件之间上一页、下一页；
+//   保存后留在那一页，列表、详情跟着刷新（SSE 的 files.changed 随后也会到）。
 // - 重扫件（M2-7）：文件夹摘要那一行的"只看已驳回"筛选（只筛当前文件夹直接放的文件，子文件夹照常显示）；一个已驳回的
 //   文件在右键菜单和选择栏里有"上传重扫件"（RescanDialog：客户端里走 `pick_and_rescan`）。
 // - 封存（M9，requirements 5.5"封存"、5.9"/files 也显示同样的横条和状态"）：打开的文件夹已归档时顶部横条（SealBanner：
@@ -46,6 +49,7 @@ import {
   PencilLineIcon,
   ScanLineIcon as RescanIcon,
   SearchIcon,
+  SlidersHorizontalIcon,
   Trash2Icon,
   UploadIcon,
   XIcon,
@@ -90,6 +94,7 @@ import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { useSelection } from '@/composables/useSelection'
 import { treeFolderModifying } from '@/lib/catalog'
 import type { RescanTarget } from '@/lib/rescan'
+import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
 import { useImageInfoStore } from '@/stores/image-info'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
@@ -103,6 +108,8 @@ import { useFileActions } from './useFileActions'
 
 // 查看原图的对话框（带 OpenSeadragon）第一次打开时才加载。
 const OriginalViewerDialog = defineAsyncComponent(() => import('./OriginalViewerDialog.vue'))
+// 修图窗口（M12-3）也是第一次打开时才加载。
+const ImageEditDialog = defineAsyncComponent(() => import('@/components/imageedit/ImageEditDialog.vue'))
 
 const project = useProjectStore()
 const session = useSessionStore()
@@ -424,6 +431,37 @@ function viewOriginal(entry: Entry | null) {
   viewerFileId.value = entry.file.file_id
   viewerMounted.value = true
   viewerOpen.value = true
+}
+
+// ---------- 修图（M12-3） ----------
+
+// 开着时才渲染（每次打开都挂在 body 的最后，盖在看原图对话框上面）。
+const editOpen = ref(false)
+const editFileId = ref<string | null>(null)
+/** 当前文件夹里的文件（修图窗口里上一页、下一页用，顺序同列表）。 */
+const editFiles = computed<EditTarget[]>(() =>
+  viewerFiles.value.map((f) => ({
+    file_id: f.file_id,
+    file_name: f.file_name,
+    review_status: f.review_status,
+    review_round: f.review_round,
+    page_no: pageOf.value.get(f.file_id) ?? f.sort_no,
+  })),
+)
+function openEdit(fileId: string | null | undefined) {
+  if (!fileId) return
+  if (!imageEditAvailable()) {
+    toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
+    return
+  }
+  editFileId.value = fileId
+  editOpen.value = true
+}
+/** 出了新版本：刷新当前文件夹和详情（封面由修图窗口让图片信息重取）。 */
+function onEdited() {
+  const cur = folder.value
+  if (cur) afterChange([cur.id])
+  detailRefresh.value++
 }
 
 // ---------- 重扫件（M2-7） ----------
@@ -808,6 +846,9 @@ function onRescanFinished() {
               <ContextMenuItem data-testid="menu-view-original" @select="viewOriginal(menuEntry)">
                 <ImageIcon />查看原图
               </ContextMenuItem>
+              <ContextMenuItem data-testid="menu-edit-image" @select="openEdit(menuEntry?.kind === 'file' ? menuEntry.file.file_id : null)">
+                <SlidersHorizontalIcon />修图…
+              </ContextMenuItem>
               <ContextMenuItem :disabled="sealed" data-testid="menu-rename" @select="actions.renameSelected()">
                 <PencilIcon />重命名<ContextMenuShortcut>F2</ContextMenuShortcut>
               </ContextMenuItem>
@@ -1046,7 +1087,17 @@ function onRescanFinished() {
     />
 
     <!-- 查看原图（M2-4） -->
-    <OriginalViewerDialog v-if="viewerMounted" v-model:open="viewerOpen" :files="viewerFiles" :file-id="viewerFileId" />
+    <OriginalViewerDialog
+      v-if="viewerMounted"
+      v-model:open="viewerOpen"
+      :files="viewerFiles"
+      :file-id="viewerFileId"
+      editable
+      @edit="openEdit"
+    />
+
+    <!-- 修图（M12-3）：保存后留在这一页 -->
+    <ImageEditDialog v-if="editOpen" v-model:open="editOpen" :files="editFiles" :file-id="editFileId" @saved="onEdited" />
 
     <!-- 解除封存（M9） -->
     <UnsealDialog v-if="canCatalog" v-model:open="unsealOpen" :item-id="unsealItemId" @unsealed="onUnsealed" />

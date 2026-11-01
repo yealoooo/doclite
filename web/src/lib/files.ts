@@ -1,7 +1,7 @@
 // 文件目录的显示文字：审核状态、颜色模式、快照类型、文件日志、大小和规格（M1-10；审核动作的日志说明 M2-5；
-// 挂接、移出的日志说明 M3-7）。
+// 挂接、移出的日志说明 M3-7；修图、恢复和"审的是 v2，当前 v3" M12-3）。
 
-import type { ColorMode, FileLog, ReviewStatus, SnapshotImageFields } from '@/api/types'
+import type { ColorMode, FileLog, ReviewStatus, SnapshotImageFields, SnapshotItem } from '@/api/types'
 import { rejectReasonLabel } from '@/lib/reviews'
 import { type StatusStyle, unknownStatus } from '@/lib/status'
 
@@ -28,12 +28,33 @@ const SNAPSHOT_TYPE: Record<string, string> = {
   original: '原始上传',
   rescan: '重扫',
   copy: '复制',
-  edit: '编辑',
+  edit: '修图',
   restore: '恢复',
 }
 
 export function snapshotTypeLabel(type: string): string {
   return SNAPSHOT_TYPE[type] ?? type
+}
+
+/** 当前版本是修图、恢复出来的（M12，requirements 5.12：图像处理页的"修过的"）：封面网格、详情标"已修图"。 */
+export function isEditedType(type: string | null | undefined): boolean {
+  return type === 'edit' || type === 'restore'
+}
+
+/**
+ * 审的不是当前版本时的说明（M12，requirements 5.12"状态"：修图、恢复不改已通过的状态）："审的是 v2，当前 v3"。
+ * 按 snapshots 每一版的 review 找最近审过的那一版（审核时间最晚的）；文件现在是通过、驳回，而那一版不是当前版本时
+ * 才有，否则 null。
+ */
+export function reviewedVersionNote(snapshots: readonly SnapshotItem[] | null | undefined, status: ReviewStatus | string | null | undefined): string | null {
+  if (!snapshots?.length || (status !== 'approved' && status !== 'rejected')) return null
+  const current = snapshots[snapshots.length - 1]!
+  let reviewed: SnapshotItem | null = null
+  for (const s of snapshots) {
+    if (s.review && (!reviewed || s.review.reviewed_at > reviewed.review!.reviewed_at)) reviewed = s
+  }
+  if (!reviewed || reviewed.snapshot_id === current.snapshot_id) return null
+  return `审的是 v${reviewed.version_no}，当前 v${current.version_no}`
 }
 
 /** DPI 低于这个值时提示（design §4.3 的 `low_dpi`）。 */
@@ -81,8 +102,8 @@ const LOG_ACTION: Record<string, string> = {
   link: '归档',
   unlink: '移出条目',
   export: '导出',
-  edit: '编辑',
-  restore: '恢复',
+  edit: '修图',
+  restore: '恢复旧版本',
 }
 
 export function logActionLabel(action: string): string {
@@ -117,6 +138,24 @@ function reasons(v: unknown): string {
 }
 
 /**
+ * 出了新版本（重扫、修图、恢复）的日志：新版本号、第几轮；回去再审的（重扫，已驳回的页修图、恢复）写自动分给了谁——
+ * 最近一次驳回它的审核人不能再审时没有分配（skipped_reviewer，M2-1）。
+ */
+function newVersionSummary(d: Record<string, unknown>, reassigned = true): string {
+  const v = str(d.version_no)
+  const round = str(d.review_round)
+  const head = [v ? `新版本 v${v}` : '', reassigned && round ? `第 ${round} 轮审核` : ''].filter(Boolean).join('，')
+  let tail = ''
+  if (!reassigned) {
+    const status = typeof d.review_status === 'string' && d.review_status ? reviewStatusOf(d.review_status).label : null
+    tail = status ? `审核状态不变（${status}）` : ''
+  } else if (str(d.skipped_reviewer)) tail = `${str(d.skipped_reviewer)} 已不能再审这个项目，改为待分配`
+  else if (str(d.reviewer)) tail = `自动分给 ${str(d.reviewer)}`
+  else if (d.review_status === 'unassigned') tail = '待分配'
+  return [head, tail].filter(Boolean).join('，')
+}
+
+/**
  * 一条文件日志的说明（不认识的 action 返回空串）。detail 的字段见 roadmap M1-7、M1-8 的后续须知和
  * design §2.2 的"接口细化（M2-1）"：审核动作都带 file_name、folder_path、version_no、review_round。
  * 操作人和时间由调用方另外显示，这里不重复。
@@ -131,16 +170,17 @@ export function logSummary(log: FileLog): string {
         .join('')
         .trim()
     }
-    case 'rescan': {
-      const v = str(d.version_no)
-      const round = str(d.review_round)
-      const head = [v ? `新版本 v${v}` : '', round ? `第 ${round} 轮审核` : ''].filter(Boolean).join('，')
-      // 重扫后自动再分配（M2-1）：分给了谁；最近一次驳回它的审核人不能再审时没有分配（skipped_reviewer）。
-      let tail = ''
-      if (str(d.skipped_reviewer)) tail = `${str(d.skipped_reviewer)} 已不能再审这个项目，改为待分配`
-      else if (str(d.reviewer)) tail = `自动分给 ${str(d.reviewer)}`
-      else if (d.review_status === 'unassigned') tail = '待分配'
-      return [head, tail].filter(Boolean).join('，')
+    case 'rescan':
+      return newVersionSummary(d)
+    // 修图、恢复（M12-1）：已驳回的和重扫一样回去再审（带 reviewer、skipped_reviewer），其余状态不变（只有 version_no、
+    // review_status、review_round）。恢复另带 from_version_no。
+    case 'edit':
+      return newVersionSummary(d, d.reviewer !== undefined || d.skipped_reviewer !== undefined)
+    case 'restore': {
+      const from = str(d.from_version_no)
+      return [from ? `恢复为 v${from}` : '', newVersionSummary(d, d.reviewer !== undefined || d.skipped_reviewer !== undefined)]
+        .filter(Boolean)
+        .join('，')
     }
     case 'assign_review':
       return joinParts(str(d.reviewer) ? `分配给 ${str(d.reviewer)}` : '', versionRound(d))

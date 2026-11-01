@@ -469,6 +469,8 @@ export interface SnapshotImageFields {
 export interface FileImageItem extends SnapshotImageFields {
   file_id: string
   project_id: string
+  /** 当前版本的类型（M12 加）：`original`、`rescan`、`copy`、`edit`、`restore`；edit、restore 算"已修图"。 */
+  snapshot_type?: string
 }
 
 export interface FileBatchResponse {
@@ -492,6 +494,31 @@ export interface SnapshotItem extends SnapshotImageFields {
   storage_profile_name: string
   /** 原图的完整 key。 */
   storage_key: string
+  /**
+   * 这一版的"原图"（M12，requirements 5.12）：edit、restore 的是修图时用的那一版；original、rescan、copy 的为 null
+   * （自己就是原图）。修图窗口从它按全部参数生成。
+   */
+  base_snapshot_id: string | null
+  /** 上一版（M12）：edit 是修图时的当前版本，restore 是被恢复的那一版；其余为 null。 */
+  parent_snapshot_id: string | null
+  /**
+   * 修图参数（M12）：edit 的是 `{engine, settings, batch_id?}`；restore 的是 `{source_snapshot_id, source_version_no,
+   * settings?}`；copy 的是 `{source_file_id, source_snapshot_id}`；其余为 null。
+   */
+  edit_ops: Record<string, unknown> | null
+  /** 审过这一版的最近一次结果（M12）；没审过为 null。 */
+  review: SnapshotReview | null
+}
+
+/** snapshots 每一版的 `review`：审过这一版的最近一次结果。 */
+export interface SnapshotReview {
+  result: 'approved' | 'rejected'
+  reject_reasons: string[]
+  comment: string | null
+  reviewer_id: string
+  /** 审核人现在的显示名。 */
+  reviewer_name: string
+  reviewed_at: string
 }
 
 export interface FileSnapshots {
@@ -833,6 +860,20 @@ export interface RescanResponse extends IngestResponse {
   review_round: number
   reviewer_id: string | null
 }
+
+/** 重扫 409 `invalid_state` 的 details（M12-1）：文件现在的审核状态和当前版本。 */
+export interface RescanStateDetails {
+  review_status: ReviewStatus
+  version_no: number
+  /** 当前版本的类型：rescan 是上一次重扫已经成功；edit、restore 是刚被修图、恢复后回去审核了。 */
+  snapshot_type: string
+}
+
+/**
+ * `POST /api/files/{fid}/edit`、`POST /api/files/{fid}/restore` 的响应（201，M12-1）：同重扫（图片信息 + 所在文件夹、
+ * 审核状态、轮次、分给的审核人）。edit 由壳上传（`imageedit_save` 的 result），restore 由界面直接调。
+ */
+export type EditResponse = RescanResponse
 
 // ---------- 审核工作台（M2-1 的审核写接口、M2-2 的"我的审核"；M2-6 用） ----------
 

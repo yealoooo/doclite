@@ -10,6 +10,7 @@
 // - 归类页另用两个可选的 props（不给时和原来完全一样）：`dense`（窄格子、小封面，名字前加显示位置"#n"——区间选择
 //   按显示位置，用户决定 Q4）、`visibleOwner`（在 image-info store 里登记可见范围用的名字）。
 // - M9：子文件夹的格子、行上显示归档状态（FolderArchiveBadge：🔒 节点名 件号 / ✎ 修改中）。
+// - M12-3：当前版本是修图、恢复出来的（batch 的 snapshot_type 是 edit、restore）标"已修图"（testid file-edited）。
 import { useResizeObserver } from '@vueuse/core'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 
@@ -21,7 +22,7 @@ import FolderGlyph from '@/components/files/FolderGlyph.vue'
 import { StatusBadge } from '@/components/ui/status-badge'
 import type { Selection } from '@/composables/useSelection'
 import { formatDateTime } from '@/lib/format'
-import { formatBytes, formatSpec, isLowDpi, reviewStatusOf } from '@/lib/files'
+import { formatBytes, formatSpec, isEditedType, isLowDpi, reviewStatusOf } from '@/lib/files'
 import { useImageInfoStore } from '@/stores/image-info'
 
 import type { Entry, ViewMode } from './entries'
@@ -270,6 +271,12 @@ defineExpose({ scrollToKey })
                     class="absolute bottom-1 left-1 rounded bg-warn-soft px-1 text-2xs leading-4 text-warn"
                     title="DPI 低于 200"
                   >{{ images.get(entry.file.file_id)?.dpi }} dpi</span>
+                  <span
+                    v-if="isEditedType(images.get(entry.file.file_id)?.snapshot_type)"
+                    class="absolute right-1 bottom-1 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
+                    title="当前版本是修图（或恢复旧版本）出来的"
+                    data-testid="file-edited"
+                  >已修图</span>
                 </FileCover>
                 <div
                   class="w-full truncate text-center text-foreground"
@@ -328,6 +335,11 @@ defineExpose({ scrollToKey })
                     v-if="entry.file.cataloged"
                     class="shrink-0 rounded bg-sealed-soft px-1 text-2xs leading-4 text-sealed"
                   >已归档</span>
+                  <span
+                    v-if="isEditedType(images.get(entry.file.file_id)?.snapshot_type)"
+                    class="shrink-0 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
+                    data-testid="file-edited"
+                  >已修图</span>
                 </span>
                 <span>
                   <StatusBadge :status="reviewStatusOf(entry.file.review_status)" dot data-testid="review-status" />

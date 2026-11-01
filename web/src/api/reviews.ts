@@ -146,11 +146,15 @@ export function submitReview(fileId: string, body: ReviewBody, handle?: Handle) 
   return request<ReviewedFile>(`/api/files/${fileId}/review`, { method: 'POST', body, handle })
 }
 
-/** 批量通过（Q9）：1–500 个，都要是分给自己的 open 分配，一个事务，任何一个不合规则整体不做。 */
-export function approveMany(projectId: string, fileIds: string[], handle?: Handle) {
+/**
+ * 批量通过（Q9）：1–500 个，都要是分给自己的 open 分配，一个事务，任何一个不合规则整体不做。`snapshotIds` 是每页看到的
+ * 版本（M12-1：`{file_id: snapshot_id}`，要和 file_ids 一一对应）：有页的当前版本不是看到的那一版时整批 409 `conflict`
+ * （details.ids，修图后待审的页内容会变）。
+ */
+export function approveMany(projectId: string, fileIds: string[], snapshotIds?: Record<string, string>, handle?: Handle) {
   return request<ApproveManyResult>(`/api/projects/${projectId}/reviews:approve`, {
     method: 'POST',
-    body: { file_ids: fileIds },
+    body: snapshotIds ? { file_ids: fileIds, snapshot_ids: snapshotIds } : { file_ids: fileIds },
     handle,
   })
 }

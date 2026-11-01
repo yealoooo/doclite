@@ -4,8 +4,18 @@
 // - 图片信息经 image-info store 取（batch，壳里因此记下来源）；当前这张和前后各一张一起取。
 // - 版本号大于 1 时可以"对比上一版"（CompareViewer，useSnapshotCompare）：两侧取自 snapshots 接口；"上一版"是最近一次
 //   被驳回的版本（文件日志里最近一条 reject 的 version_no，比当前小），没有驳回记录时取前一个版本；两侧的驳回原因也取自文件日志。
-// - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、对比、下载原图。键盘只有 Esc 关闭（审核台的键位在 M2-6）。
-import { ChevronLeftIcon, ChevronRightIcon, Columns2Icon, DownloadIcon, LayersIcon, LoaderCircleIcon, XIcon } from '@lucide/vue'
+// - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、对比、修图（M12-3：editable 时，发 edit，调用方打开修图窗口）、
+//   下载原图。键盘只有 Esc 关闭（审核台的键位在 M2-6）。
+import {
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  Columns2Icon,
+  DownloadIcon,
+  LayersIcon,
+  LoaderCircleIcon,
+  SlidersHorizontalIcon,
+  XIcon,
+} from '@lucide/vue'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { computed, ref, watch } from 'vue'
 
@@ -34,8 +44,14 @@ const props = withDefaults(defineProps<{
    * 没有 files 菜单的人传 false，不调 `/logs`（403 forbidden 会走全局处理、跳无权提示页），按前一版对比、不显示原因。
    */
   canReadLogs?: boolean
-}>(), { canReadLogs: true })
+  /** 工具栏上有"修图"（M12-3，/files）。 */
+  editable?: boolean
+}>(), { canReadLogs: true, editable: false })
 const open = defineModel<boolean>('open', { required: true })
+const emit = defineEmits<{
+  /** 修这一页（调用方打开修图窗口）。 */
+  edit: [fileId: string]
+}>()
 
 const images = useImageInfoStore()
 
@@ -250,6 +266,19 @@ const spec = computed(() => (info.value ? formatSpec(info.value) : ''))
                 <LayersIcon class="size-3.5" />同位切换
               </button>
               <button type="button" class="viewer-tool" data-testid="compare-close" @click="cmp.close()">退出对比</button>
+            </template>
+            <template v-if="props.editable">
+              <span class="mx-1 h-4 w-px bg-border" />
+              <button
+                type="button"
+                class="viewer-tool"
+                :disabled="!currentId"
+                title="修图：旋转、纠斜、裁剪，保存为这一页的新版本"
+                data-testid="viewer-edit"
+                @click="currentId && emit('edit', currentId)"
+              >
+                <SlidersHorizontalIcon class="size-3.5" />修图
+              </button>
             </template>
             <div class="flex-1" />
             <button type="button" class="viewer-tool" data-testid="viewer-download-original" @click="downloadOriginal()">

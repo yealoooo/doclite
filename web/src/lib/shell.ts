@@ -57,6 +57,8 @@ export type ShellErrorKind = 'not_configured' | 'invalid_request' | 'network' | 
 export interface ShellError {
   kind: ShellErrorKind
   message: string
+  /** 更细的错误码（M12-2 起修图的两条命令带，见 client/BRIDGE.md 的"修图"）；没有时不带。 */
+  code?: string
 }
 
 export function isShellError(e: unknown): e is ShellError {

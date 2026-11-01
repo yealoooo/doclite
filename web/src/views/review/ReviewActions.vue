@@ -38,6 +38,8 @@ const props = defineProps<{
   busy: boolean
   /** server 返回的驳回错误（400 invalid_input 等），显示在面板里。 */
   serverError: string | null
+  /** 这一行审的是哪一版（M12-3：通过后被修图、恢复过，审的不是当前版本）；不知道时 null。 */
+  reviewedVersion?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -179,7 +181,8 @@ const stateNote = computed(() => {
   if (!it.is_current) return '这一行只是历史：文件后来被撤回或改派，现在的结论不是这一行，不能再操作'
   if (it.result === 'approved') {
     if (it.review_status !== 'approved') return `你在 ${formatDateTime(it.reviewed_at)} 通过过；文件现在不是"通过"了`
-    return `你在 ${formatDateTime(it.reviewed_at)} 通过了它（v${it.version_no}）`
+    const v = props.reviewedVersion ?? it.version_no
+    return `你在 ${formatDateTime(it.reviewed_at)} 通过了它（v${v}${v !== it.version_no ? `，现在是 v${it.version_no}` : ''}）`
   }
   if (it.result === 'rejected') return `你在 ${formatDateTime(it.reviewed_at)} 驳回了它，等扫描员重扫（本期不能撤回驳回）`
   return null

@@ -2,6 +2,7 @@
 //
 //   ← → ↑ ↓   上一张、下一张
 //   A         通过并跳到下一张待审
+//   E         修图（M12-3，打开修图窗口；窗口开着时这里的键都不处理）
 //   R         打开驳回面板；面板里 1–9 勾选第几个原因、Tab 到说明框、Enter 确认、Esc 取消
 //   空格       适合窗口和 100% 切换
 //   + − 0     放大、缩小、适合窗口
@@ -50,6 +51,7 @@ export interface ReviewKeyHandlers {
   step(delta: number): void
   approve(): void
   openReject(): void
+  edit(): void
   toggleCompare(): void
   toggleSide(): void
   /** Esc（面板没开时）要做的事（退出对比、收回多选）；没有要做的返回 null（不拦截）。 */
@@ -109,6 +111,7 @@ export function useReviewKeys(h: ReviewKeyHandlers) {
     }
     if (letter === 'a') return () => h.approve()
     if (letter === 'r') return () => h.openReject()
+    if (letter === 'e') return () => h.edit()
     return viewerKeys()
   }
 

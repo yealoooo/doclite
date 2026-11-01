@@ -1,0 +1,1261 @@
+<script setup lang="ts">
+// 修图窗口（M12-3，requirements 5.12"修图窗口"，Mockup doclite-image-editor.html 第 3 节）：/files 右键"修图…"和看原图的
+// "修图"、/review 的"修图"和键 E、/scan 待重扫的"修图"打开的都是它。只在客户端里、有能力 imageedit 时可用（入口先判断，
+// lib/imageedit.ts 的 imageEditAvailable）。
+//
+// - 打开一页：取 snapshots（壳因此记下各版本的来源）和归类信息（在不在锁定的件里）。当前版本 = 最后一个；原图 = 它的
+//   base_snapshot_id（为空就是它自己）；参数从当前版本的 edit_ops.settings 读（修过的页接着改）。参数和当前版本一样时
+//   不能保存。
+// - 左边预览：壳给的预览图（imageedit_preview，长边约 2400 的缩小图上算）。参数变了停 200 毫秒再取（拖滑块停下后刷新）；
+//   请求一个接一个发（同一种只留最新的），所以不会被壳判为 superseded（判了也忽略）。按住空格（或按住标题栏的按钮）
+//   看原图（原图不加任何调整的预览）；适合窗口、放大缩小、拖动。框选裁剪时预览停在裁剪之前（beforeCrop），框的坐标
+//   按 full_width / full_height 换算成全尺寸像素。
+// - "调整"：旋转（左转、右转、180°；已有裁剪框时框跟着转）、纠斜（−15～15，0.1 一档）、裁剪（框选、清除、裁掉 / 涂白）。
+//   "自动""自动去黑边"（M12-4）和去噪点、背景白化、二值化（M12-5）这个版本不显示。下面"保存后"写新版本号和参数摘要、
+//   格式和 DPI（预览结果的 format、dpi）、尺寸、审核状态会怎样、锁定的件会怎样。
+// - 保存（按钮、Ctrl/⌘+S）：imageedit_save（expectedVersionNo 是打开时的当前版本号），显示进度和错误：409 conflict
+//   "这一页已经有新版本（vN），请重新打开再修"（要重新打开才能再存）；too_large "这张图太大，不能在本机修"；busy 等照常。
+//   closeOnSave（从审核台打开）保存后关窗；其他入口留在这一页，可以上一页、下一页（有没保存的修改先确认放弃）。
+// - "版本"：从新到旧（EditVersions），点一版在预览里看它（那一版不加调整的预览）；"恢复为当前"：POST files/{fid}/restore
+//   （已驳回的页先提示恢复后会回去再审），恢复后参数换成恢复出来的那一版的。
+// 截图脚本用的属性：data-testid=image-edit（data-file-id、data-state、data-version（打开时的当前版本号）、data-dirty、
+// data-save（idle、saving、done、failed）、data-preview（ready、loading、error）、data-showing（adjust、original、version））；
+// edit-save、edit-close、edit-prev、edit-next、edit-hold-original；edit-tab（data-tab）；edit-rotate-left/right/180、
+// edit-deskew（range）、edit-deskew-value、edit-crop-toggle、edit-crop-clear、edit-crop-mode（data-mode）；edit-after（保存后）、
+// edit-after-version、edit-after-format、edit-after-review、edit-after-lock；edit-message（data-tone）、edit-reopen、edit-progress。
+import { ChevronLeftIcon, ChevronRightIcon, CropIcon, LoaderCircleIcon, MinusIcon, PlusIcon, RotateCcwIcon, RotateCwIcon } from '@lucide/vue'
+import { useEventListener } from '@vueuse/core'
+import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
+import { computed, reactive, ref, shallowReactive, watch } from 'vue'
+import { toast } from 'vue-sonner'
+
+import { getFileCatalog } from '@/api/catalog'
+import { getFileSnapshots, restoreFile } from '@/api/files'
+import { ApiError, errorMessage, failResponse, HANDLE_ALL, isApiError, toastOpError } from '@/api/http'
+import type { CatalogPlacement, EditResponse, ReviewStatus, SnapshotItem } from '@/api/types'
+import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
+import { placementNo } from '@/lib/catalog'
+import { colorModeLabel, reviewStatusOf, snapshotTypeLabel } from '@/lib/files'
+import {
+  angleText,
+  bridgeSettings,
+  type CropMode,
+  DESKEW_MAX,
+  DESKEW_STEP,
+  EDIT_PHASE_LABEL,
+  type EditPhase,
+  type EditPreview,
+  type EditRotate,
+  type EditSettings,
+  type EditTarget,
+  editShellErrorText,
+  formatText,
+  normalizeSettings,
+  type PreviewArgs,
+  previewEdit,
+  rotateCrop,
+  rotatedSize,
+  roundAngle,
+  sameSettings,
+  saveEdit,
+  settingsSummary,
+  shellErrorCode,
+} from '@/lib/imageedit'
+import { useImageInfoStore } from '@/stores/image-info'
+
+import EditStage, { type StageRect } from './EditStage.vue'
+import EditVersions from './EditVersions.vue'
+
+const props = withDefaults(
+  defineProps<{
+    /** 可以上一页、下一页的那些页（按列表的顺序）。打开时记下这份顺序，之后列表变了（例如修完离开待重扫列表）也照旧翻。 */
+    files: EditTarget[]
+    /** 打开时修哪一页。 */
+    fileId: string | null
+    /** 保存（或恢复）成功后关窗（从审核台打开）。 */
+    closeOnSave?: boolean
+  }>(),
+  { closeOnSave: false },
+)
+const open = defineModel<boolean>('open', { required: true })
+const emit = defineEmits<{
+  /** 出了新版本（修图保存、恢复旧版本）。 */
+  saved: [event: { fileId: string; kind: 'edit' | 'restore'; result: EditResponse }]
+}>()
+
+const images = useImageInfoStore()
+
+// ---------- 列表和当前这一页 ----------
+
+const order = ref<EditTarget[]>([])
+const fileId = ref<string | null>(null)
+const index = computed(() => order.value.findIndex((f) => f.file_id === fileId.value))
+const target = computed(() => {
+  const id = fileId.value
+  if (!id) return null
+  return props.files.find((f) => f.file_id === id) ?? order.value[index.value] ?? null
+})
+/** 这次保存、恢复之后的审核状态（列表那边可能还没刷新）。 */
+const statusAfter = shallowReactive(new Map<string, { review_status: ReviewStatus; review_round: number }>())
+const reviewStatus = computed<ReviewStatus | null>(
+  () => (fileId.value ? statusAfter.get(fileId.value)?.review_status : undefined) ?? target.value?.review_status ?? null,
+)
+const reviewRound = computed<number | null>(
+  () => (fileId.value ? statusAfter.get(fileId.value)?.review_round : undefined) ?? target.value?.review_round ?? null,
+)
+
+// ---------- 载入一页 ----------
+
+type LoadState = 'idle' | 'loading' | 'ready' | 'error'
+const loadState = ref<LoadState>('idle')
+const loadError = ref<string | null>(null)
+const snapshots = ref<SnapshotItem[] | null>(null)
+const placement = ref<CatalogPlacement | null>(null)
+/** 换一页、关窗时加一：之前的请求、预览结果作废。 */
+let fileGen = 0
+let loadSeq = 0
+
+const current = computed(() => snapshots.value?.[snapshots.value.length - 1] ?? null)
+const baseSid = computed(() => (current.value ? (current.value.base_snapshot_id ?? current.value.snapshot_id) : null))
+const base = computed(() => snapshots.value?.find((s) => s.snapshot_id === baseSid.value) ?? current.value)
+/** 当前版本的参数（打开时、保存后）。 */
+const initial = ref<EditSettings>({})
+const settings = ref<EditSettings>({})
+const dirty = computed(() => loadState.value === 'ready' && !sameSettings(settings.value, initial.value))
+
+const tab = ref<'adjust' | 'versions'>('adjust')
+const cropping = ref(false)
+/** 新框的方式（还没有框时选的裁掉 / 涂白）。 */
+const cropMode = ref<CropMode>('cut')
+/** 预览里在看哪一版（版本页签点的）；null 是调整后的效果。 */
+const viewSid = ref<string | null>(null)
+const spaceHeld = ref(false)
+
+function clone(s: EditSettings): EditSettings {
+  return JSON.parse(JSON.stringify(s)) as EditSettings
+}
+
+function resetFile() {
+  fileGen++
+  pending.clear()
+  if (adjustTimer) clearTimeout(adjustTimer)
+  adjustTimer = null
+  snapshots.value = null
+  placement.value = null
+  initial.value = {}
+  settings.value = {}
+  adjust.value = null
+  adjustError.value = null
+  original.value = null
+  originalError.value = null
+  version.value = null
+  versionError.value = null
+  viewSid.value = null
+  cropping.value = false
+  cropMode.value = 'cut'
+  spaceHeld.value = false
+  tab.value = 'adjust'
+  Object.assign(save, { state: 'idle', phase: null, sent: 0, size: 0, message: null, tone: 'info', conflict: false })
+}
+
+/** 载入一页（参数换成当前版本的）。keep：同一页刷新（保存、恢复之后），预览先留着。 */
+async function loadFile(fid: string | null, opts: { keep?: boolean } = {}) {
+  if (!opts.keep) {
+    resetFile()
+    fileId.value = fid
+    loadState.value = fid ? 'loading' : 'idle'
+    loadError.value = null
+  }
+  if (!fid) return
+  const my = ++loadSeq
+  const gen = fileGen
+  const oldBase = baseSid.value
+  try {
+    const [snaps, cat] = await Promise.all([
+      getFileSnapshots(fid, HANDLE_ALL),
+      // 只用来说"在锁定的件里"，取不到就不说。
+      getFileCatalog(fid, HANDLE_ALL).then(
+        (r) => r.placement,
+        () => null,
+      ),
+    ])
+    if (my !== loadSeq || gen !== fileGen) return
+    snapshots.value = snaps.snapshots
+    placement.value = cat
+    initial.value = normalizeSettings(current.value?.edit_ops?.settings)
+    // 保存之后也换成壳规整、server 存下的那一份（和刚才的一样时预览不用重取）。
+    settings.value = clone(initial.value)
+    cropping.value = false
+    loadState.value = 'ready'
+    loadError.value = null
+    if (baseSid.value !== oldBase || !original.value) {
+      original.value = null
+      requestOriginal()
+    }
+  } catch (e) {
+    if (my !== loadSeq || gen !== fileGen) return
+    if (!opts.keep) {
+      loadState.value = 'error'
+      loadError.value = isApiError(e, 'not_found') ? '这一页已不存在（可能刚被删除）' : errorMessage(e)
+    } else toastOpError(e, `刷新这一页失败：${errorMessage(e)}`)
+  }
+}
+
+// ---------- 预览 ----------
+
+type Kind = 'original' | 'version' | 'adjust'
+interface Job {
+  kind: Kind
+  gen: number
+  args: PreviewArgs
+  key: string
+  rotate: number
+}
+interface Shown {
+  preview: EditPreview
+  key: string
+  beforeCrop: boolean
+  rotate: number
+}
+
+/** 调整后的效果（框选时是裁剪之前的）。 */
+const adjust = ref<Shown | null>(null)
+const adjustError = ref<string | null>(null)
+/** 原图（不加调整）。 */
+const original = ref<EditPreview | null>(null)
+const originalError = ref<string | null>(null)
+/** 版本页签点的那一版。 */
+const version = ref<{ sid: string; preview: EditPreview } | null>(null)
+const versionError = ref<string | null>(null)
+
+const pending = new Map<Kind, Job>()
+let pumping = false
+
+/** 一个接一个发：先原图、再版本、最后调整（同一种只留最新的）。 */
+async function pump() {
+  if (pumping) return
+  pumping = true
+  try {
+    for (;;) {
+      const job = pending.get('original') ?? pending.get('version') ?? pending.get('adjust')
+      if (!job) break
+      pending.delete(job.kind)
+      if (job.gen !== fileGen) continue
+      try {
+        const p = await previewEdit(job.args)
+        if (job.gen !== fileGen) continue
+        if (job.kind === 'adjust') {
+          adjust.value = { preview: p, key: job.key, beforeCrop: !!job.args.beforeCrop, rotate: job.rotate }
+          adjustError.value = null
+        } else if (job.kind === 'original') {
+          original.value = p
+          originalError.value = null
+        } else {
+          version.value = { sid: job.args.snapshotId, preview: p }
+          versionError.value = null
+        }
+      } catch (e) {
+        if (job.gen !== fileGen || shellErrorCode(e) === 'superseded') continue
+        const text = editShellErrorText(e)
+        if (job.kind === 'adjust') adjustError.value = text
+        else if (job.kind === 'original') originalError.value = text
+        else versionError.value = text
+      }
+    }
+  } finally {
+    pumping = false
+  }
+}
+
+function enqueue(kind: Kind, args: PreviewArgs, key: string, rotate = 0) {
+  pending.set(kind, { kind, gen: fileGen, args, key, rotate })
+  void pump()
+}
+
+function requestOriginal() {
+  const fid = fileId.value
+  const sid = baseSid.value
+  if (!fid || !sid || pending.has('original')) return
+  enqueue('original', { fileId: fid, snapshotId: sid, settings: {} }, sid)
+}
+
+function requestVersion(sid: string) {
+  const fid = fileId.value
+  if (!fid) return
+  if (version.value?.sid === sid) return
+  versionError.value = null
+  enqueue('version', { fileId: fid, snapshotId: sid, settings: {} }, sid)
+}
+
+/** 调整预览要的参数：框选时停在裁剪之前（框不影响画面，去掉）。 */
+function adjustArgs(): { args: PreviewArgs; key: string; rotate: number } | null {
+  const fid = fileId.value
+  const sid = baseSid.value
+  if (loadState.value !== 'ready' || !fid || !sid) return null
+  const s = bridgeSettings(cropping.value ? { ...settings.value, crop: null } : settings.value)
+  const key = JSON.stringify([sid, s, cropping.value])
+  return { args: { fileId: fid, snapshotId: sid, settings: s, ...(cropping.value ? { beforeCrop: true } : {}) }, key, rotate: settings.value.rotate ?? 0 }
+}
+
+const adjustKey = computed(() => adjustArgs()?.key ?? null)
+/** 参数变了停这么久再取预览（拖滑块时只在停下后取）。 */
+const ADJUST_SETTLE_MS = 200
+let adjustTimer: ReturnType<typeof setTimeout> | null = null
+
+watch(adjustKey, (k) => {
+  if (adjustTimer) clearTimeout(adjustTimer)
+  adjustTimer = null
+  if (!k || k === adjust.value?.key) return
+  // 刚打开（还没有预览）时马上取。
+  const delay = adjust.value ? ADJUST_SETTLE_MS : 0
+  adjustTimer = setTimeout(() => {
+    adjustTimer = null
+    const a = adjustArgs()
+    if (a && a.key !== adjust.value?.key) enqueue('adjust', a.args, a.key, a.rotate)
+  }, delay)
+})
+
+/** 预览里现在显示的是什么。 */
+const showing = computed<'original' | 'version' | 'adjust'>(() => (spaceHeld.value ? 'original' : viewSid.value ? 'version' : 'adjust'))
+const shownPreview = computed<EditPreview | null>(() => {
+  if (showing.value === 'original') return original.value
+  if (showing.value === 'version') return version.value?.sid === viewSid.value ? version.value!.preview : null
+  return adjust.value?.preview ?? null
+})
+const shownError = computed(() =>
+  showing.value === 'original' ? originalError.value : showing.value === 'version' ? versionError.value : adjustError.value,
+)
+/** 预览在更新（参数变了、新预览还没到）。 */
+const previewStale = computed(() => {
+  if (showing.value === 'original') return !original.value
+  if (showing.value === 'version') return version.value?.sid !== viewSid.value
+  return !!adjustKey.value && adjustKey.value !== adjust.value?.key
+})
+const previewState = computed(() => (shownError.value && previewStale.value ? 'error' : previewStale.value ? 'loading' : 'ready'))
+
+// ---------- 裁剪框（预览像素 ↔ 全尺寸像素） ----------
+
+/** 现在的预览能用来框选：裁剪之前的、旋转和现在的参数一样。 */
+const cropPreview = computed(() => {
+  const a = adjust.value
+  if (!cropping.value || showing.value !== 'adjust' || !a?.beforeCrop || a.rotate !== (settings.value.rotate ?? 0)) return null
+  return a.preview
+})
+
+const stageCrop = computed<StageRect | null>(() => {
+  const p = cropPreview.value
+  const c = settings.value.crop
+  if (!p || !c) return null
+  const kx = p.width / p.full_width
+  const ky = p.height / p.full_height
+  return { x: c.x * kx, y: c.y * ky, w: c.w * kx, h: c.h * ky }
+})
+
+function onStageCrop(r: StageRect) {
+  const p = cropPreview.value
+  if (!p) return
+  const kx = p.full_width / p.width
+  const ky = p.full_height / p.height
+  const x = Math.max(0, Math.min(p.full_width - 1, Math.round(r.x * kx)))
+  const y = Math.max(0, Math.min(p.full_height - 1, Math.round(r.y * ky)))
+  const w = Math.max(1, Math.min(p.full_width - x, Math.round(r.w * kx)))
+  const h = Math.max(1, Math.min(p.full_height - y, Math.round(r.h * ky)))
+  settings.value = { ...settings.value, crop: { x, y, w, h, mode: settings.value.crop?.mode ?? cropMode.value } }
+}
+
+/** 旋转 rotate 度之后（纠斜不改尺寸）的全尺寸：有同样旋转的预览就用它的，否则按原图的宽高算。 */
+function fullSize(rotate: number): { w: number; h: number } | null {
+  const a = adjust.value
+  if (a && a.rotate === rotate) return { w: a.preview.full_width, h: a.preview.full_height }
+  const b = base.value
+  if (b?.width_px && b.height_px) return rotatedSize(b.width_px, b.height_px, rotate)
+  return null
+}
+
+// ---------- 调整 ----------
+
+const busy = computed(() => save.state === 'saving' || !!restoring.value)
+const editable = computed(() => loadState.value === 'ready' && !busy.value && !save.conflict)
+
+function rotateBy(delta: number) {
+  if (!editable.value) return
+  const s = settings.value
+  const old = s.rotate ?? 0
+  const next = (((old + delta) % 360) + 360) % 360
+  let crop = s.crop ?? null
+  if (crop) {
+    const size = fullSize(old)
+    crop = size ? rotateCrop(crop, size.w, size.h, delta) : null
+  }
+  const out: EditSettings = { ...s, crop }
+  if (next) out.rotate = next as EditRotate
+  else delete out.rotate
+  settings.value = out
+  viewSid.value = null
+}
+
+const deskewAngle = computed<number>({
+  get: () => settings.value.deskew?.angle ?? 0,
+  set: (v) => {
+    const a = roundAngle(Number(v) || 0)
+    settings.value = { ...settings.value, deskew: a === 0 ? null : { angle: a } }
+    viewSid.value = null
+  },
+})
+
+function nudgeDeskew(d: number) {
+  if (editable.value) deskewAngle.value = deskewAngle.value + d
+}
+
+function toggleCrop() {
+  if (!editable.value) return
+  cropping.value = !cropping.value
+  viewSid.value = null
+}
+
+function clearCrop() {
+  if (!editable.value) return
+  settings.value = { ...settings.value, crop: null }
+}
+
+function setCropMode(m: CropMode) {
+  if (!editable.value) return
+  cropMode.value = m
+  const c = settings.value.crop
+  if (c && c.mode !== m) settings.value = { ...settings.value, crop: { ...c, mode: m } }
+}
+
+watch(
+  () => settings.value.crop?.mode,
+  (m) => {
+    if (m) cropMode.value = m
+  },
+)
+
+/** 保存后的尺寸：裁掉时是框的大小，否则是旋转、纠斜之后的全尺寸。 */
+const outputSize = computed(() => {
+  const c = settings.value.crop
+  if (c && c.mode === 'cut') return { w: c.w, h: c.h }
+  return fullSize(settings.value.rotate ?? 0)
+})
+
+// ---------- 保存后会怎样 ----------
+
+const nextVersion = computed(() => (current.value ? current.value.version_no + 1 : null))
+const summary = computed(() => settingsSummary(settings.value))
+/** 格式、DPI 取调整预览的结果（和参数里的裁剪无关）。 */
+const outInfo = computed(() => adjust.value?.preview ?? null)
+
+/** 上次驳回它的审核人（当前版本审过的结果，或最近一次驳回）。 */
+const rejecter = computed(() => {
+  const list = snapshots.value ?? []
+  let best: SnapshotItem | null = null
+  for (const s of list) {
+    if (s.review?.result === 'rejected' && (!best || s.review.reviewed_at > best.review!.reviewed_at)) best = s
+  }
+  return best?.review?.reviewer_name ?? null
+})
+
+/** 最近审过的那一版（"审的是 v2"）。 */
+const reviewedVersion = computed(() => {
+  let best: SnapshotItem | null = null
+  for (const s of snapshots.value ?? []) {
+    if (s.review && (!best || s.review.reviewed_at > best.review!.reviewed_at)) best = s
+  }
+  return best?.version_no ?? null
+})
+
+function reviewAfterText(): string {
+  const st = reviewStatus.value
+  const round = reviewRound.value
+  const n = nextVersion.value
+  switch (st) {
+    case 'rejected': {
+      const r = round ? `（第 ${round + 1} 轮）` : ''
+      return rejecter.value ? `保存后会回到 ${rejecter.value} 那里重新审核${r}` : `保存后回去重新审核${r}，分给上次驳回它的审核人`
+    }
+    case 'pending':
+      return '待审，不变（正在审的人会看到新版本）'
+    case 'unassigned':
+      return '待分配，不变'
+    case 'approved':
+      return `已通过，不变；审核信息会写"审的是 v${reviewedVersion.value ?? current.value?.version_no ?? '?'}，当前 v${n ?? '?'}"`
+    default:
+      return ''
+  }
+}
+
+const lockText = computed(() => {
+  const p = placement.value
+  if (!p || p.item_status !== 'locked') return null
+  return `在已锁定的件「${placementNo(p)}」里：件上会标"锁定后有新版本"`
+})
+
+// ---------- 保存 ----------
+
+type SaveState = 'idle' | 'saving' | 'done' | 'failed'
+const save = reactive({
+  state: 'idle' as SaveState,
+  phase: null as EditPhase | null,
+  sent: 0,
+  size: 0,
+  message: null as string | null,
+  tone: 'info' as 'info' | 'ok' | 'error',
+  /** 这一页在打开之后有了新版本：要重新打开才能再存、再恢复。 */
+  conflict: false,
+})
+
+const canSave = computed(() => editable.value && dirty.value)
+const saveHint = computed(() => {
+  if (loadState.value !== 'ready') return null
+  if (save.conflict) return '请先重新打开这一页'
+  if (!dirty.value) return '参数和当前版本一样，不用保存'
+  return null
+})
+
+watch(dirty, (d) => {
+  // 保存成功的提示：又改了参数就收起。
+  if (d && save.state === 'done') Object.assign(save, { state: 'idle', message: null })
+})
+
+/** server 的拒绝（壳原样交回的 error）→ ApiError：401、403 forbidden、426 走全局处理，和普通请求一样。 */
+function apiErrorOf(fid: string, e: { status: number; code: string; message: string; details: unknown } | null): ApiError {
+  const err = e ?? { status: 0, code: 'internal', message: '客户端没有返回结果', details: null }
+  if (err.status > 0) {
+    return failResponse(`/api/files/${fid}/edit`, err.status, JSON.stringify({ code: err.code, message: err.message, details: err.details }), {
+      handle: HANDLE_ALL,
+    })
+  }
+  return new ApiError(0, err.code || 'network', err.message || '无法连接服务器')
+}
+
+/** 保存、恢复失败的提示。conflict、连不上（不知道存没存上）都要重新打开。 */
+function failText(err: ApiError): { text: string; reopen: boolean } {
+  if (err.code === 'conflict') return { text: err.message || '这一页已经有新版本，请重新打开再修', reopen: true }
+  if (err.status === 0) return { text: '无法连接服务器，不知道这次有没有保存上去：请重新打开这一页看看有没有新版本', reopen: true }
+  if (err.code === 'not_found') return { text: '这一页已不存在（可能刚被删除）', reopen: false }
+  if (err.status === 413) return { text: '修好的图太大，服务器不收（超过上传上限）', reopen: false }
+  return { text: err.message, reopen: false }
+}
+
+async function doSave() {
+  if (!canSave.value) return
+  const fid = fileId.value
+  const cur = current.value
+  const sid = baseSid.value
+  if (!fid || !cur || !sid) return
+  const gen = fileGen
+  Object.assign(save, { state: 'saving', phase: null, sent: 0, size: 0, message: null, tone: 'info' })
+  try {
+    const out = await saveEdit(
+      { fileId: fid, snapshotId: sid, expectedVersionNo: cur.version_no, settings: bridgeSettings(settings.value) },
+      (p) => {
+        if (gen === fileGen) Object.assign(save, { phase: p.phase, sent: p.sent, size: p.size })
+      },
+    )
+    if (gen !== fileGen) return
+    if (out.result) {
+      await onNewVersion(fid, out.result as unknown as EditResponse, 'edit')
+      return
+    }
+    const f = failText(apiErrorOf(fid, out.error))
+    Object.assign(save, { state: 'failed', message: f.text, tone: 'error', conflict: f.reopen })
+  } catch (e) {
+    if (gen !== fileGen) return
+    Object.assign(save, { state: 'failed', message: editShellErrorText(e), tone: 'error' })
+  }
+}
+
+/** 出了新版本：通知调用方、刷新封面；从审核台打开的关窗，否则留在这一页（参数换成新的当前版本的）。 */
+async function onNewVersion(fid: string, res: EditResponse, kind: 'edit' | 'restore') {
+  statusAfter.set(fid, { review_status: res.review_status, review_round: res.review_round })
+  images.invalidate([fid])
+  emit('saved', { fileId: fid, kind, result: res })
+  const text = kind === 'edit' ? `已保存为新版本 v${res.version_no}` : `已恢复，新版本 v${res.version_no}`
+  if (props.closeOnSave) {
+    Object.assign(save, { state: 'idle', message: null })
+    toast.success(text)
+    open.value = false
+    return
+  }
+  Object.assign(save, { state: 'done', message: text, tone: 'ok', phase: null })
+  await loadFile(fid, { keep: true })
+}
+
+function reopen() {
+  if (fileId.value) void loadFile(fileId.value)
+}
+
+const progressText = computed(() => {
+  if (save.state !== 'saving') return ''
+  if (!save.phase) return '正在准备…'
+  const label = EDIT_PHASE_LABEL[save.phase]
+  if (save.phase === 'uploading' && save.size > 0) return `${label} ${Math.min(100, Math.round((save.sent / save.size) * 100))}%`
+  return `${label}…`
+})
+const progressPct = computed(() => {
+  if (save.state !== 'saving' || !save.phase) return 0
+  const order: EditPhase[] = ['downloading', 'decoding', 'rendering', 'cover', 'encoding', 'uploading']
+  const i = order.indexOf(save.phase)
+  const up = save.phase === 'uploading' && save.size > 0 ? save.sent / save.size : 0
+  return Math.round(((i + up) / order.length) * 100)
+})
+
+// ---------- 恢复旧版本 ----------
+
+const restoring = ref<string | null>(null)
+const restoreAsk = reactive({ open: false, snap: null as SnapshotItem | null })
+
+function askRestore(s: SnapshotItem) {
+  if (busy.value || save.conflict) return
+  restoreAsk.snap = s
+  restoreAsk.open = true
+}
+
+const restoreText = computed(() => {
+  const s = restoreAsk.snap
+  if (!s) return ''
+  const parts = [`会再加一个新版本 v${nextVersion.value ?? '?'}，内容和 v${s.version_no} 一样（不复制图片），以后还可以再恢复。`]
+  if (reviewStatus.value === 'rejected') {
+    const r = reviewRound.value ? `（第 ${reviewRound.value + 1} 轮）` : ''
+    parts.push(`这一页已驳回：恢复后会回去重新审核${r}${rejecter.value ? `，回到 ${rejecter.value} 那里` : ''}。`)
+  }
+  if (lockText.value) parts.push('所在的件已锁定，件上会标"锁定后有新版本"。')
+  if (dirty.value) parts.push('没保存的调整会放弃。')
+  return parts.join('')
+})
+
+async function doRestore() {
+  const s = restoreAsk.snap
+  const fid = fileId.value
+  const cur = current.value
+  if (!s || !fid || !cur || restoring.value) return
+  const gen = fileGen
+  restoring.value = s.snapshot_id
+  try {
+    const res = await restoreFile(fid, { snapshot_id: s.snapshot_id, expected_version_no: cur.version_no }, HANDLE_ALL)
+    restoreAsk.open = false
+    if (gen !== fileGen) return
+    viewSid.value = null
+    await onNewVersion(fid, res, 'restore')
+  } catch (e) {
+    restoreAsk.open = false
+    if (gen !== fileGen) return
+    if (isApiError(e, 'conflict')) {
+      Object.assign(save, { state: 'failed', message: e.message, tone: 'error', conflict: true })
+    } else if (isApiError(e, 'invalid_state')) {
+      toast.info('这一版已经是当前版本了，已刷新')
+      void loadFile(fid, { keep: true })
+    } else if (isApiError(e, 'not_found')) {
+      toast.error('这一页或这一版已不存在，已刷新')
+      void loadFile(fid)
+    } else toastOpError(e, errorMessage(e))
+  } finally {
+    restoring.value = null
+  }
+}
+
+// ---------- 版本页签 ----------
+
+function onViewVersion(sid: string) {
+  if (viewSid.value === sid) {
+    viewSid.value = null
+    return
+  }
+  viewSid.value = sid
+  cropping.value = false
+  requestVersion(sid)
+}
+
+watch(tab, (t) => {
+  if (t === 'adjust') viewSid.value = null
+  else cropping.value = false
+})
+
+const viewing = computed(() => (viewSid.value ? (snapshots.value?.find((s) => s.snapshot_id === viewSid.value) ?? null) : null))
+
+// ---------- 翻页、关窗（没保存的修改先确认） ----------
+
+const discard = reactive({ open: false, title: '', action: null as null | (() => void) })
+
+function guard(title: string, action: () => void) {
+  if (busy.value) {
+    toast.info('正在保存，等保存完再操作')
+    return
+  }
+  if (dirty.value) {
+    Object.assign(discard, { open: true, title, action })
+    return
+  }
+  action()
+}
+
+function onDiscard() {
+  const a = discard.action
+  discard.open = false
+  discard.action = null
+  a?.()
+}
+
+function go(delta: number) {
+  const i = index.value + delta
+  const next = order.value[i]
+  if (i < 0 || !next) return
+  guard('放弃没保存的修改，去看别的页？', () => void loadFile(next.file_id))
+}
+
+function requestClose() {
+  guard('放弃没保存的修改，关闭修图窗口？', () => {
+    open.value = false
+  })
+}
+
+// ---------- 键盘：按住空格看原图、Ctrl/⌘+S 保存 ----------
+
+function holdOriginal(on: boolean) {
+  spaceHeld.value = on && loadState.value === 'ready'
+  if (spaceHeld.value && !original.value && !originalError.value) requestOriginal()
+}
+
+useEventListener(document, 'keydown', (e: KeyboardEvent) => {
+  if (!open.value || restoreAsk.open || discard.open) return
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 's' || e.key === 'S' || e.code === 'KeyS')) {
+    e.preventDefault()
+    if (!e.repeat) void doSave()
+    return
+  }
+  if (e.key === ' ' || e.code === 'Space') {
+    const t = e.target as HTMLElement | null
+    if (t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && (t as HTMLInputElement).type === 'text'))) return
+    e.preventDefault()
+    if (e.repeat) return
+    holdOriginal(true)
+  }
+})
+useEventListener(document, 'keyup', (e: KeyboardEvent) => {
+  if (e.key === ' ' || e.code === 'Space') holdOriginal(false)
+})
+useEventListener(window, 'blur', () => holdOriginal(false))
+
+// ---------- 缩放 ----------
+
+const stageRef = ref<InstanceType<typeof EditStage> | null>(null)
+const stageScale = ref(1)
+/** 相对全尺寸的显示比例。 */
+const zoomText = computed(() => {
+  const p = shownPreview.value
+  if (!p || !p.full_width) return '—'
+  const fullW = showing.value === 'adjust' && !adjust.value?.beforeCrop && settings.value.crop?.mode === 'cut' ? settings.value.crop.w : p.full_width
+  return `${Math.max(1, Math.round(((stageScale.value * p.width) / (fullW || p.width)) * 100))}%`
+})
+
+// ---------- 显示 ----------
+
+const title = computed(() => {
+  const t = target.value
+  if (!t) return '修图'
+  return t.page_no ? `第 ${t.page_no} 页 · ${t.file_name}` : t.file_name
+})
+const subtitle = computed(() => {
+  const c = current.value
+  if (!c) return ''
+  const st = reviewStatus.value ? ` · ${reviewStatusOf(reviewStatus.value).label}` : ''
+  return `当前 v${c.version_no} ${snapshotTypeLabel(c.snapshot_type)}${st}`
+})
+
+const statusLine = computed(() => {
+  if (showing.value === 'original') {
+    const b = base.value
+    return b ? `原图 v${b.version_no} · ${b.width_px ?? '?'}×${b.height_px ?? '?'} · ${b.dpi != null ? `${b.dpi} dpi` : 'DPI 未知'} · ${colorModeLabel(b.color_mode)}` : '原图'
+  }
+  if (showing.value === 'version') {
+    const v = viewing.value
+    return v
+      ? `v${v.version_no} ${snapshotTypeLabel(v.snapshot_type)} · ${v.width_px ?? '?'}×${v.height_px ?? '?'} · ${v.dpi != null ? `${v.dpi} dpi` : 'DPI 未知'} · ${colorModeLabel(v.color_mode)}`
+      : ''
+  }
+  const o = outputSize.value
+  const i = outInfo.value
+  return [
+    o ? `${o.w}×${o.h}` : '',
+    i ? (i.dpi != null ? `${i.dpi} dpi` : 'DPI 未知') : '',
+    i ? colorModeLabel(i.color_mode) : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+})
+
+const showingLabel = computed(() => {
+  if (showing.value === 'original') return '原图（没有调整）'
+  if (showing.value === 'version' && viewing.value) return `正在看 v${viewing.value.version_no}（${snapshotTypeLabel(viewing.value.snapshot_type)}）`
+  if (cropping.value) return '框选裁剪：拖出要保留的范围'
+  return null
+})
+
+const after = computed(() => {
+  const i = outInfo.value
+  return {
+    version: `新版本 v${nextVersion.value ?? '?'}（修图）：${summary.value}`,
+    format: i
+      ? [formatText(i.format, i.color_mode, base.value?.mime_type), i.dpi != null ? `DPI 保持 ${i.dpi}` : 'DPI 未知（原图没写）', outputSize.value ? `${outputSize.value.w}×${outputSize.value.h}` : '']
+          .filter(Boolean)
+          .join(' · ')
+      : '正在取预览…',
+    review: reviewAfterText(),
+  }
+})
+
+// ---------- 打开、关上（放在最后：立即执行时要用到上面的变量） ----------
+
+// 第一次打开时组件才渲染（调用方 v-if、异步加载），这时 open 已经是 true：立即执行一次。
+watch(
+  open,
+  (v) => {
+    if (v) {
+      order.value = [...props.files]
+      statusAfter.clear()
+      void loadFile(props.fileId)
+    } else {
+      resetFile()
+      fileId.value = null
+      loadState.value = 'idle'
+    }
+  },
+  { immediate: true },
+)
+</script>
+
+<template>
+  <DialogRoot :open="open" @update:open="(v) => (v ? (open = true) : requestClose())">
+    <DialogPortal>
+      <DialogOverlay class="fixed inset-0 z-50 bg-black/50" />
+      <DialogContent
+        class="fixed inset-3 z-50 flex flex-col overflow-hidden rounded-xl bg-[#2b2b29] text-[#eee] shadow-overlay outline-none"
+        data-testid="image-edit"
+        :data-file-id="fileId ?? undefined"
+        :data-state="loadState"
+        :data-version="current?.version_no"
+        :data-dirty="dirty ? 'true' : undefined"
+        :data-save="save.state"
+        :data-preview="previewState"
+        :data-showing="showing"
+        @open-auto-focus.prevent
+        @escape-key-down.prevent="requestClose()"
+        @pointer-down-outside.prevent
+        @interact-outside.prevent
+      >
+        <!-- 标题栏 -->
+        <div class="flex h-12 shrink-0 items-center gap-2.5 bg-[#1f1f1d] px-3.5 text-sm">
+          <DialogTitle class="min-w-0 truncate font-semibold" data-testid="edit-title">{{ title }}</DialogTitle>
+          <DialogDescription class="shrink-0 text-xs text-[#a9a9a2]" data-testid="edit-subtitle">{{ subtitle }}</DialogDescription>
+          <button
+            type="button"
+            class="edit-btn ghost"
+            :disabled="index <= 0 || busy"
+            data-testid="edit-prev"
+            @click="go(-1)"
+          >
+            <ChevronLeftIcon class="size-4" />上一页
+          </button>
+          <button
+            type="button"
+            class="edit-btn ghost"
+            :disabled="index < 0 || index >= order.length - 1 || busy"
+            data-testid="edit-next"
+            @click="go(1)"
+          >
+            下一页<ChevronRightIcon class="size-4" />
+          </button>
+          <span class="flex-1" />
+          <button
+            type="button"
+            class="edit-btn"
+            :class="{ on: spaceHeld }"
+            :disabled="loadState !== 'ready'"
+            title="按住空格（或按住这个按钮）看原图，松开回到调整后的效果"
+            data-testid="edit-hold-original"
+            @pointerdown.prevent="holdOriginal(true)"
+            @pointerup="holdOriginal(false)"
+            @pointerleave="holdOriginal(false)"
+          >
+            按住 <kbd class="edit-kbd">空格</kbd> 看原图
+          </button>
+          <button type="button" class="edit-btn ghost" :disabled="busy" data-testid="edit-close" @click="requestClose()">
+            {{ dirty ? '放弃' : '关闭' }}
+          </button>
+          <button
+            type="button"
+            class="edit-btn pri"
+            :disabled="!canSave"
+            :title="saveHint ?? '从原图按全部参数生成，作为这一页的新版本'"
+            data-testid="edit-save"
+            @click="doSave()"
+          >
+            <LoaderCircleIcon v-if="save.state === 'saving'" class="size-3.5 animate-spin" />
+            保存为新版本 <kbd class="edit-kbd pri">Ctrl S</kbd>
+          </button>
+        </div>
+
+        <div class="flex min-h-0 flex-1">
+          <!-- 左：预览 -->
+          <section class="relative flex min-w-0 flex-1 flex-col">
+            <div v-if="loadState === 'loading'" class="flex flex-1 items-center justify-center gap-2 text-sm text-[#a9a9a2]">
+              <LoaderCircleIcon class="size-4 animate-spin" />正在取这一页的各个版本…
+            </div>
+            <div v-else-if="loadState === 'error'" class="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
+              <p class="text-red-300" data-testid="edit-load-error">{{ loadError }}</p>
+              <button type="button" class="edit-btn" @click="reopen()">重试</button>
+            </div>
+            <template v-else-if="loadState === 'ready'">
+              <EditStage
+                ref="stageRef"
+                :src="shownPreview?.url ?? null"
+                :width="shownPreview?.width ?? 0"
+                :height="shownPreview?.height ?? 0"
+                :cropping="!!cropPreview"
+                :crop="stageCrop"
+                @update:crop="onStageCrop"
+                @scale="(s) => (stageScale = s)"
+              >
+                <div class="absolute top-3 left-3.5 flex items-center gap-1.5" @pointerdown.stop>
+                  <button type="button" class="edit-btn" data-testid="edit-fit" @click="stageRef?.fit()">适合窗口</button>
+                  <button type="button" class="edit-btn" title="缩小" data-testid="edit-zoom-out" @click="stageRef?.zoomOut()">
+                    <MinusIcon class="size-3.5" />
+                  </button>
+                  <span class="w-12 text-center font-mono text-2xs text-[#ddd]" data-testid="edit-zoom">{{ zoomText }}</span>
+                  <button type="button" class="edit-btn" title="放大" data-testid="edit-zoom-in" @click="stageRef?.zoomIn()">
+                    <PlusIcon class="size-3.5" />
+                  </button>
+                </div>
+                <div
+                  v-if="showingLabel"
+                  class="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-3 py-1 text-xs"
+                  data-testid="edit-showing"
+                >
+                  {{ showingLabel }}
+                </div>
+                <div
+                  v-if="previewState !== 'ready'"
+                  class="pointer-events-none absolute right-3.5 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-xs"
+                  :class="previewState === 'error' ? 'text-red-300' : 'text-[#ddd]'"
+                  data-testid="edit-preview-state"
+                >
+                  <template v-if="previewState === 'error'">{{ shownError }}</template>
+                  <template v-else><LoaderCircleIcon class="size-3.5 animate-spin" />正在更新预览…</template>
+                </div>
+              </EditStage>
+              <div class="flex h-8 shrink-0 items-center gap-3 px-3.5 text-xs text-[#a9a9a2]" data-testid="edit-statusbar">
+                <span class="font-mono">{{ statusLine }}</span>
+                <span class="h-3 w-px bg-[#555]" />
+                <span>调整中显示的是缩小预览，保存时用原图生成</span>
+              </div>
+            </template>
+          </section>
+
+          <!-- 右：调整、版本 -->
+          <aside class="flex w-[320px] shrink-0 flex-col border-l border-[#111] bg-background text-foreground">
+            <div class="flex shrink-0 gap-0.5 border-b px-3 pt-1" role="tablist">
+              <button
+                v-for="t in (['adjust', 'versions'] as const)"
+                :key="t"
+                type="button"
+                role="tab"
+                :aria-selected="tab === t"
+                class="-mb-px border-b-2 px-2.5 py-2 text-sm"
+                :class="tab === t ? 'border-foreground font-semibold text-foreground' : 'border-transparent text-muted-foreground hover:text-foreground'"
+                data-testid="edit-tab"
+                :data-tab="t"
+                @click="tab = t"
+              >
+                {{ t === 'adjust' ? '调整' : `版本（${snapshots?.length ?? '…'}）` }}
+              </button>
+            </div>
+
+            <div class="min-h-0 flex-1 overflow-y-auto p-3">
+              <template v-if="loadState !== 'ready'">
+                <p class="text-xs text-muted-foreground">{{ loadState === 'error' ? '' : '正在读取…' }}</p>
+              </template>
+
+              <!-- 调整 -->
+              <template v-else-if="tab === 'adjust'">
+                <div class="grp">
+                  <h5>校正<span class="ml-1 font-normal text-muted-foreground">（按这个顺序生效）</span></h5>
+                  <div class="row">
+                    <span class="lab">旋转</span>
+                    <button type="button" class="tool" :disabled="!editable" data-testid="edit-rotate-left" @click="rotateBy(270)">
+                      <RotateCcwIcon class="size-3.5" />左转
+                    </button>
+                    <button type="button" class="tool" :disabled="!editable" data-testid="edit-rotate-right" @click="rotateBy(90)">
+                      <RotateCwIcon class="size-3.5" />右转
+                    </button>
+                    <button type="button" class="tool" :disabled="!editable" data-testid="edit-rotate-180" @click="rotateBy(180)">180°</button>
+                  </div>
+                  <div class="row">
+                    <span class="lab">纠斜</span>
+                    <input
+                      v-model.number="deskewAngle"
+                      type="range"
+                      :min="-DESKEW_MAX"
+                      :max="DESKEW_MAX"
+                      :step="DESKEW_STEP"
+                      :disabled="!editable"
+                      class="min-w-0 flex-1 accent-info"
+                      aria-label="纠斜角度"
+                      data-testid="edit-deskew"
+                    />
+                    <span class="w-12 text-right font-mono text-xs text-muted-foreground" data-testid="edit-deskew-value">{{ angleText(deskewAngle) }}</span>
+                  </div>
+                  <div class="row">
+                    <span class="lab" />
+                    <button type="button" class="tool" :disabled="!editable" title="逆时针 0.1°" @click="nudgeDeskew(-DESKEW_STEP)">−0.1°</button>
+                    <button type="button" class="tool" :disabled="!editable" title="顺时针 0.1°" @click="nudgeDeskew(DESKEW_STEP)">+0.1°</button>
+                    <button type="button" class="tool ghost" :disabled="!editable || !deskewAngle" data-testid="edit-deskew-reset" @click="deskewAngle = 0">归零</button>
+                    <span class="hint ml-auto">正数顺时针</span>
+                  </div>
+                  <div class="row">
+                    <span class="lab">裁剪</span>
+                    <button
+                      type="button"
+                      class="tool"
+                      :class="{ on: cropping }"
+                      :disabled="!editable"
+                      data-testid="edit-crop-toggle"
+                      @click="toggleCrop()"
+                    >
+                      <CropIcon class="size-3.5" />{{ cropping ? '框选好了' : '框选' }}
+                    </button>
+                    <span class="seg" role="radiogroup" aria-label="框外怎么处理">
+                      <button
+                        v-for="m in (['cut', 'fill'] as const)"
+                        :key="m"
+                        type="button"
+                        role="radio"
+                        :aria-checked="cropMode === m"
+                        :class="{ on: cropMode === m }"
+                        :disabled="!editable"
+                        data-testid="edit-crop-mode"
+                        :data-mode="m"
+                        @click="setCropMode(m)"
+                      >{{ m === 'cut' ? '裁掉' : '涂白' }}</button>
+                    </span>
+                    <button type="button" class="tool ghost ml-auto" :disabled="!editable || !settings.crop" data-testid="edit-crop-clear" @click="clearCrop()">
+                      清除
+                    </button>
+                  </div>
+                  <p v-if="cropping" class="hint mt-1 leading-relaxed" data-testid="edit-crop-hint">
+                    在图上拖出要保留的范围，拖四个角调整、拖框移动。{{ cropMode === 'cut' ? '框外裁掉。' : '框外涂白，尺寸不变。' }}
+                  </p>
+                  <p v-else-if="settings.crop" class="hint mt-1">
+                    框：{{ settings.crop.w }}×{{ settings.crop.h }}（{{ settings.crop.mode === 'fill' ? '框外涂白' : '框外裁掉' }}）
+                  </p>
+                </div>
+
+                <div class="grp" data-testid="edit-after">
+                  <h5>保存后</h5>
+                  <p class="text-[12.5px] text-foreground" data-testid="edit-after-version">{{ after.version }}</p>
+                  <p class="hint" data-testid="edit-after-format">格式：{{ after.format }}</p>
+                  <p v-if="after.review" class="hint" data-testid="edit-after-review">审核状态：{{ after.review }}</p>
+                  <p v-if="lockText" class="hint text-sealed" data-testid="edit-after-lock">{{ lockText }}</p>
+                  <template v-if="save.state === 'saving'">
+                    <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" data-testid="edit-progress">
+                      <b class="block h-full bg-info transition-[width]" :style="{ width: `${progressPct}%` }" />
+                    </div>
+                    <p class="hint">{{ progressText }}</p>
+                  </template>
+                  <div
+                    v-if="save.message"
+                    class="mt-2 rounded-md px-2.5 py-1.5 text-xs leading-relaxed"
+                    :class="save.tone === 'error' ? 'bg-destructive-soft text-destructive' : save.tone === 'ok' ? 'bg-ok-soft text-ok' : 'bg-muted'"
+                    data-testid="edit-message"
+                    :data-tone="save.tone"
+                  >
+                    {{ save.message }}
+                    <button
+                      v-if="save.conflict"
+                      type="button"
+                      class="ml-1 font-medium underline"
+                      data-testid="edit-reopen"
+                      @click="reopen()"
+                    >重新打开</button>
+                  </div>
+                  <p v-else-if="saveHint && save.state !== 'saving'" class="hint mt-1" data-testid="edit-save-hint">{{ saveHint }}</p>
+                </div>
+                <p class="hint leading-relaxed">再次打开修过的页，这里显示的是上次的设置，可以接着改（还是从原图重新生成，不会越修越糊）。</p>
+              </template>
+
+              <!-- 版本 -->
+              <template v-else>
+                <EditVersions
+                  v-if="snapshots"
+                  :snapshots="snapshots"
+                  :viewing="viewSid"
+                  :restoring="restoring"
+                  :disabled="busy || save.conflict"
+                  @view="onViewVersion"
+                  @restore="askRestore"
+                />
+                <div
+                  v-if="save.message && save.tone === 'error'"
+                  class="mt-2 rounded-md bg-destructive-soft px-2.5 py-1.5 text-xs leading-relaxed text-destructive"
+                  data-testid="edit-message"
+                  :data-tone="save.tone"
+                >
+                  {{ save.message }}
+                  <button v-if="save.conflict" type="button" class="ml-1 font-medium underline" data-testid="edit-reopen" @click="reopen()">重新打开</button>
+                </div>
+                <p class="hint mt-2 leading-relaxed">
+                  点一版在左边看它。恢复 = 再加一个新版本，内容和那一版一样（不复制图片）。
+                </p>
+              </template>
+            </div>
+          </aside>
+        </div>
+
+        <ConfirmDialog
+          v-model:open="restoreAsk.open"
+          :title="`把 v${restoreAsk.snap?.version_no ?? ''} 恢复为当前？`"
+          :description="restoreText"
+          confirm-text="恢复为当前"
+          :loading="!!restoring"
+          @confirm="doRestore"
+        />
+        <ConfirmDialog
+          v-model:open="discard.open"
+          :title="discard.title"
+          description="调整过的参数还没有保存为新版本，放弃后这一页不变。"
+          confirm-text="放弃修改"
+          destructive
+          @confirm="onDiscard"
+        />
+      </DialogContent>
+    </DialogPortal>
+  </DialogRoot>
+</template>
+
+<style scoped>
+.edit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: 1px solid #4a4a46;
+  background: #3a3a37;
+  color: #eee;
+  font-size: 12.5px;
+  white-space: nowrap;
+}
+.edit-btn:hover:not(:disabled) {
+  background: #45453f;
+}
+.edit-btn.ghost {
+  background: transparent;
+  border-color: transparent;
+  color: #bdbdb6;
+}
+.edit-btn.ghost:hover:not(:disabled) {
+  color: #fff;
+  background: #33332f;
+}
+.edit-btn.pri {
+  background: #fff;
+  border-color: #fff;
+  color: #1c1c1a;
+  font-weight: 500;
+}
+.edit-btn.on {
+  outline: 2px solid #60a5fa;
+  outline-offset: 1px;
+}
+.edit-btn:disabled {
+  opacity: 0.45;
+}
+.edit-kbd {
+  font: 11px var(--font-mono);
+  border: 1px solid #555;
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 4px;
+  background: #3a3a37;
+  color: #ddd;
+}
+.edit-kbd.pri {
+  background: #f1f0ec;
+  border-color: #ccc;
+  color: #555;
+}
+.grp {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  margin-bottom: 8px;
+}
+.grp h5 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  margin: 5px 0;
+}
+.row .lab {
+  min-width: 34px;
+  color: var(--foreground);
+}
+.hint {
+  font-size: 12px;
+  color: var(--muted-foreground);
+}
+.tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.tool:hover:not(:disabled) {
+  background: var(--muted);
+}
+.tool.ghost {
+  border-color: transparent;
+  color: var(--muted-foreground);
+}
+.tool.on {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+.tool:disabled {
+  opacity: 0.45;
+}
+.seg {
+  display: inline-flex;
+  background: var(--muted);
+  border-radius: 6px;
+  padding: 2px;
+}
+.seg button {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+}
+.seg button.on {
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.seg button:disabled {
+  opacity: 0.45;
+}
+</style>

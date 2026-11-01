@@ -5,8 +5,9 @@
 // 壳里的规则：
 // - 400 `invalid_cover`：去掉封面重传一次；
 // - 409 `conflict`（版本号刚被改了）：再发一次，第二次的结果照实给出（例如别人刚重扫成功，就是 `invalid_state`）；
-// - 其余错误不重试，交给 `describeRescanError()` 写成提示：`invalid_state` 是"上一次已经成功"（不是失败），
-//   `duplicate_content` 是"可能选错了文件"，写出 details 里的位置；
+// - 其余错误不重试，交给 `describeRescanError()` 写成提示：`invalid_state` 按 details 的当前版本类型（M12-1）分：rescan
+//   是"上一次已经成功"（不是失败），edit、restore 是"刚被修图（或恢复）后回去审核了"；`duplicate_content` 是"可能选错了
+//   文件"，写出 details 里的位置；
 // - 401、403 `forbidden`、426 走请求封装的全局处理（跳登录页、无权提示、整页升级提示），和 `request()` 一样。
 // - 选的文件先由壳核对，不合格的不发请求（重扫会把"已驳回"消耗掉，不能撤回）：扩展名、文件尾是否完整。
 // - 进度：壳发 `rescan:progress {file_id, phase: hashing|cover|uploading, sent, size}` 事件。
@@ -16,7 +17,7 @@
 
 import { ApiError, failResponse, HANDLE_ALL, isApiError } from '@/api/http'
 import { listRescans } from '@/api/rescans'
-import type { DuplicateContentDetails, LastReject, RescanItem, RescanResponse } from '@/api/types'
+import type { DuplicateContentDetails, LastReject, RescanItem, RescanResponse, RescanStateDetails } from '@/api/types'
 import { isShellError } from '@/lib/shell'
 import { invoke, listen } from '@/lib/wails'
 
@@ -234,7 +235,20 @@ export function describeRescanError(err: unknown, fileId: string, versionNo?: nu
     return { tone: 'error', title: '没有上传', detail: err instanceof Error ? err.message : String(err), location: null, canRetry: true, refresh: false }
   }
   switch (err.code) {
-    case 'invalid_state':
+    case 'invalid_state': {
+      // M12-1：details 带当前版本的类型。修图、恢复旧版本后已驳回的页回去审核了，不是"重扫成功"。
+      const t = (err.details as Partial<RescanStateDetails> | undefined)?.snapshot_type
+      if (t === 'edit' || t === 'restore') {
+        const v = (err.details as Partial<RescanStateDetails>).version_no
+        return {
+          tone: 'ok',
+          title: `这一页刚被${t === 'edit' ? '修图' : '恢复旧版本'}后回去审核了，不用再传`,
+          detail: `现在是 v${v ?? '?'}（${t === 'edit' ? '修图' : '恢复'}），已经不是"已驳回"了。列表已刷新。`,
+          location: null,
+          canRetry: false,
+          refresh: true,
+        }
+      }
       return {
         tone: 'ok',
         title: '这个文件已经不是"已驳回"了',
@@ -243,6 +257,7 @@ export function describeRescanError(err: unknown, fileId: string, versionNo?: nu
         canRetry: false,
         refresh: true,
       }
+    }
     case 'duplicate_content': {
       const d = isDuplicate(err.details) ? err.details : null
       if (d && d.file_id === fileId) {

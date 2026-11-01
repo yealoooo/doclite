@@ -68,6 +68,8 @@
   --color-sealed-foreground: var(--sealed-foreground);
   --color-modifying: var(--modifying);
   --color-modifying-soft: var(--modifying-soft);
+  --color-edited: var(--edited);
+  --color-edited-soft: var(--edited-soft);
   --color-canvas: var(--canvas);
   --color-folder: var(--folder);
   --color-folder-fill: var(--folder-fill);
@@ -123,6 +125,9 @@
   --sealed-foreground: #ffffff;
   --modifying: #0f766e;
   --modifying-soft: #dcf3ef;
+  /* 已修图（M12：当前版本是修图、恢复出来的），和修图窗口里的版本角标。 */
+  --edited: #0e7490;
+  --edited-soft: #e0f2f7;
   /* 看图区的底色（大图、对比、原图）。 */
   --canvas: #e4e4e7;
   /* 文件夹图标（FolderGlyph）。 */

@@ -6,8 +6,8 @@
 // - 壳只放行 Call.ByName（Bridge.Invoke）和取消调用（client/BRIDGE.md 的"桥的白名单"），运行时的其他对象
 //   （Browser、Clipboard、Window……）在壳里一律 403，不要用。
 // - 命令：壳只绑定了一个方法 `Bridge.Invoke(命令, 参数)`，按命令名分发：`invoke('probe_server', { url })`。
-// - 命令失败时 reject 的值是 `{kind, message}`（ShellError，见 lib/shell.ts）：壳返回的错误在运行时的 RuntimeError
-//   的 cause 里，这里取出来；调用本身出错（运行时没加载）转成 kind `internal`。客户端没有这个命令（比页面旧）时
+// - 命令失败时 reject 的值是 `{kind, message, code?}`（ShellError，见 lib/shell.ts）：壳返回的错误在运行时的 RuntimeError
+//   的 cause 里，这里取出来（code 是更细的错误码，M12-2 起修图的命令带）；调用本身出错（运行时没加载）转成 kind `internal`。客户端没有这个命令（比页面旧）时
 //   kind 是 `unsupported`；页面已经知道客户端没有这项能力时（shell_info 的 capabilities）不发出去，直接 reject
 //   `unsupported`（见 lib/client.ts 的 commandCapability）。
 // - 事件：壳用 `app.Event.Emit(名字, 数据)` 发，这里收到的是数据本身。
@@ -45,6 +45,7 @@ const INVOKE = 'doclite/client/internal/shell.Bridge.Invoke'
 interface ShellErrorLike {
   kind: string
   message: string
+  code?: string
 }
 
 function isShellErrorLike(v: unknown): v is ShellErrorLike {
@@ -56,14 +57,18 @@ function isShellErrorLike(v: unknown): v is ShellErrorLike {
   )
 }
 
+function pick(v: ShellErrorLike): ShellErrorLike {
+  return typeof v.code === 'string' && v.code ? { kind: v.kind, message: v.message, code: v.code } : { kind: v.kind, message: v.message }
+}
+
 function toShellError(e: unknown): ShellErrorLike {
   const cause = (e as { cause?: unknown } | null)?.cause
-  if (isShellErrorLike(cause)) return { kind: cause.kind, message: cause.message }
-  if (isShellErrorLike(e)) return { kind: e.kind, message: e.message }
+  if (isShellErrorLike(cause)) return pick(cause)
+  if (isShellErrorLike(e)) return pick(e)
   return { kind: 'internal', message: e instanceof Error ? e.message : String(e) }
 }
 
-/** 调壳的命令。失败时 reject `{kind, message}`。 */
+/** 调壳的命令。失败时 reject `{kind, message, code?}`。 */
 export async function invoke<T>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
   const cap = commandCapability(cmd)
   if (cap && shellCapabilitiesKnown() && !shellHas(cap)) {

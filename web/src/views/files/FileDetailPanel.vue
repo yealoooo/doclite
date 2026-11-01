@@ -6,6 +6,8 @@
 // - 选中多个：数量和汇总（大小、低 DPI、无封面），图片信息经 image-info store 合批获取。
 // - 什么都没选：当前文件夹的信息（位置、路径编码、原件位置、子项数）。
 // - 当前文件夹可以编辑名称和备注（M1-12）。
+// - M12-3：当前快照是修图、恢复出来的标"已修图"；审的不是当前版本时（修图、恢复不改已通过的状态）审核一行写
+//   "审的是 v2，当前 v3"（按 snapshots 每一版的 review）。
 // - 单个文件的归类信息（M3-7，只读，用户决定 Q10）：CatalogPlacementInfo 自己取 files/{fid}/catalog，只给档号
 //   （为空时"第 n 件"）、题名、第几页，没挂接时"未归类"；`refreshToken`、`catalogRefreshToken` 变了重新取。
 import { HistoryIcon, LoaderCircleIcon, PencilIcon } from '@lucide/vue'
@@ -23,9 +25,11 @@ import { formatDateTime } from '@/lib/format'
 import {
   colorModeLabel,
   formatBytes,
+  isEditedType,
   isLowDpi,
   logActionLabel,
   logSummary,
+  reviewedVersionNote,
   reviewStatusOf,
   snapshotTypeLabel,
 } from '@/lib/files'
@@ -81,6 +85,8 @@ const current = computed(() =>
     ? (snapshots.value?.[snapshots.value.length - 1] ?? null)
     : null,
 )
+/** "审的是 v2，当前 v3"（快照取到之后）。 */
+const reviewedNote = computed(() => (current.value && file.value ? reviewedVersionNote(snapshots.value, file.value.review_status) : null))
 /** 规格：快照取到之前先用 batch 的。 */
 const spec = computed(() => current.value ?? info.value ?? null)
 
@@ -190,6 +196,11 @@ const summary = computed(() => {
           <template v-if="current">
             v{{ current.version_no }} · {{ snapshotTypeLabel(current.snapshot_type) }}
             <span class="text-muted-foreground">（共 {{ snapshots!.length }} 个）</span>
+            <span
+              v-if="isEditedType(current.snapshot_type)"
+              class="ml-1 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
+              data-testid="detail-edited"
+            >已修图</span>
           </template>
           <template v-else>v{{ file.version_no }}</template>
         </dd>
@@ -224,6 +235,7 @@ const summary = computed(() => {
         <dd>
           <StatusBadge :status="reviewStatusOf(file.review_status)" size="md" dot />
           <span class="ml-1.5 text-xs text-muted-foreground">第 {{ file.review_round }} 轮</span>
+          <div v-if="reviewedNote" class="text-xs text-warn" data-testid="detail-reviewed-version">{{ reviewedNote }}</div>
         </dd>
         <!-- 封面正常时不占一行；没有封面、取不到地址时写明原因。 -->
         <template v-if="info && (info.url_error || !info.cover_url)">

@@ -357,7 +357,12 @@ async function waitReady(page, fileId, states = ['ready', 'unsupported'], timeou
         const el = document.querySelector('[data-testid=review-page]')
         if (!el || !el.dataset.current) return false
         if (fid && el.dataset.current !== fid) return false
-        return st.includes(el.dataset.phase)
+        if (!st.includes(el.dataset.phase)) return false
+        // 浏览器里（M10-2 起只显示封面）phase 马上就是 unsupported，封面可能还在加载：这时还不能审（seen 是 none），
+        // 要等封面有了结果（M12-3 跑回归时发现的竞争）。
+        if (el.dataset.phase !== 'unsupported') return true
+        const v = document.querySelector('[data-testid=image-viewer]')
+        return !v || !['loading'].includes(v.dataset.cover)
       },
       { timeout, polling: 50 },
       fileId ?? null,
