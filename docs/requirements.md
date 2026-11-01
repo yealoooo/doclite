@@ -138,13 +138,13 @@
 
 - **项目文件树锁**（每项目一把）：共享 = 建或改名文件夹、上传、复制、移动文件、重扫、修图、恢复旧版本、删单个文件、审核写、改项目；排他 = 移动文件夹、删子树、删项目。
 - **项目归类树锁**（每项目一把）：共享 = 建或改名节点、条目增改移删和状态、挂接、项目改名；排他 = 移动或删节点子树、改 category_code/type、批量重算档号。
-- **顺序**：归类树锁 → 节点行 → 条目行（id 升序）→ 文件树锁 → 项目行 → files 行（id 升序）→ folders 行 → 存储配置行 → 内容锁。**例外**（M7-2）：复制在内容锁里重读源快照，发现它刚被存储迁移改到别的存储时，在内容锁之后再对那个存储配置行拿 FOR KEY SHARE（和插入快照时外键检查拿的锁一样）；不会成环，因为对存储配置行拿 FOR UPDATE 的只有设默认、停用、删除，它们不拿也不等内容锁、树锁、files 行、folders 行。存储迁移改快照位置的事务：job 行 → 存储配置行（FOR KEY SHARE）→ 内容锁 → 快照行。
+- **顺序**：归类树锁 → 节点行 → 条目行（id 升序）→ 文件树锁 → 项目行 → files 行（id 升序）→ folders 行 → 存储配置行 → 内容锁。**例外**（M7-2；M12 的恢复旧版本同）：复制、恢复在内容锁里重读源快照，发现它刚被存储迁移改到别的存储时，在内容锁之后再对那个存储配置行拿 FOR KEY SHARE（和插入快照时外键检查拿的锁一样）；不会成环，因为对存储配置行拿 FOR UPDATE 的只有设默认、停用、删除，它们不拿也不等内容锁、树锁、files 行、folders 行。存储迁移改快照位置的事务：job 行 → 存储配置行（FOR KEY SHARE）→ 内容锁 → 快照行。
 - **审核不等归类**：审核不拿归类锁、不锁条目；拿着文件树锁的事务不等归类的锁和行；挂接、项目改名这类两棵树都要的操作，先拿归类锁和归类行，最后拿文件树锁【总控】。
 - **files 行是每个文件的写锁**：分配、改派、审核、撤回、重扫、删除、挂接、移出都先锁它，锁后重读 folder_files；所以挂接和删除已归类文件互斥。
 - **封存检查和归档读文件清单要互斥**【总控】：归档、重新归档读来源文件夹的文件清单，和往这个文件夹上传、移入移出、复制进去、删除不能交错（否则可能"刚归档完又进来一个文件"）。**做法（M9-1）**：两边都锁同一个文件夹行（FOR NO KEY UPDATE）——文件目录的写在"文件树共享锁 → files 行 → folders 行"之后锁住要改的文件夹再查封存；归档、重新归档在"归类树锁 → 节点或条目行 → 文件树共享锁 → 来源文件夹行（id 升序）"之后读清单，**之后不再锁 files 行**（否则和 files → folders 的顺序成环）；档号咨询锁 6005 在文件夹行之后按键排序一次拿全。catalog 直接锁 folders 行是模块边界的例外（folder 依赖 catalog，反过来调不了）。并发测试"同一文件夹同时归档和上传"。
 - 行锁用不挡外键检查的 `FOR NO KEY UPDATE`，例外只有任务领取的 `SKIP LOCKED`。
 - **等锁超时**【总控 M10-1】：每个连接 `lock_timeout = 30s`（`DATABASE_URL` 里可以改），等锁超过就报错，接口返回 503 `busy`（"有别的操作正在进行，请稍后再试"），不无限地等；不设 `statement_timeout`（导出要读很久）。连接池没写 `pool_max_conns` 时上限 20。
-- **内容锁**：上传、重扫按（项目, sha256）加锁、锁内复查重。建导出任务不拿树锁，在一致快照里只插新行。事件提交后才发。
+- **内容锁**：上传、重扫按（项目, sha256）加锁、锁内复查重；复制、恢复旧版本按源快照的 sha256 加锁、锁内重读源快照（存储迁移会改它的位置），修图不拿（M12）。建导出任务不拿树锁，在一致快照里只插新行。事件提交后才发。
 - （可简化：内容锁、任务领取锁、存储配置表锁、重扫按文件的锁可用进程内互斥；但"同内容并发只入库一个""同一文件重扫串行"必须保证。）
 
 ## 4. 权限和角色
@@ -231,10 +231,10 @@
   - 写库失败留下的对象只记警告。对象带 `Cache-Control: private, max-age=<预签名有效期>, immutable`，元数据存原始文件名。临时文件总要删，启动时清残留（可简化：原版为多实例共用临时目录做了文件锁）。
 - **文件头**（不解码像素）：按魔数只收 JPEG、PNG、TIFF、BMP（`BM`）、GIF（`GIF87a`/`GIF89a`）、WebP（`RIFF????WEBP`）【BMP、GIF、WebP 用户 2026-10-26 加】；其他（含 BigTIFF、HEIC）415 `unsupported_media_type`；空、截断、读不出 400 `invalid_image`。读宽高、DPI（四舍五入；没写为空，显示"未知"；BMP 看像素/米，0 算没写；GIF、WebP 没有 DPI）、颜色模式（调色板 color，1 位 bw，单通道 gray，其余 color；BMP（≤ 8 位）、GIF 只有调色板，调色板全是灰色时按单通道算——1 位 bw、其余 gray，否则 color；WebP 都是 color）、方向（JPEG 看 EXIF，TIFF 看 Orientation，PNG、BMP、GIF、WebP 不看；5–8 交换宽高，存转正后的）。多页 TIFF、多帧 GIF、动画 WebP 拒绝（400，提示拆页或保存成单张）；BMP、GIF、WebP 里 Go 解码不了的写法上传时按文件头拒绝（400，提示换个保存格式重扫）：BMP 的 OS/2 和少见版本文件头、RLE / 位域 / 内嵌 JPEG 或 PNG、16 位，GIF 第一帧没有占满画布，WebP 透明度标记和数据对不上；像素 > `MAX_IMAGE_PIXELS`（3 亿）400。（可简化：原版对畸形 JPEG/EXIF 容错很细，常见文件即可，但壳读方向要和 server 一致。）
 - **封面**【用户 2026-09-28】：JPEG，长边 400（不放大），质量约 75，按转正后的方向、不带 EXIF 方向，透明铺白。只由客户端（壳）本机生成【M10-2：浏览器只是开发工具，浏览器上传和前端生成封面的代码已删】；生成不了就不带。server 校验：≤ 256 KiB、是 JPEG 有 SOF、以 `FF D9` 结尾、长边 ≤ 400 且 ≤ 原图、方向 2–8 拒绝、横竖一致、短边比例差 ≤ 1 像素；不合规 400 `invalid_cover`（什么都没写），客户端去掉封面重传：**封面可以缺，不能因封面丢页**。
-- **查重**【用户 2026-09-27】：同项目未删除文件的当前版本、或当前版本的原图（修过的页，见 5.12；2026-11-01 加）sha 相同 → 409 `duplicate_content`（details 带已有文件位置）；别的项目不算。**先判断断网重试**：同文件夹有 upload_name 和 sha 都相同的文件 → 200 返回已有文件。没有"仍然上传"，要保留同内容用复制。壳的预检 `files:check {file_name, sha256, size}` → `{duplicate, already_uploaded, final_name}`。
+- **查重**【用户 2026-09-27】：同项目未删除文件的当前版本、或当前版本的原图（修过的页，见 5.12；2026-11-01 加）sha 相同 → 409 `duplicate_content`（details 带已有文件位置）；别的项目不算。**先判断断网重试**：同文件夹有 upload_name 和 sha 都相同的文件（比当前版本或它的原图，修过的页也认，2026-11-01）→ 200 返回已有文件。没有"仍然上传"，要保留同内容用复制。壳的预检 `files:check {file_name, sha256, size}` → `{duplicate, already_uploaded, final_name}`。
 - **响应** 201：file_id、snapshot_id、folder_file_id、file_name、renamed、sort_no、version_no、宽高、dpi、color_mode、file_size、has_cover、warnings（`low_dpi` < 200、`dpi_unknown`）。
 - **文件目录的上传按钮**：只在客户端里（"上传文件""上传文件夹"入上传队列，"上传文件夹"按相对路径逐层建文件夹）；浏览器里只提示"请在客户端中使用"【M10-2：浏览器上传已删】。
-- **重扫** `POST /api/files/{fid}/rescan`（同格式）：只收 rejected（否则 409 `invalid_state`，客户端据此认为上次已成功）；追加 rescan 快照、轮次 +1、→ pending，给最近一次驳回它的人新增 open；那人不能再审（停用、没 review 菜单、失去授权任一条）→ unassigned、日志记 skipped_reviewer【用户 2026-10-07】；一个短事务完成。也查重【用户 2026-10-04】：和别的文件（当前版本或它的原图）或自己当前版本相同 409，和自己更早版本（含当前版本的原图）相同放行。版本号对不上 409 `conflict`。同一文件重扫串行。
+- **重扫** `POST /api/files/{fid}/rescan`（同格式）：只收 rejected（否则 409 `invalid_state`，details 带 review_status 和当前版本的 version_no、snapshot_type：当前版本是 rescan 的，客户端认为上次已成功；是 edit、restore 的，是刚被修图、恢复后回去审核了，M12）；追加 rescan 快照、轮次 +1、→ pending，给最近一次驳回它的人新增 open；那人不能再审（停用、没 review 菜单、失去授权任一条）→ unassigned、日志记 skipped_reviewer【用户 2026-10-07】；一个短事务完成。也查重【用户 2026-10-04】：和别的文件（当前版本或它的原图）或自己当前版本相同 409，和自己更早版本（含当前版本的原图）相同放行。版本号对不上 409 `conflict`。同一文件重扫串行。
 - **待重扫** `GET /api/projects/{pid}/rescans`：rejected 的文件，带文件夹备注（原件位置）和最近一次驳回（人、原因、说明、版本）。
 
 ### 5.7 看图（M1、M2）
@@ -265,7 +265,7 @@
 - **改派**：单个（已不是 open 或不是 pending 409；原来就是这人 200 `changed:false`）；批量（选中 ≤ 500，或某人在某子树的全部待审 ≤ 1 万）；只改 pending 的，其余跳过。
 - **审核** `POST /api/files/{fid}/review {result, reject_reasons?, comment?, snapshot_id?}`：不是 pending 409 `invalid_state` → 不是自己的 403 `not_assignee`（负责人、admin 也一样）→ 快照不是当前版本 409 `conflict`。
 - **驳回原因**【Q4】：至少一个，只从项目列表选（区分大小写，重复算一个）；选 other 时说明必填；说明 ≤ 500 字、无控制字符（换行制表可以）。通过不能带原因，可带说明。
-- **批量通过**【Q9】：选中 1–500，一个事务；依次 404 → 409 → 403，有一类就整体不做。**撤回通过**【Q8】：只有 review 的只能撤自己的，有 review_assign 的能撤任何人的；不做撤回驳回。
+- **批量通过**【Q9】：选中 1–500，一个事务；依次 404 → 409 → 403，有一类就整体不做。请求可带 `snapshot_ids`（`{file_id: 看到的 snapshot_id}`，可选，不带照旧）：带了就要每个 file_id 都有，有页的当前版本不是看到的那一版 → 409 `conflict`（details.ids），整体不做【用户 2026-11-01：修图后待审的页内容会变】。**撤回通过**【Q8】：只有 review 的只能撤自己的，有 review_assign 的能撤任何人的；不做撤回驳回。
 - `GET review-settings` → `{reject_reasons, rescan_reassign, comment_max_chars: 500, max_batch_files: 500, max_folder_files: 10000}`。
 - **读接口**：只含未删除的；folder_id 是子树；列表按文件夹 path_code、sort_no、file_id 排，keyset 分页（limit 默认 500、≤ 2000，cursor 原样回传）；计数不受分页影响，和列表同一只读快照。
   - **我的审核** `GET /api/me/reviews?project_id=&folder_id=&state=all|open|approved|rejected&low_dpi=`：project_id 必填（待办跟随项目切换，Q12）；每文件取最近一次分给我、没取消的那行，`is_current` 标是否仍有效；带各标签计数、按文件夹计数、"其他项目还有 n 个待审"。
@@ -439,11 +439,11 @@
 审核员可以修完直接通过，修的人和审的人是同一个【用户 2026-11-01】。
 
 **接口**：
-- `POST /api/files/{fid}/edit`：multipart，字段按序各一次：`expected_version_no`（必填，打开时的当前版本号）、`edit_ops`（必填）、`content_sha256`（可选）、`cover`（可选）、`file`（必填，最后）；大小、文件头、封面校验、超限、客户端断开后照常做完，都同上传；不查重。→ 201，响应同重扫（图片信息 + folder_id、review_status、review_round、reviewer_id）。
-- `POST /api/files/{fid}/restore {snapshot_id, expected_version_no}` → 201，响应同上；snapshot_id 不是这个文件的 404。
+- `POST /api/files/{fid}/edit`：multipart，字段按序各一次：`expected_version_no`（必填，打开时的当前版本号）、`edit_ops`（必填）、`content_sha256`（可选）、`cover`（可选）、`file`（必填，最后）；大小、文件头、封面校验、超限、客户端断开后照常做完，都同上传；不查重。→ 201，响应同重扫（图片信息 + folder_id、review_status、review_round、reviewer_id：待审时是现在分给的人，否则 null）。edit、restore 快照的 upload_name 都为空。
+- `POST /api/files/{fid}/restore {snapshot_id, expected_version_no}` → 201，响应同上；snapshot_id 不是这个文件的 404。顺序：参数 400 → 文件已删除 404 → snapshot_id 不是这个文件的 404 → 已是当前版本 409 `invalid_state` → 版本号 409 `conflict` → 存储停用 409 `storage_unavailable`。
 - 检查顺序：菜单 403 → 项目 404 / 403 → 参数 400（edit_ops 不是对象、没有 settings、太大）→ 文件已删除 404 → 当前版本号不是 expected_version_no 409 `conflict`（"这一页已经有新版本（v3），请重新打开再修"）→ 内容 400（文件头、封面）。
 - 菜单：`image`、`files`、`scan`、`review` 任一 + 能进项目【用户 2026-10-30：谁能修不限制；内置角色都有 files】。
-- 加锁同重扫：同一个文件的重扫、修图、恢复共用一个进程内互斥，串行；对象在事务外传；短事务"文件树共享锁 → files 行 → 重读 → 存储配置行 → 插快照 →（已驳回时）分回 → 日志"，不拿内容锁；写库失败的对象记孤儿；提交后发 files.changed。
+- 加锁同重扫：同一个文件的重扫、修图、恢复共用一个进程内互斥，串行；对象在事务外传；短事务"文件树共享锁 → files 行 → 重读 → 存储配置行 → 插快照 →（已驳回时）分回 → 日志"；修图不拿内容锁，恢复和复制一样拿内容锁、锁内重读被恢复的那一版（存储迁移会改它的位置）；写库失败的对象记孤儿；提交后发 files.changed。
 - 日志：edit 带 folder、folder_path、file_name、version_no、review_status、review_round，批量时带 batch_id；restore 另带 from_version_no；分回审核人的写法同重扫。
 - 读接口加字段：`GET files/{fid}/snapshots` 每个版本加 `base_snapshot_id`、`parent_snapshot_id`、`edit_ops`、`review`（审过这一版的最近一次结果：result、reject_reasons、comment、审核人名、时间；没审过为 null）；`POST files/batch` 每项加 `snapshot_type`。
 
@@ -522,7 +522,7 @@
 | POST files/batch · GET files/{fid}/snapshots | 登录 | 图片、版本（M12 加字段，见 5.12） |
 | GET files/{fid}/logs | files | 日志 |
 | POST projects/{pid}/review-assignments · review-assignments/{id}/reassign · projects/{pid}/review-assignments:reassign · GET …/reviewers · …/review-summary · …/review-assignments | review_assign | 分配、改派、查询 |
-| GET me/reviews · POST files/{fid}/review · projects/{pid}/reviews:approve | review | 我的审核、审、批量通过 |
+| GET me/reviews · POST files/{fid}/review · projects/{pid}/reviews:approve | review | 我的审核、审、批量通过（M12 起可带 snapshot_ids） |
 | POST files/{fid}/reopen · GET files/{fid}/reviews | review 或 review_assign | 撤回、分配历史 |
 | GET …/review-settings · …/catalog-settings · POST …/catalog-placements · GET files/{fid}/catalog · …/stream | 能进项目 | 设置、归类信息、SSE |
 | projects/{pid}/archive-categories（GET/POST）· {id}（PATCH/DELETE） | catalog | 节点 |
@@ -547,7 +547,7 @@
 - **2026-10-25**：文件夹内调序、文件名搜索和排序（用户同意新增接口 `PUT folders/{id}/order`、`GET folders/{id}/search`，不改表）。见 5.5。
 - **2026-10-26**：上传加 BMP、GIF、WebP（M11-7），要能上传、在客户端看图（封面、切块）、导出 PDF；其余照旧——多页 TIFF、多帧 GIF、动画 WebP、少见编码（算术编码 JPEG、JPEG 2000 等）、HEIC 仍然拒收，新格式里 Go 解码不了的写法上传时就拒收。key 扩展名 bmp、gif、webp（硬性规则 7），不改表。见 5.6、5.11。
 - **2026-10-30（修图，Mockup `doclite-project/doclite-image-editor.html` v1）**：修图做成内置功能，不用外部软件。先做只在客户端处理的经典处理（旋转、纠斜、裁剪和去黑边、去噪点、背景白化、二值化），硬性规则 11 不改；AI 去污、OCR 以后放服务端，到时要改规则 11。谁能修不限制，新菜单"图像处理"给全部内置角色。入口：图像处理页、文件目录、审核台，另有待重扫。已驳回的修完和重扫一样回去再审；已通过的状态不变。见 5.12。
-- **2026-11-01**：Mockup 第 6 节的五条都按建议：黑白结果存 1 位 PNG（不做 TIFF G4）；JPEG 质量 95；处理项按固定顺序生效；审核员可以修完直接通过；图像处理页按文件夹选页，先预览再整批处理，能整批撤销。另外几条在 2026-10-31 向用户说明过，用户没反对：不改表，用 0001 已有的 base_snapshot_id、parent_snapshot_id、edit_ops；批次号记在 edit_ops 和日志里，不建批次表；上传查重加上"当前版本的原图"；复制一页修过的图，新文件以修好的图为原图；迁移 0009 只加菜单。见 5.12。
+- **2026-11-01**：Mockup 第 6 节的五条都按建议：黑白结果存 1 位 PNG（不做 TIFF G4）；JPEG 质量 95；处理项按固定顺序生效；审核员可以修完直接通过；图像处理页按文件夹选页，先预览再整批处理，能整批撤销。另外几条在 2026-10-31 向用户说明过，用户没反对：不改表，用 0001 已有的 base_snapshot_id、parent_snapshot_id、edit_ops；批次号记在 edit_ops 和日志里，不建批次表；上传查重加上"当前版本的原图"；复制一页修过的图，新文件以修好的图为原图；迁移 0009 只加菜单。见 5.12。M12-1 审查后用户同意：批量通过可带每页看到的快照（`snapshot_ids`），有页刚有了新版本整批 409 `conflict`（5.8）。
 
 ## 10. 总控代定的规则
 

@@ -523,7 +523,7 @@
 
 **排期：** M12-1 ∥ M12-2 → M12-3 → M12-4 → M12-5 → M12-6。M12-4、M12-5 要用户提供几十页真实扫描件（歪的、带黑边的、倒置的、发黄的、有噪点的、带红章的），用来调参数。
 
-### [ ] M12-1 server：修图和恢复接口、新菜单
+### [x] M12-1 server：修图和恢复接口、新菜单
 - 迁移 0009：菜单 `image`（`/image`，sort_no 35），给 5 个内置角色。
 - 快照要读写 `base_snapshot_id`（`Snapshot`、`snapshotColumns`、`InsertSnapshot`）。`InsertCopy` 不把它带到新文件。加常量 SnapshotEdit、SnapshotRestore、ActionEdit、ActionRestore。
 - `POST files/{fid}/edit`、`POST files/{fid}/restore`（5.12）放在 review 模块：和重扫共用按文件的互斥，也共用分回审核人的逻辑。
@@ -540,8 +540,15 @@
   - 权限表：image、files、scan、review 能修，只有 catalog 的 403。
 - 和重扫、审核有并发，合并前做一轮独立审查。
 - **先读：** requirements 2、3.5、3.6、5.6、5.7、5.8、5.12；`server/internal/review/rescan.go`；`server/internal/file/{shared,upload,store}.go`。
+- **结果**（f08c27f，2026-11-01）：
+  - 重扫、修图、恢复共用 `review.addVersion`（按文件的互斥改名 `s.versions`）；修图、恢复在 `review/edit.go`。`file.ReceiveForm` 可指定最前面的必填字段。
+  - **和 5.12 原文的出入（已同步 requirements）**：恢复和复制一样拿内容锁、锁内重读被恢复的那一版（存储迁移会改它的位置）；修图不拿。恢复的检查顺序：参数 → 文件 404 → snapshot_id 不是这个文件的 404 → 已是当前版本 409 invalid_state → 版本号 409 conflict → 存储停用 409。
+  - 独立审查后补的：重扫 409 invalid_state 的 details 带 review_status 和当前版本的 version_no、snapshot_type；断网重试在当前版本或它的原图上比 upload_name 和 sha（修过的页重传原扫描件仍是 200）；edit_ops 里的 `\u0000`、不成对的代理项 400；恢复的请求脱离客户端断开；**批量通过加可选的 `snapshot_ids`**（`{file_id: snapshot_id}`，键要和 file_ids 一一对应，否则 400；有页的当前版本对不上整批 409 conflict、details.ids）【用户 2026-11-01 同意】。
+  - 新增 API 测试 6 个（`image_edit_test.go`，`-run 'Image'`），菜单相关的 4 个旧测试同步；改到的模块和归类、导出的 API 测试都过了。
+  - **给 M12-3**：snapshots 每版加 `base_snapshot_id`、`parent_snapshot_id`（string|null）、`edit_ops`（对象|null；copy 的是 `{source_file_id, source_snapshot_id}`，restore 的是 `{source_snapshot_id, source_version_no, settings?}`）、`review`（`{result, reject_reasons, comment, reviewer_id, reviewer_name, reviewed_at}`|null）；batch 每项加 `snapshot_type`。修图的错误码：400 invalid_input / invalid_image / invalid_cover / checksum_mismatch，404，409 conflict / storage_changed，413，415。web 的批量通过要带 snapshot_ids；/scan 待重扫按 409 details 区分"已重扫过"和"刚被修图后回去审核了"。
+  - 遗留：迁移 0009 后侧栏就有"图像处理"，/image 页要到 M12-3 才有。
 
-### [ ] M12-2 client：处理引擎（手动的几项）
+### [x] M12-2 client：处理引擎（手动的几项）
 - **参数和生成**：参数模型（edit_ops 的 settings）；从原图生成：旋转、手动纠斜、裁剪和涂白。
 - **编码**：
   - JPEG 质量 95，写 JFIF 的 DPI；
@@ -557,6 +564,14 @@
   - 写进去的 DPI，imagehdr 能读出来；
   - 同一组参数生成两次，结果一样。
 - **完成标志：** client 的检查通过；用样本手工修几页，server 收下，看图和导出 PDF 都正常。
+- **结果**（809f309，2026-11-01）：
+  - 引擎 `client/internal/imageedit`（参数、几何、编码、内存估算）；壳 `internal/shell/imageedit.go`；上传 `upload.Client.Edit`（和上传队列共用 `send`）；`imagecache.FetchOriginal`；`tiles.Pixels`；桥错误加可选的 `code`。
+  - 桥（能力 `imageedit`，BRIDGE.md "修图"一节）：`imageedit_preview {fileId, snapshotId, settings, beforeCrop?}` → 预览地址 `/shell/img/edit/<n>.jpg`、预览宽高、`full_width/full_height`（裁剪框的坐标系）、`output_*`、format、color_mode、dpi；`imageedit_save {fileId, snapshotId, expectedVersionNo, settings, batchId?}` → server 响应或原样的 error、格式、大小、sha、封面、各阶段耗时；事件 `imageedit:progress`。错误 code：not_found、invalid_settings、not_supported_yet、too_large、unsupported_format、unsupported、corrupt、canceled、superseded（预览）、busy（保存）、download_failed。`deskew.angle` 正数顺时针。
+  - 输出：1 位结果写 1 位**灰度** PNG（Go 的 png 写成调色板，imagehdr 会记成彩色）；x/image/tiff 的编码器写假的 72 DPI、彩色带 alpha，所以 TIFF 是自写的（8 位灰度 / RGB，Deflate + 水平预测器，DPI 标签）。
+  - 内存：和封面、切块共用 `tiles.MemoryBudget`（1.5 GiB），超了 `too_large`；预览的缩小图（最多 2 张，每张约 12 MB）常驻、不算预算。
+  - 实测（M3 Pro，A4 300 dpi 彩色）：保存 JPEG 约 0.3 秒、TIFF 0.43 秒、**彩色 PNG 原图 2.4 秒**（Go 的 png 编码慢；办公电脑可能过 3 秒，少见，先不改，要提速就用 BestSpeed）；预览首次约 0.1 秒、之后每次约 0.05 秒。
+  - **联调**（总控 2026-11-01，临时测试不提交）：18 种单页样本 × 3 组参数共 54 页，server 全部 201，mime、宽高、DPI、颜色都对；预签名地址下载的原图和封面 sha 一致；恢复 v1、v2 正确；归档、锁定后导出 PDF 和原图包都成功，PDF 里 JPEG 原样嵌入、1 位 PNG 和带预测器的 TIFF 像素逐行一致。
+  - 遗留：ICC 和 EXIF 其他信息不保留；TIFF 横竖 DPI 不同时都写成 X；`cmd/devshell` 没有修图命令（M12-3 的截图脚本要模拟或接进去）；批量要"一批同时 2 页"，现在保存是全局只做一个（M12-4 改成按批调度）。
 
 ### [ ] M12-3 web：修图窗口、版本页签、各处入口
 - **修图窗口**：调整、版本、恢复、保存后的说明、各种出错提示。三个清理项（去噪点、背景白化、二值化）到 M12-5 再显示。
