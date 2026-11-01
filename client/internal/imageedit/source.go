@@ -1,0 +1,270 @@
+package imageedit
+
+import (
+	"context"
+	"errors"
+	"image"
+	"math"
+	"runtime"
+	"runtime/debug"
+	"time"
+
+	"doclite/client/internal/imagehdr"
+	"doclite/client/internal/imgdecode"
+	"doclite/client/internal/tiles"
+)
+
+// 解码、内存预算：
+//   - 解码用 imgdecode（和封面、切块同一套），读像素、转正、铺白用 tiles.Pixels；
+//   - 整张处理的内存按文件头估（[Source.Estimate]），和封面、切块共用 tiles.MemoryBudget（1.5 GiB）：单张超过它的
+//     不修（too_large，界面提示"这张图太大，不能在本机修"），预算不够时等别的解码做完；
+//   - 大图在各阶段之间主动回收一次（同切块）：估算按"同时存活的数据 ×2"算，不回收的话 Go 的堆会涨得更高。
+
+// bigImage：估算超过它的图在阶段之间主动回收内存（同 tiles、封面）。
+const bigImage = 64 << 20
+
+// Source 是读过文件头的原图。
+type Source struct {
+	src *imgdecode.Source
+	// Info 是文件头（宽高是转正后的）。
+	Info imagehdr.Info
+}
+
+// Open 读原图的文件头（像素总数上限同上传，imagehdr.DefaultMaxPixels）。
+func Open(path string) (*Source, error) {
+	src, err := imgdecode.Open(path, imagehdr.DefaultMaxPixels)
+	if err != nil {
+		return nil, decodeError(err)
+	}
+	return &Source{src: src, Info: src.Info}, nil
+}
+
+// Estimate 是全尺寸生成、输出成 out 时内存峰值的估算（字节）。几个阶段同时存活的数据（px 是像素数，R = px × 通道数）：
+// 解码（解出来的图 + TIFF 条带的缓冲，同 tiles.DecodeEstimate）→ 转正（解出来的图 + R）→ 旋转、纠斜、裁剪（每步 2R）
+// → 编码：JPEG、PNG 彩色要一份 RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，
+// 封面的 RGBA 在编码之前用完）。取最大的那段 ×2（Go 的垃圾回收留的余量）+ 16 MB。
+func (s *Source) Estimate(out Output) int64 {
+	px := min(int64(s.Info.Width)*int64(s.Info.Height), 1<<40)
+	r := px * int64(out.Channels())
+	var conv int64
+	if !out.Gray {
+		conv = 4 * px
+	}
+	encode := r + conv + r
+	if out.Format == imagehdr.TIFF && !out.Bilevel {
+		encode = r + max(conv, 2*r)
+	}
+	return max(tiles.DecodeEstimate(s.src)+2*r, 2*max(2*r, encode)+16<<20)
+}
+
+// previewEstimate 是解码后缩成预览用的缩小图时内存峰值的估算：解码、转正同 Estimate，缩小图很小。
+func (s *Source) previewEstimate(ch int) int64 {
+	px := min(int64(s.Info.Width)*int64(s.Info.Height), 1<<40)
+	return tiles.DecodeEstimate(s.src) + 2*px*int64(ch) + 16<<20
+}
+
+// tooLarge 是超过内存预算的错误。
+func (s *Source) tooLarge(need int64) *Error {
+	return errorf(CodeTooLarge, "这张图太大（%d×%d），在本机处理约要 %d MB 内存，超过客户端的上限 %d MB，不能在本机修",
+		s.Info.Width, s.Info.Height, need>>20, tiles.MemoryBudget>>20)
+}
+
+// acquire 占内存预算（超过整个预算的报 too_large；ctx 先取消时报 canceled）。用完调 tiles.ReleaseMemory(need)。
+func (s *Source) acquire(ctx context.Context, need int64) error {
+	if need > tiles.MemoryBudget {
+		return s.tooLarge(need)
+	}
+	if tiles.AcquireMemory(ctx, need) != nil {
+		return errorf(CodeCanceled, "已取消")
+	}
+	return nil
+}
+
+// decode 整张解码、转正、铺白，ch 个通道。调用方已经占好内存预算。
+func (s *Source) decode(ctx context.Context, ch int, big bool) (*Raster, error) {
+	img, err := s.src.Decode(ctx)
+	if err != nil {
+		return nil, decodeError(err)
+	}
+	w, h, pix, err := tiles.Pixels(ctx, img, ch, s.Info.Orientation)
+	if err != nil {
+		return nil, decodeError(err)
+	}
+	if w != s.Info.Width || h != s.Info.Height {
+		return nil, errorf(string(imgdecode.KindCorrupt), "转正后是 %d×%d，文件头算出的是 %d×%d", w, h, s.Info.Width, s.Info.Height)
+	}
+	if big {
+		runtime.GC()
+	}
+	return &Raster{W: w, H: h, Ch: ch, Pix: pix}, nil
+}
+
+// decodeError 把 imgdecode、tiles 的错误换成引擎的错误（码就是它们的 Kind）。
+func decodeError(err error) error {
+	var de *imgdecode.Error
+	if errors.As(err, &de) {
+		if de.Kind == imgdecode.KindCanceled {
+			return errorf(CodeCanceled, "已取消或超时")
+		}
+		return &Error{Code: string(de.Kind), Msg: de.Msg}
+	}
+	var te *tiles.Error
+	if errors.As(err, &te) {
+		if te.Code == tiles.KindTimeout {
+			return errorf(CodeCanceled, "已取消或超时")
+		}
+		return &Error{Code: string(te.Code), Msg: te.Message}
+	}
+	return &Error{Code: string(imgdecode.KindIO), Msg: err.Error()}
+}
+
+// Product 是全尺寸生成的结果。
+type Product struct {
+	Data   []byte
+	Output Output
+	// Width、Height 是生成的图的尺寸；DPI 是写进去的（0 表示没写）。
+	Width, Height, DPI int
+	// 各阶段的耗时：解码（含转正）、生成、编码（毫秒）。
+	DecodeMS, RenderMS, EncodeMS int64
+}
+
+// Phase 是生成的阶段（进度用）。
+const (
+	PhaseDecoding  = "decoding"
+	PhaseRendering = "rendering"
+	PhaseEncoding  = "encoding"
+	PhaseCover     = "cover"
+)
+
+// GenerateOptions 是全尺寸生成的选项。
+type GenerateOptions struct {
+	// Progress 在每个阶段开始时调用（可为 nil）。
+	Progress func(phase string)
+	// Cover 在生成之后、编码之前调用，拿到生成的图（灰度 *image.Gray、彩色 *image.RGBA；1 位黑白输出时是二值化后的
+	// 灰度图），这时还占着内存预算（壳用它生成封面）。可为 nil。
+	Cover func(img image.Image)
+}
+
+// Generate 从原图全尺寸生成（保存用）：读文件头 → 核对参数 → 占内存预算 → 解码、转正 → 按参数生成 → 编码。
+func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions) (*Product, error) {
+	progress := func(phase string) {
+		if opt.Progress != nil {
+			opt.Progress(phase)
+		}
+	}
+	s, err := Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.Check(s.Info.Width, s.Info.Height); err != nil {
+		return nil, err
+	}
+	out := OutputFor(s.Info, st.Binarize != nil)
+	need := s.Estimate(out)
+	if err := s.acquire(ctx, need); err != nil {
+		return nil, err
+	}
+	defer tiles.ReleaseMemory(need)
+	big := need > bigImage
+	if big {
+		defer debug.FreeOSMemory() // 整张处理占的内存尽快还给系统（壳是常驻的）
+	}
+
+	progress(PhaseDecoding)
+	t := time.Now()
+	r, err := s.decode(ctx, out.Channels(), big)
+	if err != nil {
+		return nil, err
+	}
+	p := &Product{Output: out, DPI: s.Info.DPI, DecodeMS: since(t)}
+
+	progress(PhaseRendering)
+	t = time.Now()
+	r = Render(r, st, s.Info.Width, s.Info.Height, false)
+	if out.Bilevel {
+		threshold(r) // 生成的图归 Generate 所有，可以就地改
+	}
+	p.RenderMS = since(t)
+	if big {
+		runtime.GC()
+	}
+
+	var img image.Image
+	if opt.Cover != nil || !(out.Gray || out.Format == imagehdr.TIFF) {
+		img = r.Image()
+	}
+	if opt.Cover != nil {
+		progress(PhaseCover)
+		opt.Cover(img)
+	}
+	if out.Format == imagehdr.TIFF && !out.Gray && img != nil {
+		img = nil // TIFF 直接从 r 写，封面用的 RGBA 先放掉
+		if big {
+			runtime.GC()
+		}
+	}
+	progress(PhaseEncoding)
+	t = time.Now()
+	data, err := Encode(r, img, out, p.DPI)
+	if err != nil {
+		return nil, &Error{Code: string(imgdecode.KindIO), Msg: err.Error()}
+	}
+	p.Data, p.Width, p.Height, p.EncodeMS = data, r.W, r.H, since(t)
+	return p, nil
+}
+
+func since(t time.Time) int64 { return time.Since(t).Milliseconds() }
+
+// Preview 是预览用的原图：解码一次、缩到长边不超过 longEdge 留在内存里，拖滑块时每次在它上面按同一套算法算。
+type Preview struct {
+	// Img 是转正、铺白、缩小后的原图。
+	Img *Raster
+	// Info 是原图的文件头（宽高是转正后的全尺寸）。
+	Info imagehdr.Info
+	// LoadMS 是解码、缩小的耗时。
+	LoadMS int64
+}
+
+// LoadPreview 解码原图、缩到长边不超过 longEdge（按面积取平均）。占内存预算（同 [Generate]）。
+func LoadPreview(ctx context.Context, path string, longEdge int) (*Preview, error) {
+	t := time.Now()
+	s, err := Open(path)
+	if err != nil {
+		return nil, err
+	}
+	ch := OutputFor(s.Info, false).Channels()
+	need := s.previewEstimate(ch)
+	if err := s.acquire(ctx, need); err != nil {
+		return nil, err
+	}
+	defer tiles.ReleaseMemory(need)
+	big := need > bigImage
+	if big {
+		defer debug.FreeOSMemory()
+	}
+	r, err := s.decode(ctx, ch, big)
+	if err != nil {
+		return nil, err
+	}
+	tw, th := PreviewSize(r.W, r.H, longEdge)
+	r = downscale(r, tw, th)
+	return &Preview{Img: r, Info: s.Info, LoadMS: since(t)}, nil
+}
+
+// PreviewSize 是 w×h 缩到长边不超过 longEdge 的尺寸（四舍五入，至少 1；本来就不超过时不变）。
+func PreviewSize(w, h, longEdge int) (int, int) {
+	long := max(w, h)
+	if long <= longEdge {
+		return w, h
+	}
+	f := float64(longEdge) / float64(long)
+	return max(1, int(math.Round(float64(w)*f))), max(1, int(math.Round(float64(h)*f)))
+}
+
+// Render 在预览图上按参数算（裁剪框从全尺寸换算过来；beforeCrop 时停在裁剪之前）。不改 p.Img。
+func (p *Preview) Render(st Settings, beforeCrop bool) (*Raster, error) {
+	if err := st.Check(p.Info.Width, p.Info.Height); err != nil {
+		return nil, err
+	}
+	return Render(p.Img, st, p.Info.Width, p.Info.Height, beforeCrop), nil
+}

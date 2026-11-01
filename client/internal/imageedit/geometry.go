@@ -1,0 +1,292 @@
+package imageedit
+
+import (
+	"image"
+	"math"
+	"runtime"
+	"sync"
+)
+
+// Raster 是一张转正后、合成到白底的图：按行存，每像素 Ch 个字节（1 灰度、3 RGB），没有 alpha。
+type Raster struct {
+	W, H, Ch int
+	Pix      []byte
+}
+
+func newRaster(w, h, ch int) *Raster {
+	return &Raster{W: w, H: h, Ch: ch, Pix: make([]byte, w*h*ch)}
+}
+
+// Image 换成 image.Image（编码、生成封面用）：灰度是 *image.Gray（共用像素），RGB 是 *image.RGBA（复制一份）。
+func (r *Raster) Image() image.Image {
+	rect := image.Rect(0, 0, r.W, r.H)
+	if r.Ch == 1 {
+		return &image.Gray{Pix: r.Pix, Stride: r.W, Rect: rect}
+	}
+	out := image.NewRGBA(rect)
+	parallelRows(r.H, func(y0, y1 int) {
+		src, dst := r.Pix[y0*r.W*3:y1*r.W*3], out.Pix[y0*r.W*4:y1*r.W*4]
+		for i, j := 0, 0; i < len(src); i, j = i+3, j+4 {
+			dst[j], dst[j+1], dst[j+2], dst[j+3] = src[i], src[i+1], src[i+2], 255
+		}
+	})
+	return out
+}
+
+// parallelRows 把 [0, h) 按行分成几段并行处理（最多 8 个协程，每段至少 64 行）。每行的结果只取决于输入，
+// 所以分几段都一样。
+func parallelRows(h int, fn func(y0, y1 int)) {
+	n := min(runtime.GOMAXPROCS(0), 8, (h+63)/64)
+	if n <= 1 {
+		fn(0, h)
+		return
+	}
+	chunk := (h + n - 1) / n
+	var wg sync.WaitGroup
+	for y0 := 0; y0 < h; y0 += chunk {
+		y1 := min(h, y0+chunk)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn(y0, y1)
+		}()
+	}
+	wg.Wait()
+}
+
+// rotate 顺时针转 deg 度（0、90、180、270）。0 度原样返回 r。
+func rotate(r *Raster, deg int) *Raster {
+	w, h, ch := r.W, r.H, r.Ch
+	// 目标图的 (X, Y) 取原图下标 base + X*sx + Y*sy 的像素（以像素计）：
+	//   90  原图 (x, y) → (h−1−y, x)，所以 (X, Y) ← (Y, h−1−X)
+	//   180 (X, Y) ← (w−1−X, h−1−Y)
+	//   270 原图 (x, y) → (y, w−1−x)，所以 (X, Y) ← (w−1−Y, X)
+	var base, sx, sy, ow, oh int
+	switch deg {
+	case 90:
+		base, sx, sy, ow, oh = (h-1)*w, -w, 1, h, w
+	case 180:
+		base, sx, sy, ow, oh = h*w-1, -1, -w, w, h
+	case 270:
+		base, sx, sy, ow, oh = w-1, w, -1, h, w
+	default:
+		return r
+	}
+	out := newRaster(ow, oh, ch)
+	src, dst := r.Pix, out.Pix
+	parallelRows(oh, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			p, o := base+y*sy, y*ow*ch
+			if ch == 1 {
+				for x := 0; x < ow; x++ {
+					dst[o+x] = src[p]
+					p += sx
+				}
+				continue
+			}
+			for x := 0; x < ow; x++ {
+				q := p * 3
+				dst[o], dst[o+1], dst[o+2] = src[q], src[q+1], src[q+2]
+				o += 3
+				p += sx
+			}
+		}
+	})
+	return out
+}
+
+// deskewFrac 是纠斜时三角函数的定点精度（2^20）：一行 10 万像素累计的位置误差也只有约 0.1 像素。
+const deskewFrac = 20
+
+// deskew 绕画布中心顺时针转 angle 度（双线性插值），画布尺寸不变，转出去的部分补白。angle 为 0 时原样返回 r。
+//
+// 只在开头算一次 cos、sin 并换成定点数，之后全是整数运算（不同电脑、不同 CPU 上结果一样）：目标像素 (x, y) 的中心
+// 相对画布中心是 (dx, dy) = (x + ½ − w/2, y + ½ − h/2)，取原图 (cos·dx + sin·dy, −sin·dx + cos·dy) 处的值
+// （再加上 ((w−1)/2, (h−1)/2) 换成像素下标）。四个邻点里超出原图的算白色，所以边上是半个像素的过渡。
+func deskew(r *Raster, angle float64) *Raster {
+	if angle == 0 {
+		return r
+	}
+	rad := angle * math.Pi / 180
+	c := int64(math.Round(math.Cos(rad) * (1 << deskewFrac)))
+	s := int64(math.Round(math.Sin(rad) * (1 << deskewFrac)))
+	w, h, ch := r.W, r.H, r.Ch
+	out := newRaster(w, h, ch)
+	src, dst := r.Pix, out.Pix
+	stride := w * ch
+	// 坐标先是 2^(deskewFrac+1) 倍（dx、dy 用 2 倍的整数表示），再右移成 16.16 的定点数。
+	const shift = deskewFrac + 1 - 16
+	at := func(x, y, k int) int32 {
+		if x < 0 || y < 0 || x >= w || y >= h {
+			return 255
+		}
+		return int32(src[y*stride+x*ch+k])
+	}
+	parallelRows(h, func(y0, y1 int) {
+		for y := y0; y < y1; y++ {
+			dx2, dy2 := int64(1-w), int64(2*y+1-h)
+			sx := c*dx2 + s*dy2 + int64(w-1)<<deskewFrac
+			sy := -s*dx2 + c*dy2 + int64(h-1)<<deskewFrac
+			o := y * stride
+			for x := 0; x < w; x, o = x+1, o+ch {
+				fx, fy := sx>>shift, sy>>shift
+				sx += 2 * c
+				sy -= 2 * s
+				ix, iy := int(fx>>16), int(fy>>16)
+				wx, wy := int32(fx>>8)&0xff, int32(fy>>8)&0xff
+				switch {
+				case ix >= 0 && iy >= 0 && ix < w-1 && iy < h-1:
+					i := iy*stride + ix*ch
+					for k := 0; k < ch; k++ {
+						top := int32(src[i+k])*(256-wx) + int32(src[i+ch+k])*wx
+						bot := int32(src[i+stride+k])*(256-wx) + int32(src[i+stride+ch+k])*wx
+						dst[o+k] = byte((top*(256-wy) + bot*wy + 1<<15) >> 16)
+					}
+				case ix < -1 || iy < -1 || ix >= w || iy >= h:
+					for k := 0; k < ch; k++ {
+						dst[o+k] = 255
+					}
+				default:
+					for k := 0; k < ch; k++ {
+						top := at(ix, iy, k)*(256-wx) + at(ix+1, iy, k)*wx
+						bot := at(ix, iy+1, k)*(256-wx) + at(ix+1, iy+1, k)*wx
+						dst[o+k] = byte((top*(256-wy) + bot*wy + 1<<15) >> 16)
+					}
+				}
+			}
+		}
+	})
+	return out
+}
+
+// cut 裁出 [x0, x1)×[y0, y1)（已在图内）。整张时原样返回 r。
+func cut(r *Raster, x0, y0, x1, y1 int) *Raster {
+	if x0 == 0 && y0 == 0 && x1 == r.W && y1 == r.H {
+		return r
+	}
+	ch := r.Ch
+	out := newRaster(x1-x0, y1-y0, ch)
+	n := (x1 - x0) * ch
+	for y := y0; y < y1; y++ {
+		copy(out.Pix[(y-y0)*n:(y-y0+1)*n], r.Pix[(y*r.W+x0)*ch:])
+	}
+	return out
+}
+
+// fill 把 [x0, x1)×[y0, y1) 以外涂白，尺寸不变（复制一份，不改 r：r 可能是预览缓存着的缩小图）。
+func fill(r *Raster, x0, y0, x1, y1 int) *Raster {
+	ch := r.Ch
+	out := newRaster(r.W, r.H, ch)
+	stride := r.W * ch
+	for i := range out.Pix {
+		out.Pix[i] = 255
+	}
+	for y := y0; y < y1; y++ {
+		copy(out.Pix[y*stride+x0*ch:y*stride+x1*ch], r.Pix[y*stride+x0*ch:])
+	}
+	return out
+}
+
+// threshold 把灰度图就地二值化（< 128 黑，其余白）：1 位黑白的原图纠斜后边上的灰色重新变回黑白。
+func threshold(r *Raster) {
+	for i, v := range r.Pix {
+		if v < 128 {
+			r.Pix[i] = 0
+		} else {
+			r.Pix[i] = 255
+		}
+	}
+}
+
+// Render 按固定顺序生成：旋转 → 纠斜 → 裁剪 / 涂白（→ 去噪点 → 背景白化 → 二值化，M12-5）。
+// r 是转正后的原图（全尺寸，或预览用的缩小图），fullW×fullH 是转正后原图的全尺寸：裁剪框是全尺寸上的坐标，
+// 按比例换算到 r 上（r 是全尺寸时就是原值）。beforeCrop 时停在裁剪之前（修图窗口框选裁剪时看的图）。
+// 不改 r（没有要做的时候原样返回 r）。裁剪框先用 [Settings.Check] 核对过。
+func Render(r *Raster, st Settings, fullW, fullH int, beforeCrop bool) *Raster {
+	r = rotate(r, st.Rotate)
+	if d := st.Deskew; d != nil {
+		r = deskew(r, d.Angle)
+	}
+	if c := st.Crop; c != nil && !beforeCrop {
+		gw, gh := GeometrySize(fullW, fullH, st.Rotate)
+		x0, y0, x1, y1 := scaleRect(c, r.W, r.H, gw, gh)
+		if c.Mode == CropCut {
+			r = cut(r, x0, y0, x1, y1)
+		} else {
+			r = fill(r, x0, y0, x1, y1)
+		}
+	}
+	// M12-5：去噪点、背景白化、二值化接在这里（ParseSettings 现在不放它们进来）。
+	return r
+}
+
+// scaleRect 把全尺寸 gw×gh 上的裁剪框换算到 w×h 的图上：左上取下整、右下取上整（框里的内容不会少），
+// 落在图内且至少 1 像素。w×h 就是 gw×gh 时是原值。
+func scaleRect(c *Crop, w, h, gw, gh int) (x0, y0, x1, y1 int) {
+	x0 = int(int64(c.X) * int64(w) / int64(gw))
+	y0 = int(int64(c.Y) * int64(h) / int64(gh))
+	x1 = int((int64(c.X+c.W)*int64(w) + int64(gw) - 1) / int64(gw))
+	y1 = int((int64(c.Y+c.H)*int64(h) + int64(gh) - 1) / int64(gh))
+	x0, y0 = min(max(x0, 0), w-1), min(max(y0, 0), h-1)
+	x1, y1 = min(max(x1, x0+1), w), min(max(y1, y0+1), h)
+	return x0, y0, x1, y1
+}
+
+// downscale 把 r 缩小到 tw×th（不大于 r），按面积取平均：输出的每个像素是它覆盖的原图区域的平均值，权重是整数的
+// 重叠长度，结果确定。先竖着把几行按权重累加，再横着累加。预览用（缩到长边约 2400）。
+func downscale(r *Raster, tw, th int) *Raster {
+	if tw >= r.W && th >= r.H {
+		return r
+	}
+	ch := r.Ch
+	xs, ys := spans(r.W, tw), spans(r.H, th)
+	out := newRaster(tw, th, ch)
+	total := uint64(r.W) * uint64(r.H)
+	stride := r.W * ch
+	parallelRows(th, func(y0, y1 int) {
+		acc := make([]uint32, stride)
+		for oy := y0; oy < y1; oy++ {
+			clear(acc)
+			sp := ys[oy]
+			for k, wgt := range sp.w {
+				row := r.Pix[(sp.first+k)*stride : (sp.first+k+1)*stride]
+				for i, v := range row {
+					acc[i] += uint32(v) * wgt
+				}
+			}
+			o := oy * tw * ch
+			for ox := 0; ox < tw; ox++ {
+				sx := xs[ox]
+				for c := 0; c < ch; c++ {
+					var sum uint64
+					for k, wgt := range sx.w {
+						sum += uint64(acc[(sx.first+k)*ch+c]) * uint64(wgt)
+					}
+					out.Pix[o+ox*ch+c] = byte((sum + total/2) / total)
+				}
+			}
+		}
+	})
+	return out
+}
+
+// span 是缩小后一个像素在原图一个方向上覆盖的范围：从 first 起的几个像素，各自的权重（重叠长度，合计 = 原图长度）。
+type span struct {
+	first int
+	w     []uint32
+}
+
+// spans：n 个像素缩成 m 个（m ≤ n）。原图第 i 个像素占 [i·m, (i+1)·m)，缩小后第 j 个占 [j·n, (j+1)·n)。
+func spans(n, m int) []span {
+	out := make([]span, m)
+	for j := range out {
+		lo, hi := j*n, (j+1)*n
+		first := lo / m
+		sp := span{first: first}
+		for i := first; i*m < hi; i++ {
+			sp.w = append(sp.w, uint32(min(hi, (i+1)*m)-max(lo, i*m)))
+		}
+		out[j] = sp
+	}
+	return out
+}

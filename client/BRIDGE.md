@@ -64,6 +64,7 @@ const result = await rt.Call.ByName('doclite/client/internal/shell.Bridge.Invoke
 - 参数是 JSON 对象，键名照下面的表；没有参数的传 `{}`；
 - **命名：参数 camelCase，结果和事件的数据 snake_case**（沿用上一版，新命令照此）；
 - 失败时运行时抛出 `RuntimeError`，壳给的错误在它的 `cause` 里：`{kind, message}`。`message` 是给人看的中文，可以直接提示；
+  有的命令另给 `code`（更细的错误码，界面按它给特定的提示，见各命令；没有时不带。M12-2 起，目前只有修图的两条命令）；
 - `kind`：
 
 | kind | 意思 |
@@ -102,9 +103,11 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `rescan` | `pick_and_rescan` | `rescan:progress` |
 | `images` | `cache_stats`、`cache_clear`、`cache_set_limit`、`prepare_tiles` | 取图地址 `/shell/img/…` |
 | `settings` | `local_dirs`、`open_local_dir` | `tray:open-settings` |
+| `imageedit` | `imageedit_preview`、`imageedit_save` | `imageedit:progress`，预览图地址 `/shell/img/edit/<n>.jpg` |
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
-0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的。`shell_info` 本身不属于任何能力，总是有。
+0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
+`imageedit` 是 M12-2（修图）加的（批量、自动纠斜、自动去黑边的命令在 M12-4 加进同一项能力）。`shell_info` 本身不属于任何能力，总是有。
 
 ## 命令
 
@@ -221,6 +224,116 @@ req = {
 | `cache_set_limit` | `{limitBytes}`（100 MB 到 1 TB） | 同 `cache_stats` |
 | `prepare_tiles` | `{fileId, snapshotId}` | `{status: 'ready' \| 'generating' \| 'queued' \| 'failed', code, message}`；不在来源记录里 `invalid_request` |
 
+### 修图（能力 `imageedit`）
+
+requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为这一页的新版本上传；页面只给参数、看预览。算法在
+`internal/imageedit`（纯 Go，不加依赖），解码和封面、切块同一套（`internal/imgdecode`、`internal/tiles`）。
+
+| 命令 | 参数 | 结果 |
+|---|---|---|
+| `imageedit_preview` | `{fileId, snapshotId, settings, beforeCrop?}` | `EditPreview` |
+| `imageedit_save` | `{fileId, snapshotId, expectedVersionNo, settings, batchId?}` | `EditSaveOutcome` |
+
+- `snapshotId` 是**原图**的快照（当前版本的 `base_snapshot_id`；为空时就是当前版本自己）。每次都从原图按全部参数生成，
+  不在上一版修过的图上叠加。快照要在来源记录里（同[取图地址](#取图地址)：图片信息先经 batch 或 snapshots 取得），否则
+  `invalid_request`、code `not_found`；
+- `settings` 是 edit_ops 的 settings，按固定顺序生效：旋转 → 纠斜 → 裁剪 / 涂白（→ 去噪点 → 背景白化 → 二值化，M12-5）：
+
+  ```ts
+  settings = {
+    rotate?: 0 | 90 | 180 | 270                       // 顺时针，不写是 0
+    deskew?: { angle: number, auto?: boolean } | null  // −15～15 度，正数顺时针（同 CSS 的 rotate）；绕画布中心转（双线性），
+                                                       // 画布尺寸不变，转出去的角补白
+    crop?: { x, y, w, h: number, mode: 'cut' | 'fill', auto?: boolean } | null
+                                                       // 整数像素，是全尺寸原图旋转、纠斜之后的坐标（full_width×full_height 里），
+                                                       // 要在图内、w、h > 0；cut 裁掉框外，fill 框外涂白、尺寸不变
+    despeckle?: null, whiten?: null, binarize?: null   // M12-5 的三项；这个版本给了非 null 的值报 not_supported_yet
+  }
+  ```
+
+  `auto` 只用来在界面上显示"自动"（角度、框记成具体数值）。不认识的键、取值不对是 `invalid_request`、code `invalid_settings`。
+
+**预览** `imageedit_preview`：
+
+- 壳取原图（本机缓存，没有就下载）、解码一次，转正后缩到长边 2400 留在内存里（最近两张原图）。同一张原图再调只在缩小图上
+  按同一套算法算（几十毫秒），结果里 `cached: true`；
+- `beforeCrop: true` 停在裁剪之前：框选裁剪时看的图（旋转、纠斜之后，没裁）；
+- 预览图是 JPEG（质量 85；黑白的原图预览里是灰度，保存时才二值化），`url` 是同源地址（`/shell/img/edit/<n>.jpg`），
+  `<img>` 直接用。壳只留最近 4 张，取晚了 404；
+- **连续请求时只保证最后一个**：新请求一到，还没做完的旧请求返回 code `superseded`（界面忽略它）；解码不会因此重来。
+
+```ts
+EditPreview = {
+  url: string
+  width: number, height: number              // 预览图的尺寸
+  full_width: number, full_height: number    // 全尺寸原图旋转、纠斜之后的尺寸 = 裁剪框的坐标系。beforeCrop 时预览图就是它按
+                                             // width/full_width、height/full_height 缩小的（两个方向的比例可能差一点，分开算）
+  output_width: number, output_height: number  // 保存时生成的图的尺寸（裁掉时是框的大小）
+  format: 'jpeg' | 'png' | 'tiff'            // 保存时的格式（见下面的"输出"）
+  color_mode: 'bw' | 'gray' | 'color'        // 保存后 server 读出的颜色
+  dpi: number | null                         // 保存时写进去的 DPI（照抄原图；原图没写为 null）
+  cached: boolean
+  load_ms: number                            // 取原图、解码、缩小（cached 时 0）
+  render_ms: number
+  encode_ms: number
+  elapsed_ms: number
+}
+```
+
+**保存** `imageedit_save`：
+
+- 壳从原图全尺寸解码 → 生成 → 编码 → sha256 → 封面（同上传的规则，生成不了就不带）→ 带会话 multipart
+  `POST /api/files/{fileId}/edit`，字段按序：`expected_version_no`（就是 `expectedVersionNo`，打开时的当前版本号）、`edit_ops`
+  （壳组：`{"engine":"doclite-client/1","settings":<校验、规整后的 settings>,"batch_id"?}`，没开的项不写）、`content_sha256`、
+  `cover`（可选）、`file`（文件名 `v.<jpg|png|tif>`）；
+- server 不收封面（400 `invalid_cover`）时去掉封面重传一次；server 的其他拒绝不重试，原样放进 `error`（例如 409 `conflict`
+  "这一页已经有新版本（v3），请重新打开再修"），什么都没存；
+- 同时只做一个，正在保存时再调是 `invalid_request`、code `busy`。不跟页面的调用一起取消（页面重载了也做完）；
+- 进度：事件 `imageedit:progress {file_id, phase, sent, size}`，phase 依次是 `downloading`（取原图）、`decoding`、`rendering`、
+  `cover`、`encoding`、`uploading`；只有 `uploading` 带 `sent`、`size`（约每 200 毫秒一次，最后一次 sent = size），其余是 0。
+
+```ts
+EditSaveOutcome = {
+  result: object | null        // server 的 201 响应（原样；同重扫：图片信息 + folder_id、review_status、review_round、reviewer_id）
+  error: { status, code, message, details } | null   // server 拒绝时（原样）；连不上 status 0、code network
+  format: 'jpeg' | 'png' | 'tiff'
+  mime_type: string
+  color_mode: 'bw' | 'gray' | 'color'
+  width: number
+  height: number
+  dpi: number | null
+  size: number                 // 字节
+  sha256: string
+  cover: { status: 'included' | 'not_generated' | 'rejected', reason: string | null, ms: number | null }
+  attempts: number             // 发了几次请求（去掉封面重传算一次）
+  edit_ops: object             // 发给 server 的 edit_ops
+  timings: { download_ms, decode_ms, render_ms, encode_ms, cover_ms, upload_ms }
+  elapsed_ms: number
+}
+```
+
+**输出**（requirements 5.12"输出格式"）：原图是 1 位黑白 → 1 位灰度 PNG（纠斜后边上的灰色重新阈值成黑白）；否则原图 JPEG →
+JPEG 质量 95（灰度的仍是灰度），TIFF → TIFF（Deflate、水平差分预测，无损），PNG、BMP、GIF、WebP → PNG。都是每通道 8 位、
+方向写进像素（不带 EXIF）、透明铺白；DPI 照抄原图（JPEG 写 JFIF、PNG 写 pHYs、TIFF 写 XResolution / YResolution /
+ResolutionUnit），原图没写就不写。
+
+**错误**（两条命令都一样：`cause` 是 `{kind, message, code?}`，`message` 可以直接提示）：
+
+| kind | code | 意思 |
+|---|---|---|
+| `invalid_request` | （不带） | `fileId`、`snapshotId`、`expectedVersionNo`、`batchId` 的格式不对 |
+| `invalid_request` | `not_found` | 快照不在来源记录里 |
+| `invalid_request` | `invalid_settings` | settings 不对（见上），包括裁剪框超出旋转、纠斜之后的图 |
+| `invalid_request` | `not_supported_yet` | 去噪点、背景白化、二值化：这个版本的客户端还没有 |
+| `invalid_request` | `too_large` | **这张图太大，不能在本机修**：整张处理要的内存超过客户端的预算（和封面、切块共用 1.5 GB），或像素超过 3 亿、原图超过 512 MB |
+| `invalid_request` | `unsupported_format`、`unsupported`、`corrupt` | 原图解不了（格式、写法不支持，文件坏了） |
+| `invalid_request` | `canceled` | 超时（解码、生成超过 3 分钟）或页面取消了调用 |
+| `invalid_request` | `superseded` | 只有预览：有更新的预览请求，这一次的不要了（界面忽略） |
+| `invalid_request` | `busy` | 只有保存：正在保存另一页 |
+| `network` | `download_failed` | 原图取不到：存储连不上、地址过期、下载到的内容和记录对不上 |
+| `not_configured` | （不带） | 还没配置服务器地址 |
+| `internal` | （不带） | 本机读写出错等 |
+
 ### 设置页（能力 `settings`）
 
 客户端的设置页（web 的 `/settings`，只在客户端里出现）用：
@@ -250,6 +363,7 @@ req = {
 | `rescan:progress` | `{file_id, phase: 'hashing' \| 'cover' \| 'uploading', sent, size}` | `rescan` |
 | `tray:error` | `{message}`（托盘上"继续热文件夹"失败） | `tray` |
 | `tray:open-settings` | 无（托盘菜单的"设置…"，页面跳到设置页） | `settings` |
+| `imageedit:progress` | `{file_id, phase: 'downloading' \| 'decoding' \| 'rendering' \| 'cover' \| 'encoding' \| 'uploading', sent, size}`（修图保存的进度，见[修图](#修图能力-imageedit)） | `imageedit` |
 
 ## 流
 
@@ -275,6 +389,7 @@ req = {
 | `/shell/img/dzi/<file_id>/<snapshot_id>` | 分块描述（DZI 的 JSON 写法，块地址在 `Image.Url`） |
 | `/shell/img/tile/<file_id>/<snapshot_id>/<级>/<x>_<y>.<jpg\|png>` | 一块（512×512、重叠 1） |
 | `/shell/img/test/probe.png` | 自检的测试图（64×64） |
+| `/shell/img/edit/<n>.jpg` | 修图的预览图（能力 `imageedit`，地址由 `imageedit_preview` 给出，壳只留最近 4 张，不在了 404 `not_found`） |
 
 响应带 `Cache-Control: no-store`；封面、原图、分块描述带 `X-Doclite-Cache: hit|miss`。失败时是 JSON `{code, message}` 并带 `X-Doclite-Error: <code>`：404 `bad_path`、`not_found`（不在来源记录里）、`no_url`、`out_of_range`；422 切不了（`too_large`、`timeout`、`unsupported_format`、`unsupported`、`corrupt`），页面只显示封面；502 下载失败（`upstream`、`integrity`）；503 `unavailable`（可以重试）；500 `io`。
 
@@ -318,6 +433,7 @@ req = {
 | `images` | 读、清空本机图片缓存，切块 | 只认来源记录里的图；上限 100 MB–1 TB |
 | `tray` | 读托盘状态 | |
 | `settings` | 读数据、日志、图片缓存三个目录的路径和大小；用系统的文件管理器打开其中一个 | 只认 `data`、`logs`、`cache` 三个名字，路径由壳算，页面给不了路径 |
+| `imageedit` | 按参数修一张图、预览，把修好的图作为新版本传到已配置的服务器 | 只认来源记录里的原图；上传的是壳自己生成的图，页面给不了本机文件和图片内容；server 照常查权限和版本号 |
 | `smoke` | 自检用的命令 | 只在 `--smoke` 进程里登记，正常启动时调了是 `unsupported` |
 
 **会把本机路径告诉页面的**（都是为了显示）：`shell_info.data_dir`、`local_dirs` 的三个 `path`（设置页）；`cache_stats.dir`，缓存不可用时 `cache_stats.error` 也可能带路径（设置页的"本机图片缓存"）；`hotfolder_pick_dir` 的结果、`hotfolder_status.config.watch_dir`、`upload_recent` 的 `local_path`、`pick_and_enqueue_upload` 的 `skipped[].path`、`pick_and_rescan` 的 `local_name`（扫描上传页、上传结果）；`upload_status`、热文件夹的 `error` 和上传失败的 `error_message` 可能带用户选的目录。`internal` 错误不带：原始错误只写进客户端日志。

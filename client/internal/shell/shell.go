@@ -66,6 +66,8 @@ type Shell struct {
 	uploads *uploadState
 	// images 是取图协议、本机图片缓存和切块（M6-3，images.go）。
 	images *imagecache.Service
+	// edit 是修图的预览和保存（M12-2，imageedit.go）。
+	edit *editState
 
 	// navGuard：导航保护装上了（macOS）。navBlocked：这个平台必须有导航保护却没装上，界面不开（assets.go）。
 	navGuard   bool

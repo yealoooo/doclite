@@ -252,9 +252,28 @@ func (c *Client) Upload(ctx context.Context, expect, path string, in UploadInput
 	}
 	defer f.Close()
 
+	out, err := c.send(ctx, expect, path, f, body.Reader, body.Length, body.ContentType, progress)
+	if err != nil {
+		if errors.Is(err, ErrFileChanged) {
+			return nil, ErrFileChanged
+		}
+		return nil, err
+	}
+	var ing Ingested
+	if err := json.Unmarshal(out, &ing); err != nil {
+		return nil, fmt.Errorf("服务器的响应格式不对：%w", err)
+	}
+	ing.Raw = out
+	return &ing, nil
+}
+
+// send 发一个 multipart 的 POST：content 是图片的内容（progress 数的就是它，可为 nil 的 progress），assemble 把它
+// 拼成完整的请求体（长度 length）。发送图片时 60 秒没有进展就断开（errStalled）。返回 2xx 的响应体。
+func (c *Client) send(ctx context.Context, expect, path string, content io.Reader, assemble func(io.Reader) io.Reader,
+	length int64, contentType string, progress func(sent int64)) (json.RawMessage, error) {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	pr := &progressReader{r: f, progress: progress}
+	pr := &progressReader{r: content, progress: progress}
 	pr.touch()
 	// 看门狗：网络卡住时 Transport 停在写请求体上，读文件的 Read 不再被调用。
 	stop := make(chan struct{})
@@ -279,21 +298,10 @@ func (c *Client) Upload(ctx context.Context, expect, path string, in UploadInput
 	}()
 
 	var out json.RawMessage
-	_, err = c.do(ctx, request{method: http.MethodPost, path: path, expect: expect, body: body.Reader(pr), length: body.Length,
-		contentType: body.ContentType, out: &out})
+	_, err := c.do(ctx, request{method: http.MethodPost, path: path, expect: expect, body: assemble(pr), length: length,
+		contentType: contentType, out: &out})
 	pr.done()
-	if err != nil {
-		if errors.Is(err, ErrFileChanged) {
-			return nil, ErrFileChanged
-		}
-		return nil, err
-	}
-	var ing Ingested
-	if err := json.Unmarshal(out, &ing); err != nil {
-		return nil, fmt.Errorf("服务器的响应格式不对：%w", err)
-	}
-	ing.Raw = out
-	return &ing, nil
+	return out, err
 }
 
 // uploadDroppingCover 是 [Client.Upload]；server 不收封面（400 invalid_cover）时去掉封面再传一次（封面可以缺，

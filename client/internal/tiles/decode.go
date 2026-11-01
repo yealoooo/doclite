@@ -185,6 +185,17 @@ func (p *Plan) decode(ctx context.Context) (image.Image, error) {
 
 func timeoutError() *Error { return fail(KindTimeout, "切块超时") }
 
+// Pixels 把解码出来的图（文件里存的方向）整张按方向转正、合成到白底，按行存，每像素 ch 个字节（1 灰度、3 RGB）。
+// 修图（internal/imageedit）用，和切块、封面同一套读像素、转正的代码。方向是 1 的紧凑灰度图直接用它的像素（不复制）。
+// ctx 到期时返回 timeout。
+func Pixels(ctx context.Context, img image.Image, ch, orientation int) (w, h int, pix []byte, err error) {
+	lv, err := toLevel(ctx, img, ch, orientation)
+	if err != nil {
+		return 0, 0, nil, err
+	}
+	return lv.w, lv.h, lv.pix, nil
+}
+
 // toLevel 把解码出来的图转成金字塔的最高一级：按方向转正，合成到白底，灰度和黑白 1 个通道、彩色 3 个通道。
 // 方向是 1、本来就是紧凑的灰度图时直接用它的像素，不再复制一份。
 func toLevel(ctx context.Context, img image.Image, ch, orientation int) (*level, error) {
