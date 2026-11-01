@@ -237,7 +237,7 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
 - `snapshotId` 是**原图**的快照（当前版本的 `base_snapshot_id`；为空时就是当前版本自己）。每次都从原图按全部参数生成，
   不在上一版修过的图上叠加。快照要在来源记录里（同[取图地址](#取图地址)：图片信息先经 batch 或 snapshots 取得），否则
   `invalid_request`、code `not_found`；
-- `settings` 是 edit_ops 的 settings，按固定顺序生效：旋转 → 纠斜 → 裁剪 / 涂白（→ 去噪点 → 背景白化 → 二值化，M12-5）：
+- `settings` 是 edit_ops 的 settings，按固定顺序生效：旋转 → 纠斜 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 二值化（后三项是 M12-5 加的）：
 
   ```ts
   settings = {
@@ -247,7 +247,11 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
     crop?: { x, y, w, h: number, mode: 'cut' | 'fill', auto?: boolean } | null
                                                        // 整数像素，是全尺寸原图旋转、纠斜之后的坐标（full_width×full_height 里），
                                                        // 要在图内、w、h > 0；cut 裁掉框外，fill 框外涂白、尺寸不变
-    despeckle?: null, whiten?: null, binarize?: null   // M12-5 的三项；这个版本给了非 null 的值报 not_supported_yet
+    despeckle?: 'small' | 'medium' | 'large' | null    // 去噪点：去掉孤立的小黑点，不碰文字笔画；点的大小按原图 DPI 换算
+                                                       // （没有 DPI 按 300），各档的尺寸见下面"清理"
+    whiten?: 'small' | 'medium' | 'large' | null       // 背景白化：发黄、发灰的纸面变白，字和红章（有颜色的）保持原色
+    binarize?: { threshold: number } | null            // 二值化：threshold 0 = 自动阈值，1–255 = 手动（亮度低于阈值的算黑）；
+                                                       // 结果是 1 位黑白，红章会变黑
   }
   ```
 
@@ -258,7 +262,7 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
 - 壳取原图（本机缓存，没有就下载）、解码一次，转正后缩到长边 2400 留在内存里（最近两张原图）。同一张原图再调只在缩小图上
   按同一套算法算（几十毫秒），结果里 `cached: true`；
 - `beforeCrop: true` 停在裁剪之前：框选裁剪时看的图（旋转、纠斜之后，没裁）；
-- 预览图是 JPEG（质量 85；黑白的原图预览里是灰度，保存时才二值化），`url` 是同源地址（`/shell/img/edit/<n>.jpg`），
+- 预览图是 JPEG（质量 85；黑白的原图没开二值化时预览里是灰度，保存时才重新阈值；开了二值化的预览就是黑白的结果），`url` 是同源地址（`/shell/img/edit/<n>.jpg`），
   `<img>` 直接用。壳只留最近 4 张，取晚了 404；
 - **连续请求时只保证最后一个**：新请求一到，还没做完的旧请求返回 code `superseded`（界面忽略它）；解码不会因此重来。
 
@@ -272,6 +276,8 @@ EditPreview = {
   format: 'jpeg' | 'png' | 'tiff'            // 保存时的格式（见下面的"输出"）
   color_mode: 'bw' | 'gray' | 'color'        // 保存后 server 读出的颜色
   dpi: number | null                         // 保存时写进去的 DPI（照抄原图；原图没写为 null）
+  binarize_threshold: number | null          // 开了二值化时这次预览实际用的阈值（自动时是算出来的，保存时在全尺寸上
+                                             // 重新算，可能差一两档）；没开为 null
   cached: boolean
   load_ms: number                            // 取原图、解码、缩小（cached 时 0）
   render_ms: number
@@ -312,7 +318,10 @@ EditSaveOutcome = {
 }
 ```
 
-**输出**（requirements 5.12"输出格式"）：原图是 1 位黑白 → 1 位灰度 PNG（纠斜后边上的灰色重新阈值成黑白）；否则原图 JPEG →
+**清理**（M12-5）：三项都在裁剪之后、按 去噪点 → 背景白化 → 二值化 的顺序做，自动纠斜、自动去黑边的检测在清理之前的图上做，不受影响。
+预览在缩小图上按同一套算法算，点的大小、窗口按缩小的比例换算。各档的具体尺寸、强度由客户端定，写在下面（M12-5 补）。
+
+**输出**（requirements 5.12"输出格式"）：开了二值化，或原图是 1 位黑白 → 1 位灰度 PNG（纠斜后边上的灰色重新阈值成黑白）；否则原图 JPEG →
 JPEG 质量 95（灰度的仍是灰度），TIFF → TIFF（Deflate、水平差分预测，无损），PNG、BMP、GIF、WebP → PNG。都是每通道 8 位、
 方向写进像素（不带 EXIF）、透明铺白；DPI 照抄原图（JPEG 写 JFIF、PNG 写 pHYs、TIFF 写 XResolution / YResolution /
 ResolutionUnit），原图没写就不写。
@@ -324,7 +333,7 @@ ResolutionUnit），原图没写就不写。
 | `invalid_request` | （不带） | `fileId`、`snapshotId`、`expectedVersionNo`、`batchId` 的格式不对 |
 | `invalid_request` | `not_found` | 快照不在来源记录里 |
 | `invalid_request` | `invalid_settings` | settings 不对（见上），包括裁剪框超出旋转、纠斜之后的图 |
-| `invalid_request` | `not_supported_yet` | 去噪点、背景白化、二值化：这个版本的客户端还没有 |
+| `invalid_request` | `not_supported_yet` | 去噪点、背景白化、二值化：M12-4 及以前的客户端还没有（界面提示升级客户端） |
 | `invalid_request` | `too_large` | **这张图太大，不能在本机修**：整张处理要的内存超过客户端的预算（和封面、切块共用 1.5 GB），或像素超过 3 亿、原图超过 512 MB |
 | `invalid_request` | `unsupported_format`、`unsupported`、`corrupt` | 原图解不了（格式、写法不支持，文件坏了） |
 | `invalid_request` | `canceled` | 超时（解码、生成超过 3 分钟）或页面取消了调用 |
@@ -376,13 +385,15 @@ BatchOps = {
   deskew?: true                        // 自动纠斜：每页在转过、没纠斜的图上测。|角度| < 0.3 → 不纠斜（deskew 写 null）；
                                        // 测不出 → 这一页的 deskew 不变
   crop?: { mode: 'cut' | 'fill' }      // 自动去黑边：每页在转过、纠斜之后的图上测（同 detect）。找不到 → 这一页的 crop 不变
-  despeckle?, whiten?, binarize?       // M12-5；这个版本给了报 not_supported_yet
+  despeckle?: 'small' | 'medium' | 'large'   // 每页的 despeckle 写成这一档（M12-5）
+  whiten?: 'small' | 'medium' | 'large'      // 同上（M12-5）
+  binarize?: { threshold: number }           // 每页的 binarize 写成这个（0 = 自动，每页自己算阈值）（M12-5）
 }
 ```
 
 每页的合并：取这一页的当前版本（`GET /api/files/{fid}/snapshots`，壳自己发、带会话，同时记来源）→ 原图 = 当前版本的
 `base_snapshot_id`，为空就是当前版本自己 → settings = 当前版本 `edit_ops.settings`（当前版本是 original、rescan、copy 的为空）→
-按上面依次改 rotate、deskew、crop → 和原来的比较（不看 `auto`）一样就跳过（`unchanged`）。
+按上面依次改 rotate、deskew、crop、despeckle、whiten、binarize → 和原来的比较（不看 `auto`）一样就跳过（`unchanged`）。
 
 **批量预览** `imageedit_batch_preview`（面板里"预览前 3 页"）：按上面合并一页、自动测，画出处理前（当前的 settings）、处理后两张预览，
 不保存。连续请求时只保证最后一个（旧的 `superseded`，同预览）；和 `imageedit_preview` 共用缩小图和"最近 4 张"的预览图。
