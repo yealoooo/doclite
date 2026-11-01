@@ -573,7 +573,7 @@
   - **联调**（总控 2026-11-01，临时测试不提交）：18 种单页样本 × 3 组参数共 54 页，server 全部 201，mime、宽高、DPI、颜色都对；预签名地址下载的原图和封面 sha 一致；恢复 v1、v2 正确；归档、锁定后导出 PDF 和原图包都成功，PDF 里 JPEG 原样嵌入、1 位 PNG 和带预测器的 TIFF 像素逐行一致。
   - 遗留：ICC 和 EXIF 其他信息不保留；TIFF 横竖 DPI 不同时都写成 X；`cmd/devshell` 没有修图命令（M12-3 的截图脚本要模拟或接进去）；批量要"一批同时 2 页"，现在保存是全局只做一个（M12-4 改成按批调度）。
 
-### [ ] M12-3 web：修图窗口、版本页签、各处入口
+### [x] M12-3 web：修图窗口、版本页签、各处入口
 - **修图窗口**：调整、版本、恢复、保存后的说明、各种出错提示。三个清理项（去噪点、背景白化、二值化）到 M12-5 再显示。
 - **各处入口**：
   - /files：右键"修图…"，看原图对话框加"修图"；
@@ -581,6 +581,11 @@
   - /scan 待重扫：加"修图"。
 - **显示**：封面网格和详情标"已修图"；审核信息写"审的是 v2，当前 v3"。
 - **截图和打包**：新写一个修图主流程的截图脚本；web build、release，客户端重新编译。
+- **结果**（f300b1e，2026-11-01）：
+  - 修图窗口 `web/src/components/imageedit/`（ImageEditDialog、EditStage 预览和框选、EditVersions 版本页签），桥的封装和参数摘要在 `lib/imageedit.ts`；入口在 /files（右键、看原图工具栏）、/review（工具栏、键 E）、/scan 待重扫；封面网格和详情标"已修图"，审核信息写"审的是 vX，当前 vY"；批量通过带 snapshot_ids；重扫 409 按 details.snapshot_type 区分提示。
+  - 和 Mockup 的出入：版本页签不做"和当前版本对比"，点一版用 `imageedit_preview`（那一版、参数为空）看；按住空格看的是原图的预览；没有"100%"按钮（预览是缩小图）；已有裁剪框时再旋转，框跟着图转。已驳回页"保存后"写的审核人取 snapshots 里最近一次驳回的 review；锁定的件用 `GET files/{fid}/catalog` 的 item_status 判断，没加接口。
+  - 截图脚本 `scripts/shots/m12-image-edit.mjs`（壳模式；修图两条命令在页面里用 canvas 模拟，保存真发到 server，版本、409、恢复是真实的）5/5；m2-review 14/14（顺带修了 waitReady 原来就有的竞争）、m2-rescan 2/2、m2-viewer 10/10。web 已 release（0.1.0），客户端已重新编译（`client/bin/Doclite`）。
+  - 给 M12-4：修图窗口留了"自动"、"自动去黑边"的位置；`normalizeSettings`、`bridgeSettings` 原样保留 despeckle、whiten、binarize，`settingsSummary` 已能写这三项；devshell 没有修图命令，批量的截图也要在页面里模拟；修图窗口只在打开时渲染（为了盖住看原图对话框）。
 
 ### [ ] M12-4 自动纠斜、自动去黑边、图像处理页
 - **client**：
