@@ -21,7 +21,7 @@
 // - m12-batch-run：开始处理 10 页 → 进度（m12-batch-running）→ 暂停（m12-batch-paused-user）→ 继续 → 做完：完成 5、跳过 4（参数没有
 //   变化 2 页、图太大、原图取不到）、失败 1（m12-batch-result）；处理完的页封面、版本号更新，驳回的页回去待审；接口：edit 带 batch_id、
 //   合并后的参数 → 重试失败的 → 页面之外再修一页 → 撤销（确认框 m12-batch-undo-confirm）→ 撤销后列出没动的、失败的
-//   （m12-batch-undone）→ 再撤销一次失败的。
+//   （m12-batch-undone；恢复成原图的页不再标"已修图"）→ 再撤销一次失败的。
 // - m12-batch-paused：登录失效暂停（m12-batch-paused-auth）→ 继续；上一批暂停着时开始新的一批先确认（m12-batch-new-confirm）；
 //   处理中重新加载页面（像关掉客户端）→"客户端关掉时处理停下了"（m12-batch-paused-closed）→ 继续做完。
 // - m12-batch-from-files：/files 选两页 → 选择栏"批量处理…"（m12-batch-files-bar）→ /image 带着文件夹和这两页。
@@ -533,17 +533,30 @@ const shots = [
       assert(d.cardTitle === '上一次批量（已撤销）' && d.counts === '已撤销 4 页 · 没动 1 页 · 失败 1 页', `撤销后：${d.counts}`)
       assert(d.undoSkipped.length === 1 && d.undoSkipped[0] === '盒 B/B_01.png', `没撤销的：${d.undoSkipped.join('|')}`)
       assert(d.undoFailed.length === 1 && d.undoFailed[0].includes('盒 B/B_02.png'), `撤销失败的：${d.undoFailed.join('|')}`)
+      // 撤销成原图的页（A_01、A_03、B_04 都是 v3）不再标"已修图"（内容回到原件，用户 2026-11-02）；A_05 恢复成批量之前的修图
+      // 版本 v2（→ v4）、B_01 没动、B_02 撤销失败，都还标"已修图"。
+      const undoneIds = ['A_01', 'A_03', 'B_04'].map((n) => F(n).file_id)
       await page.waitForFunction(
-        (a1) => document.querySelector(`[data-testid=image-cell][data-file-id="${a1}"]`)?.dataset.version === '3',
+        (ids, a5) => {
+          const c = (id) => document.querySelector(`[data-testid=image-cell][data-file-id="${id}"]`)?.dataset
+          return ids.every((id) => c(id)?.version === '3' && c(id)?.edited !== 'true') && c(a5)?.version === '4'
+        },
         { timeout: 15000 },
-        F('A_01').file_id,
+        undoneIds,
+        F('A_05').file_id,
+      )
+      d = await imageData(page)
+      const tags = Object.fromEntries(['A_01', 'A_03', 'B_04', 'A_05', 'B_01', 'B_02'].map((n) => [n, d.cells[F(n).file_id].tag]))
+      assert(
+        tags.A_01 === 'v3' && tags.A_03 === 'v3' && tags.B_04 === 'v3' && tags.A_05 === 'v4 已修图' && tags.B_01 === 'v3 已修图' && tags.B_02 === 'v2 已修图',
+        `撤销后的"已修图"：${JSON.stringify(tags)}`,
       )
       await page.screenshot({ path: `${OUT}/m12-batch-undone.png` })
       const u1 = (await snapshotsOf(ctx, F('A_01').file_id)).at(-1)
       assert(u1.snapshot_type === 'restore' && u1.version_no === 3 && u1.edit_ops?.source_version_no === 1, `A_01 撤销成 v3 restore：${JSON.stringify(u1.edit_ops)}`)
       const b1 = (await snapshotsOf(ctx, F('B_01').file_id)).at(-1)
       assert(b1.version_no === 3 && b1.snapshot_type === 'edit', `B_01 之后被改过，没动：v${b1.version_no} ${b1.snapshot_type}`)
-      console.log('  ✓ 撤销：确认框写明每页恢复到批量之前的版本、之后又被人改过的页不动；撤销后列出没动的 B_01、失败的 B_02；A_01 v3 恢复')
+      console.log('  ✓ 撤销：确认框写明每页恢复到批量之前的版本、之后又被人改过的页不动；撤销后列出没动的 B_01、失败的 B_02；恢复成原图的 A_01、A_03、B_04 不再标"已修图"，A_05 恢复成修图版本 v4、仍标')
 
       // 再撤销一次失败的。
       await click(page, '[data-testid=batch-resume-undo]')

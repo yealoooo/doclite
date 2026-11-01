@@ -6,8 +6,8 @@
 // - 选中多个：数量和汇总（大小、低 DPI、无封面），图片信息经 image-info store 合批获取。
 // - 什么都没选：当前文件夹的信息（位置、路径编码、原件位置、子项数）。
 // - 当前文件夹可以编辑名称和备注（M1-12）。
-// - M12-3：当前快照是修图、恢复出来的标"已修图"；审的不是当前版本时（修图、恢复不改已通过的状态）审核一行写
-//   "审的是 v2，当前 v3"（按 snapshots 每一版的 review）。
+// - M12-3：当前快照的内容和原图不一样的标"已修图"（按 snapshots 比 sha，同 batch 的 edited，M12-4c）；审的不是当前版本时
+//   （修图、恢复不改已通过的状态）审核一行写"审的是 v2，当前 v3"（按 snapshots 每一版的 review）。
 // - 单个文件的归类信息（M3-7，只读，用户决定 Q10）：CatalogPlacementInfo 自己取 files/{fid}/catalog，只给档号
 //   （为空时"第 n 件"）、题名、第几页，没挂接时"未归类"；`refreshToken`、`catalogRefreshToken` 变了重新取。
 import { HistoryIcon, LoaderCircleIcon, PencilIcon } from '@lucide/vue'
@@ -25,7 +25,7 @@ import { formatDateTime } from '@/lib/format'
 import {
   colorModeLabel,
   formatBytes,
-  isEditedType,
+  isEditedSnapshot,
   isLowDpi,
   logActionLabel,
   logSummary,
@@ -197,7 +197,7 @@ const summary = computed(() => {
             v{{ current.version_no }} · {{ snapshotTypeLabel(current.snapshot_type) }}
             <span class="text-muted-foreground">（共 {{ snapshots!.length }} 个）</span>
             <span
-              v-if="isEditedType(current.snapshot_type)"
+              v-if="isEditedSnapshot(snapshots)"
               class="ml-1 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
               data-testid="detail-edited"
             >已修图</span>

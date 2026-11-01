@@ -187,15 +187,20 @@ WHERE ff.file_id = $1 AND ff.deleted_at IS NULL AND f.deleted_at IS NULL AND p.d
 type batchRow struct {
 	ProjectID uuid.UUID
 	Snapshot  *Snapshot
+	// Edited：当前快照的内容和它的原图不一样（见 ImageItem.Edited）。
+	Edited bool
 }
 
-// batchRows：这些 file_id 里未删除的文件（所在文件夹、项目也未删除）和当前快照。
+// batchRows：这些 file_id 里未删除的文件（所在文件夹、项目也未删除）和当前快照；顺带连上当前快照的原图那一行
+// （base_snapshot_id），比较 sha 得出 Edited。
 func batchRows(ctx context.Context, q db.Querier, fileIDs []uuid.UUID) (map[uuid.UUID]batchRow, error) {
-	rows, err := q.Query(ctx, `SELECT `+snapshotColumns+`, ff.project_id
+	rows, err := q.Query(ctx, `SELECT `+snapshotColumns+`, ff.project_id,
+  s.base_snapshot_id IS NOT NULL AND s.content_sha256 IS DISTINCT FROM b.content_sha256
 FROM folder_files ff
 JOIN folders f ON f.id = ff.folder_id AND f.deleted_at IS NULL
 JOIN projects p ON p.id = ff.project_id AND p.deleted_at IS NULL
 CROSS JOIN LATERAL (SELECT * FROM file_snapshots x WHERE x.file_id = ff.file_id ORDER BY x.version_no DESC LIMIT 1) s
+LEFT JOIN file_snapshots b ON b.id = s.base_snapshot_id
 WHERE ff.file_id = ANY($1) AND ff.deleted_at IS NULL`, fileIDs)
 	if err != nil {
 		return nil, err
@@ -203,12 +208,12 @@ WHERE ff.file_id = ANY($1) AND ff.deleted_at IS NULL`, fileIDs)
 	defer rows.Close()
 	out := map[uuid.UUID]batchRow{}
 	for rows.Next() {
-		var pid uuid.UUID
-		s, err := scanSnapshot(rows, &pid)
-		if err != nil {
+		var r batchRow
+		var err error
+		if r.Snapshot, err = scanSnapshot(rows, &r.ProjectID, &r.Edited); err != nil {
 			return nil, err
 		}
-		out[s.FileID] = batchRow{ProjectID: pid, Snapshot: s}
+		out[r.Snapshot.FileID] = r
 	}
 	return out, rows.Err()
 }

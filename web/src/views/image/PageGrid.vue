@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 图像处理页中栏的封面网格（M12-4，Mockup doclite-image-editor.html 第 2 节）：按行虚拟化（同 FileGrid），每格左上角一个勾选框。
 // - 单击勾选、取消；Shift 单击把上一次点的到这一格都勾上（或都取消，跟着这一格的新状态）；双击打开修图窗口（父组件）。
-// - 封面、版本号、"已修图"从 image-info store 按 file_id 取（batch 接口的 version_no、snapshot_type；还没取到时用 children 的
+// - 封面、版本号、"已修图"从 image-info store 按 file_id 取（batch 接口的 version_no、edited；还没取到时用 children 的
 //   版本号）；审核状态取 children 的。可见范围告诉 store（去抖、合批）。
 // - 这一批里的页在封面左下角标处理状态（排队、处理中、已处理、跳过、失败）。
 // 截图脚本用的属性：data-testid=image-grid；image-cell（data-file-id、data-selected、data-version、data-edited、data-review、
@@ -12,7 +12,7 @@ import { CheckIcon, LoaderCircleIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import FileCover from '@/components/files/FileCover.vue'
-import { isEditedType, reviewStatusOf } from '@/lib/files'
+import { isEdited, reviewStatusOf } from '@/lib/files'
 import type { BatchPage } from '@/lib/imagebatch'
 import { useImageInfoStore } from '@/stores/image-info'
 
@@ -118,7 +118,7 @@ function onClick(r: PageRow, ev: MouseEvent) {
           :data-file-id="r.file.file_id"
           :data-selected="props.selected.has(r.file.file_id) ? 'true' : 'false'"
           :data-version="versionOf(r)"
-          :data-edited="isEditedType(images.get(r.file.file_id)?.snapshot_type) ? 'true' : undefined"
+          :data-edited="isEdited(images.get(r.file.file_id)) ? 'true' : undefined"
           :data-review="r.file.review_status"
           :data-batch="props.batchState(r.file.file_id) ?? undefined"
           :title="props.showFolder && r.folderPath ? `${r.folderPath}/${r.file.file_name}` : r.file.file_name"
@@ -149,7 +149,7 @@ function onClick(r: PageRow, ev: MouseEvent) {
           </div>
           <div class="flex flex-wrap items-center justify-center gap-1 text-2xs leading-4">
             <span
-              v-if="isEditedType(images.get(r.file.file_id)?.snapshot_type)"
+              v-if="isEdited(images.get(r.file.file_id))"
               class="rounded bg-edited-soft px-1 text-edited"
               data-testid="image-cell-version"
             >v{{ versionOf(r) }} 已修图</span>

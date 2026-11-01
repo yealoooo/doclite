@@ -101,6 +101,16 @@ func snapshotsOf(c *Client, fileID uuid.UUID) snapshotList {
 	return Decode[snapshotList](c.Get("/api/files/" + fileID.String() + "/snapshots").Expect(http.StatusOK))
 }
 
+// editedOf 是 batch 给这一页的 edited（当前版本的内容和它的原图不一样）。
+func editedOf(c *Client, fileID uuid.UUID) bool {
+	c.t.Helper()
+	return Decode[struct {
+		Items []struct {
+			Edited bool `json:"edited"`
+		} `json:"items"`
+	}](c.Post("/api/files/batch", map[string]any{"file_ids": []uuid.UUID{fileID}}).Expect(http.StatusOK)).Items[0].Edited
+}
+
 // TestImageEdit：修图出新版本（key 和扩展名、base、parent、edit_ops、upload_name、日志、事件）；检查顺序（参数 400 →
 // 404 → 版本 409 → 内容 400）；不查重；snapshots、batch 的新字段；修过的页，原扫描件再上传、预检 409 duplicate_content；
 // 复制修过的页，新文件的 base 为空。
@@ -185,10 +195,11 @@ func TestImageEdit(t *testing.T) {
 			FileID       uuid.UUID `json:"file_id"`
 			VersionNo    int       `json:"version_no"`
 			SnapshotType string    `json:"snapshot_type"`
+			Edited       bool      `json:"edited"`
 		} `json:"items"`
 	}](e.admin.Post("/api/files/batch", map[string]any{"file_ids": []uuid.UUID{u.FileID, other.FileID}}).Expect(200))
-	if len(batch.Items) != 2 || batch.Items[0].SnapshotType != "edit" || batch.Items[0].VersionNo != 3 ||
-		batch.Items[1].SnapshotType != "original" {
+	if len(batch.Items) != 2 || batch.Items[0].SnapshotType != "edit" || batch.Items[0].VersionNo != 3 || !batch.Items[0].Edited ||
+		batch.Items[1].SnapshotType != "original" || batch.Items[1].Edited {
 		t.Fatalf("batch：%+v", batch.Items)
 	}
 
@@ -321,13 +332,21 @@ func TestImageEditStates(t *testing.T) {
 	}
 }
 
-// TestImageRestore：恢复旧版本（复用对象、不复制；base、parent、edit_ops）；已是当前版本 409 invalid_state；版本号不对
-// 409 conflict；不是这个文件的版本 404；参数 400；那一版的存储停用 409 storage_unavailable。
+// TestImageRestore：恢复旧版本（复用对象、不复制；base、parent、edit_ops）；batch 的 edited 跟着内容走（上传后、恢复成原图
+// 后 false，修图后、恢复成修图那一版后 true）；已是当前版本 409 invalid_state；版本号不对 409 conflict；不是这个文件的版本
+// 404；参数 400；那一版的存储停用 409 storage_unavailable。
 func TestImageRestore(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, "IR")
 	u := e.upload(e.box.ID, "u.tif")
+	// batch 的 edited（内容和原图不一样才算修过，用户 2026-11-02）：上传后 false，修图后 true。
+	if editedOf(e.scan, u.FileID) {
+		t.Fatal("刚上传的页 edited 应该是 false")
+	}
 	r2 := e.edited(e.scan, u.FileID, "1", editOps)
+	if !editedOf(e.scan, u.FileID) {
+		t.Fatal("修图后 edited 应该是 true")
+	}
 	e.edited(e.scan, u.FileID, "2", `{"settings":{"rotate":270}}`)
 
 	// 恢复 v2 → v4：对象、封面、sha 同 v2（不复制）；base 是 v2 的原图 v1，parent 是 v2；edit_ops 带 v2 的 settings。
@@ -345,11 +364,17 @@ func TestImageRestore(t *testing.T) {
 	if lg := e.lastLog(u.FileID, "restore"); lg["from_version_no"] != float64(2) || lg["version_no"] != float64(4) {
 		t.Fatalf("restore 日志：%v", lg)
 	}
-	// 恢复原图 v1 → v5：base 是 v1 自己，edit_ops 没有 settings。
+	if !editedOf(e.scan, u.FileID) {
+		t.Fatal("恢复成修图那一版后 edited 应该是 true")
+	}
+	// 恢复原图 v1 → v5：base 是 v1 自己，edit_ops 没有 settings；内容就是原图，edited 是 false。
 	r5 := Decode[rescanResponse](restorePage(e.scan, u.FileID, u.SnapshotID, 4).Expect(201))
 	if s := e.snapOf(r5.SnapshotID); !is(s.Base, u.SnapshotID) || !is(s.Parent, u.SnapshotID) || s.Ops["settings"] != nil ||
 		s.Ops["source_version_no"] != float64(1) || s.Key != e.snapOf(u.SnapshotID).Key {
 		t.Fatalf("恢复 v1：%+v", s)
+	}
+	if editedOf(e.scan, u.FileID) {
+		t.Fatal("恢复成原图后 edited 应该是 false")
 	}
 
 	// 错误：已是当前版本、版本号不对、别的文件的版本、缺参数。

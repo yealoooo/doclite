@@ -10,7 +10,7 @@
 // - 归类页另用两个可选的 props（不给时和原来完全一样）：`dense`（窄格子、小封面，名字前加显示位置"#n"——区间选择
 //   按显示位置，用户决定 Q4）、`visibleOwner`（在 image-info store 里登记可见范围用的名字）。
 // - M9：子文件夹的格子、行上显示归档状态（FolderArchiveBadge：🔒 节点名 件号 / ✎ 修改中）。
-// - M12-3：当前版本是修图、恢复出来的（batch 的 snapshot_type 是 edit、restore）标"已修图"（testid file-edited）。
+// - M12-3：当前版本的内容和原图不一样（batch 的 edited；恢复成原始扫描件的不算，M12-4c）标"已修图"（testid file-edited）。
 import { useResizeObserver } from '@vueuse/core'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 
@@ -22,7 +22,7 @@ import FolderGlyph from '@/components/files/FolderGlyph.vue'
 import { StatusBadge } from '@/components/ui/status-badge'
 import type { Selection } from '@/composables/useSelection'
 import { formatDateTime } from '@/lib/format'
-import { formatBytes, formatSpec, isEditedType, isLowDpi, reviewStatusOf } from '@/lib/files'
+import { formatBytes, formatSpec, isEdited, isLowDpi, reviewStatusOf } from '@/lib/files'
 import { useImageInfoStore } from '@/stores/image-info'
 
 import type { Entry, ViewMode } from './entries'
@@ -272,7 +272,7 @@ defineExpose({ scrollToKey })
                     title="DPI 低于 200"
                   >{{ images.get(entry.file.file_id)?.dpi }} dpi</span>
                   <span
-                    v-if="isEditedType(images.get(entry.file.file_id)?.snapshot_type)"
+                    v-if="isEdited(images.get(entry.file.file_id))"
                     class="absolute right-1 bottom-1 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
                     title="当前版本是修图（或恢复旧版本）出来的"
                     data-testid="file-edited"
@@ -336,7 +336,7 @@ defineExpose({ scrollToKey })
                     class="shrink-0 rounded bg-sealed-soft px-1 text-2xs leading-4 text-sealed"
                   >已归档</span>
                   <span
-                    v-if="isEditedType(images.get(entry.file.file_id)?.snapshot_type)"
+                    v-if="isEdited(images.get(entry.file.file_id))"
                     class="shrink-0 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
                     data-testid="file-edited"
                   >已修图</span>

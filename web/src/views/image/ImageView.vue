@@ -5,8 +5,8 @@
 //
 // - 左：文件夹树（useFolderTree），行尾是直接的页数（children 的 file_count，不为子树合计加接口）。当前文件夹在地址栏 `?folder=`。
 // - 中：选中文件夹的页（useSubtreePages：有下级文件夹的逐层取 children，整个子树的页），封面网格（PageGrid；封面、版本号、
-//   "已修图"经 batch 接口），审核状态。全选、反选；筛选"全部 / 没修过的 / 修过的"（当前版本是 edit、restore 的算修过，要全部页的
-//   batch 信息，所以列出来就取）。筛选变了只留看得见的选择。一批最多 2000 页（超了写明，可以"只选前 2000 页"）。双击一页打开
+//   "已修图"经 batch 接口），审核状态。全选、反选；筛选"全部 / 没修过的 / 修过的"（看 batch 的 edited：当前版本的内容和原图
+//   不一样的算修过，恢复成原始扫描件的不算；要全部页的 batch 信息，所以列出来就取）。筛选变了只留看得见的选择。一批最多 2000 页（超了写明，可以"只选前 2000 页"）。双击一页打开
 //   修图窗口（ImageEditDialog，上一页、下一页按中栏的顺序）。打开一个文件夹默认全选（超过 2000 页时不选）；从 /files 的
 //   "批量处理…"过来（history.state 带着选中的页）时预先选好那几页。
 // - 右：批量面板（BatchPanel）和这个项目最近一批的卡片（BatchCard），状态在 useImageBatch（本机记录 + 事件 imageedit:batch）。
@@ -33,7 +33,7 @@ import { Button } from '@/components/ui/button'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { CLIENT_TOO_OLD, isShell, SHELL_ONLY } from '@/lib/client'
-import { isEditedType } from '@/lib/files'
+import { isEdited } from '@/lib/files'
 import { BATCH_TOO_OLD, batchNames, HANDOFF_STATE_KEY, MAX_BATCH_PAGES } from '@/lib/imagebatch'
 import { type EditTarget, imageEditAvailable } from '@/lib/imageedit'
 import { useImageInfoStore } from '@/stores/image-info'
@@ -147,13 +147,13 @@ const visibleRows = computed(() =>
     const id = r.file.file_id
     if (images.isMissing(id)) return false
     if (filter.value === 'all') return true
-    const edited = isEditedType(images.get(id)?.snapshot_type)
+    const edited = isEdited(images.get(id))
     return filter.value === 'edited' ? edited : !edited
   }),
 )
 const showFolder = computed(() => sub.folderCount.value > 1)
 
-// 筛选要每页的 snapshot_type：列出来就取（store 合批，每批 500）。
+// 筛选要每页的 edited：列出来就取（store 合批，每批 500）。
 watch(
   () => sub.rows.value,
   (rows) => images.request(rows.map((r) => r.file.file_id)),

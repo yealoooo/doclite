@@ -1,7 +1,7 @@
 // 文件目录的显示文字：审核状态、颜色模式、快照类型、文件日志、大小和规格（M1-10；审核动作的日志说明 M2-5；
 // 挂接、移出的日志说明 M3-7；修图、恢复和"审的是 v2，当前 v3" M12-3）。
 
-import type { ColorMode, FileLog, ReviewStatus, SnapshotImageFields, SnapshotItem } from '@/api/types'
+import type { ColorMode, FileImageItem, FileLog, ReviewStatus, SnapshotImageFields, SnapshotItem } from '@/api/types'
 import { rejectReasonLabel } from '@/lib/reviews'
 import { type StatusStyle, unknownStatus } from '@/lib/status'
 
@@ -36,9 +36,25 @@ export function snapshotTypeLabel(type: string): string {
   return SNAPSHOT_TYPE[type] ?? type
 }
 
-/** 当前版本是修图、恢复出来的（M12，requirements 5.12：图像处理页的"修过的"）：封面网格、详情标"已修图"。 */
-export function isEditedType(type: string | null | undefined): boolean {
-  return type === 'edit' || type === 'restore'
+/**
+ * 已修图（M12，requirements 5.12）：当前版本的内容和它的原图不一样，看 batch 的 `edited`（恢复成原始扫描件的、撤销批量的
+ * 不算，用户 2026-11-02）。server 旧、batch 没有这个字段时退回按类型：当前版本是 edit、restore 的算。
+ * 封面网格的"已修图"、图像处理页的"修过的 / 没修过的"用它。
+ */
+export function isEdited(item: Pick<FileImageItem, 'edited' | 'snapshot_type'> | null | undefined): boolean {
+  if (!item) return false
+  return item.edited ?? (item.snapshot_type === 'edit' || item.snapshot_type === 'restore')
+}
+
+/**
+ * snapshots 的当前版本（最后一个）是不是"已修图"（同 batch 的 `edited`）：有原图（base_snapshot_id），并且内容（sha）和
+ * 原图那一版的不一样。详情面板用（它取的是 snapshots）。
+ */
+export function isEditedSnapshot(snapshots: readonly SnapshotItem[] | null | undefined): boolean {
+  const cur = snapshots?.length ? snapshots[snapshots.length - 1] : undefined
+  if (!cur?.base_snapshot_id) return false
+  const base = snapshots!.find((s) => s.snapshot_id === cur.base_snapshot_id)
+  return base?.content_sha256 !== cur.content_sha256
 }
 
 /**

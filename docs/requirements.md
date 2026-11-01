@@ -239,7 +239,7 @@
 
 ### 5.7 看图（M1、M2）
 
-- **列表不返回图片地址**。图片信息统一由 `POST /api/files/batch {file_ids ≤ 500}` 给【用户 2026-09-26】：当前版本的 snapshot_id、version_no、snapshot_type（M12 加）、宽高、dpi、颜色、大小、mime、sha256、cover_url（无封面 null）、original_url、url_expires_at【用户 2026-09-27】。只给能进的项目；不存在、无权、已删除放 `missing`。存储停用或密钥坏时 URL 为 null，带 `url_error`。
+- **列表不返回图片地址**。图片信息统一由 `POST /api/files/batch {file_ids ≤ 500}` 给【用户 2026-09-26】：当前版本的 snapshot_id、version_no、snapshot_type（M12 加）、edited（"已修图"，M12-4c 加，见 5.12）、宽高、dpi、颜色、大小、mime、sha256、cover_url（无封面 null）、original_url、url_expires_at【用户 2026-09-27】。只给能进的项目；不存在、无权、已删除放 `missing`。存储停用或密钥坏时 URL 为 null，带 `url_error`。
 - `GET /api/files/{fid}/snapshots`：全部版本，带类型、时间、创建人、存储和 key、URL；M12 加原图、上一版、修图参数和审过这一版的结果（5.12）。
 - **预签名**：先查权限，用快照所在存储的 public_endpoint 签；签名时间取 **UTC+8 当天 0 点**，同一天同一张图 URL 不变；有效期 `url_expire_hours×3600+86400` 秒、封顶 7 天。图片不经 server，密钥不下发。
 - 列表只显示封面、虚拟滚动；看原图一次一张，先显示封面。
@@ -406,6 +406,7 @@
 - **修图** = 追加一行 `edit` 快照：新对象 `v<no>.<ext>`、封面 `v<no>.cover.jpg`；`parent_snapshot_id` = 修图时的当前版本，`base_snapshot_id` = 当前版本的原图，`edit_ops` 见下，`upload_name` 为空；sha、大小、mime、宽高、DPI、颜色从上传的图读（同上传）。
 - **恢复** = 追加一行 `restore` 快照：复用被恢复那一版的对象 key、封面 key、sha、大小和规格，不复制字节；`parent_snapshot_id` = 被恢复的那一版，`base_snapshot_id` = 那一版的原图；`edit_ops` = `{source_snapshot_id, source_version_no, settings}`（settings 照抄那一版的，没有就不写），所以恢复后再打开显示那一版的参数。被恢复的已经是当前版本 409 `invalid_state`；它所在的存储停用 409 `storage_unavailable`（同复制）。
 - **原图**：original、rescan、copy 的 `base_snapshot_id` 为空，自己就是原图；edit、restore 的不为空。复制一页修过的图，新文件的 v1 就是它的原图，不追溯到源文件的扫描件【总控建议，用户未反对 2026-11-01】。
+- **算不算"已修图"**（界面的标记、/image 的"修过的 / 没修过的"）看内容，不看快照类型【用户 2026-11-02】：当前版本的内容和它的原图不一样才算，即 `base_snapshot_id` 不为空、并且 `content_sha256` 和原图那一版的不同。所以 original、rescan、copy 不算；edit 算；restore 成原始上传、重扫件（或"恢复成原件的那一版"）复用原件的对象和 sha，不算（撤销批量也是这样）；restore 成某个修图版本算。由 `POST files/batch` 每项的 `edited` 给。
 - `edit_ops`（JSON 对象，≤ 4 KiB；server 只查是对象、有 settings 对象，不解释里面的内容）：
 
   ```json
@@ -445,7 +446,7 @@
 - 菜单：`image`、`files`、`scan`、`review` 任一 + 能进项目【用户 2026-10-30：谁能修不限制；内置角色都有 files】。
 - 加锁同重扫：同一个文件的重扫、修图、恢复共用一个进程内互斥，串行；对象在事务外传；短事务"文件树共享锁 → files 行 → 重读 → 存储配置行 → 插快照 →（已驳回时）分回 → 日志"；修图不拿内容锁，恢复和复制一样拿内容锁、锁内重读被恢复的那一版（存储迁移会改它的位置）；写库失败的对象记孤儿；提交后发 files.changed。
 - 日志：edit 带 folder、folder_path、file_name、version_no、review_status、review_round，批量时带 batch_id；restore 另带 from_version_no；分回审核人的写法同重扫。
-- 读接口加字段：`GET files/{fid}/snapshots` 每个版本加 `base_snapshot_id`、`parent_snapshot_id`、`edit_ops`、`review`（审过这一版的最近一次结果：result、reject_reasons、comment、审核人名、时间；没审过为 null）；`POST files/batch` 每项加 `snapshot_type`。
+- 读接口加字段：`GET files/{fid}/snapshots` 每个版本加 `base_snapshot_id`、`parent_snapshot_id`、`edit_ops`、`review`（审过这一版的最近一次结果：result、reject_reasons、comment、审核人名、时间；没审过为 null）；`POST files/batch` 每项加 `snapshot_type`、`edited`（M12-4c：当前版本的内容和原图不一样，规则见上面"算不算'已修图'"；snapshots 不加，界面按每版的 base_snapshot_id 和 sha 自己比）。
 
 **修图窗口**（三个入口打开的是同一个；只在客户端里，浏览器里提示"请在客户端中使用"）：
 - 左边预览，右边"调整""版本"两个页签。预览由壳按同一套算法在缩小图（长边约 2400 像素）上算，拖滑块停下后刷新；按住空格看原图；适合窗口、放大缩小。窗口里写明"调整中显示的是缩小预览，保存时用原图生成"。
@@ -460,7 +461,7 @@
 - /scan 待重扫：驳回的页旁边"修图"和"上传重扫件"并排；修完回去再审，离开待重扫列表。
 
 **图像处理页 /image**（新菜单 `image`，只在客户端里）【用户 2026-11-01】：
-- 左：文件夹树（带页数）。中：选中文件夹的页（封面网格，标版本号、"已修图"、审核状态），全选、反选，筛选"全部 / 没修过的 / 修过的"（当前版本是 edit、restore 的算修过）。选有下级文件夹的文件夹 = 整个子树的页（界面逐层取 children）。一批最多 2000 页。
+- 左：文件夹树（带页数）。中：选中文件夹的页（封面网格，标版本号、"已修图"、审核状态），全选、反选，筛选"全部 / 没修过的 / 修过的"（按 batch 的 `edited`：当前版本的内容和原图不一样的算修过，恢复成原始扫描件的、撤销批量的不算，2026-11-02）。选有下级文件夹的文件夹 = 整个子树的页（界面逐层取 children）。一批最多 2000 页。
 - 右：批量面板，各项一个开关：旋转（左转 / 右转 / 180°）、自动纠斜、去黑边（裁掉 / 涂白）、去噪点、背景白化、二值化。**只改打开的项，每页原来的其他参数保留**（比如以前手动裁过的页，裁剪不变）。选中的页里有已驳回的，写明"其中 n 页已驳回，处理后回去再审"。
 - 预览选中的前 3 页（处理前后并排，可翻、可刷新），然后"开始处理 n 页"。
 - **执行**在本机：同一时间只跑一批，同时最多处理 2 页。每页：取当前版本和原图 → 合并参数 → 自动测（纠斜角度、黑边）→ 生成 → 上传 `edit`（带 batch_id 和开始处理这一页时读到的版本号）。按页显示进度；失败的单独列出、可以重试；跳过的写原因（参数没有变化、处理期间这一页出了新版本、图太大、原图取不到）。批次记录（选了哪些页、每页处理前后的版本）存在客户端数据目录；关掉客户端会停，再打开可以"继续"没做完的页。
@@ -519,7 +520,7 @@
 | folders/{id}（PATCH/DELETE）· PUT folders/{id}/order（2026-10-25）· folder-files/{id}（PATCH/DELETE）· {id}/copy · folder-files:move · :delete | files | 整理、调序 |
 | POST folders/{id}/files · files:check · files/{fid}/rescan · GET projects/{pid}/rescans | scan 或 files | 上传、预检、重扫、待重扫 |
 | POST files/{fid}/edit · files/{fid}/restore（M12） | image、files、scan、review 任一 | 修图出新版本、恢复旧版本（5.12） |
-| POST files/batch · GET files/{fid}/snapshots | 登录 | 图片、版本（M12 加字段，见 5.12） |
+| POST files/batch · GET files/{fid}/snapshots | 登录 | 图片、版本（M12 加字段，见 5.12；batch 每项的 `edited` 是 M12-4c 加的） |
 | GET files/{fid}/logs | files | 日志 |
 | POST projects/{pid}/review-assignments · review-assignments/{id}/reassign · projects/{pid}/review-assignments:reassign · GET …/reviewers · …/review-summary · …/review-assignments | review_assign | 分配、改派、查询 |
 | GET me/reviews · POST files/{fid}/review · projects/{pid}/reviews:approve | review | 我的审核、审、批量通过（M12 起可带 snapshot_ids） |
@@ -548,6 +549,7 @@
 - **2026-10-26**：上传加 BMP、GIF、WebP（M11-7），要能上传、在客户端看图（封面、切块）、导出 PDF；其余照旧——多页 TIFF、多帧 GIF、动画 WebP、少见编码（算术编码 JPEG、JPEG 2000 等）、HEIC 仍然拒收，新格式里 Go 解码不了的写法上传时就拒收。key 扩展名 bmp、gif、webp（硬性规则 7），不改表。见 5.6、5.11。
 - **2026-10-30（修图，Mockup `doclite-project/doclite-image-editor.html` v1）**：修图做成内置功能，不用外部软件。先做只在客户端处理的经典处理（旋转、纠斜、裁剪和去黑边、去噪点、背景白化、二值化），硬性规则 11 不改；AI 去污、OCR 以后放服务端，到时要改规则 11。谁能修不限制，新菜单"图像处理"给全部内置角色。入口：图像处理页、文件目录、审核台，另有待重扫。已驳回的修完和重扫一样回去再审；已通过的状态不变。见 5.12。
 - **2026-11-01**：Mockup 第 6 节的五条都按建议：黑白结果存 1 位 PNG（不做 TIFF G4）；JPEG 质量 95；处理项按固定顺序生效；审核员可以修完直接通过；图像处理页按文件夹选页，先预览再整批处理，能整批撤销。另外几条在 2026-10-31 向用户说明过，用户没反对：不改表，用 0001 已有的 base_snapshot_id、parent_snapshot_id、edit_ops；批次号记在 edit_ops 和日志里，不建批次表；上传查重加上"当前版本的原图"；复制一页修过的图，新文件以修好的图为原图；迁移 0009 只加菜单。见 5.12。M12-1 审查后用户同意：批量通过可带每页看到的快照（`snapshot_ids`），有页刚有了新版本整批 409 `conflict`（5.8）。
+- **2026-11-02**：一页恢复成原始扫描件后（包括撤销批量）不标"已修图"（用户选的）：算不算修过看当前版本的内容和原图是否不同，不看快照类型；`POST files/batch` 每项加 `edited`（不改表）。见 5.12。
 
 ## 10. 总控代定的规则
 

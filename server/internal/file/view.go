@@ -20,7 +20,7 @@ import (
 type ImageFields struct {
 	SnapshotID uuid.UUID `json:"snapshot_id"`
 	VersionNo  int       `json:"version_no"`
-	// SnapshotType 是 original、rescan、copy、edit、restore（batch 的是 M12 加的：当前版本是 edit、restore 的算修过）。
+	// SnapshotType 是 original、rescan、copy、edit、restore（batch 的是 M12 加的）。算不算修过不看它，看 ImageItem.Edited。
 	SnapshotType string  `json:"snapshot_type"`
 	WidthPx      *int    `json:"width_px"`
 	HeightPx     *int    `json:"height_px"`
@@ -49,6 +49,11 @@ type ImageItem struct {
 	FileID    uuid.UUID `json:"file_id"`
 	ProjectID uuid.UUID `json:"project_id"`
 	ImageFields
+	// Edited 是"已修图"（界面的标记、/image 的"修过的 / 没修过的"，requirements 5.12）：当前版本的内容和它的原图不一样，
+	// 即 base_snapshot_id 不为空、并且 content_sha256 和原图那一版的不同。original、rescan、copy 自己就是原图 → false；
+	// edit 是新生成的图 → true；restore 成原始上传、重扫件（或"恢复成原件的那一版"）复用原件的对象和 sha → false
+	// （撤销批量也是这样）；restore 成某个修图版本 → true【用户 2026-11-02】。
+	Edited bool `json:"edited"`
 }
 
 // BatchResponse 是 `POST /api/files/batch` 的响应。
@@ -96,7 +101,7 @@ func (s *Service) Batch(ctx context.Context, userID uuid.UUID, fileIDs []uuid.UU
 		}
 		found = append(found, r.Snapshot)
 		refs = append(refs, objectRef(r.Snapshot))
-		out.Items = append(out.Items, ImageItem{FileID: id, ProjectID: r.ProjectID})
+		out.Items = append(out.Items, ImageItem{FileID: id, ProjectID: r.ProjectID, Edited: r.Edited})
 	}
 	urls, err := s.storage.ImageURLs(ctx, refs)
 	if err != nil {
