@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -87,7 +88,18 @@ type fakeFile struct {
 	editConflict bool
 	// editFail、restoreFail：接下来这么多次 edit、restore 回 500（server 出错，可以重试）。
 	editFail, restoreFail int
-	edits                 []formFields
+	// dropEditResponse：接下来这么多次 edit 照常收下，但不回响应（断开连接）。
+	dropEditResponse int
+	// commitThenConflict：edit 照常收下，却回 409 conflict（像是上一次的请求晚一步提交了）。
+	commitThenConflict bool
+	// restoreConflict：restore 一律 409 conflict；snapshotsStatus 不为 0 时 snapshots 回这个状态码。
+	restoreConflict bool
+	snapshotsStatus int
+	// noOriginalURL：snapshots 里原图的地址是 null（存储停用）。
+	noOriginalURL bool
+	// onSnapshots 在回 snapshots 之前调用（可为 nil）。
+	onSnapshots func()
+	edits       []formFields
 }
 
 type formFields = map[string]string // 一次 edit 的表单字段
@@ -101,14 +113,19 @@ type fakeServer struct {
 	unauthorized bool
 	seq          int
 	restores     int
+	// current 是壳里配置的服务器（测试里可以换成别的，模拟换服务器地址）。
+	current atomic.Value
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
 	f := &fakeServer{t: t, files: map[string]*fakeFile{}}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
+	f.current.Store(f.srv.URL)
 	t.Cleanup(f.srv.Close)
 	return f
 }
+
+func (f *fakeServer) server() string { return f.current.Load().(string) }
 
 func (f *fakeServer) add(fid string, data []byte) {
 	f.mu.Lock()
@@ -178,13 +195,24 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodGet && parts[3] == "snapshots":
+		if ff.snapshotsStatus != 0 {
+			apiErr(w, ff.snapshotsStatus, "status_"+strconv.Itoa(ff.snapshotsStatus))
+			return
+		}
+		if ff.onSnapshots != nil {
+			ff.onSnapshots()
+		}
 		var list []map[string]any
 		for _, s := range ff.snaps {
 			sum := sha256.Sum256(s.data)
+			var orig any = f.srv.URL + "/obj/" + s.id
+			if ff.noOriginalURL {
+				orig = nil
+			}
 			list = append(list, map[string]any{"snapshot_id": s.id, "version_no": s.no, "snapshot_type": s.typ,
 				"base_snapshot_id": s.base, "parent_snapshot_id": s.parent, "edit_ops": s.ops, "file_size": len(s.data),
 				"mime_type": "image/jpeg", "content_sha256": hex.EncodeToString(sum[:]), "cover_url": nil,
-				"original_url": f.srv.URL + "/obj/" + s.id})
+				"original_url": orig})
 		}
 		reply(w, http.StatusOK, map[string]any{"file_id": parts[2], "project_id": projectID, "snapshots": list})
 	case r.Method == http.MethodPost && parts[3] == "edit":
@@ -221,6 +249,17 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		s := &fakeSnap{id: f.newID(), typ: "edit", no: cur.no + 1, base: &base, parent: &parent,
 			ops: json.RawMessage(form["edit_ops"]), data: []byte(form["file"])}
 		ff.snaps = append(ff.snaps, s)
+		switch {
+		case ff.dropEditResponse > 0:
+			ff.dropEditResponse--
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				conn.Close()
+			}
+			return
+		case ff.commitThenConflict:
+			apiErr(w, http.StatusConflict, "conflict")
+			return
+		}
 		reply(w, http.StatusCreated, map[string]any{"file_id": parts[2], "snapshot_id": s.id, "version_no": s.no})
 	case r.Method == http.MethodPost && parts[3] == "restore":
 		var body struct {
@@ -238,7 +277,7 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 			apiErr(w, http.StatusNotFound, "not_found")
 			return
 		}
-		if body.ExpectedVersionNo != ff.cur().no {
+		if ff.restoreConflict || body.ExpectedVersionNo != ff.cur().no {
 			apiErr(w, http.StatusConflict, "conflict")
 			return
 		}
@@ -258,10 +297,9 @@ func newExecutor(t *testing.T, f *fakeServer, dir string, events *[]Event, mu *s
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), f.srv.URL), log)
-	server := func() string { return f.srv.URL }
-	images := imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: server})
+	images := imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: f.server})
 	t.Cleanup(images.Close)
-	e, err := New(Config{Dir: dir, Log: log, API: upload.NewClient(sess), Images: images, Server: server,
+	e, err := New(Config{Dir: dir, Log: log, API: upload.NewClient(sess), Images: images, Server: f.server,
 		Emit: func(ev Event) {
 			if events != nil {
 				mu.Lock()

@@ -31,6 +31,8 @@ type Snapshot struct {
 	BaseSnapshotID   *string         `json:"base_snapshot_id"`
 	ParentSnapshotID *string         `json:"parent_snapshot_id"`
 	EditOps          json.RawMessage `json:"edit_ops"`
+	// OriginalURL 是原图的下载地址；存储停用等生成不了地址时为 null。
+	OriginalURL *string `json:"original_url"`
 }
 
 // Snapshots 是一页的全部版本。
@@ -82,6 +84,26 @@ func (s *Snapshot) ops() editOps {
 	return o
 }
 
+// HasSettings：edit_ops 里有 settings（edit；restore 的被恢复那一版有参数时）。
+func (s *Snapshot) HasSettings() bool {
+	raw := s.ops().Settings
+	return len(raw) > 0 && string(raw) != "null"
+}
+
+// ownEdit 是这一页上 batchID 这一批生成的版本（最新的那个）和它的上一版；没有时 edit 为 nil。
+func (s *Snapshots) ownEdit(batchID string) (edit, parent *Snapshot) {
+	for i := range s.Snapshots {
+		sn := &s.Snapshots[i]
+		if sn.SnapshotType == "edit" && sn.ops().BatchID == batchID && (edit == nil || sn.VersionNo > edit.VersionNo) {
+			edit = sn
+		}
+	}
+	if edit != nil && edit.ParentSnapshotID != nil {
+		parent = s.byID(*edit.ParentSnapshotID)
+	}
+	return edit, parent
+}
+
 // Settings 是这个版本的修图参数（edit_ops.settings；original、rescan、copy 没有，是空的）。
 func (s *Snapshot) Settings() (imageedit.Settings, error) {
 	raw := s.ops().Settings
@@ -114,30 +136,50 @@ type pageJob struct {
 	batchID, projectID, server, fileID string
 	ops                                imageedit.Ops
 	before, after                      *Version
+	// verify：撤销时这一页派出去过、记录却不是 done，先查 server 上有没有这一批的 edit。
+	verify bool
+	// beforeUpload 在发 edit 之前调用：把"派出去过"写进记录（之后客户端被杀，撤销时也知道要查这一页）。
+	beforeUpload func()
 }
 
-// outcome 是一页的结果。pause 不为空时这一批暂停（页回到 pending / 还没撤销），其余字段不用。
+// outcome 是一页的结果。pause 不为空时这一批暂停（页回到 pending / 还没撤销），其余字段不用。处理的结果看 state，撤销的
+// 看 undo；recovered（撤销时）是查到这一页其实已经有这一批的 edit，补成 done；notAttempted（撤销时）是查过了没有，不用撤销。
 type outcome struct {
-	state    string
-	reason   string
-	err      *PageError
-	before   *Version
-	after    *Version
-	settings *imageedit.Settings
-	undo     string
-	pause    string
+	state        string
+	reason       string
+	err          *PageError
+	before       *Version
+	after        *Version
+	settings     *imageedit.Settings
+	undo         string
+	pause        string
+	recovered    *outcome
+	notAttempted bool
 }
 
 func failed(code, msg string) outcome {
 	return outcome{state: PageFailed, undo: UndoFailed, err: &PageError{Code: code, Message: msg}}
 }
 
-func skipped(reason string) outcome { return outcome{state: PageSkipped, reason: reason} }
+func skipped(reason string) outcome {
+	return outcome{state: PageSkipped, undo: UndoSkipped, reason: reason}
+}
+
+// ownDone：server 上已经有这一批生成的版本 edit（parent 是它的上一版，before 在找不到上一版时用）——这一页算做完。
+func ownDone(edit, parent *Snapshot, before *Version) outcome {
+	st, _ := edit.Settings()
+	out := outcome{state: PageDone, before: before, after: &Version{edit.SnapshotID, edit.VersionNo}, settings: &st}
+	if parent != nil {
+		out.before = &Version{parent.SnapshotID, parent.VersionNo}
+	}
+	return out
+}
 
 // errUnchanged：合并、自动测之后参数和原来一样（跳过）。
 var errUnchanged = errors.New("参数没有变化")
 
-// requestFailed 把 snapshots、restore 的错误换成结果：服务器换了、401 → 暂停；404 → 跳过（deleted）；其余失败。
+// requestFailed 把 snapshots、restore 的错误换成结果（处理、撤销都用）：服务器换了、401 → 暂停；404 → 跳过（deleted）；
+// 其余失败（可以重试）。
 func (e *Executor) requestFailed(err error) outcome {
 	var ae *upload.APIError
 	var ne *upload.NetError
@@ -168,16 +210,9 @@ func (e *Executor) processPage(j pageJob) outcome {
 	if cur == nil {
 		return failed("invalid_response", "这一页没有版本")
 	}
-	// 上次处理到这一页时客户端退出了（edit 已经传上去，记录没来得及写）：当前版本就是这一批生成的，直接算做完。
-	if o := cur.ops(); cur.SnapshotType == "edit" && o.BatchID == j.batchID {
-		st, _ := cur.Settings()
-		out := outcome{state: PageDone, before: j.before, after: &Version{cur.SnapshotID, cur.VersionNo}, settings: &st}
-		if cur.ParentSnapshotID != nil {
-			if p := snaps.byID(*cur.ParentSnapshotID); p != nil {
-				out.before = &Version{p.SnapshotID, p.VersionNo}
-			}
-		}
-		return out
+	// 这一批的 edit 已经在 server 上了（上次传上去了、记录却没记成 done：客户端退出、响应丢了……）：直接算做完，不再处理。
+	if edit, parent := snaps.ownEdit(j.batchID); edit != nil {
+		return ownDone(edit, parent, j.before)
 	}
 	if snaps.ProjectID != j.projectID {
 		return failed("project_mismatch", "这一页不在这一批的项目里")
@@ -189,15 +224,30 @@ func (e *Executor) processPage(j pageJob) outcome {
 		out.before = before
 		return out
 	}
-	out := e.generateAndUpload(j, cur, cur0)
-	out.before = before
+	out := e.generateAndUpload(j, snaps, cur, cur0)
+	if out.before == nil {
+		out.before = before
+	}
 	return out
 }
 
-func (e *Executor) generateAndUpload(j pageJob, cur *Snapshot, cur0 imageedit.Settings) outcome {
+func (e *Executor) generateAndUpload(j pageJob, snaps *Snapshots, cur *Snapshot, cur0 imageedit.Settings) outcome {
 	orig, ok, err := e.cfg.Images.FetchOriginal(e.ctx, j.fileID, cur.Base())
 	if !ok {
-		return skipped(ReasonSourceUnavailable)
+		// 不在来源记录里：原图本身没有地址（存储停用等）才算取不到；取 snapshots 之后换了服务器、退出或重新登录（记录清空了）
+		// 时按约定暂停或算失败（可以重试）。
+		base := snaps.byID(cur.Base())
+		switch {
+		case base == nil || base.OriginalURL == nil || *base.OriginalURL == "":
+			return skipped(ReasonSourceUnavailable)
+		case e.ctx.Err() != nil:
+			return outcome{pause: PauseClosed}
+		case e.cfg.Server() != j.server:
+			return outcome{pause: PauseServerChanged}
+		case !e.cfg.API.HasSession():
+			return outcome{pause: PauseAuthRequired}
+		}
+		return failed("source_lost", "处理期间图片的来源记录被清空了（重新登录了），请重试")
 	}
 	if err != nil {
 		var oe *imagecache.OriginalError
@@ -248,10 +298,25 @@ func (e *Executor) generateAndUpload(j pageJob, cur *Snapshot, cur0 imageedit.Se
 		return failed("shell_internal", err.Error())
 	}
 	sum := sha256.Sum256(p.Data)
+	if j.beforeUpload != nil {
+		j.beforeUpload()
+	}
 	up, err := e.cfg.API.Edit(e.ctx, j.server, j.fileID, upload.EditInput{
 		ExpectedVersionNo: cur.VersionNo, EditOps: ops, SHA256: hex.EncodeToString(sum[:]), Cover: cover,
 		FileName: "v." + p.Output.Format.Ext(), Data: p.Data,
 	}, func(int64, int64) {})
+	st := p.Settings
+	// 先看上传成功没有：server 收下了就是做完了，哪怕同时在退出（ctx 已取消）。
+	if err == nil && up.Error == nil {
+		var res struct {
+			SnapshotID string `json:"snapshot_id"`
+			VersionNo  int64  `json:"version_no"`
+		}
+		if json.Unmarshal(up.Result, &res) != nil || res.SnapshotID == "" {
+			return failed("invalid_response", "服务器的响应里没有新版本")
+		}
+		return outcome{state: PageDone, after: &Version{res.SnapshotID, res.VersionNo}, settings: &st}
+	}
 	switch {
 	case e.ctx.Err() != nil:
 		return outcome{pause: PauseClosed}
@@ -267,28 +332,65 @@ func (e *Executor) generateAndUpload(j pageJob, cur *Snapshot, cur0 imageedit.Se
 		case f.Status == http.StatusUnauthorized:
 			return outcome{pause: PauseAuthRequired}
 		case f.Status == http.StatusConflict && f.Code == "conflict":
+			// 可能是这一批自己上一次的请求晚一步提交了（重试、响应丢了）：重读一次，是这一批的 edit 就算做完。
+			again, err := e.Snapshots(e.ctx, j.server, j.fileID)
+			if err != nil {
+				return e.requestFailed(err)
+			}
+			if edit, parent := again.ownEdit(j.batchID); edit != nil {
+				return ownDone(edit, parent, nil)
+			}
 			return skipped(ReasonChanged)
 		case f.Status == http.StatusNotFound:
 			return skipped(ReasonDeleted)
 		}
 		return failed(f.Code, f.Message)
 	}
-	var res struct {
-		SnapshotID string `json:"snapshot_id"`
-		VersionNo  int64  `json:"version_no"`
-	}
-	if json.Unmarshal(up.Result, &res) != nil || res.SnapshotID == "" {
-		return failed("invalid_response", "服务器的响应里没有新版本")
-	}
-	st := p.Settings
-	return outcome{state: PageDone, after: &Version{res.SnapshotID, res.VersionNo}, settings: &st}
+	return failed("shell_internal", "上传没有结果")
 }
 
-// undoPage 撤销一页：恢复到处理前的版本（expected_version_no 是这一批生成的版本号）。
+// undoPage 撤销一页：恢复到处理前的版本（expected_version_no 是这一批生成的版本号）。verify 的页（派出去过、记录却不是
+// done）先查 server 上有没有这一批的 edit：没有就不用撤销；有就补成 done，是当前版本时照常恢复，之后又被人改过时不动。
 func (e *Executor) undoPage(j pageJob) outcome {
+	if j.verify {
+		snaps, err := e.Snapshots(e.ctx, j.server, j.fileID)
+		var ae *upload.APIError
+		switch {
+		case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
+			return outcome{notAttempted: true} // 文件删了，没什么可撤销的
+		case err != nil:
+			return e.requestFailed(err)
+		}
+		edit, parent := snaps.ownEdit(j.batchID)
+		if edit == nil {
+			return outcome{notAttempted: true}
+		}
+		rec := ownDone(edit, parent, nil)
+		if rec.before == nil {
+			out := failed("invalid_state", "这一批生成的版本没有上一版")
+			out.recovered = &rec
+			return out
+		}
+		var out outcome
+		if cur := snaps.Current(); cur == nil || cur.SnapshotID != edit.SnapshotID {
+			out = outcome{undo: UndoSkipped}
+		} else {
+			j.before, j.after = rec.before, rec.after
+			out = e.restore(j)
+		}
+		if out.pause == "" {
+			out.recovered = &rec
+		}
+		return out
+	}
 	if j.before == nil || j.after == nil {
 		return failed("invalid_state", "这一页没有处理前后的版本记录")
 	}
+	return e.restore(j)
+}
+
+// restore 发 POST restore：201 → 撤销了；409 conflict（之后又被人改过）、404 → 不动；其余同 requestFailed。
+func (e *Executor) restore(j pageJob) outcome {
 	ctx, cancel := context.WithTimeout(e.ctx, requestTimeout)
 	defer cancel()
 	_, err := e.cfg.API.PostJSON(ctx, j.server, "/api/files/"+j.fileID+"/restore",
@@ -300,11 +402,13 @@ func (e *Executor) undoPage(j pageJob) outcome {
 	if errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "conflict" {
 		// 上次撤销到这一页时客户端退出了（restore 已经做了，记录没来得及写）：当前版本是紧接着这一批的版本、恢复到处理前
 		// 那一版的 restore，算撤销成功。否则是之后又被人改过，不动。
-		if snaps, err := e.Snapshots(e.ctx, j.server, j.fileID); err == nil {
-			if cur := snaps.Current(); cur != nil && cur.SnapshotType == "restore" && cur.VersionNo == j.after.VersionNo+1 &&
-				cur.ParentSnapshotID != nil && *cur.ParentSnapshotID == j.before.SnapshotID {
-				return outcome{undo: UndoDone}
-			}
+		snaps, err := e.Snapshots(e.ctx, j.server, j.fileID)
+		if err != nil {
+			return e.requestFailed(err)
+		}
+		if cur := snaps.Current(); cur != nil && cur.SnapshotType == "restore" && cur.VersionNo == j.after.VersionNo+1 &&
+			cur.ParentSnapshotID != nil && *cur.ParentSnapshotID == j.before.SnapshotID {
+			return outcome{undo: UndoDone}
 		}
 		return outcome{undo: UndoSkipped}
 	}

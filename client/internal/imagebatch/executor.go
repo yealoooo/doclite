@@ -70,6 +70,8 @@ type Executor struct {
 	run     *run
 	dirty   map[*Batch]bool
 	closed  bool
+	// saveErrAt：上次记"记录写不了"的时间（写不了时每 0.5 秒重试，日志一分钟最多记一次）。
+	saveErrAt time.Time
 
 	events    *emitter
 	stopSaver chan struct{}
@@ -127,6 +129,7 @@ func New(cfg Config) (*Executor, error) {
 			if p.State == PageProcessing {
 				p.State, fixed = PagePending, true
 			}
+			p.attemptedSaved = p.Attempted
 		}
 		e.batches = append(e.batches, &b)
 		if fixed {
@@ -165,16 +168,27 @@ func (e *Executor) saveDirtyLocked() {
 	}
 }
 
-// saveLocked 立即写一批的记录（写临时文件再改名）。写不了只记日志：记录在内存里照常用。
-func (e *Executor) saveLocked(b *Batch) {
+// saveLocked 立即写一批的记录（写临时文件再改名）。写不了时记录在内存里照常用，标回 dirty（每 0.5 秒重试），返回错误。
+func (e *Executor) saveLocked(b *Batch) error {
 	delete(e.dirty, b)
 	data, err := json.Marshal(b)
 	if err == nil {
 		err = appdata.WriteFileAtomic(filepath.Join(e.cfg.Dir, b.BatchID+".json"), data, 0o600)
 	}
 	if err != nil {
-		e.cfg.Log.Error("批量修图的记录写不了", "batch_id", b.BatchID, "err", err)
+		e.dirty[b] = true
+		if time.Since(e.saveErrAt) > time.Minute {
+			e.saveErrAt = time.Now()
+			e.cfg.Log.Error("批量修图的记录写不了（之后每 0.5 秒重试）", "batch_id", b.BatchID, "err", err)
+		}
+		return err
 	}
+	for _, p := range b.Pages {
+		if p.Attempted {
+			p.attemptedSaved = true
+		}
+	}
+	return nil
 }
 
 // pruneLocked 只留最近 MaxBatches 批（正在跑的那一批不删）。
@@ -261,10 +275,14 @@ func (e *Executor) Start(projectID, label string, fileIDs []string, rawOps json.
 	}
 	b := &Batch{BatchID: id.String(), ProjectID: pid, ServerURL: server, Label: label, Ops: ops, State: StateRunning,
 		CreatedAt: now, Pages: pages}
+	// 记录写不了就不开始（不然退出后这一批的记录、撤销都没了）。
+	if err := e.saveLocked(b); err != nil {
+		delete(e.dirty, b)
+		return nil, proxy.InternalDetail("批量处理的记录写不了，没有开始", err)
+	}
 	e.batches = append(e.batches, b)
 	e.startRunLocked(b, false)
 	e.pruneLocked()
-	e.saveLocked(b)
 	e.cfg.Log.Info("批量修图：开始", "batch_id", b.BatchID, "pages", len(pages), "ops", ops)
 	e.batchChangedLocked(b)
 	st := b.status(false)
@@ -475,7 +493,8 @@ func (r *run) next() *Page {
 		if !r.undo && p.State == PagePending {
 			return p
 		}
-		if r.undo && p.State == PageDone && p.Undo == nil {
+		// 撤销：done 的页，和派出去过、记录却不是 done 的页（先查 server 上有没有这一批的 edit）。
+		if r.undo && p.Undo == nil && (p.State == PageDone || p.Attempted) {
 			return p
 		}
 	}
@@ -491,7 +510,7 @@ func (e *Executor) loop(r *run) {
 				r.busy[p] = true
 				r.inflight++
 				if !r.undo {
-					p.State, p.UpdatedAt = PageProcessing, nowMS()
+					p.State, p.UpdatedAt, p.Attempted = PageProcessing, nowMS(), true
 					e.pageChangedLocked(r.b, p)
 				}
 				go e.work(r, p)
@@ -525,7 +544,15 @@ func (e *Executor) loop(r *run) {
 func (e *Executor) work(r *run, p *Page) {
 	e.mu.Lock()
 	b := r.b
-	job := pageJob{batchID: b.BatchID, projectID: b.ProjectID, server: b.ServerURL, ops: b.Ops, fileID: p.FileID}
+	job := pageJob{batchID: b.BatchID, projectID: b.ProjectID, server: b.ServerURL, ops: b.Ops, fileID: p.FileID,
+		verify: r.undo && p.State != PageDone}
+	job.beforeUpload = func() {
+		e.mu.Lock()
+		if !p.attemptedSaved {
+			_ = e.saveLocked(b)
+		}
+		e.mu.Unlock()
+	}
 	if p.Before != nil {
 		v := *p.Before
 		job.before = &v
@@ -559,7 +586,12 @@ func (e *Executor) work(r *run, p *Page) {
 		e.pauseLocked(b, out.pause)
 	}
 	now := nowMS()
+	if rec := out.recovered; rec != nil { // 撤销时查到这一页其实已经有这一批的 edit：补成 done
+		p.State, p.Before, p.After, p.Settings, p.Reason, p.Error = PageDone, rec.before, rec.after, rec.settings, nil, nil
+	}
 	switch {
+	case r.undo && out.notAttempted:
+		p.Attempted = false // 查过了，server 上没有这一批的 edit，不用撤销
 	case r.undo && out.pause == "":
 		p.Undo, p.Error = str(out.undo), out.err
 	case !r.undo && out.pause != "":

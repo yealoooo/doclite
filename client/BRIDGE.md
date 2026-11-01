@@ -474,21 +474,34 @@ BatchPage = {
   是 server 的；连不上是 `network`。`settings_after` 是规整后的写法（同 edit_ops 的 settings：`rotate` 总写，没开的项不写）。
 - **ops**：`rotate: 0`、`deskew: false` 和 null 都当没开；`BatchStatus.ops` 是规整后的（没开的项不写）。
 - **记录**：`<数据目录>/imageedit/batches/<batch_id>.json`（一批一个，写临时文件再改名），开始、暂停、继续、撤销、做完、退出时
-  立即写，页的变化最多每 0.5 秒写一次。没来得及写的页靠 server 补回：继续时这一页的当前版本是这一批生成的 edit
-  （`edit_ops.batch_id` 相同）就直接算 done（before 取它的上一版），不再上传；撤销时 409 `conflict` 而当前版本正好是
-  `after.version_no + 1`、恢复到 `before` 的 restore，算撤销成功。最多留最近 20 批，开新的一批时删最早的。
+  立即写，页的变化最多每 0.5 秒写一次；写不了时每 0.5 秒重试，开始一批时第一次就写不了是 `internal`（不开始）。最多留最近
+  20 批，开新的一批时删最早的。
+- **server 上已经有这一批的 edit、记录却不是 done 的页**（退出时取消了、被杀或断电没写盘、响应丢了记成 `failed`、重试时上一次
+  请求晚一步提交）靠 server 补回：
+  - 派出去处理的页在记录里标"派出去过"（只在记录里，`BatchPage` 不带），发 edit 之前一定写盘；
+  - 处理（含继续、重做）时这一页已经有这一批生成的 edit（`edit_ops.batch_id` 相同）就直接算 done（before 取它的上一版），
+    不再上传；上传收到 409 `conflict` 时重读一次，是这一批的 edit 也算 done，不是才 `skipped`（`changed`）；上传成功就是 done，
+    哪怕同时在退出；
+  - 撤销时，派出去过、记录却不是 done 的页先查一次：有这一批的 edit 就补成 done（before 取它的上一版），是当前版本时照常恢复，
+    之后又被人改过时 `undo: 'skipped'`；没有就不用撤销（`undo` 仍是 null）；查的时候 401 暂停，连不上等是 `undo: 'failed'`；
+  - 撤销时 409 `conflict` 而当前版本正好是 `after.version_no + 1`、恢复到 `before` 的 restore，算撤销成功；重读出错时 401 暂停，
+    其余 `undo: 'failed'`（可以再撤销）。
+- **原图取不到**：只有原图本身没有下载地址（snapshots 里 `original_url` 为 null，存储停用等）才算 `skipped`
+  （`source_unavailable`）；处理期间换了服务器、退出登录时暂停（`server_changed`、`auth_required`），重新登录（来源记录清空了）
+  是 `failed`（`source_lost`，可以重试）。
 - **命令的细节**：
   - `finished` 而有 `failed` 的页时，`imageedit_batch_resume {retryFailed: true}` 重做这些页（running → 做完再 finished）；
     `finished` 下不带 `retryFailed`、或没有 `failed` 的页是 `invalid_state`；
   - 撤销做完时有 `undo` 为 `failed` 的页，状态仍是 `undone`（`counts.undo_failed > 0`），这时可以再调 `imageedit_batch_undo`，
     只重做这些页（undoing → undone）；`undo_failed` 为 0 的 `undone` 再撤销是 `invalid_state`；
   - 暂停已经停着、做完的批次原样返回状态（不报错）；暂停后还有页在处理（`counts.processing > 0`）时撤销是 `invalid_state`，
-    继续可以；
+    继续可以；这时开始新的一批是 `busy`（等那几页做完，通常几秒）；
   - 退出时最多等 3 秒让正在处理的页做完，之后取消，处理中的页回到 `pending`；
   - `BatchPage` 不带页名（界面自己记）。
 - **failed 的 `error.code`**：server 的错误码原样（如 409 `storage_changed`、426 `client_upgrade_required`、5xx），另有壳的：
   `network`（连不上）、`canceled`（处理超过 3 分钟）、`invalid_settings`（这一页现在的参数这个客户端认不了）、`project_mismatch`
-  （这一页不在这一批的项目里）、`invalid_response`、`io`、`shell_internal`。
+  （这一页不在这一批的项目里）、`source_lost`（见上）、`invalid_response`、`io`、`shell_internal`。
+- **批量预览**的 `settings_before`：当前版本没有参数（原始上传、重扫、复制，或恢复成没修过的那一版）时是 `{}`。
 
 ### 设置页（能力 `settings`）
 

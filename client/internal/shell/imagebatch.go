@@ -275,8 +275,8 @@ func (s *Shell) batchPreview(ctx context.Context, ex *imagebatch.Executor, fid s
 	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, pv)
 	res := &BatchPreview{FileID: fid, VersionNo: cur.VersionNo, Changed: !imageedit.Same(before, after),
 		SettingsBefore: json.RawMessage("{}"), SettingsAfter: after}
-	if raw, _ := json.Marshal(before); cur.SnapshotType == "edit" || cur.SnapshotType == "restore" {
-		res.SettingsBefore = raw
+	if cur.HasSettings() { // 当前版本没有参数（原始上传、重扫、复制、恢复成没修过的那一版）时是 {}
+		res.SettingsBefore, _ = json.Marshal(before)
 	}
 	if res.Before, err = e.renderPreview(pv, before, false, cached, stillLatest); err != nil {
 		return nil, err

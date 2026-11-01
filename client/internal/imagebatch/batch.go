@@ -92,6 +92,11 @@ type Page struct {
 	Error     *PageError `json:"error"`
 	Undo      *string    `json:"undo"`
 	UpdatedAt int64      `json:"updated_at"`
+	// Attempted 只在记录里（给页面的 BatchPage 不带）：这一页派出去处理过。撤销时这样的页即使记录不是 done 也要查一次
+	// server 上有没有这一批的 edit（edit 传上去了、记录没记成 done：退出、被杀、响应丢了）。在发 edit 之前写盘
+	// （attemptedSaved：写盘的记录里已经有它）。
+	Attempted      bool `json:"attempted,omitempty"`
+	attemptedSaved bool
 }
 
 // Batch 是一批的记录（存在 Config.Dir/<batch_id>.json）。
@@ -206,6 +211,7 @@ func (p *Page) clone() Page {
 		c.Settings = &st
 	}
 	c.Reason, c.Undo = copyStr(p.Reason), copyStr(p.Undo)
+	c.Attempted, c.attemptedSaved = false, false
 	if p.Error != nil {
 		e := *p.Error
 		c.Error = &e
