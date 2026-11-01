@@ -27,9 +27,12 @@
   color: var(--muted-foreground);
   font-size: 12px;
 }
-.image-batch .hint {
-  color: var(--muted-foreground);
-  font-size: 12px;
+/* 放在 components 层里：不分层的样式总是盖过 Tailwind 的工具类，带颜色的提示（hint text-destructive 等）会显示成灰色。 */
+@layer components {
+  .image-batch .hint {
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
 }
 .image-batch .sw {
   position: relative;

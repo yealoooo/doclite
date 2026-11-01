@@ -39,6 +39,8 @@
 
 总共约 3.8 MB。
 
+`scans/` 不在上面的表里，也不复制到客户端：是验收清单（`docs/acceptance-checklist.md` 0.7、修图 IMG）用的 4 张"像扫描件"的 A4 页（M12-6），从修图调参数用的合成公文扫描件（M12-4、M12-5，内容是虚构的）缩到 150 dpi、JPEG 质量 70 重新编码，共约 0.9 MB：`scan-skew.jpg`（1240×1754，发黄、歪，自动纠斜 −4.7°）、`scan-border.jpg`（1350×1864，纸歪着放在黑底板上，自动纠斜 −3.4°、纠斜后自动去黑边框住 1231×1745）、`scan-stamp.jpg`（1240×1754，发黄、红头、红章压字、噪点，是正的）、`scan-flip.jpg`（1240×1754，倒置、转 180° 后自动纠斜 1.8°）。角度、框是客户端 M12-5 的算法在这几张上测出来的，改了算法要重测、同步改清单。
+
 ## 怎么来的
 
 JPEG、PNG、TIFF 的前 11 个由上一版的 `gen-samples` 生成（`../bak/doclite-v3/shell/src-tauri/examples/gen-samples.rs`，路径相对于仓库根目录；种子固定为 20261015，同样的参数输出同样的字节），按大小挑了不同的 DPI，让总量在几 MB 以内。bak 搬过目录，`cargo run` 可能因为编译缓存里的旧路径失败，这时直接运行已编译好的 `target/release/examples/gen-samples`（参数相同）：

@@ -73,7 +73,7 @@ func TestUploadRareEncodings(t *testing.T) {
 	want := 1 // 上面的重扫用的那个
 	for _, e := range samples {
 		name := e.Name()
-		if filepath.Ext(name) == ".md" {
+		if e.IsDir() || filepath.Ext(name) == ".md" { // 子目录 scans/ 是验收清单的样本
 			continue
 		}
 		res := admin.Upload(f.ID, name, unique(sampleBytes(t, name), "enc"), nil)

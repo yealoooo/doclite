@@ -1569,9 +1569,13 @@ watch(
 .sw:disabled {
   opacity: 0.45;
 }
-.hint {
-  font-size: 12px;
-  color: var(--muted-foreground);
+/* 放在 components 层里：不分层的样式总是盖过 Tailwind 的工具类，带颜色的提示（hint text-warn、text-destructive、
+   text-sealed）会显示成灰色（M12-6）。 */
+@layer components {
+  .hint {
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
 }
 .tool {
   display: inline-flex;

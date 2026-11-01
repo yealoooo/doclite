@@ -129,7 +129,8 @@ func TestSamplesMatchReadme(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, e := range entries {
-		if e.Name() != "README.md" && !listed[e.Name()] {
+		// 子目录（scans/：验收清单用的扫描件样本，见 README）不在表里。
+		if !e.IsDir() && e.Name() != "README.md" && !listed[e.Name()] {
 			t.Errorf("%s 不在 README 的表格里", e.Name())
 		}
 	}
