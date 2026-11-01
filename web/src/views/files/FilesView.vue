@@ -22,6 +22,8 @@
 // - 修图（M12-3，requirements 5.12）：文件的右键菜单"修图…"、看原图对话框工具栏的"修图"打开修图窗口（ImageEditDialog；只在
 //   客户端里、有能力 imageedit 时，否则提示"请在客户端中使用 / 请升级客户端"），可以在当前文件夹的文件之间上一页、下一页；
 //   保存后留在那一页，列表、详情跟着刷新（SSE 的 files.changed 随后也会到）。
+// - 批量处理（M12-4）：选了文件时选择栏有"批量处理…"（有图像处理菜单的人）：跳到 /image，地址带当前文件夹，选中的页放在
+//   history.state 里（那边预先选好）；浏览器里、客户端没有修图时提示"请在客户端中使用 / 请升级客户端"。
 // - 重扫件（M2-7）：文件夹摘要那一行的"只看已驳回"筛选（只筛当前文件夹直接放的文件，子文件夹照常显示）；一个已驳回的
 //   文件在右键菜单和选择栏里有"上传重扫件"（RescanDialog：客户端里走 `pick_and_rescan`）。
 // - 封存（M9，requirements 5.5"封存"、5.9"/files 也显示同样的横条和状态"）：打开的文件夹已归档时顶部横条（SealBanner：
@@ -52,6 +54,7 @@ import {
   SlidersHorizontalIcon,
   Trash2Icon,
   UploadIcon,
+  WandSparklesIcon,
   XIcon,
 } from '@lucide/vue'
 import { watchDebounced } from '@vueuse/core'
@@ -94,6 +97,7 @@ import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { useSelection } from '@/composables/useSelection'
 import { treeFolderModifying } from '@/lib/catalog'
 import type { RescanTarget } from '@/lib/rescan'
+import { HANDOFF_STATE_KEY } from '@/lib/imagebatch'
 import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
 import { useImageInfoStore } from '@/stores/image-info'
 import { useProjectStore } from '@/stores/project'
@@ -462,6 +466,23 @@ function onEdited() {
   const cur = folder.value
   if (cur) afterChange([cur.id])
   detailRefresh.value++
+}
+
+// ---------- 批量处理（M12-4） ----------
+
+/** 有图像处理菜单。 */
+const canBatch = computed(() => session.menuCodes.has('image'))
+
+/** 跳到 /image：带上当前文件夹和选中的页。 */
+function batchSelected() {
+  const cur = folder.value
+  const ids = actions.files.value.map((f) => f.file_id)
+  if (!cur || !ids.length) return
+  if (!imageEditAvailable()) {
+    toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
+    return
+  }
+  void router.push({ path: '/image', query: { folder: cur.id }, state: { [HANDOFF_STATE_KEY]: ids } })
 }
 
 // ---------- 重扫件（M2-7） ----------
@@ -970,6 +991,10 @@ function onRescanFinished() {
               @click="actions.downloadOriginal()"
             >
               <DownloadIcon />下载原图
+            </Button>
+            <!-- M12-4 -->
+            <Button v-if="canBatch" variant="ghost" size="xs" data-testid="bar-batch-image" @click="batchSelected()">
+              <WandSparklesIcon />批量处理…
             </Button>
             <!-- M2-7 -->
             <Button v-if="rescanFile" variant="ghost" size="xs" data-testid="bar-rescan" @click="openRescan(rescanFile)">

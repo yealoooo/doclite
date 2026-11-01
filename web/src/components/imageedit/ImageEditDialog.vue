@@ -11,8 +11,13 @@
 //   看原图（原图不加任何调整的预览）；适合窗口、放大缩小、拖动。框选裁剪时预览停在裁剪之前（beforeCrop），框的坐标
 //   按 full_width / full_height 换算成全尺寸像素。
 // - "调整"：旋转（左转、右转、180°；已有裁剪框时框跟着转）、纠斜（−15～15，0.1 一档）、裁剪（框选、清除、裁掉 / 涂白）。
-//   "自动""自动去黑边"（M12-4）和去噪点、背景白化、二值化（M12-5）这个版本不显示。下面"保存后"写新版本号和参数摘要、
+//   去噪点、背景白化、二值化（M12-5）这个版本不显示。下面"保存后"写新版本号和参数摘要、
 //   格式和 DPI（预览结果的 format、dpi）、尺寸、审核状态会怎样、锁定的件会怎样。
+// - "自动"（M12-4，纠斜滑块旁）：imageedit_detect detect ['deskew']，在按现在的旋转转过、没纠斜的图上测；测出的角度写进
+//   settings（auto: true，摘要里写"（自动）"）；测不出提示"测不出倾斜角度"；|角度| < 0.3 提示"已经是正的"并清掉纠斜。
+//   "自动去黑边"（裁剪一栏）：detect ['crop']，按现在的旋转、纠斜找纸面，框写进 settings.crop（方式用现在选的，没选是裁掉；
+//   auto: true）；没找到提示"没找到黑边"。手动拖滑块、框选就去掉 auto（换裁掉 / 涂白、旋转不算改框）。客户端旧（没有这条命令）
+//   提示升级客户端。
 // - 保存（按钮、Ctrl/⌘+S）：imageedit_save（expectedVersionNo 是打开时的当前版本号），显示进度和错误：409 conflict
 //   "这一页已经有新版本（vN），请重新打开再修"（要重新打开才能再存）；too_large "这张图太大，不能在本机修"；busy 等照常。
 //   closeOnSave（从审核台打开）保存后关窗；其他入口留在这一页，可以上一页、下一页（有没保存的修改先确认放弃）。
@@ -21,7 +26,8 @@
 // 截图脚本用的属性：data-testid=image-edit（data-file-id、data-state、data-version（打开时的当前版本号）、data-dirty、
 // data-save（idle、saving、done、failed）、data-preview（ready、loading、error）、data-showing（adjust、original、version））；
 // edit-save、edit-close、edit-prev、edit-next、edit-hold-original；edit-tab（data-tab）；edit-rotate-left/right/180、
-// edit-deskew（range）、edit-deskew-value、edit-crop-toggle、edit-crop-clear、edit-crop-mode（data-mode）；edit-after（保存后）、
+// edit-deskew（range）、edit-deskew-value、edit-deskew-auto、edit-crop-toggle、edit-crop-auto、edit-crop-clear、edit-crop-mode（data-mode）、
+// edit-auto-note（data-item：deskew、crop；data-tone）；edit-after（保存后）、
 // edit-after-version、edit-after-format、edit-after-review、edit-after-lock；edit-message（data-tone）、edit-reopen、edit-progress。
 import { ChevronLeftIcon, ChevronRightIcon, CropIcon, LoaderCircleIcon, MinusIcon, PlusIcon, RotateCcwIcon, RotateCwIcon } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
@@ -36,11 +42,13 @@ import type { CatalogPlacement, EditResponse, ReviewStatus, SnapshotItem } from 
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import { placementNo } from '@/lib/catalog'
 import { colorModeLabel, reviewStatusOf, snapshotTypeLabel } from '@/lib/files'
+import { isShellError } from '@/lib/shell'
 import {
   angleText,
   bridgeSettings,
   type CropMode,
   DESKEW_MAX,
+  DESKEW_MIN,
   DESKEW_STEP,
   EDIT_PHASE_LABEL,
   type EditPhase,
@@ -48,6 +56,7 @@ import {
   type EditRotate,
   type EditSettings,
   type EditTarget,
+  detectEdit,
   editShellErrorText,
   formatText,
   normalizeSettings,
@@ -155,6 +164,9 @@ function resetFile() {
   cropMode.value = 'cut'
   spaceHeld.value = false
   tab.value = 'adjust'
+  detecting.value = null
+  autoNote.deskew = null
+  autoNote.crop = null
   Object.assign(save, { state: 'idle', phase: null, sent: 0, size: 0, message: null, tone: 'info', conflict: false })
 }
 
@@ -375,7 +387,8 @@ function fullSize(rotate: number): { w: number; h: number } | null {
 // ---------- 调整 ----------
 
 const busy = computed(() => save.state === 'saving' || !!restoring.value)
-const editable = computed(() => loadState.value === 'ready' && !busy.value && !save.conflict)
+/** 能改参数：没在保存、恢复、自动测。 */
+const editable = computed(() => loadState.value === 'ready' && !busy.value && !save.conflict && !detecting.value)
 
 function rotateBy(delta: number) {
   if (!editable.value) return
@@ -431,6 +444,91 @@ watch(
     if (m) cropMode.value = m
   },
 )
+
+// ---------- 自动（M12-4） ----------
+
+/** 正在测哪一项。 */
+const detecting = ref<'deskew' | 'crop' | null>(null)
+interface AutoNote {
+  text: string
+  tone: 'info' | 'warn' | 'error'
+  /** 测的时候的参数：参数又变了（手动拖、框选、旋转）就不再显示。 */
+  key: string
+}
+const autoNote = reactive({ deskew: null as AutoNote | null, crop: null as AutoNote | null })
+
+function noteKey(item: 'deskew' | 'crop', s: EditSettings): string {
+  const c = s.crop
+  return JSON.stringify(item === 'deskew' ? [s.rotate ?? 0, s.deskew ?? null] : [s.rotate ?? 0, s.deskew?.angle ?? 0, c ? [c.x, c.y, c.w, c.h] : null])
+}
+
+function setNote(item: 'deskew' | 'crop', text: string, tone: AutoNote['tone']) {
+  autoNote[item] = { text, tone, key: noteKey(item, settings.value) }
+}
+
+const deskewNote = computed(() => (autoNote.deskew?.key === noteKey('deskew', settings.value) ? autoNote.deskew : null))
+const cropNote = computed(() => (autoNote.crop?.key === noteKey('crop', settings.value) ? autoNote.crop : null))
+
+function detectErrorText(e: unknown): string {
+  if (isShellError(e) && e.kind === 'unsupported') return '这个版本的客户端没有自动检测，请升级客户端'
+  return editShellErrorText(e)
+}
+
+/** 自动测：壳只用 rotate、deskew。 */
+async function runDetect(item: 'deskew' | 'crop') {
+  const fid = fileId.value
+  const sid = baseSid.value
+  if (!editable.value || !fid || !sid || detecting.value) return null
+  const gen = fileGen
+  const s = settings.value
+  detecting.value = item
+  try {
+    const r = await detectEdit({
+      fileId: fid,
+      snapshotId: sid,
+      settings: bridgeSettings({ rotate: s.rotate, deskew: s.deskew }),
+      detect: [item],
+    })
+    return gen === fileGen ? r : null
+  } catch (e) {
+    if (gen === fileGen) setNote(item, detectErrorText(e), 'error')
+    return null
+  } finally {
+    if (gen === fileGen) detecting.value = null
+  }
+}
+
+async function autoDeskew() {
+  const r = await runDetect('deskew')
+  if (!r) return
+  const a = r.deskew?.angle
+  if (a == null) {
+    setNote('deskew', '测不出倾斜角度（空白页、照片、没有成行的字），可以手动拖', 'warn')
+    return
+  }
+  viewSid.value = null
+  if (Math.abs(a) < DESKEW_MIN) {
+    settings.value = { ...settings.value, deskew: null }
+    setNote('deskew', `已经是正的（测出 ${angleText(roundAngle(a))}），不用纠斜`, 'info')
+    return
+  }
+  const angle = roundAngle(a)
+  settings.value = { ...settings.value, deskew: { angle, auto: true } }
+  setNote('deskew', `自动测出 ${angleText(angle)}，可以再拖`, 'info')
+}
+
+async function autoCrop() {
+  const r = await runDetect('crop')
+  if (!r) return
+  if (!r.crop) {
+    setNote('crop', '没找到黑边（纸边外没有明显的深色边），裁剪不变', 'warn')
+    return
+  }
+  const { x, y, w, h } = r.crop
+  viewSid.value = null
+  settings.value = { ...settings.value, crop: { x, y, w, h, mode: settings.value.crop?.mode ?? cropMode.value, auto: true } }
+  setNote('crop', `自动框住纸面 ${w}×${h}，可以再框选调整`, 'info')
+}
 
 /** 保存后的尺寸：裁掉时是框的大小，否则是旋转、纠斜之后的全尺寸。 */
 const outputSize = computed(() => {
@@ -1003,15 +1101,32 @@ watch(
                       aria-label="纠斜角度"
                       data-testid="edit-deskew"
                     />
-                    <span class="w-12 text-right font-mono text-xs text-muted-foreground" data-testid="edit-deskew-value">{{ angleText(deskewAngle) }}</span>
+                    <span class="w-12 text-right font-mono text-xs text-muted-foreground" title="正数顺时针" data-testid="edit-deskew-value">{{ angleText(deskewAngle) }}</span>
                   </div>
                   <div class="row">
                     <span class="lab" />
+                    <button
+                      type="button"
+                      class="tool"
+                      :disabled="!editable"
+                      title="测文字行的倾斜，自动纠正"
+                      data-testid="edit-deskew-auto"
+                      @click="autoDeskew()"
+                    >
+                      <LoaderCircleIcon v-if="detecting === 'deskew'" class="size-3.5 animate-spin" />自动
+                    </button>
                     <button type="button" class="tool" :disabled="!editable" title="逆时针 0.1°" @click="nudgeDeskew(-DESKEW_STEP)">−0.1°</button>
                     <button type="button" class="tool" :disabled="!editable" title="顺时针 0.1°" @click="nudgeDeskew(DESKEW_STEP)">+0.1°</button>
                     <button type="button" class="tool ghost" :disabled="!editable || !deskewAngle" data-testid="edit-deskew-reset" @click="deskewAngle = 0">归零</button>
-                    <span class="hint ml-auto">正数顺时针</span>
                   </div>
+                  <p
+                    v-if="deskewNote"
+                    class="hint -mt-0.5 mb-1 pl-10 leading-relaxed"
+                    :class="{ 'text-warn': deskewNote.tone === 'warn', 'text-destructive': deskewNote.tone === 'error' }"
+                    data-testid="edit-auto-note"
+                    data-item="deskew"
+                    :data-tone="deskewNote.tone"
+                  >{{ deskewNote.text }}</p>
                   <div class="row">
                     <span class="lab">裁剪</span>
                     <button
@@ -1024,6 +1139,22 @@ watch(
                     >
                       <CropIcon class="size-3.5" />{{ cropping ? '框选好了' : '框选' }}
                     </button>
+                    <button
+                      type="button"
+                      class="tool"
+                      :disabled="!editable"
+                      title="找纸张边缘，框住纸面（裁掉或涂白外面的黑边）"
+                      data-testid="edit-crop-auto"
+                      @click="autoCrop()"
+                    >
+                      <LoaderCircleIcon v-if="detecting === 'crop'" class="size-3.5 animate-spin" />自动去黑边
+                    </button>
+                    <button type="button" class="tool ghost ml-auto" :disabled="!editable || !settings.crop" data-testid="edit-crop-clear" @click="clearCrop()">
+                      清除
+                    </button>
+                  </div>
+                  <div class="row">
+                    <span class="lab" />
                     <span class="seg" role="radiogroup" aria-label="框外怎么处理">
                       <button
                         v-for="m in (['cut', 'fill'] as const)"
@@ -1038,15 +1169,21 @@ watch(
                         @click="setCropMode(m)"
                       >{{ m === 'cut' ? '裁掉' : '涂白' }}</button>
                     </span>
-                    <button type="button" class="tool ghost ml-auto" :disabled="!editable || !settings.crop" data-testid="edit-crop-clear" @click="clearCrop()">
-                      清除
-                    </button>
+                    <span class="hint">{{ cropMode === 'cut' ? '框外裁掉' : '框外涂白，尺寸不变' }}</span>
                   </div>
+                  <p
+                    v-if="cropNote"
+                    class="hint mt-0.5 leading-relaxed"
+                    :class="{ 'text-warn': cropNote.tone === 'warn', 'text-destructive': cropNote.tone === 'error' }"
+                    data-testid="edit-auto-note"
+                    data-item="crop"
+                    :data-tone="cropNote.tone"
+                  >{{ cropNote.text }}</p>
                   <p v-if="cropping" class="hint mt-1 leading-relaxed" data-testid="edit-crop-hint">
                     在图上拖出要保留的范围，拖四个角调整、拖框移动。{{ cropMode === 'cut' ? '框外裁掉。' : '框外涂白，尺寸不变。' }}
                   </p>
                   <p v-else-if="settings.crop" class="hint mt-1">
-                    框：{{ settings.crop.w }}×{{ settings.crop.h }}（{{ settings.crop.mode === 'fill' ? '框外涂白' : '框外裁掉' }}）
+                    框：{{ settings.crop.w }}×{{ settings.crop.h }}（{{ settings.crop.mode === 'fill' ? '框外涂白' : '框外裁掉' }}{{ settings.crop.auto ? '，自动' : '' }}）
                   </p>
                 </div>
 

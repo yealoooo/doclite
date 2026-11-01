@@ -5,6 +5,8 @@
 //   给同源的预览图地址和尺寸；连续请求时旧的返回 code `superseded`（忽略）。
 // - 保存 `imageedit_save {fileId, snapshotId, expectedVersionNo, settings}`：壳从原图生成、编码、做封面、上传 edit，
 //   同步返回 server 的结果或原样的错误；进度是事件 `imageedit:progress`。
+// - 自动检测 `imageedit_detect {fileId, snapshotId, settings, detect}`（M12-4，修图窗口的"自动""自动去黑边"）：壳在缩小图上测
+//   纠斜角度（按 settings.rotate 转过、没纠斜的图）、黑边的框（按 rotate、deskew 转过的图），结果换算到全尺寸；测不出为 null。
 // - snapshotId 一律是"原图"：当前版本的 base_snapshot_id，为空时就是当前版本自己（每次都从原图按全部参数生成）。
 // - 参数（edit_ops 的 settings）按固定顺序生效：旋转 → 纠斜 → 裁剪 / 涂白（→ 去噪点、背景白化、二值化，M12-5）。
 //   裁剪框的坐标是全尺寸原图旋转、纠斜之后的像素（预览给的 full_width × full_height）。
@@ -151,6 +153,33 @@ export async function saveEdit(args: SaveArgs, onProgress: (p: EditProgress) => 
   }
 }
 
+export interface DetectArgs {
+  fileId: string
+  snapshotId: string
+  /** 窗口里现在的参数，壳只用 rotate、deskew。 */
+  settings: Record<string, unknown>
+  detect: ('deskew' | 'crop')[]
+}
+
+/** `imageedit_detect` 的结果（M12-4）。 */
+export interface EditDetect {
+  /** detect 里没有 deskew 时为 null；angle 为 null 是测不出。 */
+  deskew: { angle: number | null } | null
+  /** 全尺寸、旋转纠斜之后的整数坐标（同 settings.crop，不带 mode）；没找到黑边为 null。 */
+  crop: { x: number; y: number; w: number; h: number } | null
+  full_width: number
+  full_height: number
+  elapsed_ms: number
+}
+
+/** 自动检测（修图窗口的"自动""自动去黑边"）。客户端旧（M12-2、M12-3）时 reject kind `unsupported`。 */
+export function detectEdit(args: DetectArgs) {
+  return invoke<EditDetect>('imageedit_detect', { ...args })
+}
+
+/** 角度绝对值小于这个当作"已经是正的"，不纠斜（requirements 5.12）。 */
+export const DESKEW_MIN = 0.3
+
 /** 壳的错误码（cause.code）。 */
 export function shellErrorCode(e: unknown): string | null {
   return isShellError(e) && typeof e.code === 'string' ? e.code : null
@@ -246,7 +275,7 @@ export function angleText(a: number): string {
 
 const LEVEL: Record<string, string> = { small: '小', medium: '中', large: '大' }
 
-/** 参数摘要：右转 90°、纠斜 −3.2°、裁剪。没有调整时"没有调整"。 */
+/** 参数摘要：右转 90°、纠斜 −3.2°（自动）、裁剪（自动）。没有调整时"没有调整"。 */
 export function settingsSummary(raw: EditSettings | Record<string, unknown> | null | undefined): string {
   const s = normalizeSettings(raw)
   const parts: string[] = []
@@ -254,7 +283,7 @@ export function settingsSummary(raw: EditSettings | Record<string, unknown> | nu
   else if (s.rotate === 180) parts.push('旋转 180°')
   else if (s.rotate === 270) parts.push('左转 90°')
   if (s.deskew) parts.push(`纠斜 ${angleText(s.deskew.angle)}${s.deskew.auto ? '（自动）' : ''}`)
-  if (s.crop) parts.push(s.crop.mode === 'fill' ? '框外涂白' : '裁剪')
+  if (s.crop) parts.push(`${s.crop.mode === 'fill' ? '框外涂白' : '裁剪'}${s.crop.auto ? '（自动）' : ''}`)
   if (typeof s.despeckle === 'string') parts.push(`去噪点 ${LEVEL[s.despeckle] ?? s.despeckle}`)
   if (typeof s.whiten === 'string') parts.push(`背景白化 ${LEVEL[s.whiten] ?? s.whiten}`)
   const bin = s.binarize as { threshold?: unknown } | undefined

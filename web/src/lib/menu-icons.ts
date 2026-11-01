@@ -13,6 +13,7 @@ import {
   PackageIcon,
   ScanLineIcon,
   ScrollTextIcon,
+  SlidersHorizontalIcon,
   ShieldCheckIcon,
   UsersIcon,
 } from '@lucide/vue'
@@ -22,6 +23,7 @@ const ICONS: Record<string, Component> = {
   dashboard: LayoutDashboardIcon,
   files: FolderTreeIcon,
   scan: ScanLineIcon,
+  image: SlidersHorizontalIcon,
   review: ClipboardCheckIcon,
   review_assign: ListChecksIcon,
   catalog: LibraryIcon,
