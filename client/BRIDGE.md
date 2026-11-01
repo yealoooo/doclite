@@ -64,7 +64,7 @@ const result = await rt.Call.ByName('doclite/client/internal/shell.Bridge.Invoke
 - 参数是 JSON 对象，键名照下面的表；没有参数的传 `{}`；
 - **命名：参数 camelCase，结果和事件的数据 snake_case**（沿用上一版，新命令照此）；
 - 失败时运行时抛出 `RuntimeError`，壳给的错误在它的 `cause` 里：`{kind, message}`。`message` 是给人看的中文，可以直接提示；
-  有的命令另给 `code`（更细的错误码，界面按它给特定的提示，见各命令；没有时不带。M12-2 起，目前只有修图的两条命令）；
+  有的命令另给 `code`（更细的错误码，界面按它给特定的提示，见各命令；没有时不带。M12-2 起，目前只有修图的命令）；
 - `kind`：
 
 | kind | 意思 |
@@ -103,11 +103,11 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `rescan` | `pick_and_rescan` | `rescan:progress` |
 | `images` | `cache_stats`、`cache_clear`、`cache_set_limit`、`prepare_tiles` | 取图地址 `/shell/img/…` |
 | `settings` | `local_dirs`、`open_local_dir` | `tray:open-settings` |
-| `imageedit` | `imageedit_preview`、`imageedit_save` | `imageedit:progress`，预览图地址 `/shell/img/edit/<n>.jpg` |
+| `imageedit` | `imageedit_preview`、`imageedit_save`、`imageedit_detect`、`imageedit_batch_*` | `imageedit:progress`、`imageedit:batch`，预览图地址 `/shell/img/edit/<n>.jpg` |
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
 0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
-`imageedit` 是 M12-2（修图）加的（批量、自动纠斜、自动去黑边的命令在 M12-4 加进同一项能力）。`shell_info` 本身不属于任何能力，总是有。
+`imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令（同一项能力；M12-2、M12-3 的客户端没发出去过）。`shell_info` 本身不属于任何能力，总是有。
 
 ## 命令
 
@@ -334,6 +334,130 @@ ResolutionUnit），原图没写就不写。
 | `not_configured` | （不带） | 还没配置服务器地址 |
 | `internal` | （不带） | 本机读写出错等 |
 
+#### 自动检测、批量处理（M12-4）
+
+requirements 5.12"图像处理页"。自动纠斜、自动去黑边在修图窗口的"自动"按钮和批量里用同一个函数，都在**缩小图**（同预览，长边约
+2400）上测，结果换算到全尺寸：同一张原图、同一组参数，窗口里点"自动"和批量里测出来的一样。测出来的记成具体数值（角度、框），
+`auto: true` 只用来显示。
+
+| 命令 | 参数 | 结果 |
+|---|---|---|
+| `imageedit_detect` | `{fileId, snapshotId, settings, detect: ('deskew' \| 'crop')[]}` | `EditDetect` |
+| `imageedit_batch_preview` | `{fileId, ops}` | `BatchPreview` |
+| `imageedit_batch_start` | `{projectId, label, fileIds, ops}` | `BatchStatus` |
+| `imageedit_batch_status` | `{projectId, pages?: boolean}` | `BatchStatus \| null` |
+| `imageedit_batch_pause` | `{batchId}` | `BatchStatus` |
+| `imageedit_batch_resume` | `{batchId, retryFailed?: boolean}` | `BatchStatus` |
+| `imageedit_batch_undo` | `{batchId}` | `BatchStatus` |
+
+**自动检测** `imageedit_detect`（修图窗口的"自动""自动去黑边"）：`fileId`、`snapshotId` 同预览（原图的快照）；`settings` 是
+窗口里现在的参数，只用其中的 `rotate`、`deskew`；`detect` 至少一项，不重复。
+
+- `deskew`：在按 `settings.rotate` 转过、**没纠斜**的图上测文字行的倾斜。`angle` 是要纠正的角度（正数顺时针，0.1 度一档，
+  −15～15，同 settings.deskew.angle）；测不出（空白页、照片、没有成行的字）为 `null`。界面拿到 |angle| < 0.3 时当作"已经是正的"；
+- `crop`：在按 `settings.rotate`、`settings.deskew`（`detect` 里也有 `deskew` 时用这次测出的角度，|angle| < 0.3 或测不出当 0）
+  转过的图上找纸面：纸边外有明显的深色边（黑边、扫描仪底板）才给框，框住纸面、不切到字；没有黑边、找不到纸边为 `null`；
+- 原图解不了、取不到、太大，错误同预览。连续请求不互相取消。
+
+```ts
+EditDetect = {
+  deskew: { angle: number | null } | null          // detect 里没有 'deskew' 时为 null
+  crop: { x, y, w, h: number } | null              // 全尺寸、旋转纠斜之后的整数坐标（同 settings.crop，不带 mode）
+  full_width: number, full_height: number          // 测 crop 用的那张图的全尺寸
+  elapsed_ms: number
+}
+```
+
+**批量的参数** `BatchOps`（只改打开的项，每页原来的其他参数保留；至少开一项，否则 `invalid_settings`）：
+
+```ts
+BatchOps = {
+  rotate?: 90 | 180 | 270              // 在每页原来的角度上再顺时针转（左转 = 270）；原来有裁剪框的，框跟着转
+  deskew?: true                        // 自动纠斜：每页在转过、没纠斜的图上测。|角度| < 0.3 → 不纠斜（deskew 写 null）；
+                                       // 测不出 → 这一页的 deskew 不变
+  crop?: { mode: 'cut' | 'fill' }      // 自动去黑边：每页在转过、纠斜之后的图上测（同 detect）。找不到 → 这一页的 crop 不变
+  despeckle?, whiten?, binarize?       // M12-5；这个版本给了报 not_supported_yet
+}
+```
+
+每页的合并：取这一页的当前版本（`GET /api/files/{fid}/snapshots`，壳自己发、带会话，同时记来源）→ 原图 = 当前版本的
+`base_snapshot_id`，为空就是当前版本自己 → settings = 当前版本 `edit_ops.settings`（当前版本是 original、rescan、copy 的为空）→
+按上面依次改 rotate、deskew、crop → 和原来的比较（不看 `auto`）一样就跳过（`unchanged`）。
+
+**批量预览** `imageedit_batch_preview`（面板里"预览前 3 页"）：按上面合并一页、自动测，画出处理前（当前的 settings）、处理后两张预览，
+不保存。连续请求时只保证最后一个（旧的 `superseded`，同预览）；和 `imageedit_preview` 共用缩小图和"最近 4 张"的预览图。
+
+```ts
+BatchPreview = {
+  file_id: string
+  version_no: number                    // 读到的当前版本号
+  changed: boolean                      // false = 处理后参数没变，执行时会跳过
+  settings_before: object               // 当前版本的 settings（没有为 {}）
+  settings_after: object                // 合并、自动测之后的
+  before: EditPreview, after: EditPreview
+  elapsed_ms: number
+}
+```
+
+**执行** `imageedit_batch_start`：
+
+- `projectId` 是当前项目（UUID），`label` 是界面给的说明（文件夹路径，1–200 字，只用来显示），`fileIds` 1–2000 个、不重复、按界面
+  显示的顺序；壳生成 `batch_id`（UUIDv7），记录存客户端数据目录，立即返回，在后台按顺序处理，**同时最多 2 页**；
+- 同一时间只跑一批：有一批在处理或撤销中（不分项目）时 `busy`。上一批暂停着也可以开新的（旧的不再显示，记录保留到被清理）；
+- 每页：合并（同上）→ 自动测 → 从原图生成、编码、封面 → `POST /api/files/{fid}/edit`（`expected_version_no` 是这一页开始时读到的
+  版本号，`edit_ops.batch_id` 是这一批的 id）。和修图窗口的保存互不占用（窗口保存照常，内存按预算排队）；
+- 结果：成功 `done`；跳过 `skipped`，带原因：`unchanged`（参数没有变化）、`changed`（处理期间这一页出了新版本：409 `conflict`）、
+  `deleted`（文件已删除：404）、`too_large`、`unsupported`（原图解不了：`unsupported_format`、`unsupported`、`corrupt`）、
+  `source_unavailable`（原图取不到）；其余（连不上、server 5xx、其他拒绝）是 `failed`，带 `{code, message}`，可以重试；
+- 暂停：`imageedit_batch_pause` 不再开始新的页，正在处理的做完；401（会话过期、退出登录）、换服务器地址时壳自己暂停
+  （`paused_reason` 为 `auth_required`、`server_changed`）；关掉客户端会停，下次启动时这一批是 `paused`（`closed`），没做完的页回到
+  `pending`；
+- 继续：`imageedit_batch_resume` 接着做 `pending` 的页，`retryFailed: true` 时 `failed` 的也重做（重新读当前版本、重新合并）。
+
+**撤销** `imageedit_batch_undo`：只在这一批没在处理时（`paused`、`finished`、`undo_paused`）；`done` 的页按顺序（同时最多 2 页）
+`POST /api/files/{fid}/restore {snapshot_id: before.snapshot_id, expected_version_no: after.version_no}`：201 → `undo: 'done'`；
+409 `conflict`（之后又被改过）、404（删了）→ `undo: 'skipped'`，不动；其余 → `undo: 'failed'`，再调一次撤销只重做这些。撤销后
+`pending` 的页不再处理。暂停、401、关掉客户端同执行（`undo_paused`）。
+
+**状态** `imageedit_batch_status`：这个服务器地址上 `projectId` 这个项目最近开始的一批，没有为 `null`；`pages: true` 时带每页。
+处理、撤销中每页的状态变了发事件 `imageedit:batch {batch: BatchStatus（不带 pages）, page: BatchPage | null}`（批次本身变了时
+`page` 为 `null`）。记录只在这台电脑上，最多留最近 20 批。
+
+```ts
+BatchStatus = {
+  batch_id: string
+  project_id: string
+  server_url: string
+  label: string
+  ops: BatchOps
+  state: 'running' | 'paused' | 'finished' | 'undoing' | 'undo_paused' | 'undone'
+  paused_reason: 'user' | 'closed' | 'auth_required' | 'server_changed' | null
+  counts: { total, pending, processing, done, skipped, failed, undo_done, undo_skipped, undo_failed: number }
+  created_at: number, finished_at: number | null, undone_at: number | null      // Unix 毫秒
+  pages?: BatchPage[]                   // 按 fileIds 的顺序
+}
+BatchPage = {
+  file_id: string
+  state: 'pending' | 'processing' | 'done' | 'skipped' | 'failed'
+  before: { snapshot_id: string, version_no: number } | null   // 开始处理这一页时的当前版本
+  after: { snapshot_id: string, version_no: number } | null    // 这一批生成的版本（done）
+  settings: object | null              // 这一页保存的 settings（done）
+  reason: 'unchanged' | 'changed' | 'deleted' | 'too_large' | 'unsupported' | 'source_unavailable' | null   // skipped
+  error: { code: string, message: string } | null              // failed；undo 是 failed 时是撤销的错误
+  undo: 'done' | 'skipped' | 'failed' | null
+  updated_at: number
+}
+```
+
+**错误**（同上面的表，另有）：
+
+| kind | code | 意思 |
+|---|---|---|
+| `invalid_request` | `invalid_settings` | `ops` 不对、一项都没开 |
+| `invalid_request` | `busy` | 已经有一批在处理或撤销 |
+| `invalid_request` | `not_found` | `batchId` 不在本机记录里（或不是这个服务器的） |
+| `invalid_request` | `invalid_state` | 这一批现在不能这样做（例如处理中撤销、撤销后继续） |
+
 ### 设置页（能力 `settings`）
 
 客户端的设置页（web 的 `/settings`，只在客户端里出现）用：
@@ -364,6 +488,7 @@ ResolutionUnit），原图没写就不写。
 | `tray:error` | `{message}`（托盘上"继续热文件夹"失败） | `tray` |
 | `tray:open-settings` | 无（托盘菜单的"设置…"，页面跳到设置页） | `settings` |
 | `imageedit:progress` | `{file_id, phase: 'downloading' \| 'decoding' \| 'rendering' \| 'cover' \| 'encoding' \| 'uploading', sent, size}`（修图保存的进度，见[修图](#修图能力-imageedit)） | `imageedit` |
+| `imageedit:batch` | `{batch: BatchStatus, page: BatchPage \| null}`（批量处理、撤销的进度，见[自动检测、批量处理](#自动检测批量处理m12-4)） | `imageedit` |
 
 ## 流
 
@@ -433,7 +558,7 @@ ResolutionUnit），原图没写就不写。
 | `images` | 读、清空本机图片缓存，切块 | 只认来源记录里的图；上限 100 MB–1 TB |
 | `tray` | 读托盘状态 | |
 | `settings` | 读数据、日志、图片缓存三个目录的路径和大小；用系统的文件管理器打开其中一个 | 只认 `data`、`logs`、`cache` 三个名字，路径由壳算，页面给不了路径 |
-| `imageedit` | 按参数修一张图、预览，把修好的图作为新版本传到已配置的服务器 | 只认来源记录里的原图；上传的是壳自己生成的图，页面给不了本机文件和图片内容；server 照常查权限和版本号 |
+| `imageedit` | 按参数修一张图、预览，把修好的图作为新版本传到已配置的服务器；批量修、撤销一批（恢复到批量之前的版本） | 只认来源记录里的原图；上传的是壳自己生成的图，页面给不了本机文件和图片内容；批量只接受 file id，壳自己取当前版本；server 照常查权限和版本号 |
 | `smoke` | 自检用的命令 | 只在 `--smoke` 进程里登记，正常启动时调了是 `unsupported` |
 
 **会把本机路径告诉页面的**（都是为了显示）：`shell_info.data_dir`、`local_dirs` 的三个 `path`（设置页）；`cache_stats.dir`，缓存不可用时 `cache_stats.error` 也可能带路径（设置页的"本机图片缓存"）；`hotfolder_pick_dir` 的结果、`hotfolder_status.config.watch_dir`、`upload_recent` 的 `local_path`、`pick_and_enqueue_upload` 的 `skipped[].path`、`pick_and_rescan` 的 `local_name`（扫描上传页、上传结果）；`upload_status`、热文件夹的 `error` 和上传失败的 `error_message` 可能带用户选的目录。`internal` 错误不带：原始错误只写进客户端日志。
