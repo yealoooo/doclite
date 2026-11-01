@@ -10,9 +10,11 @@
 //   请求一个接一个发（同一种只留最新的），所以不会被壳判为 superseded（判了也忽略）。按住空格（或按住标题栏的按钮）
 //   看原图（原图不加任何调整的预览）；适合窗口、放大缩小、拖动。框选裁剪时预览停在裁剪之前（beforeCrop），框的坐标
 //   按 full_width / full_height 换算成全尺寸像素。
-// - "调整"：旋转（左转、右转、180°；已有裁剪框时框跟着转）、纠斜（−15～15，0.1 一档）、裁剪（框选、清除、裁掉 / 涂白）。
-//   去噪点、背景白化、二值化（M12-5）这个版本不显示。下面"保存后"写新版本号和参数摘要、
-//   格式和 DPI（预览结果的 format、dpi）、尺寸、审核状态会怎样、锁定的件会怎样。
+// - "调整"：按生效顺序，校正一组：旋转（左转、右转、180°；已有裁剪框时框跟着转）、纠斜（−15～15，0.1 一档）、裁剪（框选、
+//   清除、裁掉 / 涂白）；清理一组（M12-5）：去噪点、背景白化（各一个开关加 小 / 中 / 大）、二值化（开关加 自动 / 手动；手动时
+//   1–255 的滑块，同纠斜，停下后刷新预览；自动时写预览给的 binarize_threshold；开着就提示红章会变黑、慎用）。客户端旧（三项报
+//   not_supported_yet）时三项退回这一页原来的、禁用，提示升级客户端。下面"保存后"写新版本号和参数摘要、
+//   格式和 DPI（预览结果的 format、color_mode、dpi：开了二值化是 1 位黑白 PNG）、尺寸、审核状态会怎样、锁定的件会怎样。
 // - "自动"（M12-4，纠斜滑块旁）：imageedit_detect detect ['deskew']，在按现在的旋转转过、没纠斜的图上测；测出的角度写进
 //   settings（auto: true，摘要里写"（自动）"）；测不出提示"测不出倾斜角度"；|角度| < 0.3 提示"已经是正的"并清掉纠斜。
 //   "自动去黑边"（裁剪一栏）：detect ['crop']，按现在的旋转、纠斜找纸面，框写进 settings.crop（方式用现在选的，没选是裁掉；
@@ -27,7 +29,9 @@
 // data-save（idle、saving、done、failed）、data-preview（ready、loading、error）、data-showing（adjust、original、version））；
 // edit-save、edit-close、edit-prev、edit-next、edit-hold-original；edit-tab（data-tab）；edit-rotate-left/right/180、
 // edit-deskew（range）、edit-deskew-value、edit-deskew-auto、edit-crop-toggle、edit-crop-auto、edit-crop-clear、edit-crop-mode（data-mode）、
-// edit-auto-note（data-item：deskew、crop；data-tone）；edit-after（保存后）、
+// edit-auto-note（data-item：deskew、crop；data-tone）；edit-clean（data-unsupported）、edit-clean-op（data-op：despeckle、whiten、
+// binarize；data-on）、edit-clean-level（data-op、data-level）、edit-binarize-mode（data-mode：auto、manual）、edit-binarize-threshold
+// （range）、edit-binarize-value、edit-binarize-auto、edit-binarize-warn、edit-clean-old；edit-after（保存后）、
 // edit-after-version、edit-after-format、edit-after-review、edit-after-lock；edit-message（data-tone）、edit-reopen、edit-progress。
 import { ChevronLeftIcon, ChevronRightIcon, CropIcon, LoaderCircleIcon, MinusIcon, PlusIcon, RotateCcwIcon, RotateCwIcon } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
@@ -45,7 +49,13 @@ import { colorModeLabel, reviewStatusOf, snapshotTypeLabel } from '@/lib/files'
 import { isShellError } from '@/lib/shell'
 import {
   angleText,
+  BINARIZE_WARN,
   bridgeSettings,
+  clampThreshold,
+  CLEAN_LEVELS,
+  type CleanLevel,
+  CLEANUP_TOO_OLD,
+  cleanupUnsupported,
   type CropMode,
   DESKEW_MAX,
   DESKEW_MIN,
@@ -59,7 +69,9 @@ import {
   detectEdit,
   editShellErrorText,
   formatText,
+  LEVEL_LABEL,
   normalizeSettings,
+  noteCleanupUnsupported,
   type PreviewArgs,
   previewEdit,
   rotateCrop,
@@ -69,6 +81,8 @@ import {
   saveEdit,
   settingsSummary,
   shellErrorCode,
+  THRESHOLD_MAX,
+  THRESHOLD_MIN,
 } from '@/lib/imageedit'
 import { useImageInfoStore } from '@/stores/image-info'
 
@@ -167,6 +181,10 @@ function resetFile() {
   detecting.value = null
   autoNote.deskew = null
   autoNote.crop = null
+  Object.assign(levels, { despeckle: 'medium', whiten: 'medium' })
+  binMode.value = 'auto'
+  manualThreshold.value = DEFAULT_THRESHOLD
+  lastThreshold.value = null
   Object.assign(save, { state: 'idle', phase: null, sent: 0, size: 0, message: null, tone: 'info', conflict: false })
 }
 
@@ -259,6 +277,7 @@ async function pump() {
         if (job.kind === 'adjust') {
           adjust.value = { preview: p, key: job.key, beforeCrop: !!job.args.beforeCrop, rotate: job.rotate }
           adjustError.value = null
+          if (!job.args.beforeCrop) lastThreshold.value = { key: job.key, value: p.binarize_threshold ?? null }
         } else if (job.kind === 'original') {
           original.value = p
           originalError.value = null
@@ -268,6 +287,8 @@ async function pump() {
         }
       } catch (e) {
         if (job.gen !== fileGen || shellErrorCode(e) === 'superseded') continue
+        // 客户端没有三个清理项：退回这一页原来的（重新取预览），不报错。
+        if (job.kind === 'adjust' && noteCleanupUnsupported(e) && revertCleanup()) continue
         const text = editShellErrorText(e)
         if (job.kind === 'adjust') adjustError.value = text
         else if (job.kind === 'original') originalError.value = text
@@ -530,6 +551,91 @@ async function autoCrop() {
   setNote('crop', `自动框住纸面 ${w}×${h}，可以再框选调整`, 'info')
 }
 
+// ---------- 清理：去噪点、背景白化、二值化（M12-5） ----------
+
+/** 三项能改：能改参数、客户端有这三项。 */
+const cleanEditable = computed(() => editable.value && !cleanupUnsupported.value)
+/** 开关打开时用的档（选过的记住）。 */
+const levels = reactive<Record<'despeckle' | 'whiten', CleanLevel>>({ despeckle: 'medium', whiten: 'medium' })
+const DEFAULT_THRESHOLD = 128
+const binMode = ref<'auto' | 'manual'>('auto')
+/** 手动的阈值（切到手动时从自动算出来的阈值开始）。 */
+const manualThreshold = ref(DEFAULT_THRESHOLD)
+/** 最近一次不是框选时的调整预览：哪组参数、二值化实际用的阈值。 */
+const lastThreshold = ref<{ key: string; value: number | null } | null>(null)
+
+function toggleLevel(op: 'despeckle' | 'whiten') {
+  if (!cleanEditable.value) return
+  settings.value = { ...settings.value, [op]: settings.value[op] ? null : levels[op] }
+  viewSid.value = null
+}
+
+function pickLevel(op: 'despeckle' | 'whiten', lv: CleanLevel) {
+  if (!cleanEditable.value) return
+  levels[op] = lv
+  settings.value = { ...settings.value, [op]: lv }
+  viewSid.value = null
+}
+
+function toggleBinarize() {
+  if (!cleanEditable.value) return
+  const on = !!settings.value.binarize
+  settings.value = { ...settings.value, binarize: on ? null : { threshold: binMode.value === 'manual' ? manualThreshold.value : 0 } }
+  viewSid.value = null
+}
+
+function setBinarizeMode(m: 'auto' | 'manual') {
+  if (!cleanEditable.value) return
+  if (m === 'manual' && binMode.value === 'auto' && autoThreshold.value != null) manualThreshold.value = autoThreshold.value
+  binMode.value = m
+  settings.value = { ...settings.value, binarize: { threshold: m === 'auto' ? 0 : manualThreshold.value } }
+  viewSid.value = null
+}
+
+/** 手动阈值的滑块：拖动时只改参数，停下后才刷新预览（同纠斜）。 */
+const thresholdValue = computed<number>({
+  get: () => settings.value.binarize?.threshold || manualThreshold.value,
+  set: (v) => {
+    const t = clampThreshold(Number(v) || manualThreshold.value)
+    manualThreshold.value = t
+    binMode.value = 'manual'
+    settings.value = { ...settings.value, binarize: { threshold: t } }
+    viewSid.value = null
+  },
+})
+
+/** 自动阈值：预览按现在的参数算出来的（还没算出来为 null）。 */
+const autoThreshold = computed(() => {
+  const sid = baseSid.value
+  if (!sid || settings.value.binarize?.threshold !== 0) return null
+  const key = JSON.stringify([sid, bridgeSettings(settings.value), false])
+  return lastThreshold.value?.key === key ? lastThreshold.value.value : null
+})
+
+// 换一页、保存后读进来的参数：开关打开时用的档、二值化的方式跟着它。
+watch(
+  [() => settings.value.despeckle, () => settings.value.whiten, () => settings.value.binarize?.threshold],
+  ([ds, wh, t]) => {
+    if (ds) levels.despeckle = ds
+    if (wh) levels.whiten = wh
+    if (t == null) return
+    binMode.value = t === 0 ? 'auto' : 'manual'
+    if (t > 0) manualThreshold.value = t
+  },
+)
+
+/** 客户端没有三个清理项：退回这一页原来的。原来就有（新客户端修过的页）时不动，返回 false（照常报错）。 */
+function revertCleanup(): boolean {
+  const i = initial.value
+  const s = settings.value
+  if ((s.despeckle ?? null) === (i.despeckle ?? null) && (s.whiten ?? null) === (i.whiten ?? null) && (s.binarize?.threshold ?? null) === (i.binarize?.threshold ?? null)) {
+    return false
+  }
+  settings.value = { ...s, despeckle: i.despeckle ?? null, whiten: i.whiten ?? null, binarize: i.binarize ? { ...i.binarize } : null }
+  adjustError.value = null
+  return true
+}
+
 /** 保存后的尺寸：裁掉时是框的大小，否则是旋转、纠斜之后的全尺寸。 */
 const outputSize = computed(() => {
   const c = settings.value.crop
@@ -660,6 +766,7 @@ async function doSave() {
     Object.assign(save, { state: 'failed', message: f.text, tone: 'error', conflict: f.reopen })
   } catch (e) {
     if (gen !== fileGen) return
+    noteCleanupUnsupported(e)
     Object.assign(save, { state: 'failed', message: editShellErrorText(e), tone: 'error' })
   }
 }
@@ -1187,6 +1294,93 @@ watch(
                   </p>
                 </div>
 
+                <div class="grp" data-testid="edit-clean" :data-unsupported="cleanupUnsupported ? 'true' : undefined">
+                  <h5>清理</h5>
+                  <div v-for="op in (['despeckle', 'whiten'] as const)" :key="op" class="row">
+                    <button
+                      type="button"
+                      class="sw"
+                      :class="{ on: !!settings[op] }"
+                      role="switch"
+                      :aria-checked="!!settings[op]"
+                      :aria-label="op === 'despeckle' ? '去噪点' : '背景白化'"
+                      :disabled="!cleanEditable"
+                      data-testid="edit-clean-op"
+                      :data-op="op"
+                      :data-on="!!settings[op]"
+                      @click="toggleLevel(op)"
+                    />
+                    <span class="lab wide">{{ op === 'despeckle' ? '去噪点' : '背景白化' }}</span>
+                    <span class="seg ml-auto" role="radiogroup" :aria-label="op === 'despeckle' ? '去噪点的强度' : '背景白化的强度'">
+                      <button
+                        v-for="lv in CLEAN_LEVELS"
+                        :key="lv"
+                        type="button"
+                        role="radio"
+                        :aria-checked="settings[op] === lv"
+                        :class="{ on: settings[op] === lv }"
+                        :disabled="!cleanEditable"
+                        data-testid="edit-clean-level"
+                        :data-op="op"
+                        :data-level="lv"
+                        @click="pickLevel(op, lv)"
+                      >{{ LEVEL_LABEL[lv] }}</button>
+                    </span>
+                  </div>
+                  <div class="row">
+                    <button
+                      type="button"
+                      class="sw"
+                      :class="{ on: !!settings.binarize }"
+                      role="switch"
+                      :aria-checked="!!settings.binarize"
+                      aria-label="二值化"
+                      :disabled="!cleanEditable"
+                      data-testid="edit-clean-op"
+                      data-op="binarize"
+                      :data-on="!!settings.binarize"
+                      @click="toggleBinarize()"
+                    />
+                    <span class="lab wide">二值化</span>
+                    <span class="seg ml-auto" role="radiogroup" aria-label="二值化的阈值">
+                      <button
+                        v-for="m in (['auto', 'manual'] as const)"
+                        :key="m"
+                        type="button"
+                        role="radio"
+                        :aria-checked="!!settings.binarize && binMode === m"
+                        :class="{ on: !!settings.binarize && binMode === m }"
+                        :disabled="!cleanEditable"
+                        data-testid="edit-binarize-mode"
+                        :data-mode="m"
+                        @click="setBinarizeMode(m)"
+                      >{{ m === 'auto' ? '自动' : '手动' }}</button>
+                    </span>
+                  </div>
+                  <template v-if="settings.binarize">
+                    <div v-if="binMode === 'manual'" class="row pl-8">
+                      <span class="lab wide text-muted-foreground">阈值</span>
+                      <input
+                        v-model.number="thresholdValue"
+                        type="range"
+                        :min="THRESHOLD_MIN"
+                        :max="THRESHOLD_MAX"
+                        step="1"
+                        :disabled="!cleanEditable"
+                        class="min-w-0 flex-1 accent-info"
+                        aria-label="二值化的阈值"
+                        data-testid="edit-binarize-threshold"
+                      />
+                      <span class="w-9 text-right font-mono text-xs text-muted-foreground" title="亮度低于阈值的算黑" data-testid="edit-binarize-value">{{ thresholdValue }}</span>
+                    </div>
+                    <p v-else class="hint pl-8" data-testid="edit-binarize-auto">
+                      自动{{ autoThreshold != null ? `（阈值 ${autoThreshold}）` : '' }}
+                    </p>
+                    <p class="mt-1 pl-8 text-xs text-warn" data-testid="edit-binarize-warn">{{ BINARIZE_WARN }}</p>
+                  </template>
+                  <p v-if="cleanupUnsupported" class="mt-1 text-xs leading-relaxed text-destructive" data-testid="edit-clean-old">{{ CLEANUP_TOO_OLD }}</p>
+                </div>
+
                 <div class="grp" data-testid="edit-after">
                   <h5>保存后</h5>
                   <p class="text-[12.5px] text-foreground" data-testid="edit-after-version">{{ after.version }}</p>
@@ -1343,6 +1537,37 @@ watch(
 .row .lab {
   min-width: 34px;
   color: var(--foreground);
+}
+.row .lab.wide {
+  min-width: 56px;
+}
+.sw {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 15px;
+  border-radius: 8px;
+  background: #d6d5cf;
+}
+.sw::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left 0.12s;
+}
+.sw.on {
+  background: var(--info);
+}
+.sw.on::after {
+  left: 13px;
+}
+.sw:disabled {
+  opacity: 0.45;
 }
 .hint {
   font-size: 12px;

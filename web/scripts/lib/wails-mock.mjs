@@ -24,7 +24,9 @@
 //      记在 `window.__shell.openedDirs`，不打开任何东西）。修图的两条命令（imageedit_preview、imageedit_save）没有默认的，
 //      由脚本自己给（scripts/shots/m12-image-edit.mjs）；抛出的错误带 code 时一起交给页面（和壳的 cause.code 一样）。
 //      自动检测和批量（M12-4，imageedit_detect、imageedit_batch_*、事件 imageedit:batch）另外装：`installImageBatchMock(page, cfg)`
-//      （在 installWailsMock 之后；见文件末尾，scripts/shots/m12-image-batch.mjs 用）。
+//      （在 installWailsMock 之后；见文件末尾，scripts/shots/m12-image-batch.mjs 用）。三个清理项（M12-5）的粗略模拟
+//      `installImageCleanupMock(page)`：`window.__mockCleanup(canvas, settings)` 在 canvas 上按 despeckle、whiten、binarize 改像素，
+//      返回二值化用的阈值（installImageBatchMock 自己装；m12-image-edit.mjs 的修图模拟也用它）。
 // 3. 写法：
 //      import { installWailsMock, shellOrigin } from '../lib/wails-mock.mjs'
 //      init: (page) => installWailsMock(page, { serverUrl: 'http://192.168.1.10:9080' }, (scenario) => {
@@ -321,6 +323,108 @@ function wailsBridgeMock(options) {
   window._wails.streamFactory = (name) => new MockSocket(name)
 }
 
+// ---------- 修图的清理三项（M12-5）：截图用的粗略模拟 ----------
+
+/** 装上 window.__mockCleanup（见文件开头）。 */
+export async function installImageCleanupMock(page) {
+  await page.evaluateOnNewDocument(imageCleanupMock)
+}
+
+/**
+ * 在页面里执行（会被序列化，不能引用外部变量）。不是客户端的算法，只要截图里看得出效果：按 去噪点 → 背景白化 → 二值化 的顺序
+ * （同 BRIDGE.md"清理"）改 canvas 的像素。
+ * - 去噪点：比 128 暗的像素，周围 r 圈以内的深色连成一小块、外面一圈没有深色（孤立的小点）就涂白；r 小 1、中 2、大 3。
+ * - 背景白化：不怎么带颜色、偏亮的像素往白里推（小 35%、中 60%、大 85%）；有颜色的（红章）、深色的（字）不动。
+ * - 二值化：亮度低于阈值的涂黑，其余涂白；threshold 0 时用大津法算阈值。返回用的阈值（没开二值化为 null）。
+ */
+function imageCleanupMock() {
+  const LEVEL = { small: 0, medium: 1, large: 2 }
+  const lumAt = (d, i) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]
+  function otsu(hist, total) {
+    let sum = 0
+    for (let t = 0; t < 256; t++) sum += t * hist[t]
+    let sumB = 0
+    let wB = 0
+    let best = 0
+    let at = 128
+    for (let t = 0; t < 256; t++) {
+      wB += hist[t]
+      if (!wB) continue
+      const wF = total - wB
+      if (!wF) break
+      sumB += t * hist[t]
+      const mB = sumB / wB
+      const mF = (sum - sumB) / wF
+      const between = wB * wF * (mB - mF) * (mB - mF)
+      if (between > best) {
+        best = between
+        at = t + 1
+      }
+    }
+    return Math.max(1, Math.min(255, at))
+  }
+  window.__mockCleanup = (canvas, s) => {
+    const des = s?.despeckle
+    const wh = s?.whiten
+    const bin = s?.binarize
+    if (!des && !wh && !bin) return null
+    const w = canvas.width
+    const h = canvas.height
+    const g = canvas.getContext('2d', { willReadFrequently: true })
+    const img = g.getImageData(0, 0, w, h)
+    const d = img.data
+    if (des) {
+      const r = [1, 2, 3][LEVEL[des] ?? 1]
+      // 深色像素的积分图：数一个方框里有几个深色像素。
+      const W = w + 1
+      const S = new Uint32Array(W * (h + 1))
+      for (let y = 0; y < h; y++) {
+        let row = 0
+        for (let x = 0; x < w; x++) {
+          row += lumAt(d, (y * w + x) * 4) < 128 ? 1 : 0
+          S[(y + 1) * W + x + 1] = S[y * W + x + 1] + row
+        }
+      }
+      const box = (x0, y0, x1, y1) => {
+        x0 = Math.max(0, x0)
+        y0 = Math.max(0, y0)
+        x1 = Math.min(w - 1, x1)
+        y1 = Math.min(h - 1, y1)
+        return S[(y1 + 1) * W + x1 + 1] - S[y0 * W + x1 + 1] - S[(y1 + 1) * W + x0] + S[y0 * W + x0]
+      }
+      for (let y = 0; y < h; y++) {
+        for (let x = 0; x < w; x++) {
+          const i = (y * w + x) * 4
+          if (lumAt(d, i) >= 128) continue
+          const inner = box(x - r, y - r, x + r, y + r)
+          if (inner <= (r + 1) * (r + 1) && box(x - r - 1, y - r - 1, x + r + 1, y + r + 1) === inner) d[i] = d[i + 1] = d[i + 2] = 255
+        }
+      }
+    }
+    if (wh) {
+      const f = [0.35, 0.6, 0.85][LEVEL[wh] ?? 1]
+      for (let i = 0; i < d.length; i += 4) {
+        const mx = Math.max(d[i], d[i + 1], d[i + 2])
+        const mn = Math.min(d[i], d[i + 1], d[i + 2])
+        if (mx - mn > 50 || mx < 150) continue
+        for (let k = 0; k < 3; k++) d[i + k] += (255 - d[i + k]) * f
+      }
+    }
+    let t = null
+    if (bin) {
+      if (bin.threshold > 0) t = bin.threshold
+      else {
+        const hist = new Uint32Array(256)
+        for (let i = 0; i < d.length; i += 4) hist[Math.round(lumAt(d, i))]++
+        t = otsu(hist, w * h)
+      }
+      for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = lumAt(d, i) < t ? 0 : 255
+    }
+    g.putImageData(img, 0, 0)
+    return t
+  }
+}
+
 // ---------- 修图的自动检测、批量处理（M12-4，client/BRIDGE.md"自动检测、批量处理"） ----------
 
 /**
@@ -335,11 +439,15 @@ function wailsBridgeMock(options) {
  *   （edit_ops 带 batch_id；409 conflict → 跳过 changed，404 → 跳过 deleted，其他拒绝 → 失败）。
  * - 撤销真的调 server 的 POST /api/files/{fid}/restore（201 → done，409、404 → skipped，其他 → failed）；undoOutcomes：
  *   {file_id: 'fail' | 'fail_once'} 让撤销失败（fail_once 再撤销一次就成功）。
+ * - 清理三项（M12-5）：合并时 ops 的 despeckle、whiten、binarize 直接写进每页的参数；预览、生成用 window.__mockCleanup 粗略模拟，
+ *   预览给 binarize_threshold，开了二值化时 format png、color_mode bw。noCleanup: true 像 M12-4 的客户端：参数、ops 里有这三项时
+ *   预览、批量预览、开始处理都报 code not_supported_yet。
  * 批次记录存在 sessionStorage（同一个标签页里换页、刷新都还在）：页面重新加载时，处理中的一批变成 paused（closed）、处理中的页回到
  * pending，像关掉客户端再打开。window.__mockBatch：{cfg, batches, pause(reason)（把最近一批停下，原因可以是 auth_required、
  * server_changed）, reset()}。
  */
 export async function installImageBatchMock(page, cfg = {}) {
+  await installImageCleanupMock(page)
   await page.evaluateOnNewDocument(imageBatchMock, cfg)
 }
 
@@ -350,6 +458,11 @@ function imageBatchMock(cfg) {
   const STEP = cfg.stepMs ?? 400
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
   const err = (kind, code, message) => ({ kind, code, message: `${message}（截图模拟）` })
+  const CLEAN = ['despeckle', 'whiten', 'binarize']
+  /** 像 M12-4 的客户端：参数、ops 里有清理三项时报 not_supported_yet。 */
+  const checkCleanup = (o) => {
+    if (cfg.noCleanup && o && CLEAN.some((k) => o[k] != null)) throw err('invalid_request', 'not_supported_yet', '去噪点、背景白化、二值化：这个版本的客户端还没有')
+  }
 
   let batches = []
   try {
@@ -485,6 +598,7 @@ function imageBatchMock(cfg) {
       const box = cropFor(fileId, base, s.rotate || 0)
       if (box) s.crop = { ...box, mode: ops.crop.mode, auto: true }
     }
+    for (const k of CLEAN) if (ops[k]) s[k] = JSON.parse(JSON.stringify(ops[k]))
     const after = clean(s)
     return { after, changed: strip(clean(before)) !== strip(after) }
   }
@@ -542,9 +656,11 @@ function imageBatchMock(cfg) {
     }
     return { canvas, FW, FH, outW, outH }
   }
-  async function previewOf(fileId, base, s) {
+  async function previewOf(fileId, base, s, beforeCrop = false) {
     const im = await loadImage(fileId, base.snapshot_id)
     const r = render(im, s, (w, h) => Math.min(1, 900 / Math.max(w, h)))
+    const t = beforeCrop ? null : window.__mockCleanup(r.canvas, s)
+    const bw = !!s.binarize || base.color_mode === 'bw'
     return {
       url: r.canvas.toDataURL('image/jpeg', 0.8),
       width: r.canvas.width,
@@ -553,9 +669,10 @@ function imageBatchMock(cfg) {
       full_height: r.FH,
       output_width: r.outW,
       output_height: r.outH,
-      format: base.mime_type === 'image/jpeg' ? 'jpeg' : base.mime_type === 'image/tiff' ? 'tiff' : 'png',
-      color_mode: base.color_mode ?? 'color',
+      format: bw ? 'png' : base.mime_type === 'image/jpeg' ? 'jpeg' : base.mime_type === 'image/tiff' ? 'tiff' : 'png',
+      color_mode: bw ? 'bw' : (base.color_mode ?? 'color'),
       dpi: base.dpi,
+      binarize_threshold: s.binarize ? t : null,
       cached: true,
       load_ms: 0,
       render_ms: 20,
@@ -570,6 +687,7 @@ function imageBatchMock(cfg) {
   async function upload(fileId, base, cur, s, batchId) {
     const im = await loadImage(fileId, base.snapshot_id)
     const r = render(im, s, () => 1)
+    window.__mockCleanup(r.canvas, s)
     const png = new Uint8Array(await (await toBlob(r.canvas, 'image/png')).arrayBuffer())
     const cover = document.createElement('canvas')
     const ck = Math.min(1, 400 / Math.max(r.canvas.width, r.canvas.height))
@@ -708,6 +826,7 @@ function imageBatchMock(cfg) {
       const my = ++previewSeq
       const ops = args.ops ?? {}
       if (!Object.keys(ops).length) throw err('invalid_request', 'invalid_settings', '至少开一项')
+      checkCleanup(ops)
       const list = await snapshots(args.fileId)
       if (!list) throw err('invalid_request', 'not_found', '这一页已不存在')
       const { cur, base } = baseOf(list)
@@ -721,6 +840,7 @@ function imageBatchMock(cfg) {
     imageedit_batch_start(args) {
       const ops = args.ops ?? {}
       if (!Object.keys(ops).length) throw err('invalid_request', 'invalid_settings', '至少开一项')
+      checkCleanup(ops)
       const ids = args.fileIds ?? []
       if (!ids.length || ids.length > 2000 || new Set(ids).size !== ids.length) throw err('invalid_request', undefined, 'fileIds 要 1–2000 个、不重复')
       if (batches.some((b) => b.state === 'running' || b.state === 'undoing')) throw err('invalid_request', 'busy', '已经有一批在处理')
@@ -802,8 +922,9 @@ function imageBatchMock(cfg) {
     const snap = list && snapsCache.get(args.snapshotId)
     if (!snap) throw err('invalid_request', 'not_found', '这一版不在客户端的来源记录里')
     const s = { ...(args.settings ?? {}) }
+    checkCleanup(s)
     if (args.beforeCrop) delete s.crop
-    return previewOf(args.fileId, snap, s)
+    return previewOf(args.fileId, snap, s, !!args.beforeCrop)
   }
   for (const [name, fn] of Object.entries(commands)) {
     if (name === 'imageedit_preview' && shell.commands[name]) continue

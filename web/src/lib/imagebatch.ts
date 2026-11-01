@@ -11,12 +11,12 @@
 import { isShellError } from '@/lib/shell'
 import { invoke, listen } from '@/lib/wails'
 
-import { type EditPreview, editShellErrorText, settingsSummary, shellErrorCode } from './imageedit'
+import { type CleanLevel, CLEANUP_TOO_OLD, type EditPreview, editShellErrorText, LEVEL_LABEL, settingsSummary, shellErrorCode } from './imageedit'
 
 /** 一批最多的页数（壳同样限制）。 */
 export const MAX_BATCH_PAGES = 2000
 
-/** 批量的参数：只改打开的项，每页原来的其他参数保留（M12-5 的三项这个版本不发）。 */
+/** 批量的参数：只改打开的项，每页原来的其他参数保留。 */
 export interface BatchOps {
   /** 在每页原来的角度上再顺时针转（左转 = 270）。 */
   rotate?: 90 | 180 | 270
@@ -24,6 +24,11 @@ export interface BatchOps {
   deskew?: true
   /** 自动去黑边。 */
   crop?: { mode: 'cut' | 'fill' }
+  /** 每页的去噪点、背景白化写成这一档（M12-5）。 */
+  despeckle?: CleanLevel
+  whiten?: CleanLevel
+  /** 每页的二值化写成这个：threshold 0 = 自动（每页自己算），1–255 = 手动（M12-5）。 */
+  binarize?: { threshold: number }
   [key: string]: unknown
 }
 
@@ -142,6 +147,7 @@ export function batchErrorText(e: unknown): string {
   if (code === 'not_found') return '这台电脑上没有这一批的记录（可能已被清理，或是在别的服务器上做的）'
   if (code === 'invalid_state') return isShellError(e) ? e.message : '这一批现在不能这样做'
   if (code === 'invalid_settings') return '批量的参数不对：至少打开一项处理'
+  if (code === 'not_supported_yet') return CLEANUP_TOO_OLD
   return editShellErrorText(e)
 }
 
@@ -175,7 +181,7 @@ export function pausedReasonText(reason: PausedReason | null | undefined, undo: 
   }
 }
 
-/** 批量参数的摘要：右转 90°、自动纠斜、去黑边（裁掉）。 */
+/** 批量参数的摘要：右转 90°、自动纠斜、去黑边（裁掉）、去噪点 中、背景白化 中、二值化（自动阈值）。 */
 export function opsSummary(ops: BatchOps | null | undefined): string {
   if (!ops) return ''
   const parts: string[] = []
@@ -184,6 +190,9 @@ export function opsSummary(ops: BatchOps | null | undefined): string {
   else if (ops.rotate === 270) parts.push('左转 90°')
   if (ops.deskew) parts.push('自动纠斜')
   if (ops.crop) parts.push(`去黑边（${ops.crop.mode === 'fill' ? '涂白' : '裁掉'}）`)
+  if (ops.despeckle) parts.push(`去噪点 ${LEVEL_LABEL[ops.despeckle] ?? ops.despeckle}`)
+  if (ops.whiten) parts.push(`背景白化 ${LEVEL_LABEL[ops.whiten] ?? ops.whiten}`)
+  if (ops.binarize) parts.push(ops.binarize.threshold ? `二值化（阈值 ${ops.binarize.threshold}）` : '二值化（自动阈值）')
   return parts.join('、') || '没有处理'
 }
 

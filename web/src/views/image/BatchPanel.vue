@@ -1,21 +1,37 @@
 <script setup lang="ts">
 // 图像处理页右栏的批量面板（M12-4，requirements 5.12"图像处理页"，Mockup 第 2 节右栏）：
-// - 各项一个开关：旋转（左转 / 右转 / 180°）、自动纠斜、去黑边（裁掉 / 涂白）。去噪点、背景白化、二值化是 M12-5 的，不显示。
+// - 各项一个开关：校正一组：旋转（左转 / 右转 / 180°）、自动纠斜、去黑边（裁掉 / 涂白）；清理一组（M12-5，默认都关）：去噪点、
+//   背景白化（小 / 中 / 大，选中的页都写成同一档）、二值化（自动：每页自己算阈值；手动：同一个阈值 1–255，数字框；开着就提示
+//   红章会变黑、慎用）。客户端旧（三项报 not_supported_yet）时三项关掉、禁用，提示升级客户端。
 //   只改打开的项，每页原来的其他参数保留。选中的页里有已驳回的写"其中 n 页已驳回，处理后回去再审"。
 // - 预览选中的前 3 页：`imageedit_batch_preview`（处理前后并排），翻页、刷新；开关变了停 300 毫秒自动重取；superseded 忽略；
 //   changed: false 写"这一页不会变"。
 // - "开始处理 n 页"：`imageedit_batch_start`（label 是文件夹路径）。一批最多 2000 页；有一批在处理、撤销时不能开始；上一批
 //   暂停着没做完时先确认（开始新的一批后上一批不再显示，也不能继续、撤销了）。
-// 截图脚本用的属性：data-testid=batch-panel（data-ops：JSON）；batch-op（data-op：rotate、deskew、crop；data-on）、batch-rotate
-// （data-value）、batch-crop-mode（data-mode）；batch-rejected；batch-preview（data-state：idle、loading、ready、error；
+// 截图脚本用的属性：data-testid=batch-panel（data-ops：JSON）；batch-op（data-op：rotate、deskew、crop、despeckle、whiten、binarize；
+// data-on）、batch-rotate（data-value）、batch-crop-mode（data-mode）；batch-clean（data-unsupported）、batch-clean-level（data-op、
+// data-level）、batch-binarize-mode（data-mode：auto、manual）、batch-binarize-threshold（数字框）、batch-binarize-auto、
+// batch-binarize-warn、batch-clean-old；batch-rejected；batch-preview（data-state：idle、loading、ready、error；
 // data-file-id、data-changed）、batch-preview-prev/next/refresh、batch-preview-unchanged、batch-preview-pos；batch-start（data-reason）。
 import { ChevronLeftIcon, ChevronRightIcon, LoaderCircleIcon, PlayIcon, RefreshCwIcon } from '@lucide/vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
-import { shellErrorCode } from '@/lib/imageedit'
+import {
+  BINARIZE_WARN,
+  clampThreshold,
+  CLEAN_LEVELS,
+  type CleanLevel,
+  CLEANUP_TOO_OLD,
+  cleanupUnsupported,
+  LEVEL_LABEL,
+  noteCleanupUnsupported,
+  shellErrorCode,
+  THRESHOLD_MAX,
+  THRESHOLD_MIN,
+} from '@/lib/imageedit'
 import {
   afterSummary,
   type BatchOps,
@@ -48,12 +64,20 @@ const rotate = ref<90 | 180 | 270>(90)
 const deskewOn = ref(true)
 const cropOn = ref(true)
 const cropMode = ref<'cut' | 'fill'>('cut')
+// 清理（M12-5）：默认都关。
+const cleanOn = reactive({ despeckle: false, whiten: false, binarize: false })
+const levels = reactive<Record<'despeckle' | 'whiten', CleanLevel>>({ despeckle: 'medium', whiten: 'medium' })
+const binMode = ref<'auto' | 'manual'>('auto')
+const threshold = ref(128)
 
 const ops = computed<BatchOps>(() => {
   const o: BatchOps = {}
   if (rotateOn.value) o.rotate = rotate.value
   if (deskewOn.value) o.deskew = true
   if (cropOn.value) o.crop = { mode: cropMode.value }
+  if (cleanOn.despeckle) o.despeckle = levels.despeckle
+  if (cleanOn.whiten) o.whiten = levels.whiten
+  if (cleanOn.binarize) o.binarize = { threshold: binMode.value === 'auto' ? 0 : clampThreshold(Number(threshold.value) || 128) }
   return o
 })
 const hasOps = computed(() => Object.keys(ops.value).length > 0)
@@ -66,6 +90,32 @@ function pickCropMode(m: 'cut' | 'fill') {
   cropMode.value = m
   cropOn.value = true
 }
+function toggleClean(op: 'despeckle' | 'whiten' | 'binarize') {
+  if (!cleanupUnsupported.value) cleanOn[op] = !cleanOn[op]
+}
+function pickLevel(op: 'despeckle' | 'whiten', lv: CleanLevel) {
+  if (cleanupUnsupported.value) return
+  levels[op] = lv
+  cleanOn[op] = true
+}
+function pickBinMode(m: 'auto' | 'manual') {
+  if (cleanupUnsupported.value) return
+  binMode.value = m
+  cleanOn.binarize = true
+}
+/** 数字框离开时规整到 1–255。 */
+function fixThreshold() {
+  threshold.value = clampThreshold(Number(threshold.value) || 128)
+}
+
+// 客户端没有三个清理项（这里或修图窗口里碰到过）：关掉。
+watch(
+  cleanupUnsupported,
+  (v) => {
+    if (v) Object.assign(cleanOn, { despeckle: false, whiten: false, binarize: false })
+  },
+  { immediate: true },
+)
 
 const rejected = computed(() => props.rows.filter((r) => r.file.review_status === 'rejected').length)
 
@@ -106,6 +156,8 @@ async function loadPreview() {
     errorKey.value = null
   } catch (e) {
     if (my !== previewSeq || shellErrorCode(e) === 'superseded') return
+    // 客户端没有三个清理项：上面的 watch 把它们关掉，按剩下的开关重取。
+    if (noteCleanupUnsupported(e)) return
     errorKey.value = key
     previewError.value = isUnsupported(e) ? '这个版本的客户端没有批量预览，请升级客户端' : batchErrorText(e)
   } finally {
@@ -204,6 +256,7 @@ async function doStart() {
     rememberBatchNames(s.batch_id, names)
     emit('started')
   } catch (e) {
+    noteCleanupUnsupported(e)
     toast.error(`没有开始：${batchErrorText(e)}`)
   }
 }
@@ -254,6 +307,92 @@ async function doStart() {
           >{{ m === 'cut' ? '裁掉' : '涂白' }}</button>
         </span>
       </div>
+    </div>
+    <div class="grp" data-testid="batch-clean" :data-unsupported="cleanupUnsupported ? 'true' : undefined">
+      <h5>清理</h5>
+      <div v-for="op in (['despeckle', 'whiten'] as const)" :key="op" class="row">
+        <button
+          type="button"
+          class="sw"
+          :class="{ on: cleanOn[op] }"
+          role="switch"
+          :aria-checked="cleanOn[op]"
+          :aria-label="op === 'despeckle' ? '去噪点' : '背景白化'"
+          :disabled="cleanupUnsupported"
+          data-testid="batch-op"
+          :data-op="op"
+          :data-on="cleanOn[op]"
+          @click="toggleClean(op)"
+        />
+        <span class="lab">{{ op === 'despeckle' ? '去噪点' : '背景白化' }}</span>
+        <span class="seg" role="radiogroup" :aria-label="op === 'despeckle' ? '去噪点的强度' : '背景白化的强度'">
+          <button
+            v-for="lv in CLEAN_LEVELS"
+            :key="lv"
+            type="button"
+            role="radio"
+            :aria-checked="cleanOn[op] && levels[op] === lv"
+            :class="{ on: cleanOn[op] && levels[op] === lv }"
+            :disabled="cleanupUnsupported"
+            data-testid="batch-clean-level"
+            :data-op="op"
+            :data-level="lv"
+            @click="pickLevel(op, lv)"
+          >{{ LEVEL_LABEL[lv] }}</button>
+        </span>
+      </div>
+      <div class="row">
+        <button
+          type="button"
+          class="sw"
+          :class="{ on: cleanOn.binarize }"
+          role="switch"
+          :aria-checked="cleanOn.binarize"
+          aria-label="二值化"
+          :disabled="cleanupUnsupported"
+          data-testid="batch-op"
+          data-op="binarize"
+          :data-on="cleanOn.binarize"
+          @click="toggleClean('binarize')"
+        />
+        <span class="lab">二值化</span>
+        <span class="seg" role="radiogroup" aria-label="二值化的阈值">
+          <button
+            v-for="m in (['auto', 'manual'] as const)"
+            :key="m"
+            type="button"
+            role="radio"
+            :aria-checked="cleanOn.binarize && binMode === m"
+            :class="{ on: cleanOn.binarize && binMode === m }"
+            :disabled="cleanupUnsupported"
+            data-testid="batch-binarize-mode"
+            :data-mode="m"
+            @click="pickBinMode(m)"
+          >{{ m === 'auto' ? '自动阈值' : '手动' }}</button>
+        </span>
+      </div>
+      <template v-if="cleanOn.binarize">
+        <div v-if="binMode === 'manual'" class="row pl-[34px]">
+          <span class="hint shrink-0">阈值</span>
+          <input
+            v-model.number="threshold"
+            type="number"
+            :min="THRESHOLD_MIN"
+            :max="THRESHOLD_MAX"
+            step="1"
+            class="h-6 w-16 rounded-md border bg-background px-1.5 font-mono text-xs"
+            aria-label="二值化的阈值"
+            data-testid="batch-binarize-threshold"
+            @change="fixThreshold"
+          />
+          <span class="hint min-w-0" title="亮度低于阈值的算黑">1–255，每页用同一个</span>
+        </div>
+        <p v-else class="hint pl-[34px]" data-testid="batch-binarize-auto">
+          每页自己算阈值{{ shown?.after.binarize_threshold != null ? `（预览这一页 ${shown.after.binarize_threshold}）` : '' }}
+        </p>
+        <p class="mt-1 pl-[34px] text-xs text-warn" data-testid="batch-binarize-warn">{{ BINARIZE_WARN }}</p>
+      </template>
+      <p v-if="cleanupUnsupported" class="mt-1 text-xs leading-relaxed text-destructive" data-testid="batch-clean-old">{{ CLEANUP_TOO_OLD }}</p>
     </div>
     <p class="hint leading-relaxed">只改打开的项，页上原来的其他设置保留（比如以前手动裁过的页，裁剪不变）。纠斜测不出、找不到黑边的页，这一项不变。</p>
     <p v-if="rejected" class="rounded-md bg-destructive-soft px-2.5 py-1.5 text-xs text-destructive" data-testid="batch-rejected">

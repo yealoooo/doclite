@@ -8,8 +8,12 @@
 // - 自动检测 `imageedit_detect {fileId, snapshotId, settings, detect}`（M12-4，修图窗口的"自动""自动去黑边"）：壳在缩小图上测
 //   纠斜角度（按 settings.rotate 转过、没纠斜的图）、黑边的框（按 rotate、deskew 转过的图），结果换算到全尺寸；测不出为 null。
 // - snapshotId 一律是"原图"：当前版本的 base_snapshot_id，为空时就是当前版本自己（每次都从原图按全部参数生成）。
-// - 参数（edit_ops 的 settings）按固定顺序生效：旋转 → 纠斜 → 裁剪 / 涂白（→ 去噪点、背景白化、二值化，M12-5）。
+// - 参数（edit_ops 的 settings）按固定顺序生效：旋转 → 纠斜 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 二值化（后三项 M12-5）。
 //   裁剪框的坐标是全尺寸原图旋转、纠斜之后的像素（预览给的 full_width × full_height）。
+// - 三个清理项 M12-4 及以前的客户端没有：预览、保存、批量带上它们时报 code `not_supported_yet`。界面第一次碰到就记在
+//   cleanupUnsupported（客户端运行中不会换版本），之后三项禁用、提示升级客户端。
+
+import { ref } from 'vue'
 
 import type { ReviewStatus } from '@/api/types'
 import { CLIENT_TOO_OLD, isShell, SHELL_ONLY, shellHas } from '@/lib/client'
@@ -38,11 +42,19 @@ export interface EditCrop {
   auto?: boolean
 }
 
-/** edit_ops 的 settings。M12-5 的三项（despeckle、whiten、binarize）这个版本不改，读到了原样带上。 */
+/** 去噪点、背景白化的档。 */
+export type CleanLevel = 'small' | 'medium' | 'large'
+export const CLEAN_LEVELS: readonly CleanLevel[] = ['small', 'medium', 'large']
+
+/** edit_ops 的 settings（不认识的键原样带上）。 */
 export interface EditSettings {
   rotate?: EditRotate
   deskew?: { angle: number; auto?: boolean } | null
   crop?: EditCrop | null
+  despeckle?: CleanLevel | null
+  whiten?: CleanLevel | null
+  /** threshold 0 = 自动，1–255 = 手动（亮度低于阈值的算黑）。 */
+  binarize?: { threshold: number } | null
   [key: string]: unknown
 }
 
@@ -60,6 +72,8 @@ export interface EditPreview {
   format: 'jpeg' | 'png' | 'tiff'
   color_mode: 'bw' | 'gray' | 'color'
   dpi: number | null
+  /** 开了二值化时这次预览实际用的阈值（自动时是算出来的）；没开为 null（M12-4 及以前的客户端没有这一项）。 */
+  binarize_threshold?: number | null
   cached: boolean
   load_ms: number
   render_ms: number
@@ -108,6 +122,9 @@ export const EDIT_PHASE_LABEL: Record<EditPhase, string> = {
 /** 纠斜的范围和一档（requirements 5.12）。 */
 export const DESKEW_MAX = 15
 export const DESKEW_STEP = 0.1
+/** 二值化手动阈值的范围（0 是自动）。 */
+export const THRESHOLD_MIN = 1
+export const THRESHOLD_MAX = 255
 
 // ---------- 能不能用 ----------
 
@@ -119,6 +136,19 @@ export function imageEditAvailable(): boolean {
 /** 不能修图时给人看的话：浏览器里"请在客户端中使用"，客户端太旧"请升级客户端"。 */
 export function imageEditUnavailableText(): string {
   return isShell() ? CLIENT_TOO_OLD : SHELL_ONLY
+}
+
+/** 这个客户端没有去噪点、背景白化、二值化（碰到过 not_supported_yet）。 */
+export const cleanupUnsupported = ref(false)
+export const CLEANUP_TOO_OLD = '这个版本的客户端还没有去噪点、背景白化、二值化，请升级客户端'
+/** 二值化开着时的提示。 */
+export const BINARIZE_WARN = '转成纯黑白，红章会变黑，慎用'
+
+/** 命令报了 not_supported_yet（三个清理项）：记下来，返回 true。 */
+export function noteCleanupUnsupported(e: unknown): boolean {
+  if (shellErrorCode(e) !== 'not_supported_yet') return false
+  cleanupUnsupported.value = true
+  return true
 }
 
 // ---------- 桥 ----------
@@ -209,12 +239,24 @@ export function roundAngle(a: number): number {
   return Math.max(-DESKEW_MAX, Math.min(DESKEW_MAX, r === 0 ? 0 : r))
 }
 
+/** settings 里界面自己处理的键（其余的原样带上）。 */
+const KNOWN = new Set(['rotate', 'deskew', 'crop', 'despeckle', 'whiten', 'binarize'])
+
+function level(v: unknown): CleanLevel | null {
+  return CLEAN_LEVELS.includes(v as CleanLevel) ? (v as CleanLevel) : null
+}
+
+/** 二值化的阈值：0（自动）或 1–255。 */
+export function clampThreshold(v: number): number {
+  return Math.max(THRESHOLD_MIN, Math.min(THRESHOLD_MAX, Math.round(v)))
+}
+
 /** 读进来的 settings（当前版本的 edit_ops.settings，可能没有）规整成界面用的样子。 */
 export function normalizeSettings(raw: unknown): EditSettings {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   const out: EditSettings = {}
   for (const [k, v] of Object.entries(src)) {
-    if (k === 'rotate' || k === 'deskew' || k === 'crop') continue
+    if (KNOWN.has(k)) continue
     if (v !== null && v !== undefined) out[k] = v
   }
   const rot = num(src.rotate)
@@ -233,6 +275,13 @@ export function normalizeSettings(raw: unknown): EditSettings {
       ...(c.auto === true ? { auto: true } : {}),
     }
   }
+  const ds = level(src.despeckle)
+  if (ds) out.despeckle = ds
+  const wh = level(src.whiten)
+  if (wh) out.whiten = wh
+  const bin = src.binarize as { threshold?: unknown } | null | undefined
+  const t = bin && typeof bin === 'object' ? num(bin.threshold) : null
+  if (t !== null) out.binarize = { threshold: t <= 0 ? 0 : clampThreshold(t) }
   return out
 }
 
@@ -242,8 +291,11 @@ export function bridgeSettings(s: EditSettings): Record<string, unknown> {
   if (s.rotate) out.rotate = s.rotate
   if (s.deskew && s.deskew.angle !== 0) out.deskew = { ...s.deskew }
   if (s.crop) out.crop = { ...s.crop }
+  if (s.despeckle) out.despeckle = s.despeckle
+  if (s.whiten) out.whiten = s.whiten
+  if (s.binarize) out.binarize = { threshold: s.binarize.threshold }
   for (const [k, v] of Object.entries(s)) {
-    if (k === 'rotate' || k === 'deskew' || k === 'crop') continue
+    if (KNOWN.has(k)) continue
     if (v !== null && v !== undefined) out[k] = v
   }
   return out
@@ -273,7 +325,7 @@ export function angleText(a: number): string {
   return `${a < 0 ? '−' : ''}${v}°`
 }
 
-const LEVEL: Record<string, string> = { small: '小', medium: '中', large: '大' }
+export const LEVEL_LABEL: Record<CleanLevel, string> = { small: '小', medium: '中', large: '大' }
 
 /** 参数摘要：右转 90°、纠斜 −3.2°（自动）、裁剪（自动）。没有调整时"没有调整"。 */
 export function settingsSummary(raw: EditSettings | Record<string, unknown> | null | undefined): string {
@@ -284,10 +336,9 @@ export function settingsSummary(raw: EditSettings | Record<string, unknown> | nu
   else if (s.rotate === 270) parts.push('左转 90°')
   if (s.deskew) parts.push(`纠斜 ${angleText(s.deskew.angle)}${s.deskew.auto ? '（自动）' : ''}`)
   if (s.crop) parts.push(`${s.crop.mode === 'fill' ? '框外涂白' : '裁剪'}${s.crop.auto ? '（自动）' : ''}`)
-  if (typeof s.despeckle === 'string') parts.push(`去噪点 ${LEVEL[s.despeckle] ?? s.despeckle}`)
-  if (typeof s.whiten === 'string') parts.push(`背景白化 ${LEVEL[s.whiten] ?? s.whiten}`)
-  const bin = s.binarize as { threshold?: unknown } | undefined
-  if (bin && typeof bin === 'object') parts.push(num(bin.threshold) ? `二值化（阈值 ${bin.threshold}）` : '二值化（自动阈值）')
+  if (s.despeckle) parts.push(`去噪点 ${LEVEL_LABEL[s.despeckle]}`)
+  if (s.whiten) parts.push(`背景白化 ${LEVEL_LABEL[s.whiten]}`)
+  if (s.binarize) parts.push(s.binarize.threshold ? `二值化（阈值 ${s.binarize.threshold}）` : '二值化（自动阈值）')
   return parts.length ? parts.join('、') : '没有调整'
 }
 

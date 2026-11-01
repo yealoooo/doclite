@@ -9,7 +9,7 @@
 //
 // 前端地址是 devshell（壳模式：页面认为自己在客户端里；/shell/img/ 取图用客户端的 Go 代码）。要先有 `npm run seed` 的 DEMO-A
 // 和演示账号（demo_scanner、demo_manager、demo_reviewer，密码 demo123456）。脚本在 DEMO-A 根下建一个「截图验证 M12-3 修图
-// <时间>」临时文件夹、用接口传 11 页、做好各页的审核状态，跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
+// <时间>」临时文件夹、用接口传 13 页、做好各页的审核状态，跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
 //
 // 壳的桥在页面里模拟（scripts/lib/wails-mock.mjs + 下面的 editMock）：
 // - imageedit_preview：从 devshell 的 /shell/img/original/<file>/<snapshot> 取原图（PNG），用 canvas 按参数旋转、纠斜、裁剪 /
@@ -17,6 +17,9 @@
 // - imageedit_save：同样用 canvas 生成全尺寸的 PNG（写 pHYs 的 DPI）和封面，按壳的字段顺序 multipart 发到真实 server 的
 //   POST /api/files/{fid}/edit，发 imageedit:progress，原样交回 server 的结果或错误。`window.__mockEdit.fail = 'too_large'`
 //   让下一次保存像壳一样报 too_large。
+// - 清理三项（M12-5）：预览、保存都用 wails-mock.mjs 的 window.__mockCleanup 粗略模拟（二值化时 canvas 上做阈值、白化时提亮），
+//   预览给 binarize_threshold，开了二值化时 format png、color_mode bw；`window.__mockEdit.oldClient = true` 像 M12-4 的客户端，
+//   参数里有这三项时报 not_supported_yet。
 //
 // 截图（docs/screenshots/m12/，或 --out）：
 // - m12-edit-files：/files 右键"修图…"（中途另存 m12-edit-files-menu）→ 修图窗口：右转、纠斜 −3.2°、框选裁剪（m12-edit-crop）、
@@ -34,12 +37,17 @@
 //   （第 2 轮）"（m12-edit-scan-dialog）→ 保存后留在这一页，列表里这一页离开；已驳回、有两版的页恢复旧版本先提示回去再审
 //   （m12-edit-restore-rejected）；重扫件对话框开着时这一页被修图：选重扫件后"这一页刚被修图后回去审核了，不用再传"
 //   （m12-rescan-after-edit）。
+// - m12-edit-cleanup（M12-5）：清理一组：去噪点 大、背景白化 中（m12-edit-cleanup-on）→ 二值化自动，写预览算出的阈值、提示红章会
+//   变黑、保存后"PNG（1 位黑白，无损）"（m12-edit-binarize-auto）→ 手动从自动的阈值开始，拖到 160（m12-edit-binarize-manual）→ 保存，
+//   edit_ops 带这三项，再显示上次的参数（m12-edit-cleanup-saved）。
+// - m12-edit-cleanup-old：M12-4 的客户端（三项报 not_supported_yet）：打开去噪点后退回、三项禁用、提示升级客户端；
+//   新客户端修过三项的页在旧客户端里预览报"请升级客户端"（m12-edit-cleanup-old-page）。
 
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 
 import { makeScanPage } from '../lib/scan-pages.mjs'
-import { installWailsMock, useShellSession } from '../lib/wails-mock.mjs'
+import { installImageCleanupMock, installWailsMock, useShellSession } from '../lib/wails-mock.mjs'
 
 const admin = process.env.INIT_ADMIN_USERNAME ?? 'admin'
 const adminPassword = process.env.INIT_ADMIN_PASSWORD ?? 'change-me-now'
@@ -100,8 +108,8 @@ async function login(username, password) {
   return call
 }
 
-function pageBytes(seed, pageNo) {
-  const p = makeScanPage({ seed, pageNo })
+function pageBytes(seed, pageNo, color) {
+  const p = makeScanPage({ seed, pageNo, color })
   return { png: Buffer.from(p.png), cover: Buffer.from(p.cover) }
 }
 
@@ -124,8 +132,8 @@ async function editPage(call, fileId, expected, settings, bytes) {
   return call('POST', `/api/files/${fileId}/edit`, form)
 }
 
-/** P_01…P_11 各自的用途和准备好的状态（见 context）。 */
-const PAGES = 11
+/** P_01…P_13 各自的用途和准备好的状态（见 context）。 */
+const PAGES = 13
 const SETTINGS_V2 = { rotate: 90, deskew: { angle: -3.2 }, crop: { x: 120, y: 90, w: 2000, h: 1400, mode: 'cut' } }
 
 let ctxPromise = null
@@ -135,7 +143,7 @@ let temp = null
  * 登录几个账号，在 DEMO-A 根下建临时文件夹、传 11 页并做好状态（只做一次）：
  * P_01 修图主流程、P_02 看原图里修图、P_03 冲突（都待分配）；P_04 已驳回（/scan 修图）；P_05 待审（/review 修图后按 A）；
  * P_06 v1 通过后被修成 v2；P_07、P_08 待审（批量通过）；P_09 已驳回（重扫件对话框开着时被修图）；P_10 v2（修图）被驳回
- * （恢复旧版本要回去再审）；P_11 v2 修图（版本页签、恢复）。
+ * （恢复旧版本要回去再审）；P_11 v2 修图（版本页签、恢复）；P_12 彩色带红章（清理三项）、P_13（旧客户端没有清理三项），都待分配。
  */
 function context() {
   ctxPromise ??= (async () => {
@@ -155,7 +163,7 @@ function context() {
     const seed = `M12-3 ${stamp()} ${Math.random()}`
     const files = []
     for (let i = 1; i <= PAGES; i++) {
-      const res = await uploadPage(scanner, top.id, `P_${String(i).padStart(2, '0')}.png`, pageBytes(seed, i))
+      const res = await uploadPage(scanner, top.id, `P_${String(i).padStart(2, '0')}.png`, pageBytes(seed, i, i === 12 || undefined))
       files.push({ file_id: res.file_id, file_name: res.file_name, snapshot_id: res.snapshot_id })
     }
     const P = (n) => files[n - 1]
@@ -193,9 +201,15 @@ async function snapshotsOf(ctx, fileId) {
 /** 页面里的模拟（会被序列化，不能引用外部变量）。 */
 function editMock() {
   const shell = window.__shell
-  const mock = { fail: null, busy: false, uploadHold: 600 }
+  // oldClient：像 M12-4 的客户端，参数里有清理三项时预览、保存报 not_supported_yet。
+  const mock = { fail: null, busy: false, uploadHold: 600, oldClient: false }
   window.__mockEdit = mock
   const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+  const checkCleanup = (settings) => {
+    if (mock.oldClient && ['despeckle', 'whiten', 'binarize'].some((k) => settings?.[k] != null)) {
+      throw { kind: 'invalid_request', code: 'not_supported_yet', message: '去噪点、背景白化、二值化：这个版本的客户端还没有（截图模拟）' }
+    }
+  }
   const snaps = new Map()
   async function snapshotOf(fileId, sid) {
     if (!snaps.has(sid)) {
@@ -308,10 +322,15 @@ function editMock() {
   Object.assign(shell.commands, {
     async imageedit_preview(args) {
       const started = performance.now()
+      checkCleanup(args.settings)
       const snap = await snapshotOf(args.fileId, args.snapshotId)
       const im = await loadImage(args.fileId, args.snapshotId)
-      const r = render(im, args.settings || {}, (w, h) => Math.min(1, 1200 / Math.max(w, h)), !!args.beforeCrop)
-      const full = render(im, args.settings || {}, () => 0.0001, !!args.beforeCrop)
+      const settings = args.settings || {}
+      const r = render(im, settings, (w, h) => Math.min(1, 1200 / Math.max(w, h)), !!args.beforeCrop)
+      const full = render(im, settings, () => 0.0001, !!args.beforeCrop)
+      // 清理三项在裁剪之后：框选时（beforeCrop）不做。开了二值化的结果是 1 位黑白 PNG。
+      const threshold = args.beforeCrop ? null : window.__mockCleanup(r.canvas, settings)
+      const bw = !!settings.binarize || snap.color_mode === 'bw'
       return {
         url: r.canvas.toDataURL('image/jpeg', 0.85),
         width: r.canvas.width,
@@ -320,9 +339,10 @@ function editMock() {
         full_height: r.FH,
         output_width: full.outW,
         output_height: full.outH,
-        format: snap.color_mode === 'bw' ? 'png' : (FORMAT[snap.mime_type] ?? 'png'),
-        color_mode: snap.color_mode ?? 'color',
+        format: bw ? 'png' : (FORMAT[snap.mime_type] ?? 'png'),
+        color_mode: bw ? 'bw' : (snap.color_mode ?? 'color'),
         dpi: snap.dpi,
+        binarize_threshold: settings.binarize ? threshold : null,
         cached: true,
         load_ms: 0,
         render_ms: Math.round(performance.now() - started),
@@ -332,6 +352,7 @@ function editMock() {
     },
     async imageedit_save(args) {
       if (mock.busy) throw { kind: 'invalid_request', code: 'busy', message: '正在保存另一页（截图模拟）' }
+      checkCleanup(args.settings)
       if (mock.fail === 'too_large') {
         mock.fail = null
         throw { kind: 'invalid_request', code: 'too_large', message: '这张图太大，不能在本机修（截图模拟）' }
@@ -348,6 +369,7 @@ function editMock() {
         await wait(150)
         progress('rendering')
         const r = render(im, args.settings || {}, () => 1, false)
+        window.__mockCleanup(r.canvas, args.settings || {})
         await wait(150)
         progress('cover')
         const long = Math.max(r.canvas.width, r.canvas.height)
@@ -390,7 +412,7 @@ function editMock() {
           error: ok ? null : { status: res.status, code: body.code, message: body.message, details: body.details ?? null },
           format: 'png',
           mime_type: 'image/png',
-          color_mode: snap.color_mode ?? 'color',
+          color_mode: args.settings?.binarize ? 'bw' : (snap.color_mode ?? 'color'),
           width: r.canvas.width,
           height: r.canvas.height,
           dpi: snap.dpi,
@@ -414,6 +436,7 @@ async function shellInit(page, user, extra) {
   const ctx = await context()
   await useShellSession(page, BASE, ctx[user].cookie())
   await installWailsMock(page, { serverUrl: SERVER }, editMock)
+  await installImageCleanupMock(page)
   if (extra) await page.evaluateOnNewDocument(extra.fn, extra.arg)
 }
 
@@ -473,6 +496,48 @@ function editData(page) {
 /** 页面调过的 imageedit_* 命令。 */
 function editCalls(page, cmd) {
   return page.evaluate((c) => window.__shell.calls.filter((x) => x.cmd === c).map((x) => x.args), cmd)
+}
+
+/** 修图窗口的清理一组（M12-5）。 */
+function cleanData(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('[data-testid=image-edit] [data-testid=edit-clean]')
+    const q = (sel) => el?.querySelector(sel) ?? null
+    const text = (sel) => q(sel)?.textContent.replace(/\s+/g, ' ').trim() ?? null
+    const ops = {}
+    for (const b of el?.querySelectorAll('[data-testid=edit-clean-op]') ?? []) ops[b.dataset.op] = { on: b.dataset.on === 'true', disabled: b.disabled }
+    const levels = {}
+    for (const b of el?.querySelectorAll('[data-testid=edit-clean-level].on') ?? []) levels[b.dataset.op] = b.dataset.level
+    return {
+      unsupported: el?.dataset.unsupported === 'true',
+      ops,
+      levels,
+      mode: q('[data-testid=edit-binarize-mode].on')?.dataset.mode ?? null,
+      threshold: q('[data-testid=edit-binarize-threshold]')?.value ?? null,
+      value: text('[data-testid=edit-binarize-value]'),
+      auto: text('[data-testid=edit-binarize-auto]'),
+      warn: text('[data-testid=edit-binarize-warn]'),
+      old: text('[data-testid=edit-clean-old]'),
+    }
+  })
+}
+
+/** 拖一个滑块（同 setDeskew）。 */
+async function setRange(page, testid, value) {
+  await page.evaluate(
+    (id, v) => {
+      const el = document.querySelector(`[data-testid=image-edit] [data-testid=${id}]`)
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      const from = Number(el.value)
+      for (let i = 1; i <= 6; i++) {
+        set.call(el, String(Math.round(from + ((v - from) * i) / 6)))
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+    },
+    testid,
+    value,
+  )
 }
 
 /** 拖动纠斜滑块到某个角度（像用户拖：一串 input 事件，最后一个 change）。 */
@@ -1005,6 +1070,128 @@ const shots = [
       console.log('  ✓ 重扫 409 invalid_state 的当前版本是 edit："这一页刚被修图后回去审核了，不用再传"')
       await page.keyboard.press('Escape')
       await sleep(800)
+    },
+  },
+  {
+    name: 'm12-edit-cleanup',
+    path: '/files',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner')
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const p12 = ctx.P(12)
+      const inEdit = (sel) => page.click(`[data-testid=image-edit] ${sel}`)
+      await openFolder(page, ctx.folder.id)
+      await rightClickFile(page, p12.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p12.file_id, { version: 1 })
+      let c = await cleanData(page)
+      assert(!c.unsupported && Object.keys(c.ops).join() === 'despeckle,whiten,binarize' && Object.values(c.ops).every((o) => !o.on && !o.disabled), `清理三项默认关：${JSON.stringify(c)}`)
+      assert(!c.warn && !c.old, '没开二值化时没有提示')
+
+      // 去噪点 大（点档就打开）、背景白化（开关，默认中）。
+      await inEdit('[data-testid=edit-clean-level][data-op=despeckle][data-level=large]')
+      await inEdit('[data-testid=edit-clean-op][data-op=whiten]')
+      await waitEdit(page, p12.file_id, { version: 1 })
+      let last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      assert(last.settings.despeckle === 'large' && last.settings.whiten === 'medium' && !('binarize' in last.settings), `预览的参数：${JSON.stringify(last.settings)}`)
+      c = await cleanData(page)
+      assert(c.ops.despeckle.on && c.ops.whiten.on && !c.ops.binarize.on && c.levels.despeckle === 'large' && c.levels.whiten === 'medium', `开关和档：${JSON.stringify(c)}`)
+      let d = await editData(page)
+      assert(d.afterVersion === '新版本 v2（修图）：去噪点 大、背景白化 中' && d.dirty === 'true', `保存后：${d.afterVersion}`)
+      assert(d.afterFormat.startsWith('格式：PNG（和原图一样，无损） · DPI 保持 200'), `格式：${d.afterFormat}`)
+      await page.screenshot({ path: `${OUT}/m12-edit-cleanup-on.png` })
+      console.log('  ✓ 清理一组：点"大"打开去噪点、开关打开背景白化（默认中），预览带上 despeckle、whiten，摘要"去噪点 大、背景白化 中"')
+
+      // 二值化：自动，写预览算出来的阈值。
+      await inEdit('[data-testid=edit-clean-op][data-op=binarize]')
+      await waitEdit(page, p12.file_id, { version: 1 })
+      await page.waitForSelector('[data-testid=edit-binarize-auto]', { timeout: 3000 })
+      last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      assert(last.settings.binarize?.threshold === 0, `自动阈值的参数：${JSON.stringify(last.settings)}`)
+      c = await cleanData(page)
+      const m = /^自动（阈值 (\d+)）$/.exec(c.auto ?? '')
+      assert(m && c.mode === 'auto' && c.warn === '转成纯黑白，红章会变黑，慎用', `自动阈值：${c.auto} ${c.mode} ${c.warn}`)
+      const autoT = Number(m[1])
+      d = await editData(page)
+      assert(d.afterVersion === '新版本 v2（修图）：去噪点 大、背景白化 中、二值化（自动阈值）', `保存后：${d.afterVersion}`)
+      assert(d.afterFormat.startsWith('格式：PNG（1 位黑白，无损） · DPI 保持 200'), `开了二值化是黑白 PNG：${d.afterFormat}`)
+      await page.screenshot({ path: `${OUT}/m12-edit-binarize-auto.png` })
+      console.log(`  ✓ 二值化自动：写"自动（阈值 ${autoT}）"、提示"转成纯黑白，红章会变黑，慎用"，保存后"PNG（1 位黑白，无损）"`)
+
+      // 手动：从自动算出来的阈值开始，拖到 160，停下后刷新预览。
+      await inEdit('[data-testid=edit-binarize-mode][data-mode=manual]')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-binarize-threshold]', { timeout: 3000 })
+      c = await cleanData(page)
+      assert(c.mode === 'manual' && c.threshold === String(autoT) && c.value === String(autoT), `手动从自动的阈值开始：${c.threshold} ${c.value}`)
+      const before = (await editCalls(page, 'imageedit_preview')).length
+      await setRange(page, 'edit-binarize-threshold', 160)
+      await waitEdit(page, p12.file_id, { version: 1 })
+      const after = await editCalls(page, 'imageedit_preview')
+      assert(after.at(-1).settings.binarize?.threshold === 160 && after.length - before <= 2, `拖动停下后刷新（${after.length - before} 次）：${JSON.stringify(after.at(-1).settings)}`)
+      c = await cleanData(page)
+      d = await editData(page)
+      assert(c.value === '160' && d.afterVersion === '新版本 v2（修图）：去噪点 大、背景白化 中、二值化（阈值 160）', `手动阈值：${c.value} ${d.afterVersion}`)
+      await page.screenshot({ path: `${OUT}/m12-edit-binarize-manual.png` })
+      console.log(`  ✓ 二值化手动：滑块从 ${autoT} 开始，拖到 160 停下后刷新预览，摘要"二值化（阈值 160）"`)
+
+      // 保存：edit_ops 带这三项；留在这一页，显示上次的参数。
+      await clickIn(page, 'edit-save')
+      await page.waitForSelector('[data-testid=image-edit][data-save=done]', { timeout: 15000 })
+      await waitEdit(page, p12.file_id, { version: 2 })
+      const v2 = (await snapshotsOf(ctx, p12.file_id)).at(-1)
+      const st = v2.edit_ops?.settings
+      assert(v2.snapshot_type === 'edit' && st?.despeckle === 'large' && st.whiten === 'medium' && st.binarize?.threshold === 160, `v2 的 edit_ops：${JSON.stringify(v2.edit_ops)}`)
+      c = await cleanData(page)
+      d = await editData(page)
+      assert(c.ops.despeckle.on && c.levels.despeckle === 'large' && c.levels.whiten === 'medium' && c.mode === 'manual' && c.value === '160', `再显示上次的参数：${JSON.stringify(c)}`)
+      assert(d.saveDisabled === true && d.afterVersion === '新版本 v3（修图）：去噪点 大、背景白化 中、二值化（阈值 160）', `保存后：${d.afterVersion}`)
+      await page.screenshot({ path: `${OUT}/m12-edit-cleanup-saved.png` })
+      console.log('  ✓ 保存：v2 的 edit_ops 带 despeckle large、whiten medium、binarize {threshold: 160}，留在这一页显示上次的参数')
+      // 停在自动阈值上截图。
+      await inEdit('[data-testid=edit-binarize-mode][data-mode=auto]')
+      await waitEdit(page, p12.file_id, { version: 2 })
+    },
+  },
+  {
+    name: 'm12-edit-cleanup-old',
+    path: '/files',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner', { fn: () => (window.__mockEdit.oldClient = true) })
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const p13 = ctx.P(13)
+      await openFolder(page, ctx.folder.id)
+      await rightClickFile(page, p13.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p13.file_id, { version: 1 })
+      await page.click('[data-testid=image-edit] [data-testid=edit-clean-op][data-op=despeckle]')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-clean][data-unsupported=true]', { timeout: 5000 })
+      await waitEdit(page, p13.file_id, { version: 1 })
+      const c = await cleanData(page)
+      assert(c.old === '这个版本的客户端还没有去噪点、背景白化、二值化，请升级客户端', `旧客户端：${c.old}`)
+      assert(Object.values(c.ops).every((o) => !o.on && o.disabled), `三项关掉、禁用：${JSON.stringify(c.ops)}`)
+      const d = await editData(page)
+      assert(!d.dirty && d.afterVersion === '新版本 v2（修图）：没有调整' && d.preview === 'ready', `退回原来的参数：${d.afterVersion} ${d.preview}`)
+      console.log('  ✓ 旧客户端（三项报 not_supported_yet）：打开去噪点后退回、三项禁用，提示"请升级客户端"')
+      // 新客户端修过三项的页（P_12，m12-edit-cleanup 保存的；只跑这一张时没有，跳过）。
+      const v = (await snapshotsOf(ctx, ctx.P(12).file_id)).at(-1)
+      if (v.edit_ops?.settings?.despeckle) {
+        await clickIn(page, 'edit-prev')
+        await waitEdit(page, ctx.P(12).file_id, { preview: 'error' })
+        const t = await page.$eval('[data-testid=image-edit] [data-testid=edit-preview-state]', (el) => el.textContent.trim())
+        assert(t === '这一页用了这个版本的客户端还没有的处理项（去噪点、背景白化、二值化），请升级客户端', `修过三项的页：${t}`)
+        await page.screenshot({ path: `${OUT}/m12-edit-cleanup-old-page.png` })
+        console.log('  ✓ 新客户端修过三项的页：预览提示"请升级客户端"')
+        await clickIn(page, 'edit-next')
+        await waitEdit(page, p13.file_id, { version: 1 })
+      }
     },
   },
 ]

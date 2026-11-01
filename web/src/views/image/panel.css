@@ -56,6 +56,10 @@
 .image-batch .sw.on::after {
   left: 13px;
 }
+.image-batch .sw:disabled,
+.image-batch .seg button:disabled {
+  opacity: 0.45;
+}
 .image-batch .seg {
   display: inline-flex;
   margin-left: auto;

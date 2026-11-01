@@ -9,8 +9,8 @@
 // demo_manager、demo_reviewer，密码 demo123456）。脚本在 DEMO-A 根下建「截图验证 M12-4 批量 <时间>」，下面「盒 A」6 页、「盒 B」4 页
 // （A_03 已驳回、A_05 页面之外修成 v2），跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
 //
-// 桥在页面里模拟（scripts/lib/wails-mock.mjs 的 installImageBatchMock）：检测返回固定值（角度 −2.4°，几页按页指定测不出、0.2°、
-// 没有黑边），批量用定时器推进、发 imageedit:batch；处理完的页用 canvas 从原图按合并后的参数生成，真的发到 server 的 edit 接口
+// 桥在页面里模拟（scripts/lib/wails-mock.mjs 的 installImageBatchMock；清理三项用 window.__mockCleanup 粗略模拟）：检测返回固定值
+// （角度 −2.4°，几页按页指定测不出、0.2°、没有黑边），批量用定时器推进、发 imageedit:batch；处理完的页用 canvas 从原图按合并后的参数生成，真的发到 server 的 edit 接口
 // （带 batch_id），撤销真的调 restore；几页按页指定跳过的原因、失败（A_04 图太大、B_03 原图取不到、B_04 第一次失败）。
 // 批次记录在 sessionStorage：每张截图是新的浏览器上下文，所以每张自己开始自己的批次。
 //
@@ -27,6 +27,10 @@
 // - m12-batch-from-files：/files 选两页 → 选择栏"批量处理…"（m12-batch-files-bar）→ /image 带着文件夹和这两页。
 // - m12-edit-auto：/image 双击一页打开修图窗口 →"自动"测出 −2.4°（摘要"纠斜 −2.4°（自动）"）→ 手动拖就去掉"自动"→"自动去黑边"
 //   （m12-edit-auto-crop）；测不出（m12-edit-auto-none）、0.2°"已经是正的"、没找到黑边。
+// - m12-batch-cleanup（M12-5）：盒 B 只开清理一组：去噪点 中、背景白化 大、二值化自动阈值，预览（处理后的说明、预览这一页的阈值、
+//   红章会变黑的提示，m12-batch-cleanup-on）→ 二值化手动 150（m12-batch-cleanup-manual）→ 开始处理 4 页：batch_start 的 ops 带这三项，
+//   每页的 edit_ops 带上，批次卡片写"去噪点 中、背景白化 大、二值化（阈值 150）"。
+// - m12-batch-cleanup-old：M12-4 的客户端（三项报 not_supported_yet）：打开去噪点后三项关掉、禁用，提示升级客户端，预览照常。
 // - m12-batch-old-client：客户端有修图、没有批量的命令 → 右栏"请升级客户端"，修图窗口的"自动"也提示升级。
 // - m12-image-browser：浏览器里 /image 提示"请在客户端中使用"。
 
@@ -343,6 +347,24 @@ async function setDeskew(page, angle) {
 
 const cellSel = (fid) => `[data-testid=image-cell][data-file-id="${fid}"]`
 
+/** 批量面板的清理一组（M12-5）。 */
+function batchClean(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('[data-testid=batch-clean]')
+    const text = (sel) => el?.querySelector(sel)?.textContent.replace(/\s+/g, ' ').trim() ?? null
+    const ops = {}
+    for (const b of el?.querySelectorAll('[data-testid=batch-op]') ?? []) ops[b.dataset.op] = { on: b.dataset.on === 'true', disabled: b.disabled }
+    return {
+      unsupported: el?.dataset.unsupported === 'true',
+      ops,
+      auto: text('[data-testid=batch-binarize-auto]'),
+      warn: text('[data-testid=batch-binarize-warn]'),
+      old: text('[data-testid=batch-clean-old]'),
+      preview: document.querySelector('[data-testid=batch-preview]')?.textContent.replace(/\s+/g, ' ').trim() ?? '',
+    }
+  })
+}
+
 // ---------- 截图 ----------
 
 const shots = [
@@ -409,8 +431,9 @@ const shots = [
       d = await imageData(page)
       assert(d.preview.fileId === F('A_01').file_id && d.previewPos === '1 / 3' && d.preview.changed === 'true', `预览第 1 页：${JSON.stringify(d.preview)}`)
       assert(JSON.parse(d.ops).deskew === true && JSON.parse(d.ops).crop?.mode === 'cut' && !JSON.parse(d.ops).rotate, `默认开自动纠斜、去黑边（裁掉）：${d.ops}`)
-      let pv = (await calls(page, 'imageedit_batch_preview')).at(-1)
-      assert(pv.fileId === F('A_01').file_id && pv.ops.deskew === true && pv.ops.crop.mode === 'cut', `batch_preview 的参数：${JSON.stringify(pv)}`)
+      // 只看 A_01 的：筛选"修过的"时 A_05 的预览可能已经发出去（换回全部后结果作废），不一定是最后一次调用。
+      let pv = (await calls(page, 'imageedit_batch_preview')).filter((a) => a.fileId === F('A_01').file_id).at(-1)
+      assert(pv && pv.ops.deskew === true && pv.ops.crop.mode === 'cut', `batch_preview 的参数：${JSON.stringify(pv)}`)
       const after = await page.$eval('[data-testid=batch-preview]', (el) => el.textContent)
       assert(after.includes('纠斜 −2.4°（自动）') && after.includes('裁剪（自动）'), `处理后的说明：${after}`)
       await click(page, '[data-testid=batch-preview-next]')
@@ -734,6 +757,92 @@ const shots = [
       d = await editData(page)
       assert(d.deskewNote === '已经是正的（测出 0.2°），不用纠斜' && d.deskew === '0°', `已经是正的：${d.deskewNote} ${d.deskew}`)
       console.log('  ✓ 测不出"测不出倾斜角度"、没找到黑边"没找到黑边"；测出 0.2°"已经是正的"，纠斜清掉')
+    },
+  },
+  {
+    name: 'm12-batch-cleanup',
+    path: '/image',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner', { cfg: { stepMs: 300 } })
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const F = ctx.F
+      await openImage(page, ctx.boxB.id)
+      await waitPreview(page)
+      let c = await batchClean(page)
+      assert(Object.keys(c.ops).join() === 'despeckle,whiten,binarize' && Object.values(c.ops).every((o) => !o.on && !o.disabled) && !c.warn, `清理三项默认关：${JSON.stringify(c)}`)
+      // 只开清理：关掉自动纠斜、去黑边；去噪点 中（点档就打开）、背景白化 大、二值化（开关，默认自动阈值）。
+      await click(page, '[data-testid=batch-op][data-op=deskew]')
+      await click(page, '[data-testid=batch-op][data-op=crop]')
+      await click(page, '[data-testid=batch-clean-level][data-op=despeckle][data-level=medium]')
+      await click(page, '[data-testid=batch-clean-level][data-op=whiten][data-level=large]')
+      await click(page, '[data-testid=batch-op][data-op=binarize]')
+      await waitPreview(page)
+      let d = await imageData(page)
+      assert(d.ops === '{"despeckle":"medium","whiten":"large","binarize":{"threshold":0}}', `ops：${d.ops}`)
+      let pv = (await calls(page, 'imageedit_batch_preview')).at(-1)
+      assert(JSON.stringify(pv.ops) === d.ops && pv.fileId === F('B_01').file_id, `batch_preview 的参数：${JSON.stringify(pv)}`)
+      c = await batchClean(page)
+      assert(c.preview.includes('去噪点 中、背景白化 大、二值化（自动阈值）'), `处理后的说明：${c.preview}`)
+      assert(/^每页自己算阈值（预览这一页 \d+）$/.test(c.auto ?? '') && c.warn === '转成纯黑白，红章会变黑，慎用', `自动阈值：${c.auto} ${c.warn}`)
+      await page.screenshot({ path: `${OUT}/m12-batch-cleanup-on.png` })
+      console.log(`  ✓ 清理一组：去噪点 中、背景白化 大、二值化"${c.auto}"，提示红章会变黑；预览的 ops 带这三项`)
+
+      // 手动阈值 150（每页用同一个）。
+      await click(page, '[data-testid=batch-binarize-mode][data-mode=manual]')
+      await page.waitForSelector('[data-testid=batch-binarize-threshold]', { visible: true, timeout: 3000 })
+      await page.click('[data-testid=batch-binarize-threshold]', { count: 3 })
+      await page.type('[data-testid=batch-binarize-threshold]', '150')
+      await page.keyboard.press('Tab')
+      await page.waitForFunction(() => document.querySelector('[data-testid=batch-panel]')?.dataset.ops.includes('"threshold":150'), { timeout: 3000 })
+      await waitPreview(page)
+      d = await imageData(page)
+      pv = (await calls(page, 'imageedit_batch_preview')).at(-1)
+      c = await batchClean(page)
+      assert(d.ops === '{"despeckle":"medium","whiten":"large","binarize":{"threshold":150}}' && pv.ops.binarize?.threshold === 150, `手动阈值：${d.ops}`)
+      assert(c.preview.includes('二值化（阈值 150）'), `处理后的说明：${c.preview}`)
+      await page.screenshot({ path: `${OUT}/m12-batch-cleanup-manual.png` })
+      console.log('  ✓ 二值化手动：数字框 150，ops 的 binarize {threshold: 150}，重新预览')
+
+      // 开始处理 4 页：ops 带这三项，每页的 edit_ops 带上。
+      await click(page, '[data-testid=batch-start]')
+      await waitCard(page, 'finished', 60000)
+      const start = (await calls(page, 'imageedit_batch_start')).at(-1)
+      assert(JSON.stringify(start.ops) === d.ops && start.fileIds.length === 4, `batch_start 的 ops：${JSON.stringify(start.ops)}`)
+      d = await imageData(page)
+      const opsText = await page.$eval('[data-testid=batch-ops]', (el) => el.textContent.replace(/\s+/g, ' ').trim())
+      assert(d.counts === '完成 4 页 · 跳过 0 页' && opsText.startsWith('去噪点 中、背景白化 大、二值化（阈值 150）'), `做完：${d.counts} ${opsText}`)
+      const s1 = (await snapshotsOf(ctx, F('B_01').file_id)).at(-1)
+      const st = s1.edit_ops?.settings
+      assert(s1.edit_ops?.batch_id === d.card.batchId && st?.despeckle === 'medium' && st.whiten === 'large' && st.binarize?.threshold === 150, `B_01 的 edit_ops：${JSON.stringify(s1.edit_ops)}`)
+      console.log(`  ✓ 开始处理 4 页：batch_start 的 ops 带这三项，做完 4 页，B_01 的 edit_ops 带 despeckle、whiten、binarize；卡片写"${opsText}"`)
+    },
+  },
+  {
+    name: 'm12-batch-cleanup-old',
+    path: '/image',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      // M12-4 的客户端：有批量，没有清理三项。
+      await shellInit(page, 'scanner', { cfg: { ...(await batchCfg()), noCleanup: true } })
+    },
+    async prepare(page) {
+      const ctx = await context()
+      await openImage(page, ctx.boxA.id)
+      await waitPreview(page)
+      await click(page, '[data-testid=batch-op][data-op=despeckle]')
+      await page.waitForSelector('[data-testid=batch-clean][data-unsupported=true]', { timeout: 10000 })
+      await waitPreview(page)
+      const c = await batchClean(page)
+      const d = await imageData(page)
+      assert(c.old === '这个版本的客户端还没有去噪点、背景白化、二值化，请升级客户端', `旧客户端：${c.old}`)
+      assert(Object.values(c.ops).every((o) => !o.on && o.disabled), `三项关掉、禁用：${JSON.stringify(c.ops)}`)
+      assert(d.ops === '{"deskew":true,"crop":{"mode":"cut"}}' && d.preview.state === 'ready', `其余照常：${d.ops} ${d.preview.state}`)
+      console.log('  ✓ 旧客户端（三项报 not_supported_yet）：打开去噪点后三项关掉、禁用，提示"请升级客户端"，按剩下的开关预览')
     },
   },
   {
