@@ -200,11 +200,11 @@ func threshold(r *Raster) {
 	}
 }
 
-// Render 按固定顺序生成：旋转 → 纠斜 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 二值化（清理见 cleanup.go）。
-// r 是转正后的原图（全尺寸，或预览用的缩小图），info 是原图的文件头（宽高是转正后的全尺寸）：裁剪框是全尺寸上的坐标，
-// 按比例换算到 r 上（r 是全尺寸时就是原值）；清理的尺寸按 info.DPI 和缩小的比例换算。beforeCrop 时停在裁剪之前
-// （修图窗口框选裁剪时看的图，不清理）。不改 r（没有要做的时候原样返回 r）。裁剪框先用 [Settings.Check] 核对过。
-// 第二个返回值是二值化实际用的阈值（没开为 0）。
+// Render 按固定顺序生成：旋转 → 纠斜 → 擦除 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 → 二值化（擦除见
+// erase.go，清理、亮度对比度、灰度见 cleanup.go、adjust.go）。r 是转正后的原图（全尺寸，或预览用的缩小图），info 是原图的
+// 文件头（宽高是转正后的全尺寸）：裁剪框、擦除框是全尺寸上的坐标，按比例换算到 r 上（r 是全尺寸时就是原值）；清理、擦除的
+// 尺寸按 info.DPI 和缩小的比例换算。beforeCrop 时停在擦除、裁剪之前（修图窗口框选时看的图，不擦、不清理）。不改 r（没有
+// 要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化实际用的阈值（没开为 0）。
 func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raster, int) {
 	in := r
 	r = rotate(r, st.Rotate)
@@ -215,6 +215,12 @@ func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raste
 	scale := float64(r.W) / float64(gw)
 	if beforeCrop {
 		return r, 0
+	}
+	if len(st.Erase) > 0 {
+		if r == in {
+			r = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}
+		}
+		eraseBoxes(r, st.Erase, gw, gh, pxPerMM(info.DPI, scale), isBilevelSource(info))
 	}
 	if c := st.Crop; c != nil {
 		x0, y0, x1, y1 := scaleRect(c, r.W, r.H, gw, gh)
@@ -233,10 +239,15 @@ func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raste
 // scaleRect 把全尺寸 gw×gh 上的裁剪框换算到 w×h 的图上：左上取下整、右下取上整（框里的内容不会少），
 // 落在图内且至少 1 像素。w×h 就是 gw×gh 时是原值。
 func scaleRect(c *Crop, w, h, gw, gh int) (x0, y0, x1, y1 int) {
-	x0 = int(int64(c.X) * int64(w) / int64(gw))
-	y0 = int(int64(c.Y) * int64(h) / int64(gh))
-	x1 = int((int64(c.X+c.W)*int64(w) + int64(gw) - 1) / int64(gw))
-	y1 = int((int64(c.Y+c.H)*int64(h) + int64(gh) - 1) / int64(gh))
+	return scaleBox(c.X, c.Y, c.W, c.H, w, h, gw, gh)
+}
+
+// scaleBox 同 scaleRect（框是 x、y、bw、bh）。
+func scaleBox(x, y, bw, bh, w, h, gw, gh int) (x0, y0, x1, y1 int) {
+	x0 = int(int64(x) * int64(w) / int64(gw))
+	y0 = int(int64(y) * int64(h) / int64(gh))
+	x1 = int((int64(x+bw)*int64(w) + int64(gw) - 1) / int64(gw))
+	y1 = int((int64(y+bh)*int64(h) + int64(gh) - 1) / int64(gh))
 	x0, y0 = min(max(x0, 0), w-1), min(max(y0, 0), h-1)
 	x1, y1 = min(max(x1, x0+1), w), min(max(y1, y0+1), h)
 	return x0, y0, x1, y1

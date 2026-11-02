@@ -2,9 +2,11 @@ package imageedit
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"io"
 	"math"
+	"slices"
 )
 
 // 批量处理的参数和每页的合并（requirements 5.12"图像处理页"，client/BRIDGE.md"自动检测、批量处理"）：只改打开的项，
@@ -13,17 +15,23 @@ import (
 // DeskewMin：自动纠斜测出的角度绝对值小于它时当作已经是正的（不纠斜）。
 const DeskewMin = 0.3
 
-// Ops 是批量处理的参数（BRIDGE.md 的 BatchOps）。
+// Ops 是批量处理的参数（BRIDGE.md 的 BatchOps）。JSON 的写法是规整后的（没开的项不写）。
 type Ops struct {
 	// Rotate 是在每页原来的角度上再顺时针转的角度：90、180、270；0 是不转。
 	Rotate int `json:"rotate,omitempty"`
+	// Orient：每页自动转正（M13；不能和 Rotate 同时开）。
+	Orient bool `json:"orient,omitempty"`
 	// Deskew：每页自动纠斜。
 	Deskew bool `json:"deskew,omitempty"`
 	// Crop：每页自动去黑边，Mode 是 cut 或 fill。
 	Crop *OpsCrop `json:"crop,omitempty"`
-	// Despeckle、Whiten、Binarize：每页的这一项写成它（M12-5）。
+	// Holes：每页去装订孔（M13）。
+	Holes bool `json:"holes,omitempty"`
+	// Despeckle、Whiten、Adjust、Grayscale、Binarize：每页的这一项写成它（M12-5、M13）。
 	Despeckle *string   `json:"despeckle,omitempty"`
 	Whiten    *string   `json:"whiten,omitempty"`
+	Adjust    *Adjust   `json:"adjust,omitempty"`
+	Grayscale bool      `json:"grayscale,omitempty"`
 	Binarize  *Binarize `json:"binarize,omitempty"`
 }
 
@@ -33,14 +41,19 @@ type OpsCrop struct {
 }
 
 // ParseOps 解析、校验页面给的 BatchOps：不认识的键、取值不对、一项都没开是 invalid_settings。rotate 写 0 或 null、
-// deskew 写 false 或 null、crop、despeckle、whiten、binarize 写 null 都当没开。
+// orient、deskew、holes、grayscale 写 false 或 null、crop、despeckle、whiten、adjust、binarize 写 null 都当没开。
+// orient 和 rotate 不能同时开；adjust 两项不能都是 0。
 func ParseOps(raw json.RawMessage) (Ops, error) {
 	var in struct {
 		Rotate    *int      `json:"rotate"`
+		Orient    *bool     `json:"orient"`
 		Deskew    *bool     `json:"deskew"`
 		Crop      *OpsCrop  `json:"crop"`
+		Holes     *bool     `json:"holes"`
 		Despeckle *string   `json:"despeckle"`
 		Whiten    *string   `json:"whiten"`
+		Adjust    *Adjust   `json:"adjust"`
+		Grayscale *bool     `json:"grayscale"`
 		Binarize  *Binarize `json:"binarize"`
 	}
 	raw = bytes.TrimSpace(raw)
@@ -64,6 +77,10 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 			return Ops{}, invalid("批量旋转只能是 90、180、270 度，不能是 %d", *in.Rotate)
 		}
 	}
+	ops.Orient = in.Orient != nil && *in.Orient
+	if ops.Orient && ops.Rotate != 0 {
+		return Ops{}, invalid("自动转正和旋转只能开一个")
+	}
 	ops.Deskew = in.Deskew != nil && *in.Deskew
 	if in.Crop != nil {
 		if in.Crop.Mode != CropCut && in.Crop.Mode != CropFill {
@@ -71,16 +88,27 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 		}
 		ops.Crop = &OpsCrop{Mode: in.Crop.Mode}
 	}
+	ops.Holes = in.Holes != nil && *in.Holes
 	for _, v := range []*string{in.Despeckle, in.Whiten} {
 		if v != nil && !levels[*v] {
 			return Ops{}, invalid("去噪点、背景白化只能是 small、medium、large 或 null")
 		}
 	}
+	if a := in.Adjust; a != nil {
+		if a.Brightness < -MaxAdjust || a.Brightness > MaxAdjust || a.Contrast < -MaxAdjust || a.Contrast > MaxAdjust {
+			return Ops{}, invalid("亮度、对比度要在 −100 到 100 之间")
+		}
+		if a.Brightness == 0 && a.Contrast == 0 {
+			return Ops{}, invalid("亮度、对比度不能都是 0")
+		}
+	}
 	if b := in.Binarize; b != nil && (b.Threshold < 0 || b.Threshold > 255) {
 		return Ops{}, invalid("二值化的阈值要在 0（自动）到 255 之间")
 	}
-	ops.Despeckle, ops.Whiten, ops.Binarize = in.Despeckle, in.Whiten, in.Binarize
-	if ops.Rotate == 0 && !ops.Deskew && ops.Crop == nil && ops.Despeckle == nil && ops.Whiten == nil && ops.Binarize == nil {
+	ops.Despeckle, ops.Whiten, ops.Adjust, ops.Binarize = in.Despeckle, in.Whiten, in.Adjust, in.Binarize
+	ops.Grayscale = in.Grayscale != nil && *in.Grayscale
+	if ops.Rotate == 0 && !ops.Orient && !ops.Deskew && ops.Crop == nil && !ops.Holes && ops.Despeckle == nil &&
+		ops.Whiten == nil && ops.Adjust == nil && !ops.Grayscale && ops.Binarize == nil {
 		return Ops{}, invalid("批量处理至少要开一项")
 	}
 	return ops, nil
@@ -88,14 +116,18 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 
 // Detector 是合并时的自动检测（[Preview] 实现）。
 type Detector interface {
+	// DetectOrient 在原图（只按文件里的方向转正）上测文字的方向：返回这一页应该用的 settings.rotate；测不出时 ok 为 false。
+	DetectOrient() (rotate int, ok bool)
 	// DetectDeskew 在按 deg 转过、没纠斜的图上测倾斜；测不出时 ok 为 false。
 	DetectDeskew(deg int) (angle float64, ok bool)
 	// DetectCrop 在按 deg、angle 转过、纠斜之后的图上找纸面（全尺寸的框）；找不到为 nil。
 	DetectCrop(deg int, angle float64) *Crop
+	// DetectHoles 在按 deg、angle 转过、纠斜之后的图上找装订孔（全尺寸的框，Auto 为 true）；没找到为空。
+	DetectHoles(deg int, angle float64) []EraseBox
 }
 
-// RotateSettings 在 st 上再顺时针转 delta 度（0、90、180、270）：原来有裁剪框的，框跟着转（和 web 的 rotateCrop 同一个
-// 换算：转 90 时 x' = H − (y+h)、y' = x、宽高互换，W×H 是原来转过之后的全尺寸）。w×h 是转正后原图的全尺寸。
+// RotateSettings 在 st 上再顺时针转 delta 度（0、90、180、270）：原来有裁剪框、擦除框的，框跟着转（和 web 的 rotateCrop
+// 同一个换算：转 90 时 x' = H − (y+h)、y' = x、宽高互换，W×H 是原来转过之后的全尺寸）。w×h 是转正后原图的全尺寸。
 // 纠斜绕画布中心转，和 90° 的整数倍旋转可以交换，所以框跟着转仍框住同样的内容。不改 st。
 func RotateSettings(st Settings, delta, w, h int) Settings {
 	out := st.clone()
@@ -104,26 +136,41 @@ func RotateSettings(st Settings, delta, w, h int) Settings {
 		return out
 	}
 	W, H := GeometrySize(w, h, st.Rotate)
-	if c := out.Crop; c != nil {
-		x, y, cw, ch := c.X, c.Y, c.W, c.H
+	turn := func(x, y, bw, bh *int) {
 		switch delta {
 		case 90:
-			c.X, c.Y, c.W, c.H = H-(y+ch), x, ch, cw
+			*x, *y, *bw, *bh = H-(*y+*bh), *x, *bh, *bw
 		case 180:
-			c.X, c.Y = W-(x+cw), H-(y+ch)
+			*x, *y = W-(*x+*bw), H-(*y+*bh)
 		case 270:
-			c.X, c.Y, c.W, c.H = y, W-(x+cw), ch, cw
+			*x, *y, *bw, *bh = *y, W-(*x+*bw), *bh, *bw
 		}
+	}
+	if c := out.Crop; c != nil {
+		turn(&c.X, &c.Y, &c.W, &c.H)
+	}
+	for i := range out.Erase {
+		e := &out.Erase[i]
+		turn(&e.X, &e.Y, &e.W, &e.H)
 	}
 	out.Rotate = (st.Rotate + delta) % 360
 	return out
 }
 
-// Merge 按批量的参数改一页的 settings（BRIDGE.md"每页的合并"）：先转（框跟着转），再自动纠斜（在转过、没纠斜的图上测；
-// |角度| < 0.3 → 不纠斜，测不出 → 不变），再自动去黑边（在转过、纠斜之后的图上测；找不到 → 不变），最后写上去噪点、
-// 背景白化、二值化（[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的全尺寸。不改 cur。
-func Merge(cur Settings, ops Ops, w, h int, d Detector) Settings {
-	st := RotateSettings(cur, ops.Rotate, w, h)
+// Merge 按批量的参数改一页的 settings（BRIDGE.md"每页的合并"）：先转（或自动转正：在原图上测方向，rotate 写成测出的角度；
+// 测不出不变；框都跟着转），再自动纠斜（在转过、没纠斜的图上测；|角度| < 0.3 → 不纠斜，测不出 → 不变），再自动去黑边（在转过、
+// 纠斜之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉原来 auto 的擦除框，手动的保留，合起来最多
+// MaxErase 个；没找到 → 不变），最后写上去噪点、背景白化、亮度对比度、灰度（color 为 false 时不写）、二值化
+// （[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的全尺寸；color 是原图是彩色（[IsColor]）。不改 cur。
+func Merge(cur Settings, ops Ops, w, h int, color bool, d Detector) Settings {
+	delta := ops.Rotate
+	if ops.Orient {
+		delta = 0
+		if r, ok := d.DetectOrient(); ok {
+			delta = r - cur.Rotate
+		}
+	}
+	st := RotateSettings(cur, delta, w, h)
 	if ops.Deskew {
 		if a, ok := d.DetectDeskew(st.Rotate); ok {
 			if math.Abs(a) < DeskewMin {
@@ -133,22 +180,42 @@ func Merge(cur Settings, ops Ops, w, h int, d Detector) Settings {
 			}
 		}
 	}
+	var angle float64
+	if st.Deskew != nil {
+		angle = st.Deskew.Angle
+	}
 	if ops.Crop != nil {
-		var angle float64
-		if st.Deskew != nil {
-			angle = st.Deskew.Angle
-		}
 		if c := d.DetectCrop(st.Rotate, angle); c != nil {
 			c.Mode, c.Auto = ops.Crop.Mode, true
 			st.Crop = c
 		}
 	}
-	return WithCleanup(st, ops)
+	if ops.Holes {
+		if holes := d.DetectHoles(st.Rotate, angle); len(holes) > 0 {
+			var erase []EraseBox
+			for _, e := range st.Erase {
+				if !e.Auto {
+					erase = append(erase, e)
+				}
+			}
+			for _, e := range holes {
+				if len(erase) >= MaxErase {
+					break
+				}
+				e.Auto = true
+				erase = append(erase, e)
+			}
+			st.Erase = erase
+		}
+	}
+	return WithCleanup(st, ops, color)
 }
 
-// WithCleanup 把批量参数里开着的去噪点、背景白化、二值化写进 st（其他项不动）。批量生成时先用它得到初始参数
-// （[GenerateOptions.Prepare] 不能开关这几项：输出格式、内存预算按初始参数定），合并的结果里这几项和它一样。不改 st。
-func WithCleanup(st Settings, ops Ops) Settings {
+// WithCleanup 把批量参数里开着的去噪点、背景白化、亮度对比度、灰度（color 为 false 时不写）、二值化写进 st（其他项
+// 不动）。批量生成时先用它得到初始参数（[GenerateOptions.Prepare] 不能改输出格式、不能另开这几项：输出格式、内存预算按
+// 初始参数定；这时还不知道原图是不是彩色，color 给 true——灰度、黑白的原图开不开灰度输出一样），合并的结果里这几项和它
+// 一样（灰度的原图上灰度不写）。不改 st。
+func WithCleanup(st Settings, ops Ops, color bool) Settings {
 	out := st.clone()
 	if ops.Despeckle != nil {
 		v := *ops.Despeckle
@@ -158,6 +225,13 @@ func WithCleanup(st Settings, ops Ops) Settings {
 		v := *ops.Whiten
 		out.Whiten = &v
 	}
+	if ops.Adjust != nil {
+		v := *ops.Adjust
+		out.Adjust = &v
+	}
+	if ops.Grayscale && color {
+		out.Grayscale = true
+	}
 	if ops.Binarize != nil {
 		v := *ops.Binarize
 		out.Binarize = &v
@@ -165,7 +239,8 @@ func WithCleanup(st Settings, ops Ops) Settings {
 	return out
 }
 
-// Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样。批量里一样的页跳过（参数没有变化）。
+// Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样，擦除框不看先后，亮度对比度都是 0 和不调一样。
+// 批量里一样的页跳过（参数没有变化）。
 func Same(a, b Settings) bool {
 	angle := func(d *Deskew) float64 {
 		if d == nil {
@@ -186,6 +261,9 @@ func Same(a, b Settings) bool {
 			return false
 		}
 	}
+	if !sameBoxes(a.Erase, b.Erase) {
+		return false
+	}
 	str := func(p *string) string {
 		if p == nil {
 			return ""
@@ -198,10 +276,36 @@ func Same(a, b Settings) bool {
 		}
 		return p.Threshold
 	}
-	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && bin(a.Binarize) == bin(b.Binarize)
+	adj := func(p *Adjust) Adjust {
+		if p == nil {
+			return Adjust{}
+		}
+		return *p
+	}
+	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && adj(a.Adjust) == adj(b.Adjust) &&
+		a.Grayscale == b.Grayscale && bin(a.Binarize) == bin(b.Binarize)
 }
 
-// clone 复制一份（指针指向的值也复制）。
+// sameBoxes：两组擦除框一样（不看先后、不看 auto）。
+func sameBoxes(a, b []EraseBox) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	key := func(s []EraseBox) []EraseBox {
+		out := make([]EraseBox, len(s))
+		for i, e := range s {
+			e.Auto = false
+			out[i] = e
+		}
+		slices.SortFunc(out, func(p, q EraseBox) int {
+			return cmp.Or(cmp.Compare(p.X, q.X), cmp.Compare(p.Y, q.Y), cmp.Compare(p.W, q.W), cmp.Compare(p.H, q.H))
+		})
+		return out
+	}
+	return slices.Equal(key(a), key(b))
+}
+
+// clone 复制一份（指针、切片指向的值也复制）。
 func (st Settings) clone() Settings {
 	out := st
 	if st.Deskew != nil {
@@ -212,6 +316,7 @@ func (st Settings) clone() Settings {
 		c := *st.Crop
 		out.Crop = &c
 	}
+	out.Erase = slices.Clone(st.Erase)
 	if st.Despeckle != nil {
 		v := *st.Despeckle
 		out.Despeckle = &v
@@ -219,6 +324,10 @@ func (st Settings) clone() Settings {
 	if st.Whiten != nil {
 		v := *st.Whiten
 		out.Whiten = &v
+	}
+	if st.Adjust != nil {
+		v := *st.Adjust
+		out.Adjust = &v
 	}
 	if st.Binarize != nil {
 		v := *st.Binarize

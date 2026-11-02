@@ -345,7 +345,7 @@ func (e *editState) renderPreview(pv *imageedit.Preview, st imageedit.Settings, 
 		return nil, errSuperseded
 	}
 	info := pv.Info
-	out := imageedit.OutputFor(info, st.Binarize != nil)
+	out := imageedit.OutputFor(info, st)
 	res := &EditPreview{URL: e.publish(data), Width: r.W, Height: r.H, Format: string(out.Format),
 		ColorMode: string(out.ColorMode()), DPI: dpiPtr(info.DPI), Cached: cached, RenderMS: renderMS, EncodeMS: encodeMS}
 	if threshold > 0 {

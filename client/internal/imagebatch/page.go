@@ -263,10 +263,11 @@ func (e *Executor) generateAndUpload(j pageJob, snaps *Snapshots, cur *Snapshot,
 	}
 	var cover []byte
 	ctx, cancel := context.WithTimeout(e.ctx, generateTimeout)
-	// 去噪点、背景白化、二值化先合进初始参数（输出格式、内存预算按它定；合并的结果里这几项一样）。
-	p, err := imageedit.Generate(ctx, orig.Path, imageedit.WithCleanup(cur0, j.ops), imageedit.GenerateOptions{
+	// 去噪点、背景白化、亮度对比度、灰度、二值化先合进初始参数（输出格式、内存预算按它定；合并的结果里这几项一样，
+	// 只是灰度、黑白的原图上灰度不写——输出一样）。
+	p, err := imageedit.Generate(ctx, orig.Path, imageedit.WithCleanup(cur0, j.ops, true), imageedit.GenerateOptions{
 		Prepare: func(pv *imageedit.Preview) (imageedit.Settings, error) {
-			st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv)
+			st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, imageedit.IsColor(pv.Info), pv)
 			if imageedit.Same(st, cur0) {
 				return st, errUnchanged
 			}

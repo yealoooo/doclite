@@ -1,8 +1,8 @@
 package shell
 
 // M12-4：自动检测和批量处理（requirements 5.12"图像处理页"；约定见 client/BRIDGE.md 的"自动检测、批量处理"）：
-//   - imageedit_detect：修图窗口的"自动""自动去黑边"，在预览的缩小图上测（同一张原图在窗口里和批量里是同一张缩小图，
-//     测出来一样）；
+//   - imageedit_detect：修图窗口的"自动""自动去黑边"（M13 加了自动转正、找装订孔），在预览的缩小图上测（同一张原图在
+//     窗口里和批量里是同一张缩小图，测出来一样）；
 //   - imageedit_batch_preview：合并一页的参数、自动测，画处理前后两张预览，不保存；
 //   - imageedit_batch_*：批量执行器在 internal/imagebatch（记录在数据目录的 imageedit/batches），事件 imageedit:batch。
 
@@ -23,13 +23,20 @@ import (
 	"doclite/client/internal/upload"
 )
 
-// EditDetect 是 imageedit_detect 的结果（BRIDGE.md）。
+// EditDetect 是 imageedit_detect 的结果（BRIDGE.md）。Holes 没测时为 nil（null），没找到是空的（[]）。
 type EditDetect struct {
+	Orient     *DetectOrient `json:"orient"`
 	Deskew     *DetectDeskew `json:"deskew"`
 	Crop       *DetectBox    `json:"crop"`
+	Holes      []DetectBox   `json:"holes"`
 	FullWidth  int           `json:"full_width"`
 	FullHeight int           `json:"full_height"`
 	ElapsedMS  int64         `json:"elapsed_ms"`
+}
+
+// DetectOrient：rotate 为 nil 表示测不出（M13）。
+type DetectOrient struct {
+	Rotate *int `json:"rotate"`
 }
 
 // DetectDeskew：angle 为 nil 表示测不出。
@@ -37,7 +44,7 @@ type DetectDeskew struct {
 	Angle *float64 `json:"angle"`
 }
 
-// DetectBox 是测出的纸面框（全尺寸、旋转纠斜之后的坐标）。
+// DetectBox 是测出的纸面框、装订孔的框（全尺寸、旋转纠斜之后的坐标）。
 type DetectBox struct {
 	X int `json:"x"`
 	Y int `json:"y"`
@@ -188,18 +195,16 @@ func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	var wantDeskew, wantCrop bool
+	want := map[string]bool{}
 	for _, d := range detect {
 		switch {
-		case d == "deskew" && !wantDeskew:
-			wantDeskew = true
-		case d == "crop" && !wantCrop:
-			wantCrop = true
+		case (d == "orient" || d == "deskew" || d == "crop" || d == "holes") && !want[d]:
+			want[d] = true
 		default:
-			return nil, proxy.InvalidRequest("detect 只能是 deskew、crop，不重复")
+			return nil, proxy.InvalidRequest("detect 只能是 orient、deskew、crop、holes，不重复")
 		}
 	}
-	if !wantDeskew && !wantCrop {
+	if len(want) == 0 {
 		return nil, proxy.InvalidRequest("detect 至少要有一项")
 	}
 	if !s.images.Known(fid, sid) {
@@ -209,25 +214,39 @@ func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMes
 	if err != nil {
 		return nil, err
 	}
+	// 按 orient → deskew → crop、holes 的顺序测：orient 测出的方向给后面几项用。
 	res := &EditDetect{}
-	res.FullWidth, res.FullHeight = imageedit.GeometrySize(pv.Info.Width, pv.Info.Height, st.Rotate)
+	rot := st.Rotate
+	if want["orient"] {
+		res.Orient = &DetectOrient{}
+		if r, ok := pv.DetectOrient(); ok {
+			res.Orient.Rotate, rot = &r, r
+		}
+	}
+	res.FullWidth, res.FullHeight = imageedit.GeometrySize(pv.Info.Width, pv.Info.Height, rot)
 	var angle float64
 	if st.Deskew != nil {
 		angle = st.Deskew.Angle
 	}
-	if wantDeskew {
+	if want["deskew"] {
 		res.Deskew = &DetectDeskew{}
 		angle = 0
-		if a, ok := pv.DetectDeskew(st.Rotate); ok {
+		if a, ok := pv.DetectDeskew(rot); ok {
 			res.Deskew.Angle = &a
 			if math.Abs(a) >= imageedit.DeskewMin {
 				angle = a
 			}
 		}
 	}
-	if wantCrop {
-		if c := pv.DetectCrop(st.Rotate, angle); c != nil {
+	if want["crop"] {
+		if c := pv.DetectCrop(rot, angle); c != nil {
 			res.Crop = &DetectBox{X: c.X, Y: c.Y, W: c.W, H: c.H}
+		}
+	}
+	if want["holes"] {
+		res.Holes = []DetectBox{}
+		for _, b := range pv.DetectHoles(rot, angle) {
+			res.Holes = append(res.Holes, DetectBox{X: b.X, Y: b.Y, W: b.W, H: b.H})
 		}
 	}
 	res.ElapsedMS = time.Since(started).Milliseconds()
@@ -272,7 +291,7 @@ func (s *Shell) batchPreview(ctx context.Context, ex *imagebatch.Executor, fid s
 	if !stillLatest() {
 		return nil, errSuperseded
 	}
-	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, pv)
+	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, imageedit.IsColor(pv.Info), pv)
 	res := &BatchPreview{FileID: fid, VersionNo: cur.VersionNo, Changed: !imageedit.Same(before, after),
 		SettingsBefore: json.RawMessage("{}"), SettingsAfter: after}
 	if cur.HasSettings() { // 当前版本没有参数（原始上传、重扫、复制、恢复成没修过的那一版）时是 {}

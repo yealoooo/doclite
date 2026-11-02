@@ -1,10 +1,11 @@
 // Package imageedit 是修图的处理引擎（requirements 5.12、第 6 节"修图引擎"）：参数模型（edit_ops 的 settings）、
-// 按固定顺序从原图生成（旋转 → 纠斜 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 二值化）、按输出规则编码（JPEG 质量 95、
-// PNG、1 位 PNG、TIFF Deflate，DPI 照抄原图）。纯算法加编码，不依赖壳；解码用 internal/imgdecode，读像素、转正
+// 按固定顺序从原图生成（旋转 → 纠斜 → 擦除 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 → 二值化）、
+// 按输出规则编码（JPEG 质量 95、PNG、1 位 PNG、TIFF Deflate，DPI 照抄原图）。纯算法加编码，不依赖壳；解码用 internal/imgdecode，读像素、转正
 // 用 internal/tiles（和封面、切块同一套），内存预算和它们共用（tiles.MemoryBudget）。
 //
 // M12-2 有旋转、手动纠斜、裁剪和涂白；M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）和批量处理每页的
-// 参数合并（batch.go）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）。
+// 参数合并（batch.go）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）；M13 加了自动转正（orient.go）、擦除和找装订孔
+// （erase.go、holes.go）、亮度对比度和灰度（adjust.go）。
 // 同一组参数生成两次结果逐字节一样：几何变换、清理全用整数运算（纠斜的三角函数只在开头算一次、换成定点数；清理用
 // 查表和定点数），多线程只按行分工，压缩器是确定的。
 package imageedit
@@ -27,13 +28,35 @@ type Settings struct {
 	Rotate int `json:"rotate"`
 	// Deskew 是纠斜：在旋转之后再转 Angle 度（−15～15，正数顺时针，同 CSS 的 rotate），画布尺寸不变、转出去的角补白。
 	Deskew *Deskew `json:"deskew,omitempty"`
+	// Erase 是擦除框（M13，旋转、纠斜之后的像素，同 Crop 的坐标系；最多 MaxErase 个）：框里填成周围的纸色。
+	// 规整后空的是 nil（不写）。
+	Erase []EraseBox `json:"erase,omitempty"`
 	// Crop 是裁剪框（旋转、纠斜之后的像素）：cut 裁掉框外，fill 框外涂白、尺寸不变。
 	Crop *Crop `json:"crop,omitempty"`
 	// 清理（M12-5，cleanup.go）：despeckle、whiten 是 small / medium / large，binarize.threshold 0 = 自动、1–255 手动
 	// （亮度低于阈值的算黑）。
-	Despeckle *string   `json:"despeckle,omitempty"`
-	Whiten    *string   `json:"whiten,omitempty"`
+	Despeckle *string `json:"despeckle,omitempty"`
+	Whiten    *string `json:"whiten,omitempty"`
+	// Adjust 是亮度、对比度（M13，各 −100～100）：两项都是 0 时规整成 nil（不写）。
+	Adjust *Adjust `json:"adjust,omitempty"`
+	// Grayscale：彩色转灰度（M13）；false 不写。
+	Grayscale bool      `json:"grayscale,omitempty"`
 	Binarize  *Binarize `json:"binarize,omitempty"`
+}
+
+// EraseBox 是一个擦除框。Auto 是"找装订孔"找到的（只用来显示；批量"去装订孔"只换掉 auto 的框）。
+type EraseBox struct {
+	X    int  `json:"x"`
+	Y    int  `json:"y"`
+	W    int  `json:"w"`
+	H    int  `json:"h"`
+	Auto bool `json:"auto,omitempty"`
+}
+
+// Adjust 是亮度、对比度（公式见 adjust.go）。
+type Adjust struct {
+	Brightness int `json:"brightness"`
+	Contrast   int `json:"contrast"`
 }
 
 // Deskew 是纠斜的参数。Auto 只用来在界面上显示"自动"（角度记成具体数值）。
@@ -66,6 +89,12 @@ const (
 // MaxDeskew 是纠斜角度的上限（度）。
 const MaxDeskew = 15.0
 
+// MaxErase 是擦除框的个数上限；MaxAdjust 是亮度、对比度的绝对值上限。
+const (
+	MaxErase  = 30
+	MaxAdjust = 100
+)
+
 // 错误码（Error.Code）。解码失败时是 imgdecode 的 Kind：unsupported_format、unsupported、corrupt、io。
 const (
 	CodeInvalidSettings = "invalid_settings" // 参数不对（含裁剪框超出旋转、纠斜后的图）
@@ -91,7 +120,7 @@ func invalid(format string, args ...any) *Error { return errorf(CodeInvalidSetti
 var levels = map[string]bool{"small": true, "medium": true, "large": true}
 
 // ParseSettings 解析、校验页面给的 settings（JSON 对象）：不认识的键、类型不对、取值超出范围是 invalid_settings。
-// 裁剪框是否在图内要知道图的尺寸，见 [Settings.Check]。
+// 裁剪框、擦除框是否在图内要知道图的尺寸，见 [Settings.Check]。结果是规整后的（空的 erase、两项都是 0 的 adjust 是 nil）。
 func ParseSettings(raw json.RawMessage) (Settings, error) {
 	var st Settings
 	raw = bytes.TrimSpace(raw)
@@ -130,7 +159,31 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 	if b := st.Binarize; b != nil && (b.Threshold < 0 || b.Threshold > 255) {
 		return Settings{}, invalid("二值化的阈值要在 0（自动）到 255 之间")
 	}
-	return st, nil
+	if len(st.Erase) > MaxErase {
+		return Settings{}, invalid("擦除框最多 %d 个，现在是 %d 个", MaxErase, len(st.Erase))
+	}
+	for _, e := range st.Erase {
+		if e.W <= 0 || e.H <= 0 || e.X < 0 || e.Y < 0 {
+			return Settings{}, invalid("擦除框不对（x、y 不能是负数，宽高要大于 0）")
+		}
+	}
+	if a := st.Adjust; a != nil {
+		if a.Brightness < -MaxAdjust || a.Brightness > MaxAdjust || a.Contrast < -MaxAdjust || a.Contrast > MaxAdjust {
+			return Settings{}, invalid("亮度、对比度要在 −100 到 100 之间")
+		}
+	}
+	return st.normalized(), nil
+}
+
+// normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust 是 nil（edit_ops 里不写）。不改 st 指向的值。
+func (st Settings) normalized() Settings {
+	if len(st.Erase) == 0 {
+		st.Erase = nil
+	}
+	if a := st.Adjust; a != nil && a.Brightness == 0 && a.Contrast == 0 {
+		st.Adjust = nil
+	}
+	return st
 }
 
 // GeometrySize 是 w×h（转正后的原图）旋转、纠斜之后的尺寸：转 90、270 度宽高交换，纠斜不改画布尺寸。
@@ -142,15 +195,16 @@ func GeometrySize(w, h, rotate int) (int, int) {
 	return w, h
 }
 
-// Check 核对裁剪框在 w×h（转正后的原图全尺寸）旋转、纠斜之后的图内。
+// Check 核对裁剪框、擦除框在 w×h（转正后的原图全尺寸）旋转、纠斜之后的图内。
 func (st Settings) Check(w, h int) error {
-	c := st.Crop
-	if c == nil {
-		return nil
-	}
 	gw, gh := GeometrySize(w, h, st.Rotate)
-	if c.X+c.W > gw || c.Y+c.H > gh {
+	if c := st.Crop; c != nil && (c.W > gw || c.H > gh || c.X > gw-c.W || c.Y > gh-c.H) {
 		return invalid("裁剪框（%d, %d, %d×%d）超出了旋转、纠斜之后的图（%d×%d）", c.X, c.Y, c.W, c.H, gw, gh)
+	}
+	for _, e := range st.Erase {
+		if e.W > gw || e.H > gh || e.X > gw-e.W || e.Y > gh-e.H {
+			return invalid("擦除框（%d, %d, %d×%d）超出了旋转、纠斜之后的图（%d×%d）", e.X, e.Y, e.W, e.H, gw, gh)
+		}
 	}
 	return nil
 }
