@@ -9,7 +9,7 @@
 //
 // 前端地址是 devshell（壳模式：页面认为自己在客户端里；/shell/img/ 取图用客户端的 Go 代码）。要先有 `npm run seed` 的 DEMO-A
 // 和演示账号（demo_scanner、demo_manager、demo_reviewer，密码 demo123456）。脚本在 DEMO-A 根下建一个「截图验证 M12-3 修图
-// <时间>」临时文件夹、用接口传 13 页、做好各页的审核状态，跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
+// <时间>」临时文件夹、用接口传 16 页、做好各页的审核状态，跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
 //
 // 壳的桥在页面里模拟（scripts/lib/wails-mock.mjs + 下面的 editMock）：
 // - imageedit_preview：从 devshell 的 /shell/img/original/<file>/<snapshot> 取原图（PNG），用 canvas 按参数旋转、纠斜、裁剪 /
@@ -20,6 +20,10 @@
 // - 清理三项（M12-5）：预览、保存都用 wails-mock.mjs 的 window.__mockCleanup 粗略模拟（二值化时 canvas 上做阈值、白化时提亮），
 //   预览给 binarize_threshold，开了二值化时 format png、color_mode bw；`window.__mockEdit.oldClient = true` 像 M12-4 的客户端，
 //   参数里有这三项时报 not_supported_yet。
+// - M13：擦除框在纠斜之后、裁剪之前涂成浅色（wails-mock.mjs 的 window.__mockErase；beforeCrop 时不擦），亮度对比度、灰度用
+//   __mockCleanup 里 canvas 的 filter，彩色原图开了灰度时 color_mode 是 gray；擦除框超过 30 个、出了图报 invalid_settings。
+//   自动检测 imageedit_detect 用 wails-mock.mjs 的 installImageBatchMock（方向、装订孔运行中按页配置：
+//   `window.__mockBatch.cfg.orients = {file_id: 180 | null}`、`cfg.holes = {file_id: [框…]}`，默认方向 0、左边两个孔）。
 //
 // 截图（docs/screenshots/m12/，或 --out）：
 // - m12-edit-files：/files 右键"修图…"（中途另存 m12-edit-files-menu）→ 修图窗口：右转、纠斜 −3.2°、框选裁剪（m12-edit-crop）、
@@ -42,12 +46,21 @@
 //   edit_ops 带这三项，再显示上次的参数（m12-edit-cleanup-saved）。
 // - m12-edit-cleanup-old：M12-4 的客户端（三项报 not_supported_yet）：打开去噪点后退回、三项禁用、提示升级客户端；
 //   新客户端修过三项的页在旧客户端里预览报"请升级客户端"（m12-edit-cleanup-old-page）。
+// - m13-edit-orient（M13）：旋转一行的"自动"：测出 180° →"已自动转正（转了 180°）"（m13-edit-orient）→ 再点"方向是正的"
+//   （m13-edit-orient-ok）→ 拖一个擦除框后测出 90°："左转了 90°"，擦除框跟着转 → 测不出"测不出方向…"（m13-edit-orient-none）。
+// - m13-edit-erase（M13）：擦除一直写明只擦污渍；"框选"进入擦除模式（预览停在擦除、裁剪之前），拖出 3 个框、删一个、拖动、拖角
+//   调整（m13-edit-erase-drag）→ 退出后预览带 2 个框（m13-edit-erased）→"找装订孔"框出 2 个（auto）、再找不重复（m13-edit-holes）
+//   → 框满 30 个的提示、再拖提示满了 → 清除 → 没找到装订孔 → 和框选裁剪互斥 → 保存：edit_ops 带擦除框，版本页签写"擦除 4 处
+//   （装订孔 2 处）"，停在框选擦除上（m13-edit-erase）。
+// - m13-edit-color（M13）：颜色一组：亮度 +20、对比度 −15（拖动停下后刷新），灰度打开：保存后写"灰度"（m13-edit-color-gray）→ 灰度和
+//   二值化都开时提示以二值化为准（m13-edit-gray-binarize）→ 亮度归零、保存：edit_ops 带 adjust、grayscale；下一页（灰度原图）
+//   灰度禁用"原图不是彩色的"（m13-edit-gray-disabled）→ 回到保存过的这一页（m13-edit-color）。
 
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 
 import { makeScanPage } from '../lib/scan-pages.mjs'
-import { installImageCleanupMock, installWailsMock, useShellSession } from '../lib/wails-mock.mjs'
+import { installImageBatchMock, installWailsMock, useShellSession } from '../lib/wails-mock.mjs'
 
 const admin = process.env.INIT_ADMIN_USERNAME ?? 'admin'
 const adminPassword = process.env.INIT_ADMIN_PASSWORD ?? 'change-me-now'
@@ -132,8 +145,8 @@ async function editPage(call, fileId, expected, settings, bytes) {
   return call('POST', `/api/files/${fileId}/edit`, form)
 }
 
-/** P_01…P_13 各自的用途和准备好的状态（见 context）。 */
-const PAGES = 13
+/** P_01…P_16 各自的用途和准备好的状态（见 context）。 */
+const PAGES = 16
 const SETTINGS_V2 = { rotate: 90, deskew: { angle: -3.2 }, crop: { x: 120, y: 90, w: 2000, h: 1400, mode: 'cut' } }
 
 let ctxPromise = null
@@ -144,6 +157,7 @@ let temp = null
  * P_01 修图主流程、P_02 看原图里修图、P_03 冲突（都待分配）；P_04 已驳回（/scan 修图）；P_05 待审（/review 修图后按 A）；
  * P_06 v1 通过后被修成 v2；P_07、P_08 待审（批量通过）；P_09 已驳回（重扫件对话框开着时被修图）；P_10 v2（修图）被驳回
  * （恢复旧版本要回去再审）；P_11 v2 修图（版本页签、恢复）；P_12 彩色带红章（清理三项）、P_13（旧客户端没有清理三项），都待分配。
+ * M13：P_14 自动转正、P_16 擦除和找装订孔（灰度）、P_15 彩色（颜色一组），都待分配。
  */
 function context() {
   ctxPromise ??= (async () => {
@@ -163,7 +177,7 @@ function context() {
     const seed = `M12-3 ${stamp()} ${Math.random()}`
     const files = []
     for (let i = 1; i <= PAGES; i++) {
-      const res = await uploadPage(scanner, top.id, `P_${String(i).padStart(2, '0')}.png`, pageBytes(seed, i, i === 12 || undefined))
+      const res = await uploadPage(scanner, top.id, `P_${String(i).padStart(2, '0')}.png`, pageBytes(seed, i, i === 12 || i === 15 || undefined))
       files.push({ file_id: res.file_id, file_name: res.file_name, snapshot_id: res.snapshot_id })
     }
     const P = (n) => files[n - 1]
@@ -250,8 +264,14 @@ function editMock() {
     const angle = settings.deskew ? settings.deskew.angle : 0
     if (Math.abs(angle) > 15) throw { kind: 'invalid_request', code: 'invalid_settings', message: '纠斜角度超出 ±15°' }
     const c0 = settings.crop
-    if (c0 && (c0.x < 0 || c0.y < 0 || c0.w <= 0 || c0.h <= 0 || c0.x + c0.w > FW || c0.y + c0.h > FH)) {
+    const outside = (b) => b.x < 0 || b.y < 0 || b.w <= 0 || b.h <= 0 || b.x + b.w > FW || b.y + b.h > FH
+    if (c0 && outside(c0)) {
       throw { kind: 'invalid_request', code: 'invalid_settings', message: '裁剪框超出了旋转、纠斜之后的图' }
+    }
+    // 擦除框（M13）：最多 30 个，在旋转、纠斜之后的图内（同壳的校验）。
+    const erase = settings.erase
+    if (erase != null && (!Array.isArray(erase) || erase.length > 30 || erase.some((b) => outside(b) || ![b.x, b.y, b.w, b.h].every(Number.isInteger)))) {
+      throw { kind: 'invalid_request', code: 'invalid_settings', message: '擦除框不对（最多 30 个，整数，在旋转、纠斜之后的图内）' }
     }
     const crop = beforeCrop ? null : c0
     const cut = crop && crop.mode === 'cut'
@@ -269,9 +289,13 @@ function editMock() {
     g.save()
     g.scale(s, s)
     if (cut) g.translate(-crop.x, -crop.y)
+    g.save()
     g.translate(FW / 2, FH / 2)
     g.rotate(((rot + angle) * Math.PI) / 180)
     g.drawImage(im, -W0 / 2, -H0 / 2)
+    g.restore()
+    // 擦除在纠斜之后、裁剪之前；beforeCrop 时不擦（同壳）。
+    if (!beforeCrop) window.__mockErase(g, erase)
     g.restore()
     if (crop && crop.mode === 'fill') {
       g.fillStyle = '#fff'
@@ -331,6 +355,8 @@ function editMock() {
       // 清理三项在裁剪之后：框选时（beforeCrop）不做。开了二值化的结果是 1 位黑白 PNG。
       const threshold = args.beforeCrop ? null : window.__mockCleanup(r.canvas, settings)
       const bw = !!settings.binarize || snap.color_mode === 'bw'
+      // 彩色原图开了灰度：保存成灰度（M13；color_mode 说的是保存后的，框选时也一样）。
+      const gray = !!settings.grayscale && snap.color_mode === 'color'
       return {
         url: r.canvas.toDataURL('image/jpeg', 0.85),
         width: r.canvas.width,
@@ -340,7 +366,7 @@ function editMock() {
         output_width: full.outW,
         output_height: full.outH,
         format: bw ? 'png' : (FORMAT[snap.mime_type] ?? 'png'),
-        color_mode: bw ? 'bw' : (snap.color_mode ?? 'color'),
+        color_mode: bw ? 'bw' : gray ? 'gray' : (snap.color_mode ?? 'color'),
         dpi: snap.dpi,
         binarize_threshold: settings.binarize ? threshold : null,
         cached: true,
@@ -412,7 +438,7 @@ function editMock() {
           error: ok ? null : { status: res.status, code: body.code, message: body.message, details: body.details ?? null },
           format: 'png',
           mime_type: 'image/png',
-          color_mode: args.settings?.binarize ? 'bw' : (snap.color_mode ?? 'color'),
+          color_mode: args.settings?.binarize ? 'bw' : args.settings?.grayscale && snap.color_mode === 'color' ? 'gray' : (snap.color_mode ?? 'color'),
           width: r.canvas.width,
           height: r.canvas.height,
           dpi: snap.dpi,
@@ -436,7 +462,8 @@ async function shellInit(page, user, extra) {
   const ctx = await context()
   await useShellSession(page, BASE, ctx[user].cookie())
   await installWailsMock(page, { serverUrl: SERVER }, editMock)
-  await installImageCleanupMock(page)
+  // 清理、颜色的粗略模拟和自动检测（imageedit_detect）；预览、保存用上面 editMock 的。
+  await installImageBatchMock(page, {})
   if (extra) await page.evaluateOnNewDocument(extra.fn, extra.arg)
 }
 
@@ -498,10 +525,10 @@ function editCalls(page, cmd) {
   return page.evaluate((c) => window.__shell.calls.filter((x) => x.cmd === c).map((x) => x.args), cmd)
 }
 
-/** 修图窗口的清理一组（M12-5）。 */
+/** 修图窗口的清理三项（M12-5；二值化 M13 起在颜色一组里）。 */
 function cleanData(page) {
   return page.evaluate(() => {
-    const el = document.querySelector('[data-testid=image-edit] [data-testid=edit-clean]')
+    const el = document.querySelector('[data-testid=image-edit]')
     const q = (sel) => el?.querySelector(sel) ?? null
     const text = (sel) => q(sel)?.textContent.replace(/\s+/g, ' ').trim() ?? null
     const ops = {}
@@ -509,7 +536,7 @@ function cleanData(page) {
     const levels = {}
     for (const b of el?.querySelectorAll('[data-testid=edit-clean-level].on') ?? []) levels[b.dataset.op] = b.dataset.level
     return {
-      unsupported: el?.dataset.unsupported === 'true',
+      unsupported: q('[data-testid=edit-clean]')?.dataset.unsupported === 'true',
       ops,
       levels,
       mode: q('[data-testid=edit-binarize-mode].on')?.dataset.mode ?? null,
@@ -566,6 +593,123 @@ async function dragCrop(page, fx0, fy0, fx1, fy1) {
     await page.mouse.move(box.x + box.w * (fx0 + ((fx1 - fx0) * i) / 8), box.y + box.h * (fy0 + ((fy1 - fy0) * i) / 8))
   }
   await page.mouse.up()
+}
+
+/** 自动检测的页面配置（M13）：方向、装订孔按页给。 */
+async function setDetect(page, key, fileId, value) {
+  await page.evaluate(
+    (k, fid, v) => {
+      const cfg = window.__mockBatch.cfg
+      cfg[k] = { ...(cfg[k] ?? {}), [fid]: v }
+    },
+    key,
+    fileId,
+    value,
+  )
+}
+
+/** 等某一项的"自动"提示出来（text 给了就等到这句话）。 */
+async function waitNote(page, item, text) {
+  await page.waitForFunction(
+    (it, t) => {
+      const el = document.querySelector(`[data-testid=image-edit] [data-testid=edit-auto-note][data-item=${it}]`)
+      return !!el && (t == null || el.textContent.trim() === t)
+    },
+    { timeout: 8000, polling: 50 },
+    item,
+    text ?? null,
+  )
+}
+
+function noteOf(page, item) {
+  return page.evaluate((it) => {
+    const el = document.querySelector(`[data-testid=image-edit] [data-testid=edit-auto-note][data-item=${it}]`)
+    return el ? { text: el.textContent.trim(), tone: el.dataset.tone } : null
+  }, item)
+}
+
+/** 擦除模式下的框（预览像素）和窗口里的擦除说明。 */
+function eraseData(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('[data-testid=image-edit]')
+    const text = (id) => el?.querySelector(`[data-testid=${id}]`)?.textContent.replace(/\s+/g, ' ').trim() ?? null
+    return {
+      erasing: el?.querySelector('[data-testid=edit-stage]')?.dataset.erasing === 'true',
+      cropping: el?.querySelector('[data-testid=edit-stage]')?.dataset.cropping === 'true',
+      boxes: [...(el?.querySelectorAll('[data-testid=erase-box]') ?? [])].map((b) => ({
+        index: b.dataset.index,
+        auto: b.dataset.auto === 'true',
+        x: Number(b.dataset.x),
+        y: Number(b.dataset.y),
+        w: Number(b.dataset.w),
+        h: Number(b.dataset.h),
+      })),
+      hint: text('edit-erase-hint'),
+      status: text('edit-erase-status'),
+      note: text('edit-erase-note'),
+    }
+  })
+}
+
+/** 预览像素的点 → 屏幕坐标。 */
+async function stagePoint(page, px, py) {
+  return page.evaluate(
+    (x, y) => {
+      const img = document.querySelector('[data-testid=edit-preview-img]')
+      const r = img.getBoundingClientRect()
+      return { x: r.left + (x / img.offsetWidth) * r.width, y: r.top + (y / img.offsetHeight) * r.height }
+    },
+    px,
+    py,
+  )
+}
+
+/** 从屏幕上的 a 拖到 b。 */
+async function dragScreen(page, a, b) {
+  await page.mouse.move(a.x, a.y)
+  await page.mouse.down()
+  for (let i = 1; i <= 8; i++) await page.mouse.move(a.x + ((b.x - a.x) * i) / 8, a.y + ((b.y - a.y) * i) / 8)
+  await page.mouse.up()
+}
+
+/** 等擦除框的个数。 */
+async function waitBoxes(page, n) {
+  await page.waitForFunction((k) => document.querySelectorAll('[data-testid=image-edit] [data-testid=erase-box]').length === k, { timeout: 8000 }, n)
+  await sleep(150)
+}
+
+/** 拖亮度、对比度的滑块（同 setRange）。 */
+async function setAdjust(page, op, value) {
+  await page.evaluate(
+    (o, v) => {
+      const el = document.querySelector(`[data-testid=image-edit] [data-testid=edit-adjust][data-op=${o}]`)
+      const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+      const from = Number(el.value)
+      for (let i = 1; i <= 6; i++) {
+        set.call(el, String(Math.round(from + ((v - from) * i) / 6)))
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+      }
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+    },
+    op,
+    value,
+  )
+}
+
+/** 颜色一组（M13）。 */
+function colorData(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('[data-testid=image-edit] [data-testid=edit-color]')
+    const text = (sel) => el?.querySelector(sel)?.textContent.replace(/\s+/g, ' ').trim() ?? null
+    const gray = el?.querySelector('[data-testid=edit-gray]')
+    return {
+      brightness: text('[data-testid=edit-adjust-value][data-op=brightness]'),
+      contrast: text('[data-testid=edit-adjust-value][data-op=contrast]'),
+      gray: gray ? { on: gray.dataset.on === 'true', disabled: gray.disabled } : null,
+      grayNote: text('[data-testid=edit-gray-note]'),
+      grayBinarize: text('[data-testid=edit-gray-binarize]'),
+    }
+  })
 }
 
 async function clickRow(page, fileId, mods = []) {
@@ -1192,6 +1336,331 @@ const shots = [
         await clickIn(page, 'edit-next')
         await waitEdit(page, p13.file_id, { version: 1 })
       }
+    },
+  },
+  {
+    name: 'm13-edit-orient',
+    path: '/files',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner')
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const p = ctx.P(14)
+      await openFolder(page, ctx.folder.id)
+      await rightClickFile(page, p.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p.file_id, { version: 1 })
+
+      // 测出 180°：按差值转，提示"已自动转正（转了 180°）"。
+      await setDetect(page, 'orients', p.file_id, 180)
+      await clickIn(page, 'edit-rotate-auto')
+      await waitNote(page, 'orient', '已自动转正（转了 180°）')
+      await waitEdit(page, p.file_id, { version: 1 })
+      let d = await editData(page)
+      let n = await noteOf(page, 'orient')
+      assert(n.tone === 'info' && d.afterVersion === '新版本 v2（修图）：旋转 180°' && d.dirty === 'true', `自动转正：${n.text} ${d.afterVersion}`)
+      const det = (await editCalls(page, 'imageedit_detect')).at(-1)
+      assert(det.fileId === p.file_id && det.snapshotId === p.snapshot_id && det.detect.join() === 'orient', `detect 的参数：${JSON.stringify(det)}`)
+      let last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      assert(last.settings.rotate === 180, `预览按测出的方向转：${JSON.stringify(last.settings)}`)
+      console.log('  ✓ 旋转的"自动"：测出 180°，转了 180°，提示"已自动转正（转了 180°）"，摘要"旋转 180°"')
+
+      // 再点：测出的和现在的一样 →"方向是正的"。
+      await clickIn(page, 'edit-rotate-auto')
+      await waitNote(page, 'orient', '方向是正的，不用转')
+      d = await editData(page)
+      assert(d.afterVersion === '新版本 v2（修图）：旋转 180°', `方向是正的，不动：${d.afterVersion}`)
+      await page.screenshot({ path: `${OUT}/m13-edit-orient-ok.png` })
+      console.log('  ✓ 再点"自动"：测出的就是现在的方向 →"方向是正的，不用转"')
+
+      // 框跟着转：拖一个擦除框，测出 90°（现在 180°）→ 左转 90°，框按左转换算。
+      await clickIn(page, 'edit-erase-toggle')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-stage][data-erasing=true]', { timeout: 5000 })
+      await dragCrop(page, 0.1, 0.1, 0.3, 0.2)
+      await waitBoxes(page, 1)
+      await clickIn(page, 'edit-erase-toggle')
+      await waitEdit(page, p.file_id, { version: 1 })
+      last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      const box = last.settings.erase?.[0]
+      assert(box && !last.beforeCrop && last.settings.erase.length === 1, `擦除框：${JSON.stringify(last.settings)}`)
+      await setDetect(page, 'orients', p.file_id, 90)
+      await clickIn(page, 'edit-rotate-auto')
+      await waitNote(page, 'orient', '已自动转正（左转了 90°）')
+      await waitEdit(page, p.file_id, { version: 1 })
+      last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      // 转之前（180°）全尺寸 1654×2339；左转 = 再转 270°：x = y，y = W − (x + w)，宽高互换。
+      const want = { x: box.y, y: 1654 - (box.x + box.w), w: box.h, h: box.w }
+      const got = last.settings.erase?.[0]
+      assert(last.settings.rotate === 90 && got && got.x === want.x && got.y === want.y && got.w === want.w && got.h === want.h, `擦除框跟着转：${JSON.stringify(got)} 应为 ${JSON.stringify(want)}`)
+      d = await editData(page)
+      assert(d.afterVersion === '新版本 v2（修图）：右转 90°、擦除 1 处', `摘要：${d.afterVersion}`)
+      console.log(`  ✓ 测出 90°（现在 180°）：左转了 90°，擦除框跟着转 ${JSON.stringify(box)} → ${JSON.stringify(got)}`)
+
+      // 测不出：方向不变，提示测不出。
+      await setDetect(page, 'orients', p.file_id, null)
+      await clickIn(page, 'edit-rotate-auto')
+      await waitNote(page, 'orient', '测不出方向（空白页、照片、以表格为主、竖排的测不出），可以手动转')
+      n = await noteOf(page, 'orient')
+      d = await editData(page)
+      assert(n.tone === 'warn' && d.afterVersion === '新版本 v2（修图）：右转 90°、擦除 1 处', `测不出：${n.tone} ${d.afterVersion}`)
+      await page.screenshot({ path: `${OUT}/m13-edit-orient-none.png` })
+      console.log('  ✓ 测不出：方向不变，提示"测不出方向（空白页、照片、以表格为主、竖排的测不出）"')
+      // 手动转就不再显示提示。
+      await clickIn(page, 'edit-rotate-left')
+      await page.waitForFunction(() => !document.querySelector('[data-testid=image-edit] [data-testid=edit-auto-note][data-item=orient]'), { timeout: 3000 })
+      await clickIn(page, 'edit-close')
+      await confirmAlert(page, '放弃修改')
+      await page.waitForFunction(() => !document.querySelector('[data-testid=image-edit]'), { timeout: 5000 })
+      // 停在"转了 180°"上截图。
+      await rightClickFile(page, p.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      await setDetect(page, 'orients', p.file_id, 180)
+      await clickIn(page, 'edit-rotate-auto')
+      await waitNote(page, 'orient', '已自动转正（转了 180°）')
+      await waitEdit(page, p.file_id, { version: 1 })
+    },
+  },
+  {
+    name: 'm13-edit-erase',
+    path: '/files',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner')
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const p = ctx.P(16)
+      const NOTE = '框里会填成纸色。只擦污渍、黑线、装订孔；批注、印章和字不要擦（档案要保持原貌）'
+      await openFolder(page, ctx.folder.id)
+      await rightClickFile(page, p.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      let e = await eraseData(page)
+      assert(e.note === NOTE && !e.erasing && !e.status, `擦除的说明一直显示：${JSON.stringify(e)}`)
+
+      // 框选：预览停在擦除、裁剪之前，拖出 3 个框。
+      await clickIn(page, 'edit-erase-toggle')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-stage][data-erasing=true]', { timeout: 5000 })
+      let last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      assert(last.beforeCrop === true && !('erase' in last.settings) && !('crop' in last.settings), `擦除模式的预览：${JSON.stringify(last)}`)
+      await dragCrop(page, 0.15, 0.12, 0.4, 0.2)
+      await waitBoxes(page, 1)
+      await dragCrop(page, 0.55, 0.55, 0.8, 0.65)
+      await waitBoxes(page, 2)
+      await dragCrop(page, 0.2, 0.78, 0.32, 0.86)
+      await waitBoxes(page, 3)
+      e = await eraseData(page)
+      let d = await editData(page)
+      assert(e.erasing && e.hint.includes('已框 3 处（最多 30 处）') && d.afterVersion === '新版本 v2（修图）：擦除 3 处', `拖出 3 个框：${e.hint} ${d.afterVersion}`)
+      const beforeCalls = (await editCalls(page, 'imageedit_preview')).length
+      // 删第 2 个（框角上的 ×）。
+      await page.click('[data-testid=image-edit] [data-testid=erase-remove][data-index="1"]')
+      await waitBoxes(page, 2)
+      // 拖动第 1 个：往右下挪。
+      e = await eraseData(page)
+      const b0 = e.boxes[0]
+      await dragScreen(page, await stagePoint(page, b0.x + b0.w / 2, b0.y + b0.h / 2), await stagePoint(page, b0.x + b0.w / 2 + 60, b0.y + b0.h / 2 + 40))
+      await page.waitForFunction((x) => Number(document.querySelector('[data-testid=erase-box][data-index="0"]')?.dataset.x) > x + 30, { timeout: 5000 }, b0.x)
+      // 拖第 2 个的右下角：放大。
+      e = await eraseData(page)
+      const b1 = e.boxes[1]
+      await dragScreen(page, await stagePoint(page, b1.x + b1.w, b1.y + b1.h), await stagePoint(page, b1.x + b1.w + 50, b1.y + b1.h + 30))
+      await page.waitForFunction((w) => Number(document.querySelector('[data-testid=erase-box][data-index="1"]')?.dataset.w) > w + 30, { timeout: 5000 }, b1.w)
+      await sleep(300)
+      e = await eraseData(page)
+      assert(e.boxes.length === 2 && e.boxes[0].x > b0.x + 30 && e.boxes[0].w === b0.w && e.boxes[1].w > b1.w + 30, `删一个、拖动、拖角：${JSON.stringify(e.boxes)}`)
+      assert((await editCalls(page, 'imageedit_preview')).length === beforeCalls, '擦除模式里改框不重取预览')
+      await page.screenshot({ path: `${OUT}/m13-edit-erase-drag.png` })
+      console.log('  ✓ 擦除的"框选"：预览停在擦除、裁剪之前，连续拖出 3 个框，× 删一个，拖动、拖角调整（改框不重取预览）')
+
+      // 退出擦除模式：预览带上 2 个框（全尺寸整数像素）。
+      await clickIn(page, 'edit-erase-toggle')
+      await waitEdit(page, p.file_id, { version: 1 })
+      last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      const er = last.settings.erase
+      assert(!last.beforeCrop && er?.length === 2 && er.every((b) => b.x >= 0 && b.y >= 0 && b.x + b.w <= 1654 && b.y + b.h <= 2339 && !b.auto), `预览的擦除框：${JSON.stringify(er)}`)
+      e = await eraseData(page)
+      assert(e.status === '擦除 2 处' && e.boxes.length === 0, `不在框选时写"擦除 2 处"：${e.status}`)
+      await page.screenshot({ path: `${OUT}/m13-edit-erased.png` })
+      console.log(`  ✓ 退出框选：预览带 2 个框（${er.map((b) => `${b.w}×${b.h}+${b.x}+${b.y}`).join('、')}），写"擦除 2 处"`)
+
+      // 找装订孔：换掉 auto 的、手动的保留；进入擦除模式。
+      await clickIn(page, 'edit-erase-holes')
+      await waitNote(page, 'erase', '找到 2 个装订孔，已框出，不对的可以删掉')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-stage][data-erasing=true]', { timeout: 5000 })
+      await waitBoxes(page, 4)
+      const det = (await editCalls(page, 'imageedit_detect')).at(-1)
+      assert(det.detect.join() === 'holes' && !det.settings.erase, `detect 的参数：${JSON.stringify(det)}`)
+      e = await eraseData(page)
+      assert(e.boxes.filter((b) => b.auto).length === 2 && e.boxes.filter((b) => !b.auto).length === 2, `2 个手动 + 2 个装订孔：${JSON.stringify(e.boxes)}`)
+      await page.screenshot({ path: `${OUT}/m13-edit-holes.png` })
+      await clickIn(page, 'edit-erase-holes')
+      await waitEdit(page, p.file_id, { version: 1 })
+      await waitBoxes(page, 4)
+      console.log('  ✓ "找装订孔"：框出 2 个（auto）、手动的 2 个保留，进入擦除模式；再找一次换掉 auto 的，不重复')
+      // 删一个装订孔的框，退出：写"擦除 3 处（装订孔 1 处）"。
+      e = await eraseData(page)
+      const autoIdx = e.boxes.find((b) => b.auto).index
+      await page.click(`[data-testid=image-edit] [data-testid=erase-remove][data-index="${autoIdx}"]`)
+      await waitBoxes(page, 3)
+      await clickIn(page, 'edit-erase-toggle')
+      await waitEdit(page, p.file_id, { version: 1 })
+      e = await eraseData(page)
+      d = await editData(page)
+      assert(e.status === '擦除 3 处（装订孔 1 处）' && d.afterVersion === '新版本 v2（修图）：擦除 3 处（装订孔 1 处）', `删掉一个装订孔：${e.status} ${d.afterVersion}`)
+
+      // 框满 30 个：找到 29 个孔，只框得下 28 个；再拖提示满了。
+      const many = Array.from({ length: 29 }, (_, i) => ({ x: 20, y: 40 + i * 75, w: 40, h: 40 }))
+      await setDetect(page, 'holes', p.file_id, many)
+      await clickIn(page, 'edit-erase-holes')
+      await waitNote(page, 'erase', '找到 29 个装订孔：框满 30 个，多出的 1 个没框')
+      await waitBoxes(page, 30)
+      assert((await noteOf(page, 'erase')).tone === 'warn', '框满时是提醒')
+      await dragCrop(page, 0.5, 0.3, 0.7, 0.4)
+      await waitNote(page, 'erase', '最多 30 个框，已经满了：删掉几个再框')
+      await waitBoxes(page, 30)
+      console.log('  ✓ 最多 30 个：找到 29 个孔只框 28 个（"框满 30 个，多出的 1 个没框"），再拖提示"最多 30 个框，已经满了"')
+      // 清除；没找到装订孔。
+      await clickIn(page, 'edit-erase-clear')
+      await waitBoxes(page, 0)
+      await setDetect(page, 'holes', p.file_id, [])
+      await clickIn(page, 'edit-erase-holes')
+      await waitNote(page, 'erase', '没找到装订孔（靠近纸边、排成一排的圆孔），擦除不变')
+      assert((await noteOf(page, 'erase')).tone === 'warn' && (await editData(page)).afterVersion === '新版本 v2（修图）：没有调整', '清除后没有擦除')
+      console.log('  ✓ "清除"删掉全部；没找到装订孔提示"没找到装订孔"、擦除不变')
+
+      // 和框选裁剪互斥。
+      await clickIn(page, 'edit-crop-toggle')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-stage][data-cropping=true]', { timeout: 5000 })
+      e = await eraseData(page)
+      assert(e.cropping && !e.erasing, '框选裁剪时退出擦除')
+      await clickIn(page, 'edit-erase-toggle')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-stage][data-erasing=true]', { timeout: 5000 })
+      e = await eraseData(page)
+      assert(e.erasing && !e.cropping, '框选擦除时退出裁剪')
+      console.log('  ✓ 擦除的框选和裁剪的框选互斥')
+
+      // 拖 2 个、找装订孔（默认 2 个），保存：edit_ops 带 4 个框（2 个 auto）。
+      await page.evaluate((fid) => delete window.__mockBatch.cfg.holes[fid], p.file_id)
+      await dragCrop(page, 0.6, 0.1, 0.85, 0.16)
+      await waitBoxes(page, 1)
+      await dragCrop(page, 0.5, 0.9, 0.7, 0.95)
+      await waitBoxes(page, 2)
+      await clickIn(page, 'edit-erase-holes')
+      await waitNote(page, 'erase', '找到 2 个装订孔，已框出，不对的可以删掉')
+      await waitBoxes(page, 4)
+      await clickIn(page, 'edit-erase-toggle')
+      await waitEdit(page, p.file_id, { version: 1 })
+      await clickIn(page, 'edit-save')
+      await page.waitForSelector('[data-testid=image-edit][data-save=done]', { timeout: 15000 })
+      await waitEdit(page, p.file_id, { version: 2 })
+      const v2 = (await snapshotsOf(ctx, p.file_id)).at(-1)
+      const se = v2.edit_ops?.settings?.erase
+      assert(v2.snapshot_type === 'edit' && se?.length === 4 && se.filter((b) => b.auto === true).length === 2, `v2 的 edit_ops：${JSON.stringify(v2.edit_ops)}`)
+      e = await eraseData(page)
+      d = await editData(page)
+      assert(e.status === '擦除 4 处（装订孔 2 处）' && d.saveDisabled === true && !d.dirty, `保存后显示上次的参数：${e.status}`)
+      await page.click('[data-testid=image-edit] [data-testid=edit-tab][data-tab=versions]')
+      const top = await page.$eval('[data-testid=edit-version]', (el) => el.textContent.replace(/\s+/g, ' ').trim())
+      assert(top.includes('修图：擦除 4 处（装订孔 2 处）'), `版本页签的摘要：${top}`)
+      await page.click('[data-testid=image-edit] [data-testid=edit-tab][data-tab=adjust]')
+      console.log('  ✓ 保存：v2 的 edit_ops 带 4 个擦除框（2 个 auto），再显示"擦除 4 处（装订孔 2 处）"，版本页签也写上')
+      // 停在框选擦除上截图：上次保存的 4 个框（2 个手动、2 个装订孔）。
+      await clickIn(page, 'edit-erase-toggle')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-stage][data-erasing=true]', { timeout: 5000 })
+      await waitBoxes(page, 4)
+    },
+  },
+  {
+    name: 'm13-edit-color',
+    path: '/files',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner')
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const p = ctx.P(15)
+      await openFolder(page, ctx.folder.id)
+      await rightClickFile(page, p.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      let c = await colorData(page)
+      assert(c.brightness === '0' && c.contrast === '0' && c.gray && !c.gray.on && !c.gray.disabled && !c.grayNote, `颜色一组默认：${JSON.stringify(c)}`)
+      let d = await editData(page)
+      assert(d.afterFormat.startsWith('格式：PNG（和原图一样，无损） · DPI 保持 200'), `彩色原图：${d.afterFormat}`)
+
+      // 亮度 +20、对比度 −15：拖动停下后刷新预览。
+      let before = (await editCalls(page, 'imageedit_preview')).length
+      await setAdjust(page, 'brightness', 20)
+      await waitEdit(page, p.file_id, { version: 1 })
+      await setAdjust(page, 'contrast', -15)
+      await waitEdit(page, p.file_id, { version: 1 })
+      let calls = await editCalls(page, 'imageedit_preview')
+      let last = calls.at(-1)
+      assert(JSON.stringify(last.settings.adjust) === '{"brightness":20,"contrast":-15}' && calls.length - before <= 3, `亮度对比度的预览（${calls.length - before} 次）：${JSON.stringify(last.settings)}`)
+      c = await colorData(page)
+      d = await editData(page)
+      assert(c.brightness === '+20' && c.contrast === '−15' && d.afterVersion === '新版本 v2（修图）：亮度 +20、对比度 −15', `亮度对比度：${c.brightness} ${c.contrast} ${d.afterVersion}`)
+      console.log('  ✓ 亮度 +20、对比度 −15：拖动停下后刷新预览，摘要"亮度 +20、对比度 −15"')
+
+      // 灰度：预览给 gray，保存后写"灰度"。
+      await page.click('[data-testid=image-edit] [data-testid=edit-gray]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      d = await editData(page)
+      assert(last.settings.grayscale === true && d.afterVersion === '新版本 v2（修图）：亮度 +20、对比度 −15、灰度', `灰度：${JSON.stringify(last.settings)} ${d.afterVersion}`)
+      assert(d.afterFormat.startsWith('格式：PNG（和原图一样，无损） · 灰度 · DPI 保持 200'), `保存后写灰度：${d.afterFormat}`)
+      await page.screenshot({ path: `${OUT}/m13-edit-color-gray.png` })
+      console.log(`  ✓ 灰度打开：预览带 grayscale，保存后"${d.afterFormat}"`)
+
+      // 灰度和二值化都开：提示以二值化为准；关掉二值化提示就没了。
+      await page.click('[data-testid=image-edit] [data-testid=edit-clean-op][data-op=binarize]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      c = await colorData(page)
+      d = await editData(page)
+      assert(c.grayBinarize === '灰度和二值化都开着：以二值化为准（结果是黑白）' && d.afterFormat.startsWith('格式：PNG（1 位黑白，无损）'), `以二值化为准：${c.grayBinarize} ${d.afterFormat}`)
+      await page.screenshot({ path: `${OUT}/m13-edit-gray-binarize.png` })
+      await page.click('[data-testid=image-edit] [data-testid=edit-clean-op][data-op=binarize]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      assert(!(await colorData(page)).grayBinarize, '关掉二值化后不再提示')
+      console.log('  ✓ 灰度和二值化都开：提示"以二值化为准"，保存后是 1 位黑白 PNG')
+
+      // 亮度归零（对比度还在）→ 保存：edit_ops 带 adjust、grayscale。
+      await page.click('[data-testid=image-edit] [data-testid=edit-adjust-reset][data-op=brightness]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      assert(JSON.stringify(last.settings.adjust) === '{"brightness":0,"contrast":-15}', `亮度归零：${JSON.stringify(last.settings.adjust)}`)
+      await clickIn(page, 'edit-save')
+      await page.waitForSelector('[data-testid=image-edit][data-save=done]', { timeout: 15000 })
+      await waitEdit(page, p.file_id, { version: 2 })
+      const v2 = (await snapshotsOf(ctx, p.file_id)).at(-1)
+      const st = v2.edit_ops?.settings
+      assert(st?.adjust?.brightness === 0 && st.adjust.contrast === -15 && st.grayscale === true, `v2 的 edit_ops：${JSON.stringify(v2.edit_ops)}`)
+      c = await colorData(page)
+      d = await editData(page)
+      assert(c.contrast === '−15' && c.brightness === '0' && c.gray.on && d.saveDisabled === true && d.afterVersion === '新版本 v3（修图）：对比度 −15、灰度', `再显示上次的参数：${JSON.stringify(c)} ${d.afterVersion}`)
+      await page.click('[data-testid=image-edit] [data-testid=edit-tab][data-tab=versions]')
+      const top = await page.$eval('[data-testid=edit-version]', (el) => el.textContent.replace(/\s+/g, ' ').trim())
+      assert(top.includes('修图：对比度 −15、灰度'), `版本页签的摘要：${top}`)
+      await page.click('[data-testid=image-edit] [data-testid=edit-tab][data-tab=adjust]')
+      console.log('  ✓ 保存：v2 的 edit_ops 带 adjust {0, −15}、grayscale，再显示上次的参数，版本页签写"对比度 −15、灰度"')
+
+      // 下一页是灰度原图：灰度禁用，写"原图不是彩色的"。
+      await clickIn(page, 'edit-next')
+      await waitEdit(page, ctx.P(16).file_id)
+      c = await colorData(page)
+      assert(c.gray.disabled && !c.gray.on && c.grayNote === '原图不是彩色的', `灰度原图：${JSON.stringify(c)}`)
+      await page.screenshot({ path: `${OUT}/m13-edit-gray-disabled.png` })
+      console.log('  ✓ 原图不是彩色的：灰度禁用，写"原图不是彩色的"')
+      await clickIn(page, 'edit-prev')
+      await waitEdit(page, p.file_id, { version: 2 })
     },
   },
 ]

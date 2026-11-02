@@ -10,11 +10,19 @@
 //   请求一个接一个发（同一种只留最新的），所以不会被壳判为 superseded（判了也忽略）。按住空格（或按住标题栏的按钮）
 //   看原图（原图不加任何调整的预览）；适合窗口、放大缩小、拖动。框选裁剪时预览停在裁剪之前（beforeCrop），框的坐标
 //   按 full_width / full_height 换算成全尺寸像素。
-// - "调整"：按生效顺序，校正一组：旋转（左转、右转、180°；已有裁剪框时框跟着转）、纠斜（−15～15，0.1 一档）、裁剪（框选、
-//   清除、裁掉 / 涂白）；清理一组（M12-5）：去噪点、背景白化（各一个开关加 小 / 中 / 大）、二值化（开关加 自动 / 手动；手动时
-//   1–255 的滑块，同纠斜，停下后刷新预览；自动时写预览给的 binarize_threshold；开着就提示红章会变黑、慎用）。客户端旧（三项报
-//   not_supported_yet）时三项退回这一页原来的、禁用，提示升级客户端。下面"保存后"写新版本号和参数摘要、
-//   格式和 DPI（预览结果的 format、color_mode、dpi：开了二值化是 1 位黑白 PNG）、尺寸、审核状态会怎样、锁定的件会怎样。
+// - "调整"：按生效顺序，校正一组：旋转（左转、右转、180°、自动；已有裁剪框、擦除框时框跟着转）、纠斜（−15～15，0.1 一档）、
+//   擦除（M13：框选、找装订孔、清除）、裁剪（框选、清除、裁掉 / 涂白）；清理一组（M12-5）：去噪点、背景白化（各一个开关加
+//   小 / 中 / 大）；颜色一组（M13）：亮度、对比度（−100～100 的滑块，同纠斜，停下后刷新预览）、灰度（原图不是彩色的禁用）、
+//   二值化（M12-5 放在清理里，M13 挪到这里；开关加 自动 / 手动；手动时 1–255 的滑块；自动时写预览给的 binarize_threshold；
+//   开着就提示红章会变黑、慎用；和灰度都开时提示以二值化为准）。客户端旧（去噪点、背景白化、二值化报 not_supported_yet）时
+//   三项退回这一页原来的、禁用，提示升级客户端。下面"保存后"写新版本号和参数摘要、格式和 DPI（预览结果的 format、color_mode、
+//   dpi：开了二值化是 1 位黑白 PNG，彩色原图开了灰度写"灰度"）、尺寸、审核状态会怎样、锁定的件会怎样。
+// - 擦除（M13）："框选"进入擦除模式（和框选裁剪互斥）：预览停在擦除、裁剪之前（beforeCrop），画出所有擦除框；在图上拖出新框
+//   （可以连续拖多个），拖框移动、拖角调整（调过的找装订孔的框算手动的），框角上的 × 删掉；最多 30 个，满了提示。"找装订孔"：
+//   detect ['holes']（按现在的旋转、纠斜），找到的换掉 auto 的框、手动的保留（合起来超过 30 个时多出的不要），进入擦除模式让人
+//   看、删不对的；没找到提示、擦除不变。一直写明只擦污渍、黑线、装订孔，批注、印章和字不要擦。
+// - 旋转的"自动"（M13）：detect ['orient']，给的是这一页应该的 rotate：和现在的不同就按差值转（框跟着转，同左转右转），提示
+//   "已自动转正（转了 180°）"；相同提示"方向是正的"；测不出（null）提示测不出方向。
 // - "自动"（M12-4，纠斜滑块旁）：imageedit_detect detect ['deskew']，在按现在的旋转转过、没纠斜的图上测；测出的角度写进
 //   settings（auto: true，摘要里写"（自动）"）；测不出提示"测不出倾斜角度"；|角度| < 0.3 提示"已经是正的"并清掉纠斜。
 //   "自动去黑边"（裁剪一栏）：detect ['crop']，按现在的旋转、纠斜找纸面，框写进 settings.crop（方式用现在选的，没选是裁掉；
@@ -29,11 +37,14 @@
 // data-save（idle、saving、done、failed）、data-preview（ready、loading、error）、data-showing（adjust、original、version））；
 // edit-save、edit-close、edit-prev、edit-next、edit-hold-original；edit-tab（data-tab）；edit-rotate-left/right/180、
 // edit-deskew（range）、edit-deskew-value、edit-deskew-auto、edit-crop-toggle、edit-crop-auto、edit-crop-clear、edit-crop-mode（data-mode）、
-// edit-auto-note（data-item：deskew、crop；data-tone）；edit-clean（data-unsupported）、edit-clean-op（data-op：despeckle、whiten、
-// binarize；data-on）、edit-clean-level（data-op、data-level）、edit-binarize-mode（data-mode：auto、manual）、edit-binarize-threshold
-// （range）、edit-binarize-value、edit-binarize-auto、edit-binarize-warn、edit-clean-old；edit-after（保存后）、
+// edit-rotate-auto、edit-erase-toggle、edit-erase-holes、edit-erase-clear、edit-erase-status、edit-erase-hint、edit-erase-note；
+// edit-auto-note（data-item：orient、deskew、erase、crop；data-tone）；edit-clean（data-unsupported）、edit-clean-op（data-op：despeckle、
+// whiten、binarize；data-on）、edit-clean-level（data-op、data-level）；edit-color、edit-adjust（data-op：brightness、contrast；range）、
+// edit-adjust-value（data-op）、edit-adjust-reset（data-op）、edit-gray（data-on）、edit-gray-note、edit-gray-binarize；
+// edit-binarize-mode（data-mode：auto、manual）、edit-binarize-threshold（range）、edit-binarize-value、edit-binarize-auto、
+// edit-binarize-warn、edit-clean-old；edit-after（保存后）、
 // edit-after-version、edit-after-format、edit-after-review、edit-after-lock；edit-message（data-tone）、edit-reopen、edit-progress。
-import { ChevronLeftIcon, ChevronRightIcon, CropIcon, LoaderCircleIcon, MinusIcon, PlusIcon, RotateCcwIcon, RotateCwIcon } from '@lucide/vue'
+import { ChevronLeftIcon, ChevronRightIcon, CropIcon, EraserIcon, LoaderCircleIcon, MinusIcon, PlusIcon, RotateCcwIcon, RotateCwIcon } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui'
 import { computed, reactive, ref, shallowReactive, watch } from 'vue'
@@ -48,6 +59,7 @@ import { placementNo } from '@/lib/catalog'
 import { colorModeLabel, reviewStatusOf, snapshotTypeLabel } from '@/lib/files'
 import { isShellError } from '@/lib/shell'
 import {
+  ADJUST_MAX,
   angleText,
   BINARIZE_WARN,
   bridgeSettings,
@@ -56,11 +68,14 @@ import {
   type CleanLevel,
   CLEANUP_TOO_OLD,
   cleanupUnsupported,
+  clampAdjust,
   type CropMode,
   DESKEW_MAX,
   DESKEW_MIN,
   DESKEW_STEP,
   EDIT_PHASE_LABEL,
+  type DetectItem,
+  type EditAdjust,
   type EditPhase,
   type EditPreview,
   type EditRotate,
@@ -68,21 +83,28 @@ import {
   type EditTarget,
   detectEdit,
   editShellErrorText,
+  ERASE_MAX,
+  ERASE_NOTE,
+  type EraseBox,
+  eraseText,
   formatText,
+  GRAY_BINARIZE_NOTE,
   LEVEL_LABEL,
   normalizeSettings,
   noteCleanupUnsupported,
   type PreviewArgs,
   previewEdit,
-  rotateCrop,
+  rotateBox,
   rotatedSize,
   roundAngle,
   sameSettings,
   saveEdit,
   settingsSummary,
   shellErrorCode,
+  signedText,
   THRESHOLD_MAX,
   THRESHOLD_MIN,
+  turnText,
 } from '@/lib/imageedit'
 import { useImageInfoStore } from '@/stores/image-info'
 
@@ -148,6 +170,8 @@ const dirty = computed(() => loadState.value === 'ready' && !sameSettings(settin
 
 const tab = ref<'adjust' | 'versions'>('adjust')
 const cropping = ref(false)
+/** 框选擦除（M13，和框选裁剪互斥）。 */
+const erasing = ref(false)
 /** 新框的方式（还没有框时选的裁掉 / 涂白）。 */
 const cropMode = ref<CropMode>('cut')
 /** 预览里在看哪一版（版本页签点的）；null 是调整后的效果。 */
@@ -175,11 +199,14 @@ function resetFile() {
   versionError.value = null
   viewSid.value = null
   cropping.value = false
+  erasing.value = false
   cropMode.value = 'cut'
   spaceHeld.value = false
   tab.value = 'adjust'
   detecting.value = null
+  autoNote.orient = null
   autoNote.deskew = null
+  autoNote.erase = null
   autoNote.crop = null
   Object.assign(levels, { despeckle: 'medium', whiten: 'medium' })
   binMode.value = 'auto'
@@ -216,6 +243,7 @@ async function loadFile(fid: string | null, opts: { keep?: boolean } = {}) {
     // 保存之后也换成壳规整、server 存下的那一份（和刚才的一样时预览不用重取）。
     settings.value = clone(initial.value)
     cropping.value = false
+    erasing.value = false
     loadState.value = 'ready'
     loadError.value = null
     if (baseSid.value !== oldBase || !original.value) {
@@ -320,14 +348,18 @@ function requestVersion(sid: string) {
   enqueue('version', { fileId: fid, snapshotId: sid, settings: {} }, sid)
 }
 
-/** 调整预览要的参数：框选时停在裁剪之前（框不影响画面，去掉）。 */
+/** 正在框选（裁剪或擦除）：预览停在擦除、裁剪之前。 */
+const framing = computed(() => cropping.value || erasing.value)
+
+/** 调整预览要的参数：框选时停在擦除、裁剪之前（框不影响画面，去掉；框选裁剪、擦除之间切换不用重取）。 */
 function adjustArgs(): { args: PreviewArgs; key: string; rotate: number } | null {
   const fid = fileId.value
   const sid = baseSid.value
   if (loadState.value !== 'ready' || !fid || !sid) return null
-  const s = bridgeSettings(cropping.value ? { ...settings.value, crop: null } : settings.value)
-  const key = JSON.stringify([sid, s, cropping.value])
-  return { args: { fileId: fid, snapshotId: sid, settings: s, ...(cropping.value ? { beforeCrop: true } : {}) }, key, rotate: settings.value.rotate ?? 0 }
+  const f = framing.value
+  const s = bridgeSettings(f ? { ...settings.value, crop: null, erase: null } : settings.value)
+  const key = JSON.stringify([sid, s, f])
+  return { args: { fileId: fid, snapshotId: sid, settings: s, ...(f ? { beforeCrop: true } : {}) }, key, rotate: settings.value.rotate ?? 0 }
 }
 
 const adjustKey = computed(() => adjustArgs()?.key ?? null)
@@ -384,16 +416,72 @@ const stageCrop = computed<StageRect | null>(() => {
   return { x: c.x * kx, y: c.y * ky, w: c.w * kx, h: c.h * ky }
 })
 
-function onStageCrop(r: StageRect) {
-  const p = cropPreview.value
-  if (!p) return
+/** 预览像素的框 → 全尺寸像素（夹在图内、至少 1 像素）。 */
+function toFull(r: StageRect, p: EditPreview): { x: number; y: number; w: number; h: number } {
   const kx = p.full_width / p.width
   const ky = p.full_height / p.height
   const x = Math.max(0, Math.min(p.full_width - 1, Math.round(r.x * kx)))
   const y = Math.max(0, Math.min(p.full_height - 1, Math.round(r.y * ky)))
   const w = Math.max(1, Math.min(p.full_width - x, Math.round(r.w * kx)))
   const h = Math.max(1, Math.min(p.full_height - y, Math.round(r.h * ky)))
-  settings.value = { ...settings.value, crop: { x, y, w, h, mode: settings.value.crop?.mode ?? cropMode.value } }
+  return { x, y, w, h }
+}
+
+function onStageCrop(r: StageRect) {
+  const p = cropPreview.value
+  if (!p) return
+  settings.value = { ...settings.value, crop: { ...toFull(r, p), mode: settings.value.crop?.mode ?? cropMode.value } }
+}
+
+// ---------- 擦除框（M13；坐标系同裁剪框） ----------
+
+/** 现在的预览能用来框选擦除：擦除、裁剪之前的，旋转和现在的参数一样。 */
+const erasePreview = computed(() => {
+  const a = adjust.value
+  if (!erasing.value || showing.value !== 'adjust' || !a?.beforeCrop || a.rotate !== (settings.value.rotate ?? 0)) return null
+  return a.preview
+})
+
+const stageBoxes = computed<(StageRect & { auto?: boolean })[]>(() => {
+  const p = erasePreview.value
+  if (!p) return []
+  const kx = p.width / p.full_width
+  const ky = p.height / p.full_height
+  return (settings.value.erase ?? []).map((b) => ({ x: b.x * kx, y: b.y * ky, w: b.w * kx, h: b.h * ky, ...(b.auto ? { auto: true } : {}) }))
+})
+
+const eraseCount = computed(() => settings.value.erase?.length ?? 0)
+
+function setErase(list: EraseBox[]) {
+  settings.value = { ...settings.value, erase: list.length ? list : null }
+  viewSid.value = null
+}
+
+function onAddBox(r: StageRect) {
+  const p = erasePreview.value
+  if (!p || !editable.value) return
+  const list = settings.value.erase ?? []
+  if (list.length >= ERASE_MAX) {
+    setNote('erase', `最多 ${ERASE_MAX} 个框，已经满了：删掉几个再框`, 'warn')
+    return
+  }
+  setErase([...list, toFull(r, p)])
+}
+
+/** 移动、调整一个框：找装订孔的框调过就算手动的。 */
+function onUpdateBox(i: number, r: StageRect) {
+  const p = erasePreview.value
+  const list = [...(settings.value.erase ?? [])]
+  if (!p || !editable.value || !list[i]) return
+  list[i] = toFull(r, p)
+  setErase(list)
+}
+
+function onRemoveBox(i: number) {
+  const list = [...(settings.value.erase ?? [])]
+  if (!editable.value || !list[i]) return
+  list.splice(i, 1)
+  setErase(list)
 }
 
 /** 旋转 rotate 度之后（纠斜不改尺寸）的全尺寸：有同样旋转的预览就用它的，否则按原图的宽高算。 */
@@ -416,12 +504,11 @@ function rotateBy(delta: number) {
   const s = settings.value
   const old = s.rotate ?? 0
   const next = (((old + delta) % 360) + 360) % 360
-  let crop = s.crop ?? null
-  if (crop) {
-    const size = fullSize(old)
-    crop = size ? rotateCrop(crop, size.w, size.h, delta) : null
-  }
-  const out: EditSettings = { ...s, crop }
+  // 裁剪框、擦除框跟着转（不知道转之前的尺寸时去掉）。
+  const size = s.crop || s.erase?.length ? fullSize(old) : null
+  const crop = s.crop && size ? rotateBox(s.crop, size.w, size.h, delta) : null
+  const erase = s.erase?.length && size ? s.erase.map((b) => rotateBox(b, size.w, size.h, delta)) : null
+  const out: EditSettings = { ...s, crop, erase }
   if (next) out.rotate = next as EditRotate
   else delete out.rotate
   settings.value = out
@@ -444,7 +531,20 @@ function nudgeDeskew(d: number) {
 function toggleCrop() {
   if (!editable.value) return
   cropping.value = !cropping.value
+  if (cropping.value) erasing.value = false
   viewSid.value = null
+}
+
+function toggleErase() {
+  if (!editable.value) return
+  erasing.value = !erasing.value
+  if (erasing.value) cropping.value = false
+  viewSid.value = null
+}
+
+function clearErase() {
+  if (!editable.value) return
+  setErase([])
 }
 
 function clearCrop() {
@@ -469,34 +569,51 @@ watch(
 // ---------- 自动（M12-4） ----------
 
 /** 正在测哪一项。 */
-const detecting = ref<'deskew' | 'crop' | null>(null)
+const detecting = ref<DetectItem | null>(null)
+type NoteItem = 'orient' | 'deskew' | 'erase' | 'crop'
 interface AutoNote {
   text: string
   tone: 'info' | 'warn' | 'error'
   /** 测的时候的参数：参数又变了（手动拖、框选、旋转）就不再显示。 */
   key: string
 }
-const autoNote = reactive({ deskew: null as AutoNote | null, crop: null as AutoNote | null })
+const autoNote = reactive<Record<NoteItem, AutoNote | null>>({ orient: null, deskew: null, erase: null, crop: null })
 
-function noteKey(item: 'deskew' | 'crop', s: EditSettings): string {
+function noteKey(item: NoteItem, s: EditSettings): string {
   const c = s.crop
-  return JSON.stringify(item === 'deskew' ? [s.rotate ?? 0, s.deskew ?? null] : [s.rotate ?? 0, s.deskew?.angle ?? 0, c ? [c.x, c.y, c.w, c.h] : null])
+  switch (item) {
+    case 'orient':
+      return JSON.stringify([s.rotate ?? 0])
+    case 'deskew':
+      return JSON.stringify([s.rotate ?? 0, s.deskew ?? null])
+    case 'erase':
+      return JSON.stringify([s.rotate ?? 0, s.deskew?.angle ?? 0, (s.erase ?? []).map((b) => [b.x, b.y, b.w, b.h])])
+    default:
+      return JSON.stringify([s.rotate ?? 0, s.deskew?.angle ?? 0, c ? [c.x, c.y, c.w, c.h] : null])
+  }
 }
 
-function setNote(item: 'deskew' | 'crop', text: string, tone: AutoNote['tone']) {
+function setNote(item: NoteItem, text: string, tone: AutoNote['tone']) {
   autoNote[item] = { text, tone, key: noteKey(item, settings.value) }
 }
 
-const deskewNote = computed(() => (autoNote.deskew?.key === noteKey('deskew', settings.value) ? autoNote.deskew : null))
-const cropNote = computed(() => (autoNote.crop?.key === noteKey('crop', settings.value) ? autoNote.crop : null))
+function shownNote(item: NoteItem) {
+  const n = autoNote[item]
+  return n?.key === noteKey(item, settings.value) ? n : null
+}
+const orientNote = computed(() => shownNote('orient'))
+const deskewNote = computed(() => shownNote('deskew'))
+const eraseNote = computed(() => shownNote('erase'))
+const cropNote = computed(() => shownNote('crop'))
 
 function detectErrorText(e: unknown): string {
   if (isShellError(e) && e.kind === 'unsupported') return '这个版本的客户端没有自动检测，请升级客户端'
   return editShellErrorText(e)
 }
 
-/** 自动测：壳只用 rotate、deskew。 */
-async function runDetect(item: 'deskew' | 'crop') {
+/** 自动测：壳只用 rotate、deskew。测的项和提示的项一样（holes 的提示在 erase 上）。 */
+async function runDetect(item: DetectItem) {
+  const noteItem: NoteItem = item === 'holes' ? 'erase' : item
   const fid = fileId.value
   const sid = baseSid.value
   if (!editable.value || !fid || !sid || detecting.value) return null
@@ -512,11 +629,30 @@ async function runDetect(item: 'deskew' | 'crop') {
     })
     return gen === fileGen ? r : null
   } catch (e) {
-    if (gen === fileGen) setNote(item, detectErrorText(e), 'error')
+    if (gen === fileGen) setNote(noteItem, detectErrorText(e), 'error')
     return null
   } finally {
     if (gen === fileGen) detecting.value = null
   }
+}
+
+/** 自动转正（M13）：壳给的是这一页应该的 rotate，和现在的不同就按差值转（框跟着转）。 */
+async function autoOrient() {
+  const r = await runDetect('orient')
+  if (!r) return
+  const want = r.orient?.rotate
+  if (want == null) {
+    setNote('orient', '测不出方向（空白页、照片、以表格为主、竖排的测不出），可以手动转', 'warn')
+    return
+  }
+  const delta = (((want - (settings.value.rotate ?? 0)) % 360) + 360) % 360
+  viewSid.value = null
+  if (!delta) {
+    setNote('orient', '方向是正的，不用转', 'info')
+    return
+  }
+  rotateBy(delta)
+  setNote('orient', `已自动转正（${turnText(delta)}）`, 'info')
 }
 
 async function autoDeskew() {
@@ -549,6 +685,31 @@ async function autoCrop() {
   viewSid.value = null
   settings.value = { ...settings.value, crop: { x, y, w, h, mode: settings.value.crop?.mode ?? cropMode.value, auto: true } }
   setNote('crop', `自动框住纸面 ${w}×${h}，可以再框选调整`, 'info')
+}
+
+/** 找装订孔（M13）：找到的换掉 auto 的框、手动的保留，进入擦除模式让人看、删不对的。 */
+async function findHoles() {
+  const r = await runDetect('holes')
+  if (!r) return
+  const holes = r.holes ?? []
+  if (!holes.length) {
+    setNote('erase', '没找到装订孔（靠近纸边、排成一排的圆孔），擦除不变', 'warn')
+    return
+  }
+  const manual = (settings.value.erase ?? []).filter((b) => !b.auto)
+  const room = Math.max(0, ERASE_MAX - manual.length)
+  const found = holes.slice(0, room).map(({ x, y, w, h }) => ({ x, y, w, h, auto: true }))
+  setErase([...manual, ...found])
+  cropping.value = false
+  erasing.value = true
+  const dropped = holes.length - found.length
+  setNote(
+    'erase',
+    dropped
+      ? `找到 ${holes.length} 个装订孔：框满 ${ERASE_MAX} 个，多出的 ${dropped} 个没框`
+      : `找到 ${holes.length} 个装订孔，已框出，不对的可以删掉`,
+    dropped ? 'warn' : 'info',
+  )
 }
 
 // ---------- 清理：去噪点、背景白化、二值化（M12-5） ----------
@@ -634,6 +795,35 @@ function revertCleanup(): boolean {
   settings.value = { ...s, despeckle: i.despeckle ?? null, whiten: i.whiten ?? null, binarize: i.binarize ? { ...i.binarize } : null }
   adjustError.value = null
   return true
+}
+
+// ---------- 颜色：亮度、对比度、灰度（M13；二值化在上面） ----------
+
+function setAdjust(k: keyof EditAdjust, v: number) {
+  const cur = settings.value.adjust ?? { brightness: 0, contrast: 0 }
+  const next = { ...cur, [k]: clampAdjust(v) }
+  settings.value = { ...settings.value, adjust: next.brightness || next.contrast ? next : null }
+  viewSid.value = null
+}
+
+/** 亮度、对比度的滑块：拖动时只改参数，停下后才刷新预览（同纠斜）。 */
+const brightness = computed<number>({
+  get: () => settings.value.adjust?.brightness ?? 0,
+  set: (v) => setAdjust('brightness', Number(v)),
+})
+const contrast = computed<number>({
+  get: () => settings.value.adjust?.contrast ?? 0,
+  set: (v) => setAdjust('contrast', Number(v)),
+})
+const adjustModels = { brightness, contrast }
+
+/** 原图不是彩色的（灰度、黑白）：灰度开不开一样，禁用（已经开着的可以关）。 */
+const baseNotColor = computed(() => base.value?.color_mode === 'gray' || base.value?.color_mode === 'bw')
+
+function toggleGray() {
+  if (!editable.value || (baseNotColor.value && !settings.value.grayscale)) return
+  settings.value = { ...settings.value, grayscale: settings.value.grayscale ? null : true }
+  viewSid.value = null
 }
 
 /** 保存后的尺寸：裁掉时是框的大小，否则是旋转、纠斜之后的全尺寸。 */
@@ -869,12 +1059,16 @@ function onViewVersion(sid: string) {
   }
   viewSid.value = sid
   cropping.value = false
+  erasing.value = false
   requestVersion(sid)
 }
 
 watch(tab, (t) => {
   if (t === 'adjust') viewSid.value = null
-  else cropping.value = false
+  else {
+    cropping.value = false
+    erasing.value = false
+  }
 })
 
 const viewing = computed(() => (viewSid.value ? (snapshots.value?.find((s) => s.snapshot_id === viewSid.value) ?? null) : null))
@@ -994,6 +1188,7 @@ const showingLabel = computed(() => {
   if (showing.value === 'original') return '原图（没有调整）'
   if (showing.value === 'version' && viewing.value) return `正在看 v${viewing.value.version_no}（${snapshotTypeLabel(viewing.value.snapshot_type)}）`
   if (cropping.value) return '框选裁剪：拖出要保留的范围'
+  if (erasing.value) return '框选擦除：拖出要擦的地方，可以连续拖多个'
   return null
 })
 
@@ -1002,7 +1197,13 @@ const after = computed(() => {
   return {
     version: `新版本 v${nextVersion.value ?? '?'}（修图）：${summary.value}`,
     format: i
-      ? [formatText(i.format, i.color_mode, base.value?.mime_type), i.dpi != null ? `DPI 保持 ${i.dpi}` : 'DPI 未知（原图没写）', outputSize.value ? `${outputSize.value.w}×${outputSize.value.h}` : '']
+      ? [
+          formatText(i.format, i.color_mode, base.value?.mime_type),
+          // 彩色原图开了灰度：存成灰度（颜色取预览给的）。
+          i.color_mode === 'gray' && base.value?.color_mode !== 'gray' ? '灰度' : '',
+          i.dpi != null ? `DPI 保持 ${i.dpi}` : 'DPI 未知（原图没写）',
+          outputSize.value ? `${outputSize.value.w}×${outputSize.value.h}` : '',
+        ]
           .filter(Boolean)
           .join(' · ')
       : '正在取预览…',
@@ -1119,7 +1320,12 @@ watch(
                 :height="shownPreview?.height ?? 0"
                 :cropping="!!cropPreview"
                 :crop="stageCrop"
+                :erasing="!!erasePreview"
+                :boxes="stageBoxes"
                 @update:crop="onStageCrop"
+                @add-box="onAddBox"
+                @update-box="onUpdateBox"
+                @remove-box="onRemoveBox"
                 @scale="(s) => (stageScale = s)"
               >
                 <div class="absolute top-3 left-3.5 flex items-center gap-1.5" @pointerdown.stop>
@@ -1194,7 +1400,25 @@ watch(
                       <RotateCwIcon class="size-3.5" />右转
                     </button>
                     <button type="button" class="tool" :disabled="!editable" data-testid="edit-rotate-180" @click="rotateBy(180)">180°</button>
+                    <button
+                      type="button"
+                      class="tool"
+                      :disabled="!editable"
+                      title="看文字的方向，自动转正（倒置、横放的页）"
+                      data-testid="edit-rotate-auto"
+                      @click="autoOrient()"
+                    >
+                      <LoaderCircleIcon v-if="detecting === 'orient'" class="size-3.5 animate-spin" />自动
+                    </button>
                   </div>
+                  <p
+                    v-if="orientNote"
+                    class="hint -mt-0.5 mb-1 pl-10 leading-relaxed"
+                    :class="{ 'text-warn': orientNote.tone === 'warn', 'text-destructive': orientNote.tone === 'error' }"
+                    data-testid="edit-auto-note"
+                    data-item="orient"
+                    :data-tone="orientNote.tone"
+                  >{{ orientNote.text }}</p>
                   <div class="row">
                     <span class="lab">纠斜</span>
                     <input
@@ -1234,6 +1458,45 @@ watch(
                     data-item="deskew"
                     :data-tone="deskewNote.tone"
                   >{{ deskewNote.text }}</p>
+                  <div class="row">
+                    <span class="lab">擦除</span>
+                    <button
+                      type="button"
+                      class="tool"
+                      :class="{ on: erasing }"
+                      :disabled="!editable"
+                      data-testid="edit-erase-toggle"
+                      @click="toggleErase()"
+                    >
+                      <EraserIcon class="size-3.5" />{{ erasing ? '框选好了' : '框选' }}
+                    </button>
+                    <button
+                      type="button"
+                      class="tool"
+                      :disabled="!editable"
+                      title="找靠近纸边、排成一排的装订孔，框出来擦掉"
+                      data-testid="edit-erase-holes"
+                      @click="findHoles()"
+                    >
+                      <LoaderCircleIcon v-if="detecting === 'holes'" class="size-3.5 animate-spin" />找装订孔
+                    </button>
+                    <button type="button" class="tool ghost ml-auto" :disabled="!editable || !eraseCount" data-testid="edit-erase-clear" @click="clearErase()">
+                      清除
+                    </button>
+                  </div>
+                  <p
+                    v-if="eraseNote"
+                    class="hint mt-0.5 leading-relaxed"
+                    :class="{ 'text-warn': eraseNote.tone === 'warn', 'text-destructive': eraseNote.tone === 'error' }"
+                    data-testid="edit-auto-note"
+                    data-item="erase"
+                    :data-tone="eraseNote.tone"
+                  >{{ eraseNote.text }}</p>
+                  <p v-if="erasing" class="hint mt-1 leading-relaxed" data-testid="edit-erase-hint">
+                    在图上拖出要擦的地方，可以连续拖多个；拖框移动、拖角调整，点框角上的 × 删掉。已框 {{ eraseCount }} 处（最多 {{ ERASE_MAX }} 处）。
+                  </p>
+                  <p v-else-if="eraseCount" class="hint mt-1" data-testid="edit-erase-status">{{ eraseText(settings.erase) }}</p>
+                  <p class="mt-1 mb-1.5 text-xs leading-relaxed text-warn" data-testid="edit-erase-note">{{ ERASE_NOTE }}</p>
                   <div class="row">
                     <span class="lab">裁剪</span>
                     <button
@@ -1327,6 +1590,52 @@ watch(
                       >{{ LEVEL_LABEL[lv] }}</button>
                     </span>
                   </div>
+                  <p v-if="cleanupUnsupported" class="mt-1 text-xs leading-relaxed text-destructive" data-testid="edit-clean-old">{{ CLEANUP_TOO_OLD }}</p>
+                </div>
+
+                <div class="grp" data-testid="edit-color">
+                  <h5>颜色</h5>
+                  <div v-for="op in (['brightness', 'contrast'] as const)" :key="op" class="row">
+                    <span class="lab wide">{{ op === 'brightness' ? '亮度' : '对比度' }}</span>
+                    <input
+                      v-model.number="adjustModels[op].value"
+                      type="range"
+                      :min="-ADJUST_MAX"
+                      :max="ADJUST_MAX"
+                      step="1"
+                      :disabled="!editable"
+                      class="min-w-0 flex-1 accent-info"
+                      :aria-label="op === 'brightness' ? '亮度' : '对比度'"
+                      data-testid="edit-adjust"
+                      :data-op="op"
+                    />
+                    <span class="w-9 text-right font-mono text-xs text-muted-foreground" data-testid="edit-adjust-value" :data-op="op">{{ signedText(adjustModels[op].value) }}</span>
+                    <button
+                      type="button"
+                      class="tool ghost"
+                      :disabled="!editable || !adjustModels[op].value"
+                      data-testid="edit-adjust-reset"
+                      :data-op="op"
+                      @click="adjustModels[op].value = 0"
+                    >归零</button>
+                  </div>
+                  <div class="row">
+                    <button
+                      type="button"
+                      class="sw"
+                      :class="{ on: !!settings.grayscale }"
+                      role="switch"
+                      :aria-checked="!!settings.grayscale"
+                      aria-label="灰度"
+                      :disabled="!editable || (baseNotColor && !settings.grayscale)"
+                      data-testid="edit-gray"
+                      :data-on="!!settings.grayscale"
+                      @click="toggleGray()"
+                    />
+                    <span class="lab wide">灰度</span>
+                    <span v-if="baseNotColor" class="hint ml-auto" data-testid="edit-gray-note">原图不是彩色的</span>
+                    <span v-else class="hint ml-auto">彩色转成灰度，红章变灰</span>
+                  </div>
                   <div class="row">
                     <button
                       type="button"
@@ -1378,7 +1687,7 @@ watch(
                     </p>
                     <p class="mt-1 pl-8 text-xs text-warn" data-testid="edit-binarize-warn">{{ BINARIZE_WARN }}</p>
                   </template>
-                  <p v-if="cleanupUnsupported" class="mt-1 text-xs leading-relaxed text-destructive" data-testid="edit-clean-old">{{ CLEANUP_TOO_OLD }}</p>
+                  <p v-if="settings.grayscale && settings.binarize" class="mt-1 pl-8 text-xs text-muted-foreground" data-testid="edit-gray-binarize">{{ GRAY_BINARIZE_NOTE }}</p>
                 </div>
 
                 <div class="grp" data-testid="edit-after">

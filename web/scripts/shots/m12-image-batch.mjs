@@ -9,8 +9,8 @@
 // demo_manager、demo_reviewer，密码 demo123456）。脚本在 DEMO-A 根下建「截图验证 M12-4 批量 <时间>」，下面「盒 A」6 页、「盒 B」4 页
 // （A_03 已驳回、A_05 页面之外修成 v2），跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
 //
-// 桥在页面里模拟（scripts/lib/wails-mock.mjs 的 installImageBatchMock；清理三项用 window.__mockCleanup 粗略模拟）：检测返回固定值
-// （角度 −2.4°，几页按页指定测不出、0.2°、没有黑边），批量用定时器推进、发 imageedit:batch；处理完的页用 canvas 从原图按合并后的参数生成，真的发到 server 的 edit 接口
+// 桥在页面里模拟（scripts/lib/wails-mock.mjs 的 installImageBatchMock；清理三项、亮度对比度、灰度用 window.__mockCleanup 粗略模拟）：
+// 检测返回固定值（角度 −2.4°，几页按页指定测不出、0.2°、没有黑边；方向默认 0°、装订孔默认左边 2 个，M13），批量用定时器推进、发 imageedit:batch；处理完的页用 canvas 从原图按合并后的参数生成，真的发到 server 的 edit 接口
 // （带 batch_id），撤销真的调 restore；几页按页指定跳过的原因、失败（A_04 图太大、B_03 原图取不到、B_04 第一次失败）。
 // 批次记录在 sessionStorage：每张截图是新的浏览器上下文，所以每张自己开始自己的批次。
 //
@@ -32,6 +32,11 @@
 //   每页的 edit_ops 带上，批次卡片写"去噪点 中、背景白化 大、二值化（阈值 150）"。
 // - m12-batch-cleanup-old：M12-4 的客户端（三项报 not_supported_yet）：打开去噪点后三项关掉、禁用，提示升级客户端，预览照常。
 // - m12-batch-old-client：客户端有修图、没有批量的命令 → 右栏"请升级客户端"，修图窗口的"自动"也提示升级。
+// - m13-batch-orient（M13）：旋转四选一（左转 / 右转 / 180° / 自动转正），自动转正发 orient、不发 rotate，预览 A_01 测出 180°
+//   （m13-batch-orient-preview）→ 去装订孔（在自动纠斜和去黑边之间，预览写"擦除 2 处（装订孔 2 处）"，m13-batch-holes）→ 开始处理：
+//   A_01 转 180°、带 2 个装订孔的框，测不出方向的 A_06 rotate 不变（做完的卡片 m13-batch-orient）。
+// - m13-batch-color（M13）：盒 B 只开颜色一组：亮度 10、对比度 20、灰度，预览（m13-batch-color-preview）→ 两项都是 0 不能开始、灰度和
+//   二值化都开提示以二值化为准（m13-batch-adjust-zero）→ 开始处理 4 页：彩色的 B_01 写 grayscale，灰度的 B_02 不写（m13-batch-color）。
 // - m12-image-browser：浏览器里 /image 提示"请在客户端中使用"。
 
 import { createHash } from 'node:crypto'
@@ -347,15 +352,17 @@ async function setDeskew(page, angle) {
 
 const cellSel = (fid) => `[data-testid=image-cell][data-file-id="${fid}"]`
 
-/** 批量面板的清理一组（M12-5）。 */
+/** 批量面板的清理三项（M12-5；二值化 M13 起在颜色一组里）。 */
 function batchClean(page) {
   return page.evaluate(() => {
-    const el = document.querySelector('[data-testid=batch-clean]')
+    const el = document.querySelector('[data-testid=batch-panel]')
     const text = (sel) => el?.querySelector(sel)?.textContent.replace(/\s+/g, ' ').trim() ?? null
     const ops = {}
-    for (const b of el?.querySelectorAll('[data-testid=batch-op]') ?? []) ops[b.dataset.op] = { on: b.dataset.on === 'true', disabled: b.disabled }
+    for (const b of el?.querySelectorAll('[data-testid=batch-op]') ?? []) {
+      if (['despeckle', 'whiten', 'binarize'].includes(b.dataset.op)) ops[b.dataset.op] = { on: b.dataset.on === 'true', disabled: b.disabled }
+    }
     return {
-      unsupported: el?.dataset.unsupported === 'true',
+      unsupported: el?.querySelector('[data-testid=batch-clean]')?.dataset.unsupported === 'true',
       ops,
       auto: text('[data-testid=batch-binarize-auto]'),
       warn: text('[data-testid=batch-binarize-warn]'),
@@ -877,6 +884,151 @@ const shots = [
       await click(page, '[data-testid=image-edit] [data-testid=edit-close]')
       await page.waitForFunction(() => !document.querySelector('[data-testid=image-edit]'), { timeout: 5000 })
       console.log('  ✓ 客户端没有批量的命令：右栏"请升级客户端"，中栏照常；修图窗口的"自动"也提示升级')
+    },
+  },
+  {
+    name: 'm13-batch-orient',
+    path: '/image',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      const ctx = await context()
+      const F = ctx.F
+      // 方向：A_01 测出 180°、A_02 90°、A_06 测不出，其余 0°（是正的）；装订孔默认每页左边 2 个。
+      await shellInit(page, 'scanner', { cfg: await batchCfg({ orients: { [F('A_01').file_id]: 180, [F('A_02').file_id]: 90, [F('A_06').file_id]: null } }) })
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const F = ctx.F
+      await openImage(page, ctx.boxA.id)
+      await waitPreview(page)
+      const values = await page.$$eval('[data-testid=batch-rotate]', (els) => els.map((e) => `${e.dataset.value}:${e.textContent.trim()}`))
+      assert(values.join('|') === '270:左转|90:右转|180:180°|auto:自动转正', `旋转四选一：${values.join('|')}`)
+      let d = await imageData(page)
+      assert(!JSON.parse(d.ops).holes && !JSON.parse(d.ops).orient, `去装订孔、自动转正默认关：${d.ops}`)
+
+      // 自动转正：发 orient，不发 rotate；和右转互斥。
+      await click(page, '[data-testid=batch-rotate][data-value=auto]')
+      await waitPreview(page)
+      d = await imageData(page)
+      let ops = JSON.parse(d.ops)
+      assert(ops.orient === true && !('rotate' in ops) && d.ops.startsWith('{"orient":true,"deskew":true'), `自动转正的 ops：${d.ops}`)
+      let pv = (await calls(page, 'imageedit_batch_preview')).at(-1)
+      assert(pv.ops.orient === true && !('rotate' in pv.ops) && pv.fileId === F('A_01').file_id, `batch_preview 的参数：${JSON.stringify(pv)}`)
+      let text = await page.$eval('[data-testid=batch-preview]', (el) => el.textContent)
+      assert(text.includes('处理后（旋转 180°'), `A_01 测出 180°：${text}`)
+      await page.screenshot({ path: `${OUT}/m13-batch-orient-preview.png` })
+      await click(page, '[data-testid=batch-rotate][data-value="90"]')
+      ops = JSON.parse((await imageData(page)).ops)
+      assert(ops.rotate === 90 && !('orient' in ops), `换成右转：${JSON.stringify(ops)}`)
+      await click(page, '[data-testid=batch-rotate][data-value=auto]')
+      console.log('  ✓ 旋转改成 左转 / 右转 / 180° / 自动转正 四选一：自动转正发 orient: true、不发 rotate；预览 A_01 测出 180°')
+
+      // 去装订孔：放在自动纠斜和去黑边之间（生效顺序）。
+      const order = await page.$$eval('[data-testid=batch-op]', (els) => els.map((e) => e.dataset.op).join(','))
+      assert(order === 'rotate,deskew,holes,crop,despeckle,whiten,adjust,grayscale,binarize', `各项按生效顺序：${order}`)
+      await click(page, '[data-testid=batch-op][data-op=holes]')
+      await waitPreview(page)
+      d = await imageData(page)
+      assert(d.ops === '{"orient":true,"deskew":true,"holes":true,"crop":{"mode":"cut"}}', `去装订孔的 ops：${d.ops}`)
+      text = await page.$eval('[data-testid=batch-preview]', (el) => el.textContent)
+      assert(text.includes('擦除 2 处（装订孔 2 处）'), `处理后的说明带装订孔：${text}`)
+      await page.screenshot({ path: `${OUT}/m13-batch-holes.png` })
+      console.log('  ✓ "去装订孔"（holes: true）在自动纠斜和去黑边之间；预览写"擦除 2 处（装订孔 2 处）"')
+
+      // 开始处理：ops 带 orient、holes；A_01 转 180°、带 2 个装订孔的框；A_06 测不出方向，rotate 不变。
+      const before6 = (await snapshotsOf(ctx, F('A_06').file_id)).at(-1)
+      const rot6 = before6.edit_ops?.settings?.rotate ?? 0
+      await click(page, '[data-testid=batch-start]')
+      await waitCard(page, 'finished', 60000)
+      const start = (await calls(page, 'imageedit_batch_start')).at(-1)
+      assert(JSON.stringify(start.ops) === d.ops, `batch_start 的 ops：${JSON.stringify(start.ops)}`)
+      const opsText = await page.$eval('[data-testid=batch-ops]', (el) => el.textContent.replace(/\s+/g, ' ').trim())
+      assert(opsText.startsWith('自动转正、自动纠斜、去装订孔、去黑边（裁掉）'), `卡片的参数摘要：${opsText}`)
+      const s1 = (await snapshotsOf(ctx, F('A_01').file_id)).at(-1).edit_ops?.settings
+      assert(s1?.rotate === 180 && s1.erase?.length === 2 && s1.erase.every((b) => b.auto === true), `A_01 的参数：${JSON.stringify(s1)}`)
+      const s6 = (await snapshotsOf(ctx, F('A_06').file_id)).at(-1).edit_ops?.settings
+      assert((s6?.rotate ?? 0) === rot6 && s6?.erase?.length === 2, `A_06 测不出方向，rotate 不变：${JSON.stringify(s6)}`)
+      console.log(`  ✓ 开始处理：batch_start 的 ops 带 orient、holes，卡片写"${opsText}"；A_01 转 180°、2 个装订孔的框；A_06 方向不变`)
+    },
+  },
+  {
+    name: 'm13-batch-color',
+    path: '/image',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner', { cfg: { stepMs: 300 } })
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const F = ctx.F
+      await openImage(page, ctx.boxB.id)
+      await waitPreview(page)
+      let d = await imageData(page)
+      const ops0 = JSON.parse(d.ops)
+      assert(!ops0.adjust && !ops0.grayscale && !ops0.binarize, `颜色一组默认关：${d.ops}`)
+      // 只开颜色：关掉自动纠斜、去黑边；亮度 10、对比度 20（填数字就打开）、灰度。
+      await click(page, '[data-testid=batch-op][data-op=deskew]')
+      await click(page, '[data-testid=batch-op][data-op=crop]')
+      for (const [op, v] of [
+        ['brightness', '10'],
+        ['contrast', '20'],
+      ]) {
+        await page.click(`[data-testid=batch-adjust][data-op=${op}]`, { count: 3 })
+        await page.type(`[data-testid=batch-adjust][data-op=${op}]`, v)
+        await page.keyboard.press('Tab')
+      }
+      await click(page, '[data-testid=batch-op][data-op=grayscale]')
+      await waitPreview(page)
+      d = await imageData(page)
+      assert(d.ops === '{"adjust":{"brightness":10,"contrast":20},"grayscale":true}', `颜色一组的 ops：${d.ops}`)
+      const pv = (await calls(page, 'imageedit_batch_preview')).at(-1)
+      assert(JSON.stringify(pv.ops) === d.ops && pv.fileId === F('B_01').file_id, `batch_preview 的参数：${JSON.stringify(pv)}`)
+      const text = await page.$eval('[data-testid=batch-preview]', (el) => el.textContent)
+      assert(text.includes('亮度 +10、对比度 +20、灰度'), `处理后的说明：${text}`)
+      await page.screenshot({ path: `${OUT}/m13-batch-color-preview.png` })
+      console.log('  ✓ 颜色一组：亮度 10、对比度 20（填数字就打开）、灰度，预览 B_01（彩色）"亮度 +10、对比度 +20、灰度"')
+
+      // 两项都是 0：不能开始；灰度和二值化都开时提示以二值化为准。
+      for (const op of ['brightness', 'contrast']) {
+        await page.click(`[data-testid=batch-adjust][data-op=${op}]`, { count: 3 })
+        await page.type(`[data-testid=batch-adjust][data-op=${op}]`, '0')
+        await page.keyboard.press('Tab')
+      }
+      await page.waitForSelector('[data-testid=batch-adjust-zero]', { timeout: 3000 })
+      d = await imageData(page)
+      assert(d.startReason === '亮度、对比度不能都是 0（不调就关掉这一项）' && d.ops === '{"grayscale":true}', `两项都是 0：${d.startReason} ${d.ops}`)
+      await click(page, '[data-testid=batch-op][data-op=binarize]')
+      await page.waitForSelector('[data-testid=batch-gray-binarize]', { timeout: 3000 })
+      const gb = await page.$eval('[data-testid=batch-gray-binarize]', (el) => el.textContent.trim())
+      assert(gb === '灰度和二值化都开着：以二值化为准（结果是黑白）', `以二值化为准：${gb}`)
+      await page.screenshot({ path: `${OUT}/m13-batch-adjust-zero.png` })
+      await click(page, '[data-testid=batch-op][data-op=binarize]')
+      for (const [op, v] of [
+        ['brightness', '10'],
+        ['contrast', '20'],
+      ]) {
+        await page.click(`[data-testid=batch-adjust][data-op=${op}]`, { count: 3 })
+        await page.type(`[data-testid=batch-adjust][data-op=${op}]`, v)
+        await page.keyboard.press('Tab')
+      }
+      await waitPreview(page)
+      console.log('  ✓ 亮度对比度开着、两项都是 0："不能都是 0"、不能开始；灰度和二值化都开时提示"以二值化为准"')
+
+      // 开始处理 4 页：每页写 adjust；彩色的 B_01 写 grayscale，灰度原图的 B_02 不写。
+      await click(page, '[data-testid=batch-start]')
+      await waitCard(page, 'finished', 60000)
+      const start = (await calls(page, 'imageedit_batch_start')).at(-1)
+      assert(JSON.stringify(start.ops) === '{"adjust":{"brightness":10,"contrast":20},"grayscale":true}' && start.fileIds.length === 4, `batch_start 的 ops：${JSON.stringify(start.ops)}`)
+      d = await imageData(page)
+      const opsText = await page.$eval('[data-testid=batch-ops]', (el) => el.textContent.replace(/\s+/g, ' ').trim())
+      assert(d.counts === '完成 4 页 · 跳过 0 页' && opsText.startsWith('亮度 +10、对比度 +20、灰度'), `做完：${d.counts} ${opsText}`)
+      const s1 = (await snapshotsOf(ctx, F('B_01').file_id)).at(-1).edit_ops?.settings
+      const s2 = (await snapshotsOf(ctx, F('B_02').file_id)).at(-1).edit_ops?.settings
+      assert(s1?.adjust?.brightness === 10 && s1.adjust.contrast === 20 && s1.grayscale === true, `B_01 的参数：${JSON.stringify(s1)}`)
+      assert(s2?.adjust?.contrast === 20 && !s2.grayscale, `B_02（灰度原图）不写 grayscale：${JSON.stringify(s2)}`)
+      console.log(`  ✓ 开始处理 4 页：ops 带 adjust、grayscale，做完 4 页；B_01（彩色）写 grayscale、B_02（灰度）不写；卡片写"${opsText}"`)
     },
   },
   {

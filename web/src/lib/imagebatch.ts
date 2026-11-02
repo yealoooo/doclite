@@ -11,7 +11,17 @@
 import { isShellError } from '@/lib/shell'
 import { invoke, listen } from '@/lib/wails'
 
-import { type CleanLevel, CLEANUP_TOO_OLD, type EditPreview, editShellErrorText, LEVEL_LABEL, settingsSummary, shellErrorCode } from './imageedit'
+import {
+  adjustText,
+  type CleanLevel,
+  CLEANUP_TOO_OLD,
+  type EditAdjust,
+  type EditPreview,
+  editShellErrorText,
+  LEVEL_LABEL,
+  settingsSummary,
+  shellErrorCode,
+} from './imageedit'
 
 /** 一批最多的页数（壳同样限制）。 */
 export const MAX_BATCH_PAGES = 2000
@@ -20,13 +30,21 @@ export const MAX_BATCH_PAGES = 2000
 export interface BatchOps {
   /** 在每页原来的角度上再顺时针转（左转 = 270）。 */
   rotate?: 90 | 180 | 270
+  /** 自动转正：每页测方向，rotate 写成测出的角度（M13；不能和 rotate 同时开）。 */
+  orient?: true
   /** 自动纠斜。 */
   deskew?: true
+  /** 去装订孔：每页找，找到的换掉原来 auto 的擦除框（M13）。 */
+  holes?: true
   /** 自动去黑边。 */
   crop?: { mode: 'cut' | 'fill' }
   /** 每页的去噪点、背景白化写成这一档（M12-5）。 */
   despeckle?: CleanLevel
   whiten?: CleanLevel
+  /** 每页的亮度、对比度写成这个（M13；两项不能都是 0）。 */
+  adjust?: EditAdjust
+  /** 每页开灰度（M13；原图不是彩色的页不变）。 */
+  grayscale?: true
   /** 每页的二值化写成这个：threshold 0 = 自动（每页自己算），1–255 = 手动（M12-5）。 */
   binarize?: { threshold: number }
   [key: string]: unknown
@@ -181,17 +199,21 @@ export function pausedReasonText(reason: PausedReason | null | undefined, undo: 
   }
 }
 
-/** 批量参数的摘要：右转 90°、自动纠斜、去黑边（裁掉）、去噪点 中、背景白化 中、二值化（自动阈值）。 */
+/** 批量参数的摘要（按生效顺序）：自动转正、自动纠斜、去装订孔、去黑边（裁掉）、去噪点 中、背景白化 中、亮度 +10、灰度、二值化（自动阈值）。 */
 export function opsSummary(ops: BatchOps | null | undefined): string {
   if (!ops) return ''
   const parts: string[] = []
   if (ops.rotate === 90) parts.push('右转 90°')
   else if (ops.rotate === 180) parts.push('旋转 180°')
   else if (ops.rotate === 270) parts.push('左转 90°')
+  if (ops.orient) parts.push('自动转正')
   if (ops.deskew) parts.push('自动纠斜')
+  if (ops.holes) parts.push('去装订孔')
   if (ops.crop) parts.push(`去黑边（${ops.crop.mode === 'fill' ? '涂白' : '裁掉'}）`)
   if (ops.despeckle) parts.push(`去噪点 ${LEVEL_LABEL[ops.despeckle] ?? ops.despeckle}`)
   if (ops.whiten) parts.push(`背景白化 ${LEVEL_LABEL[ops.whiten] ?? ops.whiten}`)
+  if (ops.adjust) parts.push(adjustText(ops.adjust))
+  if (ops.grayscale) parts.push('灰度')
   if (ops.binarize) parts.push(ops.binarize.threshold ? `二值化（阈值 ${ops.binarize.threshold}）` : '二值化（自动阈值）')
   return parts.join('、') || '没有处理'
 }

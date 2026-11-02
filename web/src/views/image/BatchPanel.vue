@@ -1,17 +1,20 @@
 <script setup lang="ts">
 // 图像处理页右栏的批量面板（M12-4，requirements 5.12"图像处理页"，Mockup 第 2 节右栏）：
-// - 各项一个开关：校正一组：旋转（左转 / 右转 / 180°）、自动纠斜、去黑边（裁掉 / 涂白）；清理一组（M12-5，默认都关）：去噪点、
-//   背景白化（小 / 中 / 大，选中的页都写成同一档）、二值化（自动：每页自己算阈值；手动：同一个阈值 1–255，数字框；开着就提示
-//   红章会变黑、慎用）。客户端旧（三项报 not_supported_yet）时三项关掉、禁用，提示升级客户端。
+// - 各项一个开关，按生效顺序：校正一组：旋转（左转 / 右转 / 180° / 自动转正，四选一；自动转正发 orient: true，不发 rotate）、
+//   自动纠斜、去装订孔（M13，holes: true）、去黑边（裁掉 / 涂白）；清理一组（M12-5，默认都关）：去噪点、背景白化（小 / 中 / 大，
+//   选中的页都写成同一档）；颜色一组（M13，默认都关）：亮度对比度（开关加两个 −100～100 的数字框，开着时两项不能都是 0）、
+//   灰度、二值化（M12-5 放在清理里，M13 挪到这里；自动：每页自己算阈值；手动：同一个阈值 1–255，数字框；开着就提示红章会变黑、
+//   慎用）。客户端旧（去噪点、背景白化、二值化报 not_supported_yet）时三项关掉、禁用，提示升级客户端。
 //   只改打开的项，每页原来的其他参数保留。选中的页里有已驳回的写"其中 n 页已驳回，处理后回去再审"。
 // - 预览选中的前 3 页：`imageedit_batch_preview`（处理前后并排），翻页、刷新；开关变了停 300 毫秒自动重取；superseded 忽略；
 //   changed: false 写"这一页不会变"。
 // - "开始处理 n 页"：`imageedit_batch_start`（label 是文件夹路径）。一批最多 2000 页；有一批在处理、撤销时不能开始；上一批
 //   暂停着没做完时先确认（开始新的一批后上一批不再显示，也不能继续、撤销了）。
-// 截图脚本用的属性：data-testid=batch-panel（data-ops：JSON）；batch-op（data-op：rotate、deskew、crop、despeckle、whiten、binarize；
-// data-on）、batch-rotate（data-value）、batch-crop-mode（data-mode）；batch-clean（data-unsupported）、batch-clean-level（data-op、
-// data-level）、batch-binarize-mode（data-mode：auto、manual）、batch-binarize-threshold（数字框）、batch-binarize-auto、
-// batch-binarize-warn、batch-clean-old；batch-rejected；batch-preview（data-state：idle、loading、ready、error；
+// 截图脚本用的属性：data-testid=batch-panel（data-ops：JSON）；batch-op（data-op：rotate、deskew、holes、crop、despeckle、whiten、
+// adjust、grayscale、binarize；data-on）、batch-rotate（data-value：270、90、180、auto）、batch-crop-mode（data-mode）；batch-clean
+// （data-unsupported）、batch-clean-level（data-op、data-level）；batch-color、batch-adjust（data-op：brightness、contrast；数字框）、
+// batch-adjust-zero、batch-gray-binarize；batch-binarize-mode（data-mode：auto、manual）、batch-binarize-threshold（数字框）、
+// batch-binarize-auto、batch-binarize-warn、batch-clean-old；batch-rejected；batch-preview（data-state：idle、loading、ready、error；
 // data-file-id、data-changed）、batch-preview-prev/next/refresh、batch-preview-unchanged、batch-preview-pos；batch-start（data-reason）。
 import { ChevronLeftIcon, ChevronRightIcon, LoaderCircleIcon, PlayIcon, RefreshCwIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
@@ -20,12 +23,15 @@ import { toast } from 'vue-sonner'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
 import {
+  ADJUST_MAX,
   BINARIZE_WARN,
+  clampAdjust,
   clampThreshold,
   CLEAN_LEVELS,
   type CleanLevel,
   CLEANUP_TOO_OLD,
   cleanupUnsupported,
+  GRAY_BINARIZE_NOTE,
   LEVEL_LABEL,
   noteCleanupUnsupported,
   shellErrorCode,
@@ -60,8 +66,11 @@ const emit = defineEmits<{ started: [] }>()
 // ---------- 开关 ----------
 
 const rotateOn = ref(false)
-const rotate = ref<90 | 180 | 270>(90)
+/** 'auto' 是自动转正（M13）。 */
+const rotate = ref<90 | 180 | 270 | 'auto'>(90)
 const deskewOn = ref(true)
+// 去装订孔、颜色一组（M13）：默认都关。
+const holesOn = ref(false)
 const cropOn = ref(true)
 const cropMode = ref<'cut' | 'fill'>('cut')
 // 清理（M12-5）：默认都关。
@@ -69,20 +78,39 @@ const cleanOn = reactive({ despeckle: false, whiten: false, binarize: false })
 const levels = reactive<Record<'despeckle' | 'whiten', CleanLevel>>({ despeckle: 'medium', whiten: 'medium' })
 const binMode = ref<'auto' | 'manual'>('auto')
 const threshold = ref(128)
+const adjustOn = ref(false)
+const adjustVal = reactive({ brightness: 0, contrast: 0 })
+const grayOn = ref(false)
+
+/** 亮度对比度开着、两项都是 0（不能开始）。 */
+const adjustZero = computed(() => adjustOn.value && !clampAdjust(adjustVal.brightness) && !clampAdjust(adjustVal.contrast))
 
 const ops = computed<BatchOps>(() => {
   const o: BatchOps = {}
-  if (rotateOn.value) o.rotate = rotate.value
+  if (rotateOn.value && rotate.value === 'auto') o.orient = true
+  else if (rotateOn.value && rotate.value !== 'auto') o.rotate = rotate.value
   if (deskewOn.value) o.deskew = true
+  if (holesOn.value) o.holes = true
   if (cropOn.value) o.crop = { mode: cropMode.value }
   if (cleanOn.despeckle) o.despeckle = levels.despeckle
   if (cleanOn.whiten) o.whiten = levels.whiten
+  if (adjustOn.value && !adjustZero.value) o.adjust = { brightness: clampAdjust(adjustVal.brightness), contrast: clampAdjust(adjustVal.contrast) }
+  if (grayOn.value) o.grayscale = true
   if (cleanOn.binarize) o.binarize = { threshold: binMode.value === 'auto' ? 0 : clampThreshold(Number(threshold.value) || 128) }
   return o
 })
 const hasOps = computed(() => Object.keys(ops.value).length > 0)
 
-function pickRotate(v: 90 | 180 | 270) {
+/** 改了亮度、对比度的数字就打开这一项；离开时规整到 −100～100。 */
+function onAdjustInput() {
+  adjustOn.value = true
+}
+function fixAdjust() {
+  adjustVal.brightness = clampAdjust(adjustVal.brightness)
+  adjustVal.contrast = clampAdjust(adjustVal.contrast)
+}
+
+function pickRotate(v: 90 | 180 | 270 | 'auto') {
   rotate.value = v
   rotateOn.value = true
 }
@@ -214,6 +242,7 @@ const shown = computed(() => (preview.value && previewKey.value === wantKey.valu
 
 const st = computed(() => props.batch.status.value)
 const startReason = computed(() => {
+  if (adjustZero.value) return '亮度、对比度不能都是 0（不调就关掉这一项）'
   if (!hasOps.value) return '先打开至少一项处理'
   if (!props.rows.length) return '先在中间选要处理的页'
   if (props.rows.length > MAX_BATCH_PAGES) return `一批最多 ${MAX_BATCH_PAGES} 页，现在选了 ${props.rows.length} 页`
@@ -270,25 +299,31 @@ async function doStart() {
       <h5>校正</h5>
       <div class="row">
         <button type="button" class="sw" :class="{ on: rotateOn }" role="switch" :aria-checked="rotateOn" data-testid="batch-op" data-op="rotate" :data-on="rotateOn" @click="rotateOn = !rotateOn" />
-        <span class="lab">旋转</span>
-        <span class="seg" role="radiogroup" aria-label="旋转">
+        <span class="lab narrow">旋转</span>
+        <span class="seg tight" role="radiogroup" aria-label="旋转">
           <button
-            v-for="v in ([270, 90, 180] as const)"
+            v-for="v in ([270, 90, 180, 'auto'] as const)"
             :key="v"
             type="button"
             role="radio"
             :aria-checked="rotateOn && rotate === v"
             :class="{ on: rotateOn && rotate === v }"
+            :title="v === 'auto' ? '每页看文字的方向自己转正，测不出的页不转' : undefined"
             data-testid="batch-rotate"
             :data-value="v"
             @click="pickRotate(v)"
-          >{{ v === 270 ? '左转' : v === 90 ? '右转' : '180°' }}</button>
+          >{{ v === 270 ? '左转' : v === 90 ? '右转' : v === 180 ? '180°' : '自动转正' }}</button>
         </span>
       </div>
       <div class="row">
         <button type="button" class="sw" :class="{ on: deskewOn }" role="switch" :aria-checked="deskewOn" data-testid="batch-op" data-op="deskew" :data-on="deskewOn" @click="deskewOn = !deskewOn" />
         <span class="lab">自动纠斜</span>
         <span class="val">每页自己测，小于 0.3° 不动</span>
+      </div>
+      <div class="row">
+        <button type="button" class="sw" :class="{ on: holesOn }" role="switch" :aria-checked="holesOn" data-testid="batch-op" data-op="holes" :data-on="holesOn" @click="holesOn = !holesOn" />
+        <span class="lab">去装订孔</span>
+        <span class="val">每页自己找，填成纸色</span>
       </div>
       <div class="row">
         <button type="button" class="sw" :class="{ on: cropOn }" role="switch" :aria-checked="cropOn" data-testid="batch-op" data-op="crop" :data-on="cropOn" @click="cropOn = !cropOn" />
@@ -341,6 +376,41 @@ async function doStart() {
           >{{ LEVEL_LABEL[lv] }}</button>
         </span>
       </div>
+      <p v-if="cleanupUnsupported" class="mt-1 text-xs leading-relaxed text-destructive" data-testid="batch-clean-old">{{ CLEANUP_TOO_OLD }}</p>
+    </div>
+    <div class="grp" data-testid="batch-color">
+      <h5>颜色</h5>
+      <div class="row">
+        <button type="button" class="sw" :class="{ on: adjustOn }" role="switch" :aria-checked="adjustOn" data-testid="batch-op" data-op="adjust" :data-on="adjustOn" @click="adjustOn = !adjustOn" />
+        <span class="lab">亮度对比度</span>
+        <span class="val">−100～100，0 是不变</span>
+      </div>
+      <div class="row pl-[34px]">
+        <span class="flex items-center gap-1.5">
+          <template v-for="op in (['brightness', 'contrast'] as const)" :key="op">
+            <span class="hint shrink-0">{{ op === 'brightness' ? '亮度' : '对比度' }}</span>
+            <input
+              v-model.number="adjustVal[op]"
+              type="number"
+              :min="-ADJUST_MAX"
+              :max="ADJUST_MAX"
+              step="1"
+              class="h-6 w-14 rounded-md border bg-background px-1.5 font-mono text-xs"
+              :aria-label="op === 'brightness' ? '亮度' : '对比度'"
+              data-testid="batch-adjust"
+              :data-op="op"
+              @input="onAdjustInput"
+              @change="fixAdjust"
+            />
+          </template>
+        </span>
+      </div>
+      <p v-if="adjustZero" class="hint pl-[34px] text-destructive" data-testid="batch-adjust-zero">两项不能都是 0（不调就关掉这一项）</p>
+      <div class="row">
+        <button type="button" class="sw" :class="{ on: grayOn }" role="switch" :aria-checked="grayOn" data-testid="batch-op" data-op="grayscale" :data-on="grayOn" @click="grayOn = !grayOn" />
+        <span class="lab">灰度</span>
+        <span class="val">彩色的页转成灰度，红章变灰</span>
+      </div>
       <div class="row">
         <button
           type="button"
@@ -392,9 +462,9 @@ async function doStart() {
         </p>
         <p class="mt-1 pl-[34px] text-xs text-warn" data-testid="batch-binarize-warn">{{ BINARIZE_WARN }}</p>
       </template>
-      <p v-if="cleanupUnsupported" class="mt-1 text-xs leading-relaxed text-destructive" data-testid="batch-clean-old">{{ CLEANUP_TOO_OLD }}</p>
+      <p v-if="grayOn && cleanOn.binarize" class="mt-1 pl-[34px] text-xs text-muted-foreground" data-testid="batch-gray-binarize">{{ GRAY_BINARIZE_NOTE }}</p>
     </div>
-    <p class="hint leading-relaxed">只改打开的项，页上原来的其他设置保留（比如以前手动裁过的页，裁剪不变）。纠斜测不出、找不到黑边的页，这一项不变。</p>
+    <p class="hint leading-relaxed">只改打开的项，页上原来的其他设置保留（比如以前手动裁过的页，裁剪不变）。方向、纠斜测不出，找不到装订孔、黑边的页，这一项不变。</p>
     <p v-if="rejected" class="rounded-md bg-destructive-soft px-2.5 py-1.5 text-xs text-destructive" data-testid="batch-rejected">
       其中 {{ rejected }} 页已驳回，处理后回去再审
     </p>

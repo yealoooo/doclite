@@ -25,8 +25,9 @@
 //      由脚本自己给（scripts/shots/m12-image-edit.mjs）；抛出的错误带 code 时一起交给页面（和壳的 cause.code 一样）。
 //      自动检测和批量（M12-4，imageedit_detect、imageedit_batch_*、事件 imageedit:batch）另外装：`installImageBatchMock(page, cfg)`
 //      （在 installWailsMock 之后；见文件末尾，scripts/shots/m12-image-batch.mjs 用）。三个清理项（M12-5）的粗略模拟
-//      `installImageCleanupMock(page)`：`window.__mockCleanup(canvas, settings)` 在 canvas 上按 despeckle、whiten、binarize 改像素，
-//      返回二值化用的阈值（installImageBatchMock 自己装；m12-image-edit.mjs 的修图模拟也用它）。
+//      `installImageCleanupMock(page)`：`window.__mockCleanup(canvas, settings)` 在 canvas 上按 despeckle、whiten、adjust、grayscale、
+//      binarize 改像素（亮度对比度、灰度是 M13 加的，用 canvas 的 filter），返回二值化用的阈值（installImageBatchMock 自己装；
+//      m12-image-edit.mjs 的修图模拟也用它）。擦除框（M13）由两边的 render 在纠斜之后、裁剪之前涂成浅色（`window.__mockErase`）。
 // 3. 写法：
 //      import { installWailsMock, shellOrigin } from '../lib/wails-mock.mjs'
 //      init: (page) => installWailsMock(page, { serverUrl: 'http://192.168.1.10:9080' }, (scenario) => {
@@ -331,8 +332,10 @@ export async function installImageCleanupMock(page) {
 }
 
 /**
- * 在页面里执行（会被序列化，不能引用外部变量）。不是客户端的算法，只要截图里看得出效果：按 去噪点 → 背景白化 → 二值化 的顺序
- * （同 BRIDGE.md"清理"）改 canvas 的像素。
+ * 在页面里执行（会被序列化，不能引用外部变量）。不是客户端的算法，只要截图里看得出效果：按 去噪点 → 背景白化 → 亮度对比度 → 灰度
+ * → 二值化 的顺序（同 BRIDGE.md）改 canvas 的像素。
+ * - 擦除（M13）：`window.__mockErase(g, erase)` 在已经按全尺寸坐标缩放好的 g 上把每个框涂成浅色（不是纸色，截图里看得出来）。
+ * - 亮度对比度、灰度（M13）：canvas 的 filter（brightness(1 + b/100) contrast(1 + c/100) grayscale(1)）。
  * - 去噪点：比 128 暗的像素，周围 r 圈以内的深色连成一小块、外面一圈没有深色（孤立的小点）就涂白；r 小 1、中 2、大 3。
  * - 背景白化：不怎么带颜色、偏亮的像素往白里推（小 35%、中 60%、大 85%）；有颜色的（红章）、深色的（字）不动。
  * - 二值化：亮度低于阈值的涂黑，其余涂白；threshold 0 时用大津法算阈值。返回用的阈值（没开二值化为 null）。
@@ -363,14 +366,27 @@ function imageCleanupMock() {
     }
     return Math.max(1, Math.min(255, at))
   }
+  window.__mockErase = (g, erase) => {
+    if (!Array.isArray(erase)) return
+    g.save()
+    g.fillStyle = '#f6eedd'
+    for (const e of erase) g.fillRect(e.x, e.y, e.w, e.h)
+    g.restore()
+  }
   window.__mockCleanup = (canvas, s) => {
     const des = s?.despeckle
     const wh = s?.whiten
     const bin = s?.binarize
-    if (!des && !wh && !bin) return null
+    const adj = s?.adjust
+    const gray = s?.grayscale
+    if (!des && !wh && !bin && !adj && !gray) return null
     const w = canvas.width
     const h = canvas.height
     const g = canvas.getContext('2d', { willReadFrequently: true })
+    if (!des && !wh) {
+      filter()
+      return binarize()
+    }
     const img = g.getImageData(0, 0, w, h)
     const d = img.data
     if (des) {
@@ -410,18 +426,41 @@ function imageCleanupMock() {
         for (let k = 0; k < 3; k++) d[i + k] += (255 - d[i + k]) * f
       }
     }
-    let t = null
-    if (bin) {
+    g.putImageData(img, 0, 0)
+    filter()
+    return binarize()
+
+    /** 亮度对比度、灰度：canvas 的 filter，画回自己。 */
+    function filter() {
+      const f = []
+      if (adj?.brightness) f.push(`brightness(${Math.max(0, 1 + adj.brightness / 100)})`)
+      if (adj?.contrast) f.push(`contrast(${Math.max(0, 1 + adj.contrast / 100)})`)
+      if (gray) f.push('grayscale(1)')
+      if (!f.length) return
+      const tmp = document.createElement('canvas')
+      tmp.width = w
+      tmp.height = h
+      tmp.getContext('2d').drawImage(canvas, 0, 0)
+      g.save()
+      g.filter = f.join(' ')
+      g.drawImage(tmp, 0, 0)
+      g.restore()
+    }
+    function binarize() {
+      if (!bin) return null
+      const img2 = g.getImageData(0, 0, w, h)
+      const d2 = img2.data
+      let t
       if (bin.threshold > 0) t = bin.threshold
       else {
         const hist = new Uint32Array(256)
-        for (let i = 0; i < d.length; i += 4) hist[Math.round(lumAt(d, i))]++
+        for (let i = 0; i < d2.length; i += 4) hist[Math.round(lumAt(d2, i))]++
         t = otsu(hist, w * h)
       }
-      for (let i = 0; i < d.length; i += 4) d[i] = d[i + 1] = d[i + 2] = lumAt(d, i) < t ? 0 : 255
+      for (let i = 0; i < d2.length; i += 4) d2[i] = d2[i + 1] = d2[i + 2] = lumAt(d2, i) < t ? 0 : 255
+      g.putImageData(img2, 0, 0)
+      return t
     }
-    g.putImageData(img, 0, 0)
-    return t
   }
 }
 
@@ -433,6 +472,9 @@ function imageCleanupMock() {
  * - stepMs：每页"处理"多久（毫秒，定时器推进），默认 400；同时最多 2 页（同壳）。
  * - deskew：检测出的角度（默认 −2.4）；angles：{file_id: 角度 | null}（null = 测不出），按页覆盖。
  * - cropInset：黑边的框 = 旋转、纠斜之后的全尺寸四周各缩这么多（比例，默认 0.04）；noCrop：[file_id]（没找到黑边）。
+ * - 方向（M13）：orient 是测出的 rotate（默认 0）；orients：{file_id: 0 | 90 | 180 | 270 | null}（null = 测不出），按页覆盖。
+ * - 装订孔（M13）：默认每页 holeCount（默认 2）个，在旋转、纠斜之后的全尺寸左边一排；holes：{file_id: [{x, y, w, h}]}（[] = 没找到）
+ *   按页覆盖。这几项运行中可以改：`window.__mockBatch.cfg.orients = {...}`。
  * - outcomes：{file_id: 'unchanged' | 'changed' | 'deleted' | 'too_large' | 'unsupported' | 'source_unavailable' | 'fail' | 'fail_once'}，
  *   按页指定结果（跳过的原因、失败；fail_once 第一次失败、重试成功）；不写的按真实情况：合并参数，和原来一样就 unchanged，否则
  *   用 canvas 按参数从原图生成（devshell 的 /shell/img/original/…）、带封面，真的发到 server 的 POST /api/files/{fid}/edit
@@ -440,7 +482,9 @@ function imageCleanupMock() {
  * - 撤销真的调 server 的 POST /api/files/{fid}/restore（201 → done，409、404 → skipped，其他 → failed）；undoOutcomes：
  *   {file_id: 'fail' | 'fail_once'} 让撤销失败（fail_once 再撤销一次就成功）。
  * - 清理三项（M12-5）：合并时 ops 的 despeckle、whiten、binarize 直接写进每页的参数；预览、生成用 window.__mockCleanup 粗略模拟，
- *   预览给 binarize_threshold，开了二值化时 format png、color_mode bw。noCleanup: true 像 M12-4 的客户端：参数、ops 里有这三项时
+ *   预览给 binarize_threshold，开了二值化时 format png、color_mode bw。
+ * - M13：ops 的 orient（每页 rotate 换成测出的，框跟着转；测不出不变）、holes（找到的换掉 auto 的擦除框，手动的保留，最多 30；
+ *   没找到不变）、adjust（照写）、grayscale（彩色原图的页才写）；彩色原图开了灰度时预览的 color_mode 是 gray。noCleanup: true 像 M12-4 的客户端：参数、ops 里有这三项时
  *   预览、批量预览、开始处理都报 code not_supported_yet。
  * 批次记录存在 sessionStorage（同一个标签页里换页、刷新都还在）：页面重新加载时，处理中的一批变成 paused（closed）、处理中的页回到
  * pending，像关掉客户端再打开。window.__mockBatch：{cfg, batches, pause(reason)（把最近一批停下，原因可以是 auth_required、
@@ -559,7 +603,29 @@ function imageBatchMock(cfg) {
     if (d === 270) return { ...c, x: c.y, y: w - (c.x + c.w), w: c.h, h: c.w }
     return { ...c }
   }
+  /** 转 delta 度：裁剪框、擦除框跟着转（w × h 是转之前的全尺寸）。 */
+  function turn(s, base, delta) {
+    const d = ((delta % 360) + 360) % 360
+    if (!d) return
+    const old = s.rotate || 0
+    const { w, h } = rotSize(base.width_px, base.height_px, old)
+    if (s.crop) s.crop = rotateCrop(s.crop, w, h, d)
+    if (Array.isArray(s.erase)) s.erase = s.erase.map((b) => rotateCrop(b, w, h, d))
+    const next = (old + d) % 360
+    if (next) s.rotate = next
+    else delete s.rotate
+  }
   const angleFor = (fileId) => (cfg.angles && fileId in cfg.angles ? cfg.angles[fileId] : (cfg.deskew ?? -2.4))
+  const orientFor = (fileId) => (cfg.orients && fileId in cfg.orients ? cfg.orients[fileId] : (cfg.orient ?? 0))
+  /** 装订孔：左边一排（旋转、纠斜之后的全尺寸）。 */
+  function holesFor(fileId, base, rot) {
+    if (cfg.holes && fileId in cfg.holes) return JSON.parse(JSON.stringify(cfg.holes[fileId]))
+    const { w, h } = rotSize(base.width_px, base.height_px, rot)
+    const n = cfg.holeCount ?? 2
+    const size = Math.round(Math.min(w, h) * 0.045)
+    const x = Math.round(w * 0.025)
+    return Array.from({ length: n }, (_, i) => ({ x, y: Math.round((h * (i + 1)) / (n + 1) - size / 2), w: size, h: size }))
+  }
   function cropFor(fileId, base, rot) {
     if ((cfg.noCrop ?? []).includes(fileId)) return null
     const { w, h } = rotSize(base.width_px, base.height_px, rot)
@@ -573,32 +639,39 @@ function imageBatchMock(cfg) {
     const out = {}
     if (s.rotate) out.rotate = s.rotate
     if (s.deskew && s.deskew.angle) out.deskew = s.deskew
+    if (Array.isArray(s.erase) && s.erase.length) out.erase = s.erase
     if (s.crop) out.crop = s.crop
-    for (const [k, v] of Object.entries(s)) if (!['rotate', 'deskew', 'crop'].includes(k) && v != null) out[k] = v
+    if (s.adjust && (s.adjust.brightness || s.adjust.contrast)) out.adjust = s.adjust
+    if (s.grayscale) out.grayscale = true
+    for (const [k, v] of Object.entries(s)) if (!['rotate', 'deskew', 'erase', 'crop', 'adjust', 'grayscale'].includes(k) && v != null) out[k] = v
     return out
   }
-  /** 合并一页（同壳）：旋转加上去（框跟着转）→ 自动纠斜 → 自动去黑边。 */
+  /** 合并一页（同壳）：旋转加上去或自动转正（框跟着转）→ 自动纠斜 → 去装订孔 → 自动去黑边 → 清理、颜色照写。 */
   function merge(fileId, base, before, ops) {
     const s = JSON.parse(JSON.stringify(before))
-    if (ops.rotate) {
-      const old = s.rotate || 0
-      if (s.crop) {
-        const { w, h } = rotSize(base.width_px, base.height_px, old)
-        s.crop = rotateCrop(s.crop, w, h, ops.rotate)
-      }
-      const next = (old + ops.rotate) % 360
-      if (next) s.rotate = next
-      else delete s.rotate
+    if (ops.rotate) turn(s, base, ops.rotate)
+    if (ops.orient) {
+      const want = orientFor(fileId)
+      if (want !== null) turn(s, base, want - (s.rotate || 0))
     }
     if (ops.deskew) {
       const a = angleFor(fileId)
       if (a !== null) s.deskew = Math.abs(a) < 0.3 ? null : { angle: a, auto: true }
+    }
+    if (ops.holes) {
+      const found = holesFor(fileId, base, s.rotate || 0)
+      if (found.length) {
+        const manual = (s.erase ?? []).filter((b) => !b.auto)
+        s.erase = [...manual, ...found.slice(0, Math.max(0, 30 - manual.length)).map((b) => ({ ...b, auto: true }))]
+      }
     }
     if (ops.crop) {
       const box = cropFor(fileId, base, s.rotate || 0)
       if (box) s.crop = { ...box, mode: ops.crop.mode, auto: true }
     }
     for (const k of CLEAN) if (ops[k]) s[k] = JSON.parse(JSON.stringify(ops[k]))
+    if (ops.adjust) s.adjust = { ...ops.adjust }
+    if (ops.grayscale && base.color_mode === 'color') s.grayscale = true
     const after = clean(s)
     return { after, changed: strip(clean(before)) !== strip(after) }
   }
@@ -642,9 +715,12 @@ function imageBatchMock(cfg) {
     g.save()
     g.scale(k, k)
     if (cut) g.translate(-crop.x, -crop.y)
+    g.save()
     g.translate(FW / 2, FH / 2)
     g.rotate(((rot + angle) * Math.PI) / 180)
     g.drawImage(im, -W0 / 2, -H0 / 2)
+    g.restore()
+    window.__mockErase(g, s.erase)
     g.restore()
     if (crop && crop.mode === 'fill') {
       g.fillStyle = '#fff'
@@ -661,6 +737,7 @@ function imageBatchMock(cfg) {
     const r = render(im, s, (w, h) => Math.min(1, 900 / Math.max(w, h)))
     const t = beforeCrop ? null : window.__mockCleanup(r.canvas, s)
     const bw = !!s.binarize || base.color_mode === 'bw'
+    const gray = !!s.grayscale && base.color_mode === 'color'
     return {
       url: r.canvas.toDataURL('image/jpeg', 0.8),
       width: r.canvas.width,
@@ -670,7 +747,7 @@ function imageBatchMock(cfg) {
       output_width: r.outW,
       output_height: r.outH,
       format: bw ? 'png' : base.mime_type === 'image/jpeg' ? 'jpeg' : base.mime_type === 'image/tiff' ? 'tiff' : 'png',
-      color_mode: bw ? 'bw' : (base.color_mode ?? 'color'),
+      color_mode: bw ? 'bw' : gray ? 'gray' : (base.color_mode ?? 'color'),
       dpi: base.dpi,
       binarize_threshold: s.binarize ? t : null,
       cached: true,
@@ -811,12 +888,16 @@ function imageBatchMock(cfg) {
       const snap = list && snapsCache.get(args.snapshotId)
       if (!snap) throw err('invalid_request', 'not_found', '这一版不在客户端的来源记录里')
       await wait(250)
-      const rot = args.settings?.rotate || 0
+      // 测出方向时别的项按测出的方向测（同壳）。
+      const orient = args.detect.includes('orient') ? { rotate: orientFor(args.fileId) } : null
+      const rot = orient?.rotate ?? (args.settings?.rotate || 0)
       const { w, h } = rotSize(snap.width_px, snap.height_px, rot)
       const angle = args.detect.includes('deskew') ? angleFor(args.fileId) : null
       return {
+        orient,
         deskew: args.detect.includes('deskew') ? { angle } : null,
         crop: args.detect.includes('crop') ? cropFor(args.fileId, snap, rot) : null,
+        holes: args.detect.includes('holes') ? holesFor(args.fileId, snap, rot) : null,
         full_width: w,
         full_height: h,
         elapsed_ms: 250,
@@ -923,7 +1004,10 @@ function imageBatchMock(cfg) {
     if (!snap) throw err('invalid_request', 'not_found', '这一版不在客户端的来源记录里')
     const s = { ...(args.settings ?? {}) }
     checkCleanup(s)
-    if (args.beforeCrop) delete s.crop
+    if (args.beforeCrop) {
+      delete s.crop
+      delete s.erase
+    }
     return previewOf(args.fileId, snap, s, !!args.beforeCrop)
   }
   for (const [name, fn] of Object.entries(commands)) {

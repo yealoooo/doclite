@@ -75,6 +75,14 @@
   border-radius: 4px;
   color: var(--muted-foreground);
   font-size: 12px;
+  white-space: nowrap;
+}
+/* 旋转一行有四个选项（M13 加了自动转正）：标签不占固定宽度、选项窄一点，放得下一行。 */
+.image-batch .row .lab.narrow {
+  min-width: 0;
+}
+.image-batch .seg.tight button {
+  padding: 1px 6px;
 }
 .image-batch .seg button.on {
   background: var(--background);
