@@ -107,7 +107,7 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
 0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
-`imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令（同一项能力；M12-2、M12-3 的客户端没发出去过）。`shell_info` 本身不属于任何能力，总是有。
+`imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令，M13 加了 settings、检测、BatchOps 的几项（同一项能力；M12、M13 之间的客户端没发出去过，界面不为它们做兼容）。`shell_info` 本身不属于任何能力，总是有。
 
 ## 命令
 
@@ -237,31 +237,43 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
 - `snapshotId` 是**原图**的快照（当前版本的 `base_snapshot_id`；为空时就是当前版本自己）。每次都从原图按全部参数生成，
   不在上一版修过的图上叠加。快照要在来源记录里（同[取图地址](#取图地址)：图片信息先经 batch 或 snapshots 取得），否则
   `invalid_request`、code `not_found`；
-- `settings` 是 edit_ops 的 settings，按固定顺序生效：旋转 → 纠斜 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 二值化（后三项是 M12-5 加的）：
+- `settings` 是 edit_ops 的 settings，按固定顺序生效：旋转 → 纠斜 → 擦除 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 → 二值化
+  （去噪点、背景白化、二值化是 M12-5 加的，擦除、亮度对比度、灰度是 M13 加的）：
 
   ```ts
   settings = {
     rotate?: 0 | 90 | 180 | 270                       // 顺时针，不写是 0
     deskew?: { angle: number, auto?: boolean } | null  // −15～15 度，正数顺时针（同 CSS 的 rotate）；绕画布中心转（双线性），
                                                        // 画布尺寸不变，转出去的角补白
+    erase?: { x, y, w, h: number, auto?: boolean }[] | null
+                                                       // 擦除（M13）：最多 30 个框，坐标系同 crop（全尺寸原图旋转、纠斜之后），
+                                                       // 整数像素，要在图内、w、h > 0；可以重叠，可以在裁剪框外（裁掉后没影响）。
+                                                       // 框里填成周围的纸色（不是纯白）。auto: true 是"找装订孔"找到的（只用来
+                                                       // 显示；批量"去装订孔"只换掉 auto 的框）。空数组同 null
     crop?: { x, y, w, h: number, mode: 'cut' | 'fill', auto?: boolean } | null
                                                        // 整数像素，是全尺寸原图旋转、纠斜之后的坐标（full_width×full_height 里），
                                                        // 要在图内、w、h > 0；cut 裁掉框外，fill 框外涂白、尺寸不变
     despeckle?: 'small' | 'medium' | 'large' | null    // 去噪点：去掉孤立的小黑点，不碰文字笔画；点的大小按原图 DPI 换算
                                                        // （没有 DPI 按 300），各档的尺寸见下面"清理"
     whiten?: 'small' | 'medium' | 'large' | null       // 背景白化：发黄、发灰的纸面变白，字和红章（有颜色的）保持原色
+    adjust?: { brightness: number, contrast: number } | null
+                                                       // 亮度、对比度（M13）：各 −100～100 的整数，两项都是 0 同 null；整张
+                                                       // 统一查表调，彩色的三个通道用同一张表
+    grayscale?: boolean | null                         // 灰度（M13）：true 时彩色转灰度（0.299/0.587/0.114，红章变灰），保存成
+                                                       // 灰度图；false 同 null；原图是灰度、1 位黑白时开不开一样
     binarize?: { threshold: number } | null            // 二值化：threshold 0 = 自动阈值，1–255 = 手动（亮度低于阈值的算黑）；
                                                        // 结果是 1 位黑白，红章会变黑
   }
   ```
 
   `auto` 只用来在界面上显示"自动"（角度、框记成具体数值）。不认识的键、取值不对是 `invalid_request`、code `invalid_settings`。
+  壳组 edit_ops 时写规整后的 settings：没开的项不写（`erase: []`、`adjust` 两项都是 0、`grayscale: false` 都不写）。
 
 **预览** `imageedit_preview`：
 
 - 壳取原图（本机缓存，没有就下载）、解码一次，转正后缩到长边 2400 留在内存里（最近两张原图）。同一张原图再调只在缩小图上
   按同一套算法算（几十毫秒），结果里 `cached: true`；
-- `beforeCrop: true` 停在裁剪之前：框选裁剪时看的图（旋转、纠斜之后，没裁）；
+- `beforeCrop: true` 停在擦除、裁剪之前：框选裁剪、擦除时看的图（旋转、纠斜之后，没擦、没裁，不清理）；
 - 预览图是 JPEG（质量 85；黑白的原图没开二值化时预览里是灰度，保存时才重新阈值；开了二值化的预览就是黑白的结果），`url` 是同源地址（`/shell/img/edit/<n>.jpg`），
   `<img>` 直接用。壳只留最近 4 张，取晚了 404；
 - **连续请求时只保证最后一个**：新请求一到，还没做完的旧请求返回 code `superseded`（界面忽略它）；解码不会因此重来。
@@ -274,7 +286,7 @@ EditPreview = {
                                              // width/full_width、height/full_height 缩小的（两个方向的比例可能差一点，分开算）
   output_width: number, output_height: number  // 保存时生成的图的尺寸（裁掉时是框的大小）
   format: 'jpeg' | 'png' | 'tiff'            // 保存时的格式（见下面的"输出"）
-  color_mode: 'bw' | 'gray' | 'color'        // 保存后 server 读出的颜色
+  color_mode: 'bw' | 'gray' | 'color'        // 保存后 server 读出的颜色（彩色原图开了灰度是 gray）
   dpi: number | null                         // 保存时写进去的 DPI（照抄原图；原图没写为 null）
   binarize_threshold: number | null          // 开了二值化时这次预览实际用的阈值（自动时是算出来的，保存时在全尺寸上
                                              // 重新算，可能差一两档）；没开为 null
@@ -362,8 +374,12 @@ EditSaveOutcome = {
   多 20–50 ms（去噪点最慢）。**内存**：开了任何一项，整张处理的估算多一份图（清理在自己的副本上做），去噪点另加每像素
   4 字节（块号），超了照旧 `too_large`。
 
+**擦除、亮度对比度、灰度**（M13）：擦除在纠斜之后、裁剪之前，每个框里的像素换成周围的纸色（框外一圈不是墨的像素的颜色，
+大框按位置过渡，发黄的纸上不留白块；具体做法由客户端定，写在实现说明里）；亮度对比度在背景白化之后，灰度在亮度对比度之后、
+二值化之前。预览在缩小图上按同一套算法算（框按比例换算）。同一组参数结果一样（整数运算、查表）。
+
 **输出**（requirements 5.12"输出格式"）：开了二值化，或原图是 1 位黑白 → 1 位灰度 PNG（纠斜后边上的灰色重新阈值成黑白）；否则原图 JPEG →
-JPEG 质量 95（灰度的仍是灰度），TIFF → TIFF（Deflate、水平差分预测，无损），PNG、BMP、GIF、WebP → PNG。都是每通道 8 位、
+JPEG 质量 95（灰度的仍是灰度，彩色开了灰度也存灰度），TIFF → TIFF（Deflate、水平差分预测，无损），PNG、BMP、GIF、WebP → PNG。都是每通道 8 位、
 方向写进像素（不带 EXIF）、透明铺白；DPI 照抄原图（JPEG 写 JFIF、PNG 写 pHYs、TIFF 写 XResolution / YResolution /
 ResolutionUnit），原图没写就不写。
 
@@ -392,7 +408,7 @@ requirements 5.12"图像处理页"。自动纠斜、自动去黑边在修图窗�
 
 | 命令 | 参数 | 结果 |
 |---|---|---|
-| `imageedit_detect` | `{fileId, snapshotId, settings, detect: ('deskew' \| 'crop')[]}` | `EditDetect` |
+| `imageedit_detect` | `{fileId, snapshotId, settings, detect: ('orient' \| 'deskew' \| 'crop' \| 'holes')[]}` | `EditDetect` |
 | `imageedit_batch_preview` | `{fileId, ops}` | `BatchPreview` |
 | `imageedit_batch_start` | `{projectId, label, fileIds, ops}` | `BatchStatus` |
 | `imageedit_batch_status` | `{projectId, pages?: boolean}` | `BatchStatus \| null` |
@@ -400,20 +416,27 @@ requirements 5.12"图像处理页"。自动纠斜、自动去黑边在修图窗�
 | `imageedit_batch_resume` | `{batchId, retryFailed?: boolean}` | `BatchStatus` |
 | `imageedit_batch_undo` | `{batchId}` | `BatchStatus` |
 
-**自动检测** `imageedit_detect`（修图窗口的"自动""自动去黑边"）：`fileId`、`snapshotId` 同预览（原图的快照）；`settings` 是
-窗口里现在的参数，只用其中的 `rotate`、`deskew`；`detect` 至少一项，不重复。
+**自动检测** `imageedit_detect`（修图窗口的"自动""自动去黑边""找装订孔"）：`fileId`、`snapshotId` 同预览（原图的快照）；`settings` 是
+窗口里现在的参数，只用其中的 `rotate`、`deskew`；`detect` 至少一项，不重复，按 orient → deskew → crop、holes 的顺序测。
 
-- `deskew`：在按 `settings.rotate` 转过、**没纠斜**的图上测文字行的倾斜。`angle` 是要纠正的角度（正数顺时针，0.1 度一档，
+- `orient`（M13）：在原图（只按文件里的方向转正，不按 settings 转、不纠斜）上测文字的方向。`rotate` 是这一页应该用的
+  `settings.rotate`（相对原图的角度，不是在现在的基础上再转）；测不出（空白页、照片、以表格为主、竖排、证据不够）为 `null`。
+  `detect` 里还有别的项时，它们按测出的 `rotate`（`null` 时按 `settings.rotate`）来测；
+- `deskew`：在按 `settings.rotate`（或这次测出的方向）转过、**没纠斜**的图上测文字行的倾斜。`angle` 是要纠正的角度（正数顺时针，0.1 度一档，
   −15～15，同 settings.deskew.angle）；测不出（空白页、照片、没有成行的字）为 `null`。界面拿到 |angle| < 0.3 时当作"已经是正的"；
 - `crop`：在按 `settings.rotate`、`settings.deskew`（`detect` 里也有 `deskew` 时用这次测出的角度，|angle| < 0.3 或测不出当 0）
   转过的图上找纸面：纸边外有明显的深色边（黑边、扫描仪底板）才给框，框住纸面、不切到字；没有黑边、找不到纸边为 `null`；
+- `holes`（M13）：在和 `crop` 同样转过的图上找装订孔：靠近纸边、大小相近、排成一排的圆形深色孔（黑底板透过来的黑孔、灰色的
+  孔影）。每个孔一个框（全尺寸、旋转纠斜之后的整数坐标，比孔大一圈、盖住孔边的阴影）；没找到为 `[]`；
 - 原图解不了、取不到、太大，错误同预览。连续请求不互相取消。
 
 ```ts
 EditDetect = {
+  orient: { rotate: 0 | 90 | 180 | 270 | null } | null   // detect 里没有 'orient' 时为 null（M13）
   deskew: { angle: number | null } | null          // detect 里没有 'deskew' 时为 null
   crop: { x, y, w, h: number } | null              // 全尺寸、旋转纠斜之后的整数坐标（同 settings.crop，不带 mode）
-  full_width: number, full_height: number          // 测 crop 用的那张图的全尺寸
+  holes: { x, y, w, h: number }[] | null           // detect 里没有 'holes' 时为 null，没找到是 []；坐标同 crop（M13）
+  full_width: number, full_height: number          // 测 crop、holes 用的那张图的全尺寸
   elapsed_ms: number
 }
 ```
@@ -422,19 +445,27 @@ EditDetect = {
 
 ```ts
 BatchOps = {
-  rotate?: 90 | 180 | 270              // 在每页原来的角度上再顺时针转（左转 = 270）；原来有裁剪框的，框跟着转
+  rotate?: 90 | 180 | 270              // 在每页原来的角度上再顺时针转（左转 = 270）；原来有裁剪框、擦除框的，框跟着转
+  orient?: true                        // 自动转正（M13）：每页在原图上测方向（同 detect 的 orient），rotate 写成测出的角度，框跟着
+                                       // 转（同上）；测不出 → 这一页的 rotate 不变。不能和 rotate 同时开（invalid_settings）
   deskew?: true                        // 自动纠斜：每页在转过、没纠斜的图上测。|角度| < 0.3 → 不纠斜（deskew 写 null）；
                                        // 测不出 → 这一页的 deskew 不变
   crop?: { mode: 'cut' | 'fill' }      // 自动去黑边：每页在转过、纠斜之后的图上测（同 detect）。找不到 → 这一页的 crop 不变
+  holes?: true                         // 去装订孔（M13）：每页在转过、纠斜之后的图上找（同 detect 的 holes），找到的写成
+                                       // auto: true 的擦除框，换掉这一页原来 auto 的框，手动的框保留（合起来超过 30 个时多出的
+                                       // auto 框不要）；没找到 → 这一页的 erase 不变
   despeckle?: 'small' | 'medium' | 'large'   // 每页的 despeckle 写成这一档（M12-5）
   whiten?: 'small' | 'medium' | 'large'      // 同上（M12-5）
+  adjust?: { brightness: number, contrast: number }   // 每页的 adjust 写成这个（M13；两项不能都是 0）
+  grayscale?: true                           // 每页开灰度（M13）；原图不是彩色的页不写（不算变化）
   binarize?: { threshold: number }           // 每页的 binarize 写成这个（0 = 自动，每页自己算阈值）（M12-5）
 }
 ```
 
 每页的合并：取这一页的当前版本（`GET /api/files/{fid}/snapshots`，壳自己发、带会话，同时记来源）→ 原图 = 当前版本的
 `base_snapshot_id`，为空就是当前版本自己 → settings = 当前版本 `edit_ops.settings`（当前版本是 original、rescan、copy 的为空）→
-按上面依次改 rotate、deskew、crop、despeckle、whiten、binarize → 和原来的比较（不看 `auto`）一样就跳过（`unchanged`）。
+按上面依次改 rotate（或自动转正）、deskew、crop、erase（去装订孔）、despeckle、whiten、adjust、grayscale、binarize → 和原来的比较
+（不看 `auto`，擦除框不看先后）一样就跳过（`unchanged`）。
 
 **批量预览** `imageedit_batch_preview`（面板里"预览前 3 页"）：按上面合并一页、自动测，画出处理前（当前的 settings）、处理后两张预览，
 不保存。连续请求时只保证最后一个（旧的 `superseded`，同预览）；和 `imageedit_preview` 共用缩小图和"最近 4 张"的预览图。
