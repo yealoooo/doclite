@@ -705,8 +705,13 @@
 
 **排期：** M14-1 → M14-2a ∥ M14-2b ∥ M14-2c → M14-3。参数仍在合成样本上调，拿到真实扫描件后和 M12、M13 的一起重调。
 
-### [ ] M14-1 桥约定
+### [x] M14-1 桥约定
 - `client/BRIDGE.md`：settings 加 `dewarp`、`spine`、`sharpen` 和新的生效顺序；`beforeCrop` 在弯曲矫正之后；`imageedit_detect` 加 `dewarp`；BatchOps 加 `dewarp`、`spine`、`sharpen`，改了方向、纠斜的页重测弯曲；输出：黑白存 TIFF G4，带 ICC 和 EXIF。
+- **结果**（f82ee83，2026-11-03）。
+
+### [x] M14-1b 图片缓存存入偶发失败（M13-3 遗留的 TestStoreLRU）
+- 原因：缓存启动时后台的 sweep 会删空的 `<file_id>` 目录；存入时先建目录再改名，中间正好被 sweep 删掉，改名失败（`no such file or directory`，macOS 上也见过 `invalid argument`），这一次存不进（下载白做，不出错页）。和 server 测试同时跑、`-race` 连跑 300 次能复现 2 次。
+- 改法：`imagecache` 的 `put` 改名失败时重建目录再试一次（sweep 每个目录只删一次）。同样的压力下连跑 800 次都过。
 
 ### [ ] M14-2a client：弯曲矫正、书脊阴影
 - 算法（`internal/imageedit`）、参数校验、检测命令的 `dewarp`、每页合并（含改了方向、纠斜时重测）、批量 ops。

@@ -284,7 +284,12 @@ func (s *store) put(e *entry, src string, tok token) (bool, error) {
 		return false, err
 	}
 	_ = os.RemoveAll(dst) // 索引外的旧文件（见文件开头）
-	if err := os.Rename(src, dst); err != nil {
+	err := os.Rename(src, dst)
+	if err != nil && os.MkdirAll(filepath.Dir(dst), 0o700) == nil {
+		// 启动时的 sweep 可能刚好删掉了上面建的空 <file_id> 目录（每个目录只删一次）：重建后再试一次。
+		err = os.Rename(src, dst)
+	}
+	if err != nil {
 		s.mu.Lock()
 		s.scheduleLocked()
 		s.mu.Unlock()
