@@ -129,7 +129,7 @@ func TestDetectCrop(t *testing.T) {
 	for i := range rot.Pix {
 		board.Pix[i] = rot.Pix[i]
 	}
-	m := outsideMask(board.W, board.H, -4)
+	m := dewarpOutside(board.W, board.H, -4, nil)
 	for i, out := range m {
 		if out {
 			for c := 0; c < 3; c++ {
@@ -143,7 +143,7 @@ func TestDetectCrop(t *testing.T) {
 	if !ok || math.Abs(a-4) > 0.15 {
 		t.Fatalf("底板上的纸：测出 %.1f°（%v）", a, ok)
 	}
-	c := pv.DetectCrop(0, a)
+	c := pv.DetectCrop(0, a, nil)
 	// 纠斜之后纸在中间 (100, 100)–(1000, 1350)。
 	if c == nil || c.X < 100 || c.X > 118 || c.Y < 100 || c.Y > 118 || c.X+c.W > 1000 || c.X+c.W < 982 ||
 		c.Y+c.H > 1350 || c.Y+c.H < 1332 {
@@ -173,6 +173,15 @@ type fakeDetector struct {
 	holes     []EraseBox
 	holesDeg  int
 	holesTilt float64
+	grid      *Dewarp // DetectDewarp 的结果（M14）
+	dewarpDeg int
+	gridSeen  *Dewarp // DetectCrop、DetectHoles 收到的网格
+}
+
+func (f *fakeDetector) DetectDewarp(deg int, angle float64) *Dewarp {
+	f.calls = append(f.calls, "dewarp")
+	f.dewarpDeg = deg
+	return f.grid.clone()
 }
 
 func (f *fakeDetector) DetectOrient() (int, bool) {
@@ -180,8 +189,9 @@ func (f *fakeDetector) DetectOrient() (int, bool) {
 	return f.orient, f.orientOK
 }
 
-func (f *fakeDetector) DetectHoles(deg int, angle float64) []EraseBox {
+func (f *fakeDetector) DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox {
 	f.calls = append(f.calls, "holes")
+	f.gridSeen = dw
 	f.holesDeg, f.holesTilt = deg, angle
 	return append([]EraseBox(nil), f.holes...)
 }
@@ -191,8 +201,9 @@ func (f *fakeDetector) DetectDeskew(deg int) (float64, bool) {
 	return f.angle, f.angleOK
 }
 
-func (f *fakeDetector) DetectCrop(deg int, angle float64) *Crop {
+func (f *fakeDetector) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
 	f.calls = append(f.calls, "crop")
+	f.gridSeen = dw
 	f.cropDeg, f.cropTilt = deg, angle
 	if f.box == nil {
 		return nil

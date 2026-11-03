@@ -1,7 +1,7 @@
 package shell
 
 // M12-4：自动检测和批量处理（requirements 5.12"图像处理页"；约定见 client/BRIDGE.md 的"自动检测、批量处理"）：
-//   - imageedit_detect：修图窗口的"自动""自动去黑边"（M13 加了自动转正、找装订孔），在预览的缩小图上测（同一张原图在
+//   - imageedit_detect：修图窗口的"自动""自动去黑边"（M13 加了自动转正、找装订孔，M14 加了弯曲矫正），在预览的缩小图上测（同一张原图在
 //     窗口里和批量里是同一张缩小图，测出来一样）；
 //   - imageedit_batch_preview：合并一页的参数、自动测，画处理前后两张预览，不保存；
 //   - imageedit_batch_*：批量执行器在 internal/imagebatch（记录在数据目录的 imageedit/batches），事件 imageedit:batch。
@@ -27,6 +27,7 @@ import (
 type EditDetect struct {
 	Orient     *DetectOrient `json:"orient"`
 	Deskew     *DetectDeskew `json:"deskew"`
+	Dewarp     *DetectDewarp `json:"dewarp"`
 	Crop       *DetectBox    `json:"crop"`
 	Holes      []DetectBox   `json:"holes"`
 	FullWidth  int           `json:"full_width"`
@@ -42,6 +43,11 @@ type DetectOrient struct {
 // DetectDeskew：angle 为 nil 表示测不出。
 type DetectDeskew struct {
 	Angle *float64 `json:"angle"`
+}
+
+// DetectDewarp：grid 为 nil 表示测不出、行本来就直（M14）。
+type DetectDewarp struct {
+	Grid *imageedit.Dewarp `json:"grid"`
 }
 
 // DetectBox 是测出的纸面框、装订孔的框（全尺寸、旋转纠斜之后的坐标）。
@@ -198,10 +204,10 @@ func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMes
 	want := map[string]bool{}
 	for _, d := range detect {
 		switch {
-		case (d == "orient" || d == "deskew" || d == "crop" || d == "holes") && !want[d]:
+		case (d == "orient" || d == "deskew" || d == "dewarp" || d == "crop" || d == "holes") && !want[d]:
 			want[d] = true
 		default:
-			return nil, proxy.InvalidRequest("detect 只能是 orient、deskew、crop、holes，不重复")
+			return nil, proxy.InvalidRequest("detect 只能是 orient、deskew、dewarp、crop、holes，不重复")
 		}
 	}
 	if len(want) == 0 {
@@ -214,7 +220,7 @@ func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMes
 	if err != nil {
 		return nil, err
 	}
-	// 按 orient → deskew → crop、holes 的顺序测：orient 测出的方向给后面几项用。
+	// 按 orient → deskew → dewarp → crop、holes 的顺序测：orient 测出的方向、deskew 测出的角度、dewarp 测出的网格给后面几项用。
 	res := &EditDetect{}
 	rot := st.Rotate
 	if want["orient"] {
@@ -238,14 +244,19 @@ func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMes
 			}
 		}
 	}
+	dw := st.Dewarp
+	if want["dewarp"] {
+		dw = pv.DetectDewarp(rot, angle)
+		res.Dewarp = &DetectDewarp{Grid: dw}
+	}
 	if want["crop"] {
-		if c := pv.DetectCrop(rot, angle); c != nil {
+		if c := pv.DetectCrop(rot, angle, dw); c != nil {
 			res.Crop = &DetectBox{X: c.X, Y: c.Y, W: c.W, H: c.H}
 		}
 	}
 	if want["holes"] {
 		res.Holes = []DetectBox{}
-		for _, b := range pv.DetectHoles(rot, angle) {
+		for _, b := range pv.DetectHoles(rot, angle, dw) {
 			res.Holes = append(res.Holes, DetectBox{X: b.X, Y: b.Y, W: b.W, H: b.H})
 		}
 	}

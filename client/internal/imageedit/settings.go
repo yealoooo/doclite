@@ -1,13 +1,13 @@
 // Package imageedit 是修图的处理引擎（requirements 5.12、第 6 节"修图引擎"）：参数模型（edit_ops 的 settings）、
-// 按固定顺序从原图生成（旋转 → 纠斜 → 擦除 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 → 锐化 → 二值化）、
-// 按输出规则编码（JPEG 质量 95、PNG、1 位 TIFF G4、TIFF Deflate，DPI 照抄原图，带上原图的 ICC 和 EXIF 的几项）。
+// 按固定顺序从原图生成（旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 →
+// 锐化 → 二值化）、按输出规则编码（JPEG 质量 95、PNG、1 位 TIFF G4、TIFF Deflate，DPI 照抄原图，带上原图的 ICC 和 EXIF 的几项）。
 // 纯算法加编码，不依赖壳；解码用 internal/imgdecode，读像素、转正用 internal/tiles（和封面、切块同一套），内存预算和
 // 它们共用（tiles.MemoryBudget）。
 //
 // M12-2 有旋转、手动纠斜、裁剪和涂白；M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）和批量处理每页的
 // 参数合并（batch.go）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）；M13 加了自动转正（orient.go）、擦除和找装订孔
-// （erase.go、holes.go）、亮度对比度和灰度（adjust.go）；M14 加了锐化（sharpen.go）、黑白存 TIFF G4（g4.go）、
-// 保留 ICC 和 EXIF（meta.go）。
+// （erase.go、holes.go）、亮度对比度和灰度（adjust.go）；M14 加了弯曲矫正（dewarp.go）、书脊阴影（spine.go）、锐化（sharpen.go）、
+// 黑白存 TIFF G4（g4.go）、保留 ICC 和 EXIF（meta.go）。
 // 同一组参数生成两次结果逐字节一样：几何变换、清理全用整数运算（纠斜的三角函数只在开头算一次、换成定点数；清理用
 // 查表和定点数），多线程只按行分工，压缩器是确定的。
 package imageedit
@@ -30,11 +30,15 @@ type Settings struct {
 	Rotate int `json:"rotate"`
 	// Deskew 是纠斜：在旋转之后再转 Angle 度（−15～15，正数顺时针，同 CSS 的 rotate），画布尺寸不变、转出去的角补白。
 	Deskew *Deskew `json:"deskew,omitempty"`
+	// Dewarp 是弯曲矫正的位移网格（M14，dewarp.go）：只由自动检测给出；位移全是 0 的规整成 nil（不写）。
+	Dewarp *Dewarp `json:"dewarp,omitempty"`
 	// Erase 是擦除框（M13，旋转、纠斜之后的像素，同 Crop 的坐标系；最多 MaxErase 个）：框里填成周围的纸色。
 	// 规整后空的是 nil（不写）。
 	Erase []EraseBox `json:"erase,omitempty"`
 	// Crop 是裁剪框（旋转、纠斜之后的像素）：cut 裁掉框外，fill 框外涂白、尺寸不变。
 	Crop *Crop `json:"crop,omitempty"`
+	// Spine：书脊阴影（M14，spine.go）；false 不写。
+	Spine bool `json:"spine,omitempty"`
 	// 清理（M12-5，cleanup.go）：despeckle、whiten 是 small / medium / large，binarize.threshold 0 = 自动、1–255 手动
 	// （亮度低于阈值的算黑）。
 	Despeckle *string `json:"despeckle,omitempty"`
@@ -124,7 +128,8 @@ func invalid(format string, args ...any) *Error { return errorf(CodeInvalidSetti
 var levels = map[string]bool{"small": true, "medium": true, "large": true}
 
 // ParseSettings 解析、校验页面给的 settings（JSON 对象）：不认识的键、类型不对、取值超出范围是 invalid_settings。
-// 裁剪框、擦除框是否在图内要知道图的尺寸，见 [Settings.Check]。结果是规整后的（空的 erase、两项都是 0 的 adjust 是 nil）。
+// 裁剪框、擦除框是否在图内要知道图的尺寸，见 [Settings.Check]。结果是规整后的（空的 erase、两项都是 0 的 adjust、位移全是 0 的
+// dewarp 是 nil）。
 func ParseSettings(raw json.RawMessage) (Settings, error) {
 	var st Settings
 	raw = bytes.TrimSpace(raw)
@@ -146,6 +151,11 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 	}
 	if d := st.Deskew; d != nil && (math.IsNaN(d.Angle) || math.Abs(d.Angle) > MaxDeskew) {
 		return Settings{}, invalid("纠斜角度要在 −15° 到 15° 之间")
+	}
+	if d := st.Dewarp; d != nil {
+		if err := d.validate(); err != nil {
+			return Settings{}, err
+		}
 	}
 	if c := st.Crop; c != nil {
 		if c.W <= 0 || c.H <= 0 || c.X < 0 || c.Y < 0 {
@@ -179,8 +189,11 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 	return st.normalized(), nil
 }
 
-// normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust 是 nil（edit_ops 里不写）。不改 st 指向的值。
+// normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust、位移全是 0 的 dewarp 是 nil（edit_ops 里不写）。不改 st 指向的值。
 func (st Settings) normalized() Settings {
+	if d := st.Dewarp; d != nil && d.flat() {
+		st.Dewarp = nil
+	}
 	if len(st.Erase) == 0 {
 		st.Erase = nil
 	}
@@ -190,7 +203,7 @@ func (st Settings) normalized() Settings {
 	return st
 }
 
-// GeometrySize 是 w×h（转正后的原图）旋转、纠斜之后的尺寸：转 90、270 度宽高交换，纠斜不改画布尺寸。
+// GeometrySize 是 w×h（转正后的原图）旋转、纠斜（、弯曲矫正）之后的尺寸：转 90、270 度宽高交换，纠斜、弯曲矫正不改画布尺寸。
 // 裁剪框的坐标就在这个尺寸里。
 func GeometrySize(w, h, rotate int) (int, int) {
 	if rotate == 90 || rotate == 270 {

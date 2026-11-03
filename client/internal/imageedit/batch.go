@@ -23,10 +23,14 @@ type Ops struct {
 	Orient bool `json:"orient,omitempty"`
 	// Deskew：每页自动纠斜。
 	Deskew bool `json:"deskew,omitempty"`
+	// Dewarp：每页自动测弯曲矫正（M14）。
+	Dewarp bool `json:"dewarp,omitempty"`
 	// Crop：每页自动去黑边，Mode 是 cut 或 fill。
 	Crop *OpsCrop `json:"crop,omitempty"`
 	// Holes：每页去装订孔（M13）。
 	Holes bool `json:"holes,omitempty"`
+	// Spine：每页开书脊阴影（M14）。
+	Spine bool `json:"spine,omitempty"`
 	// Despeckle、Whiten、Adjust、Grayscale、Sharpen、Binarize：每页的这一项写成它（M12-5、M13、M14）。
 	Despeckle *string   `json:"despeckle,omitempty"`
 	Whiten    *string   `json:"whiten,omitempty"`
@@ -42,15 +46,17 @@ type OpsCrop struct {
 }
 
 // ParseOps 解析、校验页面给的 BatchOps：不认识的键、取值不对、一项都没开是 invalid_settings。rotate 写 0 或 null、
-// orient、deskew、holes、grayscale 写 false 或 null、crop、despeckle、whiten、adjust、binarize 写 null 都当没开。
+// orient、deskew、dewarp、holes、spine、grayscale 写 false 或 null、crop、despeckle、whiten、adjust、binarize 写 null 都当没开。
 // orient 和 rotate 不能同时开；adjust 两项不能都是 0。
 func ParseOps(raw json.RawMessage) (Ops, error) {
 	var in struct {
 		Rotate    *int      `json:"rotate"`
 		Orient    *bool     `json:"orient"`
 		Deskew    *bool     `json:"deskew"`
+		Dewarp    *bool     `json:"dewarp"`
 		Crop      *OpsCrop  `json:"crop"`
 		Holes     *bool     `json:"holes"`
+		Spine     *bool     `json:"spine"`
 		Despeckle *string   `json:"despeckle"`
 		Whiten    *string   `json:"whiten"`
 		Adjust    *Adjust   `json:"adjust"`
@@ -84,6 +90,8 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 		return Ops{}, invalid("自动转正和旋转只能开一个")
 	}
 	ops.Deskew = in.Deskew != nil && *in.Deskew
+	ops.Dewarp = in.Dewarp != nil && *in.Dewarp
+	ops.Spine = in.Spine != nil && *in.Spine
 	if in.Crop != nil {
 		if in.Crop.Mode != CropCut && in.Crop.Mode != CropFill {
 			return Ops{}, invalid("去黑边的方式只能是 cut（裁掉）或 fill（涂白）")
@@ -109,8 +117,9 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 	}
 	ops.Despeckle, ops.Whiten, ops.Adjust, ops.Sharpen, ops.Binarize = in.Despeckle, in.Whiten, in.Adjust, in.Sharpen, in.Binarize
 	ops.Grayscale = in.Grayscale != nil && *in.Grayscale
-	if ops.Rotate == 0 && !ops.Orient && !ops.Deskew && ops.Crop == nil && !ops.Holes && ops.Despeckle == nil &&
-		ops.Whiten == nil && ops.Adjust == nil && !ops.Grayscale && ops.Sharpen == nil && ops.Binarize == nil {
+	if ops.Rotate == 0 && !ops.Orient && !ops.Deskew && !ops.Dewarp && ops.Crop == nil && !ops.Holes && !ops.Spine &&
+		ops.Despeckle == nil && ops.Whiten == nil && ops.Adjust == nil && !ops.Grayscale && ops.Sharpen == nil &&
+		ops.Binarize == nil {
 		return Ops{}, invalid("批量处理至少要开一项")
 	}
 	return ops, nil
@@ -122,15 +131,18 @@ type Detector interface {
 	DetectOrient() (rotate int, ok bool)
 	// DetectDeskew 在按 deg 转过、没纠斜的图上测倾斜；测不出时 ok 为 false。
 	DetectDeskew(deg int) (angle float64, ok bool)
-	// DetectCrop 在按 deg、angle 转过、纠斜之后的图上找纸面（全尺寸的框）；找不到为 nil。
-	DetectCrop(deg int, angle float64) *Crop
-	// DetectHoles 在按 deg、angle 转过、纠斜之后的图上找装订孔（全尺寸的框，Auto 为 true）；没找到为空。
-	DetectHoles(deg int, angle float64) []EraseBox
+	// DetectDewarp 在按 deg、angle 转过、纠斜之后的图上测文字行的弯曲（M14）；测不出、行本来就直为 nil。
+	DetectDewarp(deg int, angle float64) *Dewarp
+	// DetectCrop 在按 deg、angle 转过、纠斜、按 dw 弯曲矫正之后的图上找纸面（全尺寸的框）；找不到为 nil。
+	DetectCrop(deg int, angle float64, dw *Dewarp) *Crop
+	// DetectHoles 在同 DetectCrop 的图上找装订孔（全尺寸的框，Auto 为 true）；没找到为空。
+	DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox
 }
 
 // RotateSettings 在 st 上再顺时针转 delta 度（0、90、180、270）：原来有裁剪框、擦除框的，框跟着转（和 web 的 rotateCrop
 // 同一个换算：转 90 时 x' = H − (y+h)、y' = x、宽高互换，W×H 是原来转过之后的全尺寸）。w×h 是转正后原图的全尺寸。
-// 纠斜绕画布中心转，和 90° 的整数倍旋转可以交换，所以框跟着转仍框住同样的内容。不改 st。
+// 纠斜绕画布中心转，和 90° 的整数倍旋转可以交换，所以框跟着转仍框住同样的内容。弯曲矫正的网格转不了，转了就去掉
+// （[Merge] 按新的图重测）。不改 st。
 func RotateSettings(st Settings, delta, w, h int) Settings {
 	out := st.clone()
 	delta = ((delta % 360) + 360) % 360
@@ -156,14 +168,17 @@ func RotateSettings(st Settings, delta, w, h int) Settings {
 		turn(&e.X, &e.Y, &e.W, &e.H)
 	}
 	out.Rotate = (st.Rotate + delta) % 360
+	out.Dewarp = nil
 	return out
 }
 
 // Merge 按批量的参数改一页的 settings（BRIDGE.md"每页的合并"）：先转（或自动转正：在原图上测方向，rotate 写成测出的角度；
-// 测不出不变；框都跟着转），再自动纠斜（在转过、没纠斜的图上测；|角度| < 0.3 → 不纠斜，测不出 → 不变），再自动去黑边（在转过、
-// 纠斜之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉原来 auto 的擦除框，手动的保留，合起来最多
-// MaxErase 个；没找到 → 不变），最后写上去噪点、背景白化、亮度对比度、灰度（color 为 false 时不写）、锐化、二值化
-// （[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的全尺寸；color 是原图是彩色（[IsColor]）。不改 cur。
+// 测不出不变；框都跟着转），再自动纠斜（在转过、没纠斜的图上测；|角度| < 0.3 → 不纠斜，测不出 → 不变），再弯曲矫正（M14：
+// 在转过、纠斜之后的图上测，测不出、行本来就直 → 不矫正；没开弯曲矫正、但原来有网格而旋转或纠斜的角度变了的，网格对不上了，
+// 同样重测），再自动去黑边（在转过、纠斜、弯曲矫正之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉
+// 原来 auto 的擦除框，手动的保留，合起来最多 MaxErase 个；没找到 → 不变），再书脊阴影（M14），最后写上去噪点、背景白化、
+// 亮度对比度、灰度（color 为 false 时不写）、锐化、二值化（[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的
+// 全尺寸；color 是原图是彩色（[IsColor]）。不改 cur。
 func Merge(cur Settings, ops Ops, w, h int, color bool, d Detector) Settings {
 	delta := ops.Rotate
 	if ops.Orient {
@@ -182,18 +197,20 @@ func Merge(cur Settings, ops Ops, w, h int, color bool, d Detector) Settings {
 			}
 		}
 	}
-	var angle float64
-	if st.Deskew != nil {
-		angle = st.Deskew.Angle
+	angle := deskewAngle(st.Deskew)
+	if ops.Dewarp || (cur.Dewarp != nil && (st.Rotate != cur.Rotate || angle != deskewAngle(cur.Deskew))) {
+		st.Dewarp = d.DetectDewarp(st.Rotate, angle)
+	} else {
+		st.Dewarp = cur.Dewarp.clone()
 	}
 	if ops.Crop != nil {
-		if c := d.DetectCrop(st.Rotate, angle); c != nil {
+		if c := d.DetectCrop(st.Rotate, angle, st.Dewarp); c != nil {
 			c.Mode, c.Auto = ops.Crop.Mode, true
 			st.Crop = c
 		}
 	}
 	if ops.Holes {
-		if holes := d.DetectHoles(st.Rotate, angle); len(holes) > 0 {
+		if holes := d.DetectHoles(st.Rotate, angle, st.Dewarp); len(holes) > 0 {
 			var erase []EraseBox
 			for _, e := range st.Erase {
 				if !e.Auto {
@@ -209,6 +226,9 @@ func Merge(cur Settings, ops Ops, w, h int, color bool, d Detector) Settings {
 			}
 			st.Erase = erase
 		}
+	}
+	if ops.Spine {
+		st.Spine = true
 	}
 	return WithCleanup(st, ops, color)
 }
@@ -245,16 +265,11 @@ func WithCleanup(st Settings, ops Ops, color bool) Settings {
 	return out
 }
 
-// Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样，擦除框不看先后，亮度对比度都是 0 和不调一样。
-// 批量里一样的页跳过（参数没有变化）。
+// Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样，擦除框不看先后，亮度对比度都是 0 和不调一样，弯曲矫正的
+// 网格按值比。批量里一样的页跳过（参数没有变化）。
 func Same(a, b Settings) bool {
-	angle := func(d *Deskew) float64 {
-		if d == nil {
-			return 0
-		}
-		return d.Angle
-	}
-	if a.Rotate != b.Rotate || angle(a.Deskew) != angle(b.Deskew) {
+	if a.Rotate != b.Rotate || deskewAngle(a.Deskew) != deskewAngle(b.Deskew) || !a.Dewarp.same(b.Dewarp) ||
+		a.Spine != b.Spine {
 		return false
 	}
 	if (a.Crop == nil) != (b.Crop == nil) {
@@ -292,6 +307,14 @@ func Same(a, b Settings) bool {
 		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize)
 }
 
+// deskewAngle 是纠斜的角度（不纠斜是 0）。
+func deskewAngle(d *Deskew) float64 {
+	if d == nil {
+		return 0
+	}
+	return d.Angle
+}
+
 // sameBoxes：两组擦除框一样（不看先后、不看 auto）。
 func sameBoxes(a, b []EraseBox) bool {
 	if len(a) != len(b) {
@@ -318,6 +341,7 @@ func (st Settings) clone() Settings {
 		d := *st.Deskew
 		out.Deskew = &d
 	}
+	out.Dewarp = st.Dewarp.clone()
 	if st.Crop != nil {
 		c := *st.Crop
 		out.Crop = &c

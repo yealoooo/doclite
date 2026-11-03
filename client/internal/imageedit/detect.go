@@ -487,14 +487,16 @@ func sideEdge(lines, length int, at func(line, k int) int, dark func(int) bool, 
 	return e, true
 }
 
-// outsideMask 是 w×h 的画布纠斜 angle 度之后角上补白的像素（来自原图以外）：用同一个 deskew 转一张全黑的图，变白的就是。
-func outsideMask(w, h int, angle float64) []bool {
-	d := deskew(&Raster{W: w, H: h, Ch: 1, Pix: make([]byte, w*h)}, angle)
-	out := make([]bool, w*h)
-	for i, v := range d.Pix {
-		out[i] = v > 127
+// geometry 是缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正之后的图，和其中补白的像素（都没做时为 nil）。
+func (p *Preview) geometry(deg int, angle float64, dw *Dewarp) (*Raster, []bool) {
+	r := rotate(p.Img, deg)
+	if angle != 0 {
+		r = deskew(r, angle)
 	}
-	return out
+	if dw != nil {
+		r = dewarp(r, dw)
+	}
+	return r, dewarpOutside(r.W, r.H, angle, dw)
 }
 
 // DetectDeskew 在缩小图按 deg 转过、没纠斜的图上测文字行的倾斜（自动纠斜）：返回要纠正的角度（0.1° 一档，正数顺时针）；
@@ -503,15 +505,10 @@ func (p *Preview) DetectDeskew(deg int) (float64, bool) {
 	return detectSkew(rotate(p.Img, deg))
 }
 
-// DetectCrop 在缩小图按 deg、angle 转过、纠斜之后的图上找纸面（自动去黑边）：返回全尺寸、旋转纠斜之后的整数坐标的框
-// （Mode 为空）；纸边外没有明显的深色边、找不到纸边时为 nil。
-func (p *Preview) DetectCrop(deg int, angle float64) *Crop {
-	r := rotate(p.Img, deg)
-	var outside []bool
-	if angle != 0 {
-		r = deskew(r, angle)
-		outside = outsideMask(r.W, r.H, angle)
-	}
+// DetectCrop 在缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正（M14，可为 nil）之后的图上找纸面（自动去黑边）：返回全尺寸、
+// 旋转纠斜之后的整数坐标的框（Mode 为空）；纸边外没有明显的深色边、找不到纸边时为 nil。
+func (p *Preview) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
+	r, outside := p.geometry(deg, angle, dw)
 	x0, y0, x1, y1, ok := detectCrop(r, outside)
 	if !ok {
 		return nil
