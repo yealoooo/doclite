@@ -722,16 +722,28 @@
 - 合成样本：书页弯曲（单页靠书脊一边弯、两页摊开中间弯、弯得轻和重的、带书脊阴影的），没弯的公文、表格、竖排、照片、空白页（不能被拉坏），书脊阴影在左、右、中间、上边的，带黑边的、有深色照片的（不能被当成阴影）。
 - **完成标志：** 本地对比页：弯的行拉直了多少（行中心线的起伏前后对比），没弯的页一页都不能被拉；阴影带的纸面亮度前后对比，没阴影的页不变。
 
-### [ ] M14-2b web：修图窗口和批量面板
+### [x] M14-2b web：修图窗口和批量面板
 - 修图窗口：校正一组加"弯曲矫正"（自动、清除；转了方向、改了纠斜时开着就自动重测）；清理一组加"书脊阴影"；"颜色"一组加"锐化"；"保存后"黑白写 TIFF G4；擦除框能用 Delete / Backspace 删。
 - 批量面板：加弯曲矫正、书脊阴影、锐化；默认都关。
 - 截图：m12-image-edit、m12-image-batch 加这几项（桥在页面里模拟）。
+- **结果**（0372411，2026-11-03）：
+  - `lib/imageedit.ts`（三项的规整、比较、摘要，`normalizeDewarp`，黑白 tiff 写"TIFF（G4 压缩，黑白 1 位）"）、`lib/imagebatch.ts`、`ImageEditDialog.vue`（弯曲矫正一行、自动重测、书脊阴影、锐化、Delete / Backspace 删擦除框）、`EditStage.vue`（选中的擦除框加粗、描虚线）、`BatchPanel.vue`、`wails-mock.mjs`（detect 给 17 × 9 的网格，按页可给 null；合并时模拟重测）。截图 m12-image-edit 12/12、m12-image-batch 12/12。
+  - 和约定的出入：重测期间预览停在上一张（不按旧网格闪），不能保存，几个"自动"禁用；重测成功也提示一句；"自动"测不出时原来开着的写"原来的矫正不变"；锐化打开默认"小"；detect 带上现在的 dewarp。
+  - 遗留：M13 及更早的客户端不认识这三项时原样显示它的报错（同 M13）。
 
-### [ ] M14-2c client：锐化、TIFF G4、ICC 和 EXIF
+### [x] M14-2c client：锐化、TIFF G4、ICC 和 EXIF
 - 锐化算法和参数；黑白结果的 TIFF G4 编码（自己写，用 `golang.org/x/image/ccitt` 的解码器核对）；从原图读 ICC 和 EXIF、写进结果（JPEG、PNG、TIFF）。
 - 用仿宋、楷体的合成公文复测自动转正（正的页仍不能转错）。
 - 真实 server 上单页（黑白 TIFF G4、带 ICC 的 JPEG 和 PNG）保存，server 读出的规格对；导出 PDF 能原样嵌入 G4（不改 server）。
 - **完成标志：** 黑白页 TIFF G4 和原来 1 位 PNG 的大小对比；带 ICC、EXIF 的原图修完仍带着；锐化前后的局部对比。
+- **结果**（238a365，2026-11-03）：
+  - 新文件 `internal/imageedit/sharpen.go`、`g4.go`、`meta.go`；encode（黑白改 TIFF G4，去掉 1 位 PNG；JPEG、PNG、TIFF 写 ICC 和 EXIF；TIFF 的 IFD 写法抽成公用）、settings、batch、cleanup、source、orient 跟着改。BRIDGE.md 末尾加"实现说明（M14-2c）"。
+  - **锐化**：亮度上的 USM，|差| 不到阈值不动、到 2 倍阈值渐入；结果不超过 3×3 里最亮的（不出白边），比 3×3 最暗还暗的只留一半；彩色三通道加同一增量。small σ 0.08 mm、强度 0.75、阈值 4；medium 0.10 mm、1.2、4；large 0.13 mm、1.8、5。σ 1.0 模糊的公文字边过渡 2.67 像素 → 2.31 / 2.05 / 1.66，纸面颗粒不变。A4 300 dpi 约 20 ms。
+  - **TIFF G4**：一个条带、T6Options 0、WhiteIsZero、FillOrder 1、EOFB，DPI 照抄；x/image/ccitt、imgdecode、切块、Pillow 都解得对。A4 300 dpi 正文 104 KB（1 位 PNG）→ 53 KB，表格 57 → 27 KB，编码 29 → 7 ms；抖动的照片 681 KB → 2.7 MB（G4 的最坏情况）。
+  - **ICC 和 EXIF**：读 JPEG（APP1、分段的 APP2）、PNG（iCCP、eXIf，CRC 要对）、TIFF、WebP；防坏数据（越界不读，个数、长度有上限）。ICC 只在结果彩色且配置文件是 RGB、或结果灰度且是 GRAY 时写（CMYK 的不写）；EXIF 只写 8 项（Exif 子 IFD 另带必需的 ExifVersion 0230），方向、缩略图、GPS 不带。
+  - **仿宋、楷体**（136 页）：转错 0；楷体横排 40/40；仿宋横竖笔画差不多粗，`orientStroke` 1.05 → 1.02 后 32/40（原来 19）；竖排都测不出。M13 全部样本重跑转错仍 0，原来测得出的都还在，M12-5 多测出 1 页。
+  - 真实 server：二值化、1 位原图旋转的存成 tiff/bw；带 ICC、EXIF 的 JPEG、PNG 取回来都还在、方向是 1；15 万字节 ICC 的 JPEG 分段写对；一批 5 页（锐化 + 二值化）做完、重跑全跳过、撤销对。server 的导出用临时测试核对：8 个 G4 结果都原样嵌入（CCITTFaxDecode，K −1，不写 BlackIs1），解出来和 TIFF 一样，上传检查也收（临时测试已删）。对比页 `doclite-project/doclite-m14-compare/c/index.html`。
+  - 遗留：批量给 1 位黑白原图开锐化（没开二值化）时参数照写，出一个像素不变的新版本（同背景白化）；仿宋还有 8/40 测不出（发黄的页、1 位上细笔画断）；锐化的高斯核用了一次 `math.Exp` 再取整，不同 CPU 理论上可能差一点；发现客户端把 BlackIsZero 的 CCITT TIFF 解成反色，已在 M14-1c 修。
 
 ### [ ] M14-3 验收清单和收尾
 - 验收清单第 13 节加用例和样本（弯曲的书页、带书脊阴影的）；跑完整测试；web release，客户端编译。
