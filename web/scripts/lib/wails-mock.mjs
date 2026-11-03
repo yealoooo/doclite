@@ -28,6 +28,8 @@
 //      `installImageCleanupMock(page)`：`window.__mockCleanup(canvas, settings)` 在 canvas 上按 despeckle、whiten、adjust、grayscale、
 //      binarize 改像素（亮度对比度、灰度是 M13 加的，用 canvas 的 filter），返回二值化用的阈值（installImageBatchMock 自己装；
 //      m12-image-edit.mjs 的修图模拟也用它）。擦除框（M13）由两边的 render 在纠斜之后、裁剪之前涂成浅色（`window.__mockErase`）。
+//      M14：弯曲矫正由两边的 render 在纠斜之后、擦除之前按网格把竖条上下挪（`window.__mockDewarp`），书脊阴影在 __mockCleanup 里
+//      最先做（左边一条提亮），锐化不模拟（像素不变）；开了二值化（或黑白原图）时预览的 format 是 tiff（黑白存 TIFF G4）。
 // 3. 写法：
 //      import { installWailsMock, shellOrigin } from '../lib/wails-mock.mjs'
 //      init: (page) => installWailsMock(page, { serverUrl: 'http://192.168.1.10:9080' }, (scenario) => {
@@ -332,9 +334,12 @@ export async function installImageCleanupMock(page) {
 }
 
 /**
- * 在页面里执行（会被序列化，不能引用外部变量）。不是客户端的算法，只要截图里看得出效果：按 去噪点 → 背景白化 → 亮度对比度 → 灰度
- * → 二值化 的顺序（同 BRIDGE.md）改 canvas 的像素。
+ * 在页面里执行（会被序列化，不能引用外部变量）。不是客户端的算法，只要截图里看得出效果：按 书脊阴影 → 去噪点 → 背景白化 → 亮度对比度
+ * → 灰度 →（锐化）→ 二值化 的顺序（同 BRIDGE.md）改 canvas 的像素。
+ * - 弯曲矫正（M14）：`window.__mockDewarp(canvas, grid)` 把旋转、纠斜之后的整张图切成竖条，每条按网格在这一列上的平均位移上下挪
+ *   （正数往上挪，同壳的方向），挪出去的地方补白。
  * - 擦除（M13）：`window.__mockErase(g, erase)` 在已经按全尺寸坐标缩放好的 g 上把每个框涂成浅色（不是纸色，截图里看得出来）。
+ * - 书脊阴影（M14）：左边 18% 宽的一条从左往右渐弱地提亮（screen 白色）。锐化（M14）不模拟。
  * - 亮度对比度、灰度（M13）：canvas 的 filter（brightness(1 + b/100) contrast(1 + c/100) grayscale(1)）。
  * - 去噪点：比 128 暗的像素，周围 r 圈以内的深色连成一小块、外面一圈没有深色（孤立的小点）就涂白；r 小 1、中 2、大 3。
  * - 背景白化：不怎么带颜色、偏亮的像素往白里推（小 35%、中 60%、大 85%）；有颜色的（红章）、深色的（字）不动。
@@ -366,6 +371,34 @@ function imageCleanupMock() {
     }
     return Math.max(1, Math.min(255, at))
   }
+  window.__mockDewarp = (canvas, grid) => {
+    if (!grid || !Array.isArray(grid.dy) || grid.cols < 2 || grid.rows < 2) return
+    const w = canvas.width
+    const h = canvas.height
+    const tmp = document.createElement('canvas')
+    tmp.width = w
+    tmp.height = h
+    tmp.getContext('2d').drawImage(canvas, 0, 0)
+    const g = canvas.getContext('2d')
+    g.fillStyle = '#fff'
+    g.fillRect(0, 0, w, h)
+    // 每一列网格点上下挪的平均值（图高的万分之一），列之间线性插值。
+    const colAvg = []
+    for (let c = 0; c < grid.cols; c++) {
+      let sum = 0
+      for (let r = 0; r < grid.rows; r++) sum += grid.dy[r * grid.cols + c]
+      colAvg.push(sum / grid.rows)
+    }
+    const strip = Math.max(1, Math.round(w / 96))
+    for (let x = 0; x < w; x += strip) {
+      const f = ((x + strip / 2) / w) * (grid.cols - 1)
+      const i = Math.min(grid.cols - 2, Math.floor(f))
+      const d = colAvg[i] + (colAvg[i + 1] - colAvg[i]) * (f - i)
+      const shift = Math.round((d * h) / 10000)
+      const sw = Math.min(strip, w - x)
+      g.drawImage(tmp, x, 0, sw, h, x, -shift, sw, h)
+    }
+  }
   window.__mockErase = (g, erase) => {
     if (!Array.isArray(erase)) return
     g.save()
@@ -374,15 +407,28 @@ function imageCleanupMock() {
     g.restore()
   }
   window.__mockCleanup = (canvas, s) => {
+    const spine = s?.spine === true
     const des = s?.despeckle
     const wh = s?.whiten
     const bin = s?.binarize
     const adj = s?.adjust
     const gray = s?.grayscale
-    if (!des && !wh && !bin && !adj && !gray) return null
+    if (!spine && !des && !wh && !bin && !adj && !gray) return null
     const w = canvas.width
     const h = canvas.height
     const g = canvas.getContext('2d', { willReadFrequently: true })
+    // 书脊阴影（M14）：裁剪之后、去噪点之前；左边一条提亮。
+    if (spine) {
+      const band = Math.max(1, Math.round(w * 0.18))
+      const grad = g.createLinearGradient(0, 0, band, 0)
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.6)')
+      grad.addColorStop(1, 'rgba(255, 255, 255, 0)')
+      g.save()
+      g.globalCompositeOperation = 'screen'
+      g.fillStyle = grad
+      g.fillRect(0, 0, band, h)
+      g.restore()
+    }
     if (!des && !wh) {
       filter()
       return binarize()
@@ -486,6 +532,10 @@ function imageCleanupMock() {
  * - M13：ops 的 orient（每页 rotate 换成测出的，框跟着转；测不出不变）、holes（找到的换掉 auto 的擦除框，手动的保留，最多 30；
  *   没找到不变）、adjust（照写）、grayscale（彩色原图的页才写）；彩色原图开了灰度时预览的 color_mode 是 gray。noCleanup: true 像 M12-4 的客户端：参数、ops 里有这三项时
  *   预览、批量预览、开始处理都报 code not_supported_yet。
+ * - M14：弯曲矫正的检测（detect 的 dewarp、ops 的 dewarp）默认每页给一张 17 × 9 的网格（靠左边弯得多，按测的方向、纠斜略有不同）；
+ *   dewarps：{file_id: 网格 | null}（null = 测不出、行本来就直）按页覆盖，运行中可以改。ops 的 dewarp 每页写成测出的（测不出写 null），
+ *   没开 dewarp 而这一页原来有网格、方向或纠斜变了的重测一次（同壳）；spine、sharpen 照写。开了二值化（或黑白原图）时预览的 format
+ *   是 tiff。
  * 批次记录存在 sessionStorage（同一个标签页里换页、刷新都还在）：页面重新加载时，处理中的一批变成 paused（closed）、处理中的页回到
  * pending，像关掉客户端再打开。window.__mockBatch：{cfg, batches, pause(reason)（把最近一批停下，原因可以是 auth_required、
  * server_changed）, reset()}。
@@ -634,21 +684,39 @@ function imageBatchMock(cfg) {
     const y = Math.round(h * k)
     return { x, y, w: w - 2 * x, h: h - 2 * y }
   }
+  /** 弯曲矫正的网格（M14）：默认 17 × 9，靠左边（书脊）弯得多；按方向、纠斜略有不同（重测后看得出换了网格）。 */
+  function dewarpFor(fileId, rot, angle) {
+    if (cfg.dewarps && fileId in cfg.dewarps) return cfg.dewarps[fileId] === null ? null : JSON.parse(JSON.stringify(cfg.dewarps[fileId]))
+    const cols = 17
+    const rows = 9
+    const amp = 150 + (rot || 0) / 9 + Math.round((angle || 0) * 2)
+    const dy = []
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) dy.push(Math.round(amp * (1 - c / (cols - 1)) ** 2 * (0.7 + (0.3 * r) / (rows - 1))))
+    }
+    return { cols, rows, dy }
+  }
   const strip = (v) => JSON.stringify(v, (k, x) => (k === 'auto' ? undefined : x))
   function clean(s) {
     const out = {}
     if (s.rotate) out.rotate = s.rotate
     if (s.deskew && s.deskew.angle) out.deskew = s.deskew
+    if (s.dewarp && Array.isArray(s.dewarp.dy) && s.dewarp.dy.some((x) => x)) out.dewarp = s.dewarp
     if (Array.isArray(s.erase) && s.erase.length) out.erase = s.erase
     if (s.crop) out.crop = s.crop
+    if (s.spine) out.spine = true
     if (s.adjust && (s.adjust.brightness || s.adjust.contrast)) out.adjust = s.adjust
     if (s.grayscale) out.grayscale = true
-    for (const [k, v] of Object.entries(s)) if (!['rotate', 'deskew', 'erase', 'crop', 'adjust', 'grayscale'].includes(k) && v != null) out[k] = v
+    for (const [k, v] of Object.entries(s)) if (!['rotate', 'deskew', 'dewarp', 'erase', 'crop', 'spine', 'adjust', 'grayscale'].includes(k) && v != null) out[k] = v
     return out
   }
-  /** 合并一页（同壳）：旋转加上去或自动转正（框跟着转）→ 自动纠斜 → 去装订孔 → 自动去黑边 → 清理、颜色照写。 */
+  /**
+   * 合并一页（同壳）：旋转加上去或自动转正（框跟着转）→ 自动纠斜 → 弯曲矫正（开了就测；没开而原来有网格、方向或纠斜变了就重测）
+   * → 去装订孔 → 自动去黑边 → 书脊阴影、清理、颜色、锐化照写。
+   */
   function merge(fileId, base, before, ops) {
     const s = JSON.parse(JSON.stringify(before))
+    const geom = (x) => JSON.stringify([x.rotate || 0, x.deskew?.angle || 0])
     if (ops.rotate) turn(s, base, ops.rotate)
     if (ops.orient) {
       const want = orientFor(fileId)
@@ -657,6 +725,11 @@ function imageBatchMock(cfg) {
     if (ops.deskew) {
       const a = angleFor(fileId)
       if (a !== null) s.deskew = Math.abs(a) < 0.3 ? null : { angle: a, auto: true }
+    }
+    if (ops.dewarp || (s.dewarp && geom(s) !== geom(before))) {
+      const grid = dewarpFor(fileId, s.rotate || 0, s.deskew?.angle || 0)
+      if (grid) s.dewarp = grid
+      else delete s.dewarp
     }
     if (ops.holes) {
       const found = holesFor(fileId, base, s.rotate || 0)
@@ -669,9 +742,11 @@ function imageBatchMock(cfg) {
       const box = cropFor(fileId, base, s.rotate || 0)
       if (box) s.crop = { ...box, mode: ops.crop.mode, auto: true }
     }
+    if (ops.spine) s.spine = true
     for (const k of CLEAN) if (ops[k]) s[k] = JSON.parse(JSON.stringify(ops[k]))
     if (ops.adjust) s.adjust = { ...ops.adjust }
     if (ops.grayscale && base.color_mode === 'color') s.grayscale = true
+    if (ops.sharpen) s.sharpen = ops.sharpen
     const after = clean(s)
     return { after, changed: strip(clean(before)) !== strip(after) }
   }
@@ -694,7 +769,10 @@ function imageBatchMock(cfg) {
     }
     return imgs.get(sid)
   }
-  /** 按参数画：旋转 → 纠斜（绕中心，补白）→ 裁掉 / 涂白，缩放到 scaleFor(输出宽, 高)。 */
+  /**
+   * 按参数画：旋转 → 纠斜（绕中心，补白）→ 弯曲矫正（M14）→ 擦除 → 裁掉 / 涂白，缩放到 scaleFor(输出宽, 高)。先画旋转、纠斜之后的
+   * 整张（缩放后），弯曲矫正、擦除在它上面做，再裁。
+   */
   function render(im, s, scaleFor) {
     const W0 = im.naturalWidth
     const H0 = im.naturalHeight
@@ -706,30 +784,41 @@ function imageBatchMock(cfg) {
     const outW = cut ? crop.w : FW
     const outH = cut ? crop.h : FH
     const k = scaleFor(outW, outH)
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(outW * k))
-    canvas.height = Math.max(1, Math.round(outH * k))
-    const g = canvas.getContext('2d')
+    const full = document.createElement('canvas')
+    full.width = Math.max(1, Math.round(FW * k))
+    full.height = Math.max(1, Math.round(FH * k))
+    const g = full.getContext('2d')
     g.fillStyle = '#fff'
-    g.fillRect(0, 0, canvas.width, canvas.height)
+    g.fillRect(0, 0, full.width, full.height)
     g.save()
     g.scale(k, k)
-    if (cut) g.translate(-crop.x, -crop.y)
-    g.save()
     g.translate(FW / 2, FH / 2)
     g.rotate(((rot + angle) * Math.PI) / 180)
     g.drawImage(im, -W0 / 2, -H0 / 2)
     g.restore()
+    if (s.dewarp) window.__mockDewarp(full, s.dewarp)
+    g.save()
+    g.scale(k, k)
     window.__mockErase(g, s.erase)
     g.restore()
-    if (crop && crop.mode === 'fill') {
-      g.fillStyle = '#fff'
-      const [x, y, w, h] = [crop.x * k, crop.y * k, crop.w * k, crop.h * k]
-      g.fillRect(0, 0, canvas.width, y)
-      g.fillRect(0, y + h, canvas.width, canvas.height - y - h)
-      g.fillRect(0, y, x, h)
-      g.fillRect(x + w, y, canvas.width - x - w, h)
+    if (!cut) {
+      if (crop && crop.mode === 'fill') {
+        g.fillStyle = '#fff'
+        const [x, y, w, h] = [crop.x * k, crop.y * k, crop.w * k, crop.h * k]
+        g.fillRect(0, 0, full.width, y)
+        g.fillRect(0, y + h, full.width, full.height - y - h)
+        g.fillRect(0, y, x, h)
+        g.fillRect(x + w, y, full.width - x - w, h)
+      }
+      return { canvas: full, FW, FH, outW, outH }
     }
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(outW * k))
+    canvas.height = Math.max(1, Math.round(outH * k))
+    const c = canvas.getContext('2d')
+    c.fillStyle = '#fff'
+    c.fillRect(0, 0, canvas.width, canvas.height)
+    c.drawImage(full, crop.x * k, crop.y * k, crop.w * k, crop.h * k, 0, 0, canvas.width, canvas.height)
     return { canvas, FW, FH, outW, outH }
   }
   async function previewOf(fileId, base, s, beforeCrop = false) {
@@ -746,7 +835,8 @@ function imageBatchMock(cfg) {
       full_height: r.FH,
       output_width: r.outW,
       output_height: r.outH,
-      format: bw ? 'png' : base.mime_type === 'image/jpeg' ? 'jpeg' : base.mime_type === 'image/tiff' ? 'tiff' : 'png',
+      // 黑白的结果存 TIFF G4（M14）。
+      format: bw ? 'tiff' : base.mime_type === 'image/jpeg' ? 'jpeg' : base.mime_type === 'image/tiff' ? 'tiff' : 'png',
       color_mode: bw ? 'bw' : gray ? 'gray' : (base.color_mode ?? 'color'),
       dpi: base.dpi,
       binarize_threshold: s.binarize ? t : null,
@@ -893,9 +983,12 @@ function imageBatchMock(cfg) {
       const rot = orient?.rotate ?? (args.settings?.rotate || 0)
       const { w, h } = rotSize(snap.width_px, snap.height_px, rot)
       const angle = args.detect.includes('deskew') ? angleFor(args.fileId) : null
+      // 弯曲按测出的（或 settings 里的）方向、纠斜测（同壳；|角度| < 0.3 当 0）。
+      const useAngle = angle !== null && Math.abs(angle) >= 0.3 ? angle : args.detect.includes('deskew') ? 0 : (args.settings?.deskew?.angle ?? 0)
       return {
         orient,
         deskew: args.detect.includes('deskew') ? { angle } : null,
+        dewarp: args.detect.includes('dewarp') ? { grid: dewarpFor(args.fileId, rot, useAngle) } : null,
         crop: args.detect.includes('crop') ? cropFor(args.fileId, snap, rot) : null,
         holes: args.detect.includes('holes') ? holesFor(args.fileId, snap, rot) : null,
         full_width: w,

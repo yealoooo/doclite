@@ -24,6 +24,8 @@
 //   __mockCleanup 里 canvas 的 filter，彩色原图开了灰度时 color_mode 是 gray；擦除框超过 30 个、出了图报 invalid_settings。
 //   自动检测 imageedit_detect 用 wails-mock.mjs 的 installImageBatchMock（方向、装订孔运行中按页配置：
 //   `window.__mockBatch.cfg.orients = {file_id: 180 | null}`、`cfg.holes = {file_id: [框…]}`，默认方向 0、左边两个孔）。
+// - M14：弯曲矫正用 wails-mock.mjs 的 window.__mockDewarp（竖条上下挪）、detect 的 dewarp（默认 17 × 9 的网格，按方向、纠斜略有
+//   不同；`cfg.dewarps = {file_id: null}` 测不出），书脊阴影提亮左边一条，锐化不模拟；开了二值化时预览的 format 是 tiff。
 //
 // 截图（docs/screenshots/m12/，或 --out）：
 // - m12-edit-files：/files 右键"修图…"（中途另存 m12-edit-files-menu）→ 修图窗口：右转、纠斜 −3.2°、框选裁剪（m12-edit-crop）、
@@ -42,7 +44,7 @@
 //   （m12-edit-restore-rejected）；重扫件对话框开着时这一页被修图：选重扫件后"这一页刚被修图后回去审核了，不用再传"
 //   （m12-rescan-after-edit）。
 // - m12-edit-cleanup（M12-5）：清理一组：去噪点 大、背景白化 中（m12-edit-cleanup-on）→ 二值化自动，写预览算出的阈值、提示红章会
-//   变黑、保存后"PNG（1 位黑白，无损）"（m12-edit-binarize-auto）→ 手动从自动的阈值开始，拖到 160（m12-edit-binarize-manual）→ 保存，
+//   变黑、保存后"TIFF（G4 压缩，黑白 1 位）"（M14 起；m12-edit-binarize-auto）→ 手动从自动的阈值开始，拖到 160（m12-edit-binarize-manual）→ 保存，
 //   edit_ops 带这三项，再显示上次的参数（m12-edit-cleanup-saved）。
 // - m12-edit-cleanup-old：M12-4 的客户端（三项报 not_supported_yet）：打开去噪点后退回、三项禁用、提示升级客户端；
 //   新客户端修过三项的页在旧客户端里预览报"请升级客户端"（m12-edit-cleanup-old-page）。
@@ -55,6 +57,13 @@
 // - m13-edit-color（M13）：颜色一组：亮度 +20、对比度 −15（拖动停下后刷新），灰度打开：保存后写"灰度"（m13-edit-color-gray）→ 灰度和
 //   二值化都开时提示以二值化为准（m13-edit-gray-binarize）→ 亮度归零、保存：edit_ops 带 adjust、grayscale；下一页（灰度原图）
 //   灰度禁用"原图不是彩色的"（m13-edit-gray-disabled）→ 回到保存过的这一页（m13-edit-color）。
+// - m14-edit-dewarp（M14）：弯曲矫正的"自动"拿到 17 × 9 的网格，写"已拉直（自动）"、摘要"弯曲矫正"（m14-edit-dewarp-auto）→ 右转：
+//   等重测时显示"正在重测…"、不能保存，重测完换上新网格，预览没有按旧网格取（m14-edit-dewarp-redetect）→ 拖纠斜停下后只重测一次 →
+//   测不出时转方向："转了方向，弯曲矫正测不出，已关掉"（m14-edit-dewarp-off）→"自动"测不出"没找到弯曲的文字行，不用矫正"
+//   （m14-edit-dewarp-none）→ 再自动、保存：edit_ops 带网格，再打开写"已拉直（自动）"。
+// - m14-edit-more（M14）：书脊阴影、锐化（小 / 中 / 大）打开，摘要"书脊阴影、锐化 小"（m14-edit-spine-sharpen）→ 二值化：保存后写
+//   "TIFF（G4 压缩，黑白 1 位）"（m14-edit-tiff-g4）→ 擦除框按 Delete / Backspace 删选中的（最后拖出、点过的），焦点在滑块里时不删
+//   （m14-edit-erase-delete）→ 保存：edit_ops 带 spine、sharpen。
 
 import { createHash } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
@@ -146,7 +155,7 @@ async function editPage(call, fileId, expected, settings, bytes) {
 }
 
 /** P_01…P_16 各自的用途和准备好的状态（见 context）。 */
-const PAGES = 16
+const PAGES = 18
 const SETTINGS_V2 = { rotate: 90, deskew: { angle: -3.2 }, crop: { x: 120, y: 90, w: 2000, h: 1400, mode: 'cut' } }
 
 let ctxPromise = null
@@ -158,6 +167,7 @@ let temp = null
  * P_06 v1 通过后被修成 v2；P_07、P_08 待审（批量通过）；P_09 已驳回（重扫件对话框开着时被修图）；P_10 v2（修图）被驳回
  * （恢复旧版本要回去再审）；P_11 v2 修图（版本页签、恢复）；P_12 彩色带红章（清理三项）、P_13（旧客户端没有清理三项），都待分配。
  * M13：P_14 自动转正、P_16 擦除和找装订孔（灰度）、P_15 彩色（颜色一组），都待分配。
+ * M14：P_17 弯曲矫正、P_18 书脊阴影、锐化、TIFF G4、键盘删擦除框，都待分配。
  */
 function context() {
   ctxPromise ??= (async () => {
@@ -253,7 +263,19 @@ function editMock() {
     return images.get(sid)
   }
   const FORMAT = { 'image/jpeg': 'jpeg', 'image/tiff': 'tiff' }
-  /** 按参数画：旋转 → 纠斜（绕中心，补白）→ 裁掉 / 涂白（beforeCrop 时不裁），再缩放 scale。 */
+  const LEVELS = ['small', 'medium', 'large']
+  /** 弯曲矫正的网格（M14，同壳的校验）：cols、rows 2–25，点数 ≤ 200，dy 是 rows × cols 个 −1000～1000 的整数。 */
+  const validGrid = (g) =>
+    !!g &&
+    [g.cols, g.rows].every((n) => Number.isInteger(n) && n >= 2 && n <= 25) &&
+    g.cols * g.rows <= 200 &&
+    Array.isArray(g.dy) &&
+    g.dy.length === g.cols * g.rows &&
+    g.dy.every((x) => Number.isInteger(x) && Math.abs(x) <= 1000)
+  /**
+   * 按参数画：旋转 → 纠斜（绕中心，补白）→ 弯曲矫正（M14）→ 擦除 → 裁掉 / 涂白（beforeCrop 时不擦、不裁），再缩放 scale。先画旋转、
+   * 纠斜之后的整张（缩放后），弯曲矫正、擦除在它上面做，再裁。
+   */
   function render(im, settings, scaleFor, beforeCrop) {
     const W0 = im.naturalWidth
     const H0 = im.naturalHeight
@@ -273,40 +295,56 @@ function editMock() {
     if (erase != null && (!Array.isArray(erase) || erase.length > 30 || erase.some((b) => outside(b) || ![b.x, b.y, b.w, b.h].every(Number.isInteger)))) {
       throw { kind: 'invalid_request', code: 'invalid_settings', message: '擦除框不对（最多 30 个，整数，在旋转、纠斜之后的图内）' }
     }
+    // M14 的三项：弯曲矫正的网格、书脊阴影、锐化（同壳的校验）。
+    if (settings.dewarp != null && !validGrid(settings.dewarp)) {
+      throw { kind: 'invalid_request', code: 'invalid_settings', message: '弯曲矫正的网格不对' }
+    }
+    if (settings.spine != null && typeof settings.spine !== 'boolean') throw { kind: 'invalid_request', code: 'invalid_settings', message: 'spine 只能是 true、false' }
+    if (settings.sharpen != null && !LEVELS.includes(settings.sharpen)) throw { kind: 'invalid_request', code: 'invalid_settings', message: 'sharpen 只能是 small、medium、large' }
     const crop = beforeCrop ? null : c0
     const cut = crop && crop.mode === 'cut'
     const outW = cut ? crop.w : FW
     const outH = cut ? crop.h : FH
     const s = scaleFor(outW, outH)
-    const cw = Math.max(1, Math.round(outW * s))
-    const ch = Math.max(1, Math.round(outH * s))
-    const canvas = document.createElement('canvas')
-    canvas.width = cw
-    canvas.height = ch
-    const g = canvas.getContext('2d')
+    const full = document.createElement('canvas')
+    full.width = Math.max(1, Math.round(FW * s))
+    full.height = Math.max(1, Math.round(FH * s))
+    const g = full.getContext('2d')
     g.fillStyle = '#fff'
-    g.fillRect(0, 0, cw, ch)
+    g.fillRect(0, 0, full.width, full.height)
     g.save()
     g.scale(s, s)
-    if (cut) g.translate(-crop.x, -crop.y)
-    g.save()
     g.translate(FW / 2, FH / 2)
     g.rotate(((rot + angle) * Math.PI) / 180)
     g.drawImage(im, -W0 / 2, -H0 / 2)
     g.restore()
-    // 擦除在纠斜之后、裁剪之前；beforeCrop 时不擦（同壳）。
-    if (!beforeCrop) window.__mockErase(g, erase)
-    g.restore()
-    if (crop && crop.mode === 'fill') {
+    // 弯曲矫正在纠斜之后、擦除之前；beforeCrop 时也做（框选看的是矫正后的图，同壳）。
+    if (settings.dewarp) window.__mockDewarp(full, settings.dewarp)
+    // 擦除在弯曲矫正之后、裁剪之前；beforeCrop 时不擦（同壳）。
+    if (!beforeCrop) {
+      g.save()
+      g.scale(s, s)
+      window.__mockErase(g, erase)
+      g.restore()
+    }
+    let canvas = full
+    if (cut) {
+      canvas = document.createElement('canvas')
+      canvas.width = Math.max(1, Math.round(outW * s))
+      canvas.height = Math.max(1, Math.round(outH * s))
+      const c = canvas.getContext('2d')
+      c.fillStyle = '#fff'
+      c.fillRect(0, 0, canvas.width, canvas.height)
+      c.drawImage(full, crop.x * s, crop.y * s, crop.w * s, crop.h * s, 0, 0, canvas.width, canvas.height)
+    } else if (crop && crop.mode === 'fill') {
       g.fillStyle = '#fff'
       const [x, y, w, h] = [crop.x * s, crop.y * s, crop.w * s, crop.h * s]
-      g.fillRect(0, 0, cw, y)
-      g.fillRect(0, y + h, cw, ch - y - h)
+      g.fillRect(0, 0, full.width, y)
+      g.fillRect(0, y + h, full.width, full.height - y - h)
       g.fillRect(0, y, x, h)
-      g.fillRect(x + w, y, cw - x - w, h)
+      g.fillRect(x + w, y, full.width - x - w, h)
     }
-    // 截图里看得出是模拟：右下角写一行小字。
-    return { canvas, FW, FH, outW: crop && cut ? crop.w : FW, outH: crop && cut ? crop.h : FH }
+    return { canvas, FW, FH, outW, outH }
   }
   const toBlob = (canvas, type, q) => new Promise((r) => canvas.toBlob(r, type, q))
   // PNG 加 pHYs（DPI）：插在 IHDR 后面。
@@ -352,7 +390,7 @@ function editMock() {
       const settings = args.settings || {}
       const r = render(im, settings, (w, h) => Math.min(1, 1200 / Math.max(w, h)), !!args.beforeCrop)
       const full = render(im, settings, () => 0.0001, !!args.beforeCrop)
-      // 清理三项在裁剪之后：框选时（beforeCrop）不做。开了二值化的结果是 1 位黑白 PNG。
+      // 书脊阴影、清理三项在裁剪之后：框选时（beforeCrop）不做。开了二值化的结果是 1 位黑白，M14 起存 TIFF G4。
       const threshold = args.beforeCrop ? null : window.__mockCleanup(r.canvas, settings)
       const bw = !!settings.binarize || snap.color_mode === 'bw'
       // 彩色原图开了灰度：保存成灰度（M13；color_mode 说的是保存后的，框选时也一样）。
@@ -365,7 +403,7 @@ function editMock() {
         full_height: r.FH,
         output_width: full.outW,
         output_height: full.outH,
-        format: bw ? 'png' : (FORMAT[snap.mime_type] ?? 'png'),
+        format: bw ? 'tiff' : (FORMAT[snap.mime_type] ?? 'png'),
         color_mode: bw ? 'bw' : gray ? 'gray' : (snap.color_mode ?? 'color'),
         dpi: snap.dpi,
         binarize_threshold: settings.binarize ? threshold : null,
@@ -639,6 +677,7 @@ function eraseData(page) {
       boxes: [...(el?.querySelectorAll('[data-testid=erase-box]') ?? [])].map((b) => ({
         index: b.dataset.index,
         auto: b.dataset.auto === 'true',
+        selected: b.dataset.selected === 'true',
         x: Number(b.dataset.x),
         y: Number(b.dataset.y),
         w: Number(b.dataset.w),
@@ -647,6 +686,40 @@ function eraseData(page) {
       hint: text('edit-erase-hint'),
       status: text('edit-erase-status'),
       note: text('edit-erase-note'),
+    }
+  })
+}
+
+/** 弯曲矫正一行（M14）。 */
+function dewarpData(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('[data-testid=image-edit]')
+    const q = (id) => el?.querySelector(`[data-testid=${id}]`) ?? null
+    const note = el?.querySelector('[data-testid=edit-auto-note][data-item=dewarp]')
+    return {
+      status: q('edit-dewarp-status')?.textContent.trim() ?? null,
+      state: q('edit-dewarp-status')?.dataset.state ?? null,
+      desc: q('edit-dewarp-desc')?.textContent.trim() ?? null,
+      autoDisabled: q('edit-dewarp-auto')?.disabled ?? null,
+      clearDisabled: q('edit-dewarp-clear')?.disabled ?? null,
+      note: note?.textContent.trim() ?? null,
+      noteTone: note?.dataset.tone ?? null,
+    }
+  })
+}
+
+/** 书脊阴影、锐化（M14）。 */
+function moreData(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('[data-testid=image-edit]')
+    const q = (id) => el?.querySelector(`[data-testid=${id}]`) ?? null
+    const sw = (id) => ({ on: q(id)?.dataset.on === 'true', disabled: q(id)?.disabled ?? null })
+    return {
+      spine: sw('edit-spine'),
+      sharpen: sw('edit-sharpen'),
+      sharpenLevel: el?.querySelector('[data-testid=edit-sharpen-level].on')?.dataset.level ?? null,
+      spineNote: q('edit-spine-note')?.textContent.trim() ?? null,
+      sharpenNote: q('edit-sharpen-note')?.textContent.trim() ?? null,
     }
   })
 }
@@ -1262,9 +1335,9 @@ const shots = [
       const autoT = Number(m[1])
       d = await editData(page)
       assert(d.afterVersion === '新版本 v2（修图）：去噪点 大、背景白化 中、二值化（自动阈值）', `保存后：${d.afterVersion}`)
-      assert(d.afterFormat.startsWith('格式：PNG（1 位黑白，无损） · DPI 保持 200'), `开了二值化是黑白 PNG：${d.afterFormat}`)
+      assert(d.afterFormat.startsWith('格式：TIFF（G4 压缩，黑白 1 位） · DPI 保持 200'), `开了二值化是黑白 TIFF G4：${d.afterFormat}`)
       await page.screenshot({ path: `${OUT}/m12-edit-binarize-auto.png` })
-      console.log(`  ✓ 二值化自动：写"自动（阈值 ${autoT}）"、提示"转成纯黑白，红章会变黑，慎用"，保存后"PNG（1 位黑白，无损）"`)
+      console.log(`  ✓ 二值化自动：写"自动（阈值 ${autoT}）"、提示"转成纯黑白，红章会变黑，慎用"，保存后"TIFF（G4 压缩，黑白 1 位）"`)
 
       // 手动：从自动算出来的阈值开始，拖到 160，停下后刷新预览。
       await inEdit('[data-testid=edit-binarize-mode][data-mode=manual]')
@@ -1625,12 +1698,12 @@ const shots = [
       await waitEdit(page, p.file_id, { version: 1 })
       c = await colorData(page)
       d = await editData(page)
-      assert(c.grayBinarize === '灰度和二值化都开着：以二值化为准（结果是黑白）' && d.afterFormat.startsWith('格式：PNG（1 位黑白，无损）'), `以二值化为准：${c.grayBinarize} ${d.afterFormat}`)
+      assert(c.grayBinarize === '灰度和二值化都开着：以二值化为准（结果是黑白）' && d.afterFormat.startsWith('格式：TIFF（G4 压缩，黑白 1 位）'), `以二值化为准：${c.grayBinarize} ${d.afterFormat}`)
       await page.screenshot({ path: `${OUT}/m13-edit-gray-binarize.png` })
       await page.click('[data-testid=image-edit] [data-testid=edit-clean-op][data-op=binarize]')
       await waitEdit(page, p.file_id, { version: 1 })
       assert(!(await colorData(page)).grayBinarize, '关掉二值化后不再提示')
-      console.log('  ✓ 灰度和二值化都开：提示"以二值化为准"，保存后是 1 位黑白 PNG')
+      console.log('  ✓ 灰度和二值化都开：提示"以二值化为准"，保存后是 TIFF G4（黑白 1 位）')
 
       // 亮度归零（对比度还在）→ 保存：edit_ops 带 adjust、grayscale。
       await page.click('[data-testid=image-edit] [data-testid=edit-adjust-reset][data-op=brightness]')
@@ -1661,6 +1734,233 @@ const shots = [
       console.log('  ✓ 原图不是彩色的：灰度禁用，写"原图不是彩色的"')
       await clickIn(page, 'edit-prev')
       await waitEdit(page, p.file_id, { version: 2 })
+    },
+  },
+  {
+    name: 'm14-edit-dewarp',
+    path: '/files',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner')
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const p = ctx.P(17)
+      await openFolder(page, ctx.folder.id)
+      await rightClickFile(page, p.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      let w = await dewarpData(page)
+      assert(w.desc === '书页靠书脊弯起来的文字行拉直' && !w.status && w.clearDisabled && !w.autoDisabled, `弯曲矫正一行：${JSON.stringify(w)}`)
+
+      // "自动"：拿到网格就开上，写"已拉直（自动）"。
+      await clickIn(page, 'edit-dewarp-auto')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-dewarp-status][data-state=on]', { timeout: 8000 })
+      await waitEdit(page, p.file_id, { version: 1 })
+      let det = (await editCalls(page, 'imageedit_detect')).at(-1)
+      assert(det.detect.join() === 'dewarp' && det.snapshotId === p.snapshot_id && !det.settings.rotate && !det.settings.deskew, `detect 的参数：${JSON.stringify(det)}`)
+      let last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      const grid0 = last.settings.dewarp
+      assert(grid0?.cols === 17 && grid0.rows === 9 && grid0.dy.length === 153 && !last.beforeCrop, `预览带上网格：${JSON.stringify(last.settings).slice(0, 200)}`)
+      w = await dewarpData(page)
+      let d = await editData(page)
+      assert(w.status === '已拉直（自动）' && !w.clearDisabled && d.afterVersion === '新版本 v2（修图）：弯曲矫正' && d.dirty === 'true', `已拉直：${w.status} ${d.afterVersion}`)
+      await page.screenshot({ path: `${OUT}/m14-edit-dewarp-auto.png` })
+      console.log('  ✓ 弯曲矫正的"自动"：detect [dewarp] 拿到 17 × 9 的网格，预览带上，写"已拉直（自动）"，摘要"弯曲矫正"')
+
+      // 右转：等重测时"正在重测…"、不能保存；重测完换上新网格，预览没有按旧网格（右转之后）取过。
+      let nPreview = (await editCalls(page, 'imageedit_preview')).length
+      let nDetect = (await editCalls(page, 'imageedit_detect')).length
+      await clickIn(page, 'edit-rotate-right')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-dewarp-status][data-state=redetecting]', { timeout: 3000 })
+      d = await editData(page)
+      assert(d.saveDisabled === true && d.preview === 'loading', `重测时不能保存、预览在更新：${d.saveDisabled} ${d.preview}`)
+      await waitNote(page, 'dewarp', '转了方向，弯曲矫正已重测')
+      await waitEdit(page, p.file_id, { version: 1 })
+      let dets = (await editCalls(page, 'imageedit_detect')).slice(nDetect)
+      assert(dets.length === 1 && dets[0].detect.join() === 'dewarp' && dets[0].settings.rotate === 90, `右转后重测一次：${JSON.stringify(dets)}`)
+      let pvs = (await editCalls(page, 'imageedit_preview')).slice(nPreview)
+      const grid90 = pvs.at(-1)?.settings.dewarp
+      assert(grid90 && JSON.stringify(grid90) !== JSON.stringify(grid0), '右转后换上了新网格')
+      assert(pvs.length >= 1 && pvs.every((a) => a.settings.rotate === 90 && JSON.stringify(a.settings.dewarp) === JSON.stringify(grid90)), `右转后的预览都用新网格（${pvs.length} 次）`)
+      assert((await dewarpData(page)).status === '已拉直（自动）' && (await editData(page)).afterVersion === '新版本 v2（修图）：右转 90°、弯曲矫正', '右转后仍开着')
+      await page.screenshot({ path: `${OUT}/m14-edit-dewarp-redetect.png` })
+      console.log(`  ✓ 右转：重测时"正在重测…"、不能保存，重测一次（rotate 90）换上新网格，之后 ${pvs.length} 次预览都用新网格（没用旧网格闪一下）`)
+
+      // 拖纠斜：停下后只重测一次（按拖到的角度）。
+      nDetect = (await editCalls(page, 'imageedit_detect')).length
+      await setDeskew(page, -2)
+      await waitNote(page, 'dewarp', '改了纠斜，弯曲矫正已重测')
+      await waitEdit(page, p.file_id, { version: 1 })
+      dets = (await editCalls(page, 'imageedit_detect')).slice(nDetect)
+      assert(dets.length === 1 && dets[0].settings.deskew?.angle === -2 && dets[0].settings.rotate === 90, `拖纠斜停下后重测一次：${JSON.stringify(dets)}`)
+      d = await editData(page)
+      assert(d.afterVersion === '新版本 v2（修图）：右转 90°、纠斜 −2°、弯曲矫正', `摘要：${d.afterVersion}`)
+      console.log('  ✓ 拖纠斜到 −2°：停下后只重测一次，提示"改了纠斜，弯曲矫正已重测"')
+
+      // 测不出时转方向：关掉，提示。
+      await setDetect(page, 'dewarps', p.file_id, null)
+      await clickIn(page, 'edit-rotate-left')
+      await waitNote(page, 'dewarp', '转了方向，弯曲矫正测不出，已关掉')
+      await waitEdit(page, p.file_id, { version: 1 })
+      w = await dewarpData(page)
+      d = await editData(page)
+      last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      assert(!w.status && w.clearDisabled && w.noteTone === 'warn' && !('dewarp' in last.settings) && !last.settings.rotate, `测不出就关掉：${JSON.stringify(w)} ${JSON.stringify(last.settings)}`)
+      assert(d.afterVersion === '新版本 v2（修图）：纠斜 −2°', `关掉后的摘要：${d.afterVersion}`)
+      await page.screenshot({ path: `${OUT}/m14-edit-dewarp-off.png` })
+      console.log('  ✓ 测不出时左转：弯曲矫正关掉，提示"转了方向，弯曲矫正测不出，已关掉"')
+
+      // "自动"测不出：提示，不开。
+      await clickIn(page, 'edit-dewarp-auto')
+      await waitNote(page, 'dewarp', '没找到弯曲的文字行，不用矫正')
+      w = await dewarpData(page)
+      assert(!w.status && w.noteTone === 'warn' && (await editData(page)).afterVersion === '新版本 v2（修图）：纠斜 −2°', `测不出：${JSON.stringify(w)}`)
+      await page.screenshot({ path: `${OUT}/m14-edit-dewarp-none.png` })
+      console.log('  ✓ "自动"测不出：提示"没找到弯曲的文字行，不用矫正"，不开')
+
+      // 再自动、保存：edit_ops 带网格；再打开显示"已拉直（自动）"，不能再存。
+      await page.evaluate((fid) => delete window.__mockBatch.cfg.dewarps[fid], p.file_id)
+      await clickIn(page, 'edit-dewarp-auto')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-dewarp-status][data-state=on]', { timeout: 8000 })
+      await waitEdit(page, p.file_id, { version: 1 })
+      const grid = (await editCalls(page, 'imageedit_preview')).at(-1).settings.dewarp
+      await clickIn(page, 'edit-save')
+      await page.waitForSelector('[data-testid=image-edit][data-save=done]', { timeout: 15000 })
+      await waitEdit(page, p.file_id, { version: 2 })
+      const v2 = (await snapshotsOf(ctx, p.file_id)).at(-1)
+      const st = v2.edit_ops?.settings
+      // server 存的是 jsonb（键的顺序会变）：按值比。
+      const sameGrid = st?.dewarp?.cols === grid.cols && st.dewarp.rows === grid.rows && st.dewarp.dy.join() === grid.dy.join()
+      assert(v2.snapshot_type === 'edit' && st?.deskew?.angle === -2 && sameGrid, `v2 的 edit_ops：${JSON.stringify(v2.edit_ops).slice(0, 300)}`)
+      w = await dewarpData(page)
+      d = await editData(page)
+      assert(w.status === '已拉直（自动）' && w.state === 'on' && d.saveDisabled === true && !d.dirty, `再打开：${JSON.stringify(w)} ${d.saveDisabled}`)
+      await page.click('[data-testid=image-edit] [data-testid=edit-tab][data-tab=versions]')
+      const top = await page.$eval('[data-testid=edit-version]', (el) => el.textContent.replace(/\s+/g, ' ').trim())
+      assert(top.includes('修图：纠斜 −2°、弯曲矫正'), `版本页签的摘要：${top}`)
+      await page.click('[data-testid=image-edit] [data-testid=edit-tab][data-tab=adjust]')
+      console.log('  ✓ 再自动、保存：v2 的 edit_ops 带同一张网格，再打开写"已拉直（自动）"、参数没变不能保存，版本页签写"弯曲矫正"')
+      // 清除：关掉，可以保存；放弃，停在保存过的这一页上截图。
+      await clickIn(page, 'edit-dewarp-clear')
+      await waitEdit(page, p.file_id, { version: 2 })
+      d = await editData(page)
+      assert(!(await dewarpData(page)).status && d.dirty === 'true' && d.afterVersion === '新版本 v3（修图）：纠斜 −2°', `清除：${d.afterVersion}`)
+      await clickIn(page, 'edit-close')
+      await confirmAlert(page, '放弃修改')
+      await page.waitForFunction(() => !document.querySelector('[data-testid=image-edit]'), { timeout: 5000 })
+      await rightClickFile(page, p.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p.file_id, { version: 2 })
+      console.log('  ✓ "清除"关掉弯曲矫正（可以保存）')
+    },
+  },
+  {
+    name: 'm14-edit-more',
+    path: '/files',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      await shellInit(page, 'scanner')
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const p = ctx.P(18)
+      await openFolder(page, ctx.folder.id)
+      await rightClickFile(page, p.file_id)
+      await page.click('[data-testid=context-menu] [data-testid=menu-edit-image]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      let m = await moreData(page)
+      assert(!m.spine.on && !m.sharpen.on && !m.sharpenLevel, `书脊阴影、锐化默认关：${JSON.stringify(m)}`)
+      assert(m.spineNote === '书页靠书脊发暗的一条提亮；没有阴影的页不变' && m.sharpenNote === '字边更清楚，会改变原貌，需要时再开', `说明：${m.spineNote} / ${m.sharpenNote}`)
+      const groups = await page.$$eval('[data-testid=image-edit] .grp', (els) => els.map((g) => [...g.querySelectorAll('[data-testid=edit-spine], [data-testid=edit-clean-op], [data-testid=edit-gray], [data-testid=edit-sharpen]')].map((e) => e.dataset.op ?? e.dataset.testid.replace('edit-', '')).join(',')))
+      assert(groups.includes('spine,despeckle,whiten') && groups.includes('gray,sharpen,binarize'), `书脊阴影在去噪点上面、锐化在灰度和二值化之间：${JSON.stringify(groups)}`)
+
+      // 书脊阴影、锐化（开关默认小，点档换）。
+      await page.click('[data-testid=image-edit] [data-testid=edit-spine]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      await page.click('[data-testid=image-edit] [data-testid=edit-sharpen]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      let last = (await editCalls(page, 'imageedit_preview')).at(-1)
+      assert(last.settings.spine === true && last.settings.sharpen === 'small', `预览的参数：${JSON.stringify(last.settings)}`)
+      await page.click('[data-testid=image-edit] [data-testid=edit-sharpen-level][data-level=large]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      assert((await editCalls(page, 'imageedit_preview')).at(-1).settings.sharpen === 'large', '锐化换成大')
+      await page.click('[data-testid=image-edit] [data-testid=edit-sharpen-level][data-level=small]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      m = await moreData(page)
+      let d = await editData(page)
+      assert(m.spine.on && m.sharpen.on && m.sharpenLevel === 'small' && d.afterVersion === '新版本 v2（修图）：书脊阴影、锐化 小', `书脊阴影、锐化：${JSON.stringify(m)} ${d.afterVersion}`)
+      assert(d.afterFormat.startsWith('格式：PNG（和原图一样，无损） · DPI 保持 200'), `格式：${d.afterFormat}`)
+      await page.screenshot({ path: `${OUT}/m14-edit-spine-sharpen.png` })
+      console.log('  ✓ 书脊阴影（开关）、锐化（开关默认小，点档换大再换回小）：预览带 spine、sharpen，摘要"书脊阴影、锐化 小"')
+
+      // 二值化：保存后写 TIFF G4。
+      await page.click('[data-testid=image-edit] [data-testid=edit-clean-op][data-op=binarize]')
+      await waitEdit(page, p.file_id, { version: 1 })
+      d = await editData(page)
+      assert(d.afterFormat.startsWith('格式：TIFF（G4 压缩，黑白 1 位） · DPI 保持 200'), `黑白存 TIFF G4：${d.afterFormat}`)
+      assert(d.afterVersion === '新版本 v2（修图）：书脊阴影、锐化 小、二值化（自动阈值）', `摘要：${d.afterVersion}`)
+      await page.$eval('[data-testid=image-edit] [data-testid=edit-after]', (el) => el.scrollIntoView({ block: 'end' }))
+      await sleep(150)
+      await page.screenshot({ path: `${OUT}/m14-edit-tiff-g4.png` })
+      console.log(`  ✓ 二值化：保存后"${d.afterFormat}"`)
+
+      // 擦除框键盘删：最后拖出的选中，Delete 删；点过的选中，Backspace 删；焦点在滑块里不删。
+      await clickIn(page, 'edit-erase-toggle')
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=edit-stage][data-erasing=true]', { timeout: 5000 })
+      await waitEdit(page, p.file_id, { version: 1 })
+      await dragCrop(page, 0.15, 0.12, 0.4, 0.2)
+      await waitBoxes(page, 1)
+      await dragCrop(page, 0.55, 0.55, 0.8, 0.65)
+      await waitBoxes(page, 2)
+      await dragCrop(page, 0.2, 0.78, 0.32, 0.86)
+      await waitBoxes(page, 3)
+      let e = await eraseData(page)
+      assert(e.boxes.map((b) => b.selected).join() === 'false,false,true', `刚拖出的框选中：${JSON.stringify(e.boxes)}`)
+      const kept = e.boxes[1]
+      await page.keyboard.press('Delete')
+      await waitBoxes(page, 2)
+      e = await eraseData(page)
+      assert(e.boxes.every((b) => !b.selected) && e.hint.includes('已框 2 处'), `Delete 删掉选中的（第 3 个）：${JSON.stringify(e.boxes)}`)
+      const b0 = e.boxes[0]
+      const at = await stagePoint(page, b0.x + b0.w / 2, b0.y + b0.h / 2)
+      await page.mouse.click(at.x, at.y)
+      await page.waitForSelector('[data-testid=image-edit] [data-testid=erase-box][data-index="0"][data-selected=true]', { timeout: 3000 })
+      await page.screenshot({ path: `${OUT}/m14-edit-erase-delete.png` })
+      // 焦点在滑块里：不删。
+      await page.focus('[data-testid=image-edit] [data-testid=edit-adjust][data-op=brightness]')
+      await page.keyboard.press('Delete')
+      await page.keyboard.press('Backspace')
+      await sleep(300)
+      assert((await eraseData(page)).boxes.length === 2, '焦点在滑块里时不删')
+      await page.evaluate(() => document.activeElement?.blur())
+      await page.keyboard.press('Backspace')
+      await waitBoxes(page, 1)
+      e = await eraseData(page)
+      assert(e.boxes[0].x === kept.x && e.boxes[0].y === kept.y && e.boxes[0].w === kept.w, `Backspace 删掉点过的（第 1 个），剩下第 2 个：${JSON.stringify(e.boxes)}`)
+      // 删完同点 ×：没有选中的时按键不删。
+      await page.keyboard.press('Delete')
+      await sleep(300)
+      assert((await eraseData(page)).boxes.length === 1, '没有选中的框时按 Delete 不删')
+      d = await editData(page)
+      assert(d.afterVersion === '新版本 v2（修图）：擦除 1 处、书脊阴影、锐化 小、二值化（自动阈值）', `摘要：${d.afterVersion}`)
+      console.log('  ✓ 擦除框：刚拖出的选中，Delete 删；点过的选中，Backspace 删；焦点在滑块里、没有选中时不删；摘要"擦除 1 处"')
+
+      // 保存：edit_ops 带 spine、sharpen、erase、binarize；再打开显示上次的参数。
+      await clickIn(page, 'edit-erase-toggle')
+      await waitEdit(page, p.file_id, { version: 1 })
+      await clickIn(page, 'edit-save')
+      await page.waitForSelector('[data-testid=image-edit][data-save=done]', { timeout: 15000 })
+      await waitEdit(page, p.file_id, { version: 2 })
+      const v2 = (await snapshotsOf(ctx, p.file_id)).at(-1)
+      const st = v2.edit_ops?.settings
+      assert(st?.spine === true && st.sharpen === 'small' && st.erase?.length === 1 && st.binarize?.threshold === 0 && !('dewarp' in st), `v2 的 edit_ops：${JSON.stringify(v2.edit_ops)}`)
+      m = await moreData(page)
+      d = await editData(page)
+      assert(m.spine.on && m.sharpenLevel === 'small' && d.saveDisabled === true && d.afterVersion === '新版本 v3（修图）：擦除 1 处、书脊阴影、锐化 小、二值化（自动阈值）', `再显示上次的参数：${d.afterVersion}`)
+      console.log('  ✓ 保存：v2 的 edit_ops 带 spine、sharpen small、1 个擦除框、二值化，再显示上次的参数')
     },
   },
 ]

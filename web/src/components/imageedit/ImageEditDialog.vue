@@ -11,12 +11,19 @@
 //   看原图（原图不加任何调整的预览）；适合窗口、放大缩小、拖动。框选裁剪时预览停在裁剪之前（beforeCrop），框的坐标
 //   按 full_width / full_height 换算成全尺寸像素。
 // - "调整"：按生效顺序，校正一组：旋转（左转、右转、180°、自动；已有裁剪框、擦除框时框跟着转）、纠斜（−15～15，0.1 一档）、
-//   擦除（M13：框选、找装订孔、清除）、裁剪（框选、清除、裁掉 / 涂白）；清理一组（M12-5）：去噪点、背景白化（各一个开关加
-//   小 / 中 / 大）；颜色一组（M13）：亮度、对比度（−100～100 的滑块，同纠斜，停下后刷新预览）、灰度（原图不是彩色的禁用）、
-//   二值化（M12-5 放在清理里，M13 挪到这里；开关加 自动 / 手动；手动时 1–255 的滑块；自动时写预览给的 binarize_threshold；
-//   开着就提示红章会变黑、慎用；和灰度都开时提示以二值化为准）。客户端旧（去噪点、背景白化、二值化报 not_supported_yet）时
-//   三项退回这一页原来的、禁用，提示升级客户端。下面"保存后"写新版本号和参数摘要、格式和 DPI（预览结果的 format、color_mode、
-//   dpi：开了二值化是 1 位黑白 PNG，彩色原图开了灰度写"灰度"）、尺寸、审核状态会怎样、锁定的件会怎样。
+//   弯曲矫正（M14：自动、清除）、擦除（M13：框选、找装订孔、清除）、裁剪（框选、清除、裁掉 / 涂白）；清理一组（M12-5）：书脊阴影
+//   （M14，开关）、去噪点、背景白化（各一个开关加小 / 中 / 大）；颜色一组（M13）：亮度、对比度（−100～100 的滑块，同纠斜，停下后
+//   刷新预览）、灰度（原图不是彩色的禁用）、锐化（M14，开关加小 / 中 / 大）、二值化（M12-5 放在清理里，M13 挪到这里；开关加
+//   自动 / 手动；手动时 1–255 的滑块；自动时写预览给的 binarize_threshold；开着就提示红章会变黑、慎用；和灰度都开时提示以二值化
+//   为准）。客户端旧（去噪点、背景白化、二值化报 not_supported_yet）时三项退回这一页原来的、禁用，提示升级客户端。下面"保存后"
+//   写新版本号和参数摘要、格式和 DPI（预览结果的 format、color_mode、dpi：黑白的结果 M14 起是 TIFF G4，彩色原图开了灰度写"灰度"）、
+//   尺寸、审核状态会怎样、锁定的件会怎样。
+// - 弯曲矫正（M14）："自动"：detect ['dewarp']（按现在的旋转、纠斜），拿到网格就开上（"已拉直（自动）"），grid 为 null 提示没找到
+//   弯曲的文字行、原来的不动；"清除"关掉。网格是在某个方向、纠斜上测的（dewarpBasis）：开着时转了方向（按钮、自动转正）、改了
+//   纠斜（滑块停下、自动），停 300 毫秒后自动重测一次（detect ['dewarp']），测出就换上，测不出、出错就关掉并提示。重测完之前
+//   预览不按旧网格取（停在上一张、显示"正在更新预览"），不能保存，找黑边、装订孔先不测。
+// - 擦除框能用键盘删（M14）：框选擦除时，选中的擦除框（最后点过、拖过的，EditStage 的 selectedBox）按 Delete / Backspace 删掉，
+//   同点 ×；焦点在输入框、滑块、下拉框里时不删。
 // - 擦除（M13）："框选"进入擦除模式（和框选裁剪互斥）：预览停在擦除、裁剪之前（beforeCrop），画出所有擦除框；在图上拖出新框
 //   （可以连续拖多个），拖框移动、拖角调整（调过的找装订孔的框算手动的），框角上的 × 删掉；最多 30 个，满了提示。"找装订孔"：
 //   detect ['holes']（按现在的旋转、纠斜），找到的换掉 auto 的框、手动的保留（合起来超过 30 个时多出的不要），进入擦除模式让人
@@ -38,9 +45,11 @@
 // edit-save、edit-close、edit-prev、edit-next、edit-hold-original；edit-tab（data-tab）；edit-rotate-left/right/180、
 // edit-deskew（range）、edit-deskew-value、edit-deskew-auto、edit-crop-toggle、edit-crop-auto、edit-crop-clear、edit-crop-mode（data-mode）、
 // edit-rotate-auto、edit-erase-toggle、edit-erase-holes、edit-erase-clear、edit-erase-status、edit-erase-hint、edit-erase-note；
-// edit-auto-note（data-item：orient、deskew、erase、crop；data-tone）；edit-clean（data-unsupported）、edit-clean-op（data-op：despeckle、
-// whiten、binarize；data-on）、edit-clean-level（data-op、data-level）；edit-color、edit-adjust（data-op：brightness、contrast；range）、
-// edit-adjust-value（data-op）、edit-adjust-reset（data-op）、edit-gray（data-on）、edit-gray-note、edit-gray-binarize；
+// edit-dewarp-auto、edit-dewarp-clear、edit-dewarp-status（data-state：on、redetecting）、edit-dewarp-desc；
+// edit-auto-note（data-item：orient、deskew、dewarp、erase、crop；data-tone）；edit-clean（data-unsupported）、edit-clean-op（data-op：
+// despeckle、whiten、binarize；data-on）、edit-clean-level（data-op、data-level）；edit-spine（data-on）、edit-spine-note；edit-color、
+// edit-adjust（data-op：brightness、contrast；range）、edit-adjust-value（data-op）、edit-adjust-reset（data-op）、edit-gray（data-on）、
+// edit-gray-note、edit-gray-binarize；edit-sharpen（data-on）、edit-sharpen-level（data-level）、edit-sharpen-note；
 // edit-binarize-mode（data-mode：auto、manual）、edit-binarize-threshold（range）、edit-binarize-value、edit-binarize-auto、
 // edit-binarize-warn、edit-clean-old；edit-after（保存后）、
 // edit-after-version、edit-after-format、edit-after-review、edit-after-lock；edit-message（data-tone）、edit-reopen、edit-progress。
@@ -73,6 +82,7 @@ import {
   DESKEW_MAX,
   DESKEW_MIN,
   DESKEW_STEP,
+  DEWARP_NOTE,
   EDIT_PHASE_LABEL,
   type DetectItem,
   type EditAdjust,
@@ -90,6 +100,7 @@ import {
   formatText,
   GRAY_BINARIZE_NOTE,
   LEVEL_LABEL,
+  normalizeDewarp,
   normalizeSettings,
   noteCleanupUnsupported,
   type PreviewArgs,
@@ -100,8 +111,10 @@ import {
   sameSettings,
   saveEdit,
   settingsSummary,
+  SHARPEN_NOTE,
   shellErrorCode,
   signedText,
+  SPINE_NOTE,
   THRESHOLD_MAX,
   THRESHOLD_MIN,
   turnText,
@@ -178,6 +191,15 @@ const cropMode = ref<CropMode>('cut')
 const viewSid = ref<string | null>(null)
 const spaceHeld = ref(false)
 
+/** 方向、纠斜的写法：弯曲矫正的网格是在哪个方向、纠斜角度上测的（M14）。 */
+function geomKey(s: EditSettings): string {
+  return JSON.stringify([s.rotate ?? 0, s.deskew?.angle ?? 0])
+}
+/** 现在的弯曲矫正网格是按哪个 geomKey 测的（读进来的参数按它自己的）；没开为 null。 */
+const dewarpBasis = ref<string | null>(null)
+/** 开着弯曲矫正、方向或纠斜变了：网格对不上了，要重测（重测完之前不取预览、不能保存）。 */
+const dewarpStale = computed(() => !!settings.value.dewarp && dewarpBasis.value !== geomKey(settings.value))
+
 function clone(s: EditSettings): EditSettings {
   return JSON.parse(JSON.stringify(s)) as EditSettings
 }
@@ -187,6 +209,9 @@ function resetFile() {
   pending.clear()
   if (adjustTimer) clearTimeout(adjustTimer)
   adjustTimer = null
+  if (dewarpTimer) clearTimeout(dewarpTimer)
+  dewarpTimer = null
+  dewarpBasis.value = null
   snapshots.value = null
   placement.value = null
   initial.value = {}
@@ -206,9 +231,10 @@ function resetFile() {
   detecting.value = null
   autoNote.orient = null
   autoNote.deskew = null
+  autoNote.dewarp = null
   autoNote.erase = null
   autoNote.crop = null
-  Object.assign(levels, { despeckle: 'medium', whiten: 'medium' })
+  Object.assign(levels, { despeckle: 'medium', whiten: 'medium', sharpen: 'small' })
   binMode.value = 'auto'
   manualThreshold.value = DEFAULT_THRESHOLD
   lastThreshold.value = null
@@ -242,6 +268,8 @@ async function loadFile(fid: string | null, opts: { keep?: boolean } = {}) {
     initial.value = normalizeSettings(current.value?.edit_ops?.settings)
     // 保存之后也换成壳规整、server 存下的那一份（和刚才的一样时预览不用重取）。
     settings.value = clone(initial.value)
+    // 读进来的网格就是按这一版的方向、纠斜测的。
+    dewarpBasis.value = initial.value.dewarp ? geomKey(initial.value) : null
     cropping.value = false
     erasing.value = false
     loadState.value = 'ready'
@@ -355,7 +383,8 @@ const framing = computed(() => cropping.value || erasing.value)
 function adjustArgs(): { args: PreviewArgs; key: string; rotate: number } | null {
   const fid = fileId.value
   const sid = baseSid.value
-  if (loadState.value !== 'ready' || !fid || !sid) return null
+  // 弯曲矫正在重测：不按旧网格取（停在上一张预览，"正在更新预览"）。
+  if (loadState.value !== 'ready' || !fid || !sid || dewarpStale.value) return null
   const f = framing.value
   const s = bridgeSettings(f ? { ...settings.value, crop: null, erase: null } : settings.value)
   const key = JSON.stringify([sid, s, f])
@@ -394,7 +423,7 @@ const shownError = computed(() =>
 const previewStale = computed(() => {
   if (showing.value === 'original') return !original.value
   if (showing.value === 'version') return version.value?.sid !== viewSid.value
-  return !!adjustKey.value && adjustKey.value !== adjust.value?.key
+  return dewarpStale.value || (!!adjustKey.value && adjustKey.value !== adjust.value?.key)
 })
 const previewState = computed(() => (shownError.value && previewStale.value ? 'error' : previewStale.value ? 'loading' : 'ready'))
 
@@ -568,16 +597,18 @@ watch(
 
 // ---------- 自动（M12-4） ----------
 
-/** 正在测哪一项。 */
+/** 正在测哪一项（弯曲矫正自动重测时也是 dewarp）。 */
 const detecting = ref<DetectItem | null>(null)
-type NoteItem = 'orient' | 'deskew' | 'erase' | 'crop'
+/** 能点找黑边、装订孔、弯曲矫正的"自动"：能改参数、弯曲矫正不在等重测（这几项要在矫正后的图上测）。 */
+const detectable = computed(() => editable.value && !dewarpStale.value)
+type NoteItem = 'orient' | 'deskew' | 'dewarp' | 'erase' | 'crop'
 interface AutoNote {
   text: string
   tone: 'info' | 'warn' | 'error'
   /** 测的时候的参数：参数又变了（手动拖、框选、旋转）就不再显示。 */
   key: string
 }
-const autoNote = reactive<Record<NoteItem, AutoNote | null>>({ orient: null, deskew: null, erase: null, crop: null })
+const autoNote = reactive<Record<NoteItem, AutoNote | null>>({ orient: null, deskew: null, dewarp: null, erase: null, crop: null })
 
 function noteKey(item: NoteItem, s: EditSettings): string {
   const c = s.crop
@@ -586,6 +617,8 @@ function noteKey(item: NoteItem, s: EditSettings): string {
       return JSON.stringify([s.rotate ?? 0])
     case 'deskew':
       return JSON.stringify([s.rotate ?? 0, s.deskew ?? null])
+    case 'dewarp':
+      return JSON.stringify([s.rotate ?? 0, s.deskew?.angle ?? 0, s.dewarp ?? null])
     case 'erase':
       return JSON.stringify([s.rotate ?? 0, s.deskew?.angle ?? 0, (s.erase ?? []).map((b) => [b.x, b.y, b.w, b.h])])
     default:
@@ -603,6 +636,7 @@ function shownNote(item: NoteItem) {
 }
 const orientNote = computed(() => shownNote('orient'))
 const deskewNote = computed(() => shownNote('deskew'))
+const dewarpNote = computed(() => shownNote('dewarp'))
 const eraseNote = computed(() => shownNote('erase'))
 const cropNote = computed(() => shownNote('crop'))
 
@@ -611,12 +645,16 @@ function detectErrorText(e: unknown): string {
   return editShellErrorText(e)
 }
 
-/** 自动测：壳只用 rotate、deskew。测的项和提示的项一样（holes 的提示在 erase 上）。 */
+/**
+ * 自动测：壳只用 rotate、deskew、dewarp（找黑边、装订孔在弯曲矫正之后的图上找）。测的项和提示的项一样（holes 的提示在 erase 上）。
+ * 弯曲矫正等重测时不测找黑边、装订孔、弯曲矫正（按钮也禁用）。
+ */
 async function runDetect(item: DetectItem) {
   const noteItem: NoteItem = item === 'holes' ? 'erase' : item
   const fid = fileId.value
   const sid = baseSid.value
   if (!editable.value || !fid || !sid || detecting.value) return null
+  if (item !== 'orient' && item !== 'deskew' && dewarpStale.value) return null
   const gen = fileGen
   const s = settings.value
   detecting.value = item
@@ -624,7 +662,7 @@ async function runDetect(item: DetectItem) {
     const r = await detectEdit({
       fileId: fid,
       snapshotId: sid,
-      settings: bridgeSettings({ rotate: s.rotate, deskew: s.deskew }),
+      settings: bridgeSettings({ rotate: s.rotate, deskew: s.deskew, dewarp: s.dewarp }),
       detect: [item],
     })
     return gen === fileGen ? r : null
@@ -674,6 +712,80 @@ async function autoDeskew() {
   setNote('deskew', `自动测出 ${angleText(angle)}，可以再拖`, 'info')
 }
 
+// ---------- 弯曲矫正（M14） ----------
+
+/** "自动"：拿到网格就开上；测不出（没有弯的行、行本来就直）提示，原来的不动。 */
+async function autoDewarp() {
+  const s = settings.value
+  const basis = geomKey(s)
+  const r = await runDetect('dewarp')
+  if (!r) return
+  const grid = r.dewarp?.grid ? normalizeDewarp(r.dewarp.grid) : null
+  viewSid.value = null
+  if (!grid) {
+    setNote('dewarp', settings.value.dewarp ? '没找到弯曲的文字行，原来的矫正不变' : '没找到弯曲的文字行，不用矫正', 'warn')
+    return
+  }
+  settings.value = { ...settings.value, dewarp: grid }
+  dewarpBasis.value = basis
+}
+
+function clearDewarp() {
+  if (!editable.value) return
+  settings.value = { ...settings.value, dewarp: null }
+  dewarpBasis.value = null
+  viewSid.value = null
+}
+
+/** 方向、纠斜停下这么久再重测（拖纠斜滑块时只在停下后测）。 */
+const DEWARP_SETTLE_MS = 300
+let dewarpTimer: ReturnType<typeof setTimeout> | null = null
+
+function scheduleRedetect(delay = DEWARP_SETTLE_MS) {
+  if (dewarpTimer) clearTimeout(dewarpTimer)
+  dewarpTimer = setTimeout(() => {
+    dewarpTimer = null
+    void redetectDewarp()
+  }, delay)
+}
+
+/** 网格对不上了（转了方向、改了纠斜）：按现在的方向、纠斜重测一次，测出就换上，测不出、出错就关掉。 */
+async function redetectDewarp() {
+  const fid = fileId.value
+  const sid = baseSid.value
+  // 别的检测、保存占着：等它完了（下面的 watch 再排）。
+  if (!dewarpStale.value || !fid || !sid || detecting.value || busy.value || save.conflict || loadState.value !== 'ready') return
+  const gen = fileGen
+  const s = settings.value
+  const key = geomKey(s)
+  const old = dewarpBasis.value ? (JSON.parse(dewarpBasis.value) as [number, number]) : null
+  const what = !old || old[0] !== (s.rotate ?? 0) ? '转了方向' : '改了纠斜'
+  const off = (text: string, tone: AutoNote['tone']) => {
+    settings.value = { ...settings.value, dewarp: null }
+    dewarpBasis.value = null
+    setNote('dewarp', text, tone)
+  }
+  detecting.value = 'dewarp'
+  try {
+    const r = await detectEdit({ fileId: fid, snapshotId: sid, settings: bridgeSettings({ rotate: s.rotate, deskew: s.deskew }), detect: ['dewarp'] })
+    // 测的时候不能改参数（editable 为 false），换了页、关了窗就不要了。
+    if (gen !== fileGen || !settings.value.dewarp || geomKey(settings.value) !== key) return
+    const grid = r.dewarp?.grid ? normalizeDewarp(r.dewarp.grid) : null
+    if (!grid) {
+      off(`${what}，弯曲矫正测不出，已关掉`, 'warn')
+      return
+    }
+    settings.value = { ...settings.value, dewarp: grid }
+    dewarpBasis.value = key
+    setNote('dewarp', `${what}，弯曲矫正已重测`, 'info')
+  } catch (e) {
+    if (gen !== fileGen || !settings.value.dewarp || geomKey(settings.value) !== key) return
+    off(`${what}，弯曲矫正没能重测，已关掉：${detectErrorText(e)}`, 'error')
+  } finally {
+    if (gen === fileGen) detecting.value = null
+  }
+}
+
 async function autoCrop() {
   const r = await runDetect('crop')
   if (!r) return
@@ -716,8 +828,14 @@ async function findHoles() {
 
 /** 三项能改：能改参数、客户端有这三项。 */
 const cleanEditable = computed(() => editable.value && !cleanupUnsupported.value)
-/** 开关打开时用的档（选过的记住）。 */
-const levels = reactive<Record<'despeckle' | 'whiten', CleanLevel>>({ despeckle: 'medium', whiten: 'medium' })
+/** 有档的几项：去噪点、背景白化（M12-5）、锐化（M14，在颜色一组里）。 */
+type LevelOp = 'despeckle' | 'whiten' | 'sharpen'
+/** 开关打开时用的档（选过的记住）；锐化默认小。 */
+const levels = reactive<Record<LevelOp, CleanLevel>>({ despeckle: 'medium', whiten: 'medium', sharpen: 'small' })
+/** 这一项能改：锐化是 M14 加的，不跟着"客户端没有清理三项"禁用。 */
+function levelEditable(op: LevelOp): boolean {
+  return op === 'sharpen' ? editable.value : cleanEditable.value
+}
 const DEFAULT_THRESHOLD = 128
 const binMode = ref<'auto' | 'manual'>('auto')
 /** 手动的阈值（切到手动时从自动算出来的阈值开始）。 */
@@ -725,14 +843,14 @@ const manualThreshold = ref(DEFAULT_THRESHOLD)
 /** 最近一次不是框选时的调整预览：哪组参数、二值化实际用的阈值。 */
 const lastThreshold = ref<{ key: string; value: number | null } | null>(null)
 
-function toggleLevel(op: 'despeckle' | 'whiten') {
-  if (!cleanEditable.value) return
+function toggleLevel(op: LevelOp) {
+  if (!levelEditable(op)) return
   settings.value = { ...settings.value, [op]: settings.value[op] ? null : levels[op] }
   viewSid.value = null
 }
 
-function pickLevel(op: 'despeckle' | 'whiten', lv: CleanLevel) {
-  if (!cleanEditable.value) return
+function pickLevel(op: LevelOp, lv: CleanLevel) {
+  if (!levelEditable(op)) return
   levels[op] = lv
   settings.value = { ...settings.value, [op]: lv }
   viewSid.value = null
@@ -775,10 +893,11 @@ const autoThreshold = computed(() => {
 
 // 换一页、保存后读进来的参数：开关打开时用的档、二值化的方式跟着它。
 watch(
-  [() => settings.value.despeckle, () => settings.value.whiten, () => settings.value.binarize?.threshold],
-  ([ds, wh, t]) => {
+  [() => settings.value.despeckle, () => settings.value.whiten, () => settings.value.sharpen, () => settings.value.binarize?.threshold],
+  ([ds, wh, sh, t]) => {
     if (ds) levels.despeckle = ds
     if (wh) levels.whiten = wh
+    if (sh) levels.sharpen = sh
     if (t == null) return
     binMode.value = t === 0 ? 'auto' : 'manual'
     if (t > 0) manualThreshold.value = t
@@ -797,7 +916,14 @@ function revertCleanup(): boolean {
   return true
 }
 
-// ---------- 颜色：亮度、对比度、灰度（M13；二值化在上面） ----------
+/** 书脊阴影（M14，清理一组的第一项）。 */
+function toggleSpine() {
+  if (!editable.value) return
+  settings.value = { ...settings.value, spine: settings.value.spine ? null : true }
+  viewSid.value = null
+}
+
+// ---------- 颜色：亮度、对比度、灰度（M13）、锐化（M14，档在上面的 levels 里；二值化在上面） ----------
 
 function setAdjust(k: keyof EditAdjust, v: number) {
   const cur = settings.value.adjust ?? { brightness: 0, contrast: 0 }
@@ -899,11 +1025,12 @@ const save = reactive({
   conflict: false,
 })
 
-const canSave = computed(() => editable.value && dirty.value)
+const canSave = computed(() => editable.value && dirty.value && !dewarpStale.value)
 const saveHint = computed(() => {
   if (loadState.value !== 'ready') return null
   if (save.conflict) return '请先重新打开这一页'
   if (!dirty.value) return '参数和当前版本一样，不用保存'
+  if (dewarpStale.value) return '正在按新的方向、纠斜重测弯曲矫正，测完再保存'
   return null
 })
 
@@ -1129,6 +1256,16 @@ useEventListener(document, 'keydown', (e: KeyboardEvent) => {
     e.preventDefault()
     if (e.repeat) return
     holdOriginal(true)
+    return
+  }
+  // 框选擦除时 Delete / Backspace 删掉选中的擦除框（M14）；焦点在输入框、滑块、下拉框里时不删。
+  if ((e.key === 'Delete' || e.key === 'Backspace') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    const t = e.target as HTMLElement | null
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return
+    const i = erasePreview.value ? (stageRef.value?.selectedBox() ?? null) : null
+    if (i === null || !editable.value) return
+    e.preventDefault()
+    onRemoveBox(i)
   }
 })
 useEventListener(document, 'keyup', (e: KeyboardEvent) => {
@@ -1209,6 +1346,22 @@ const after = computed(() => {
       : '正在取预览…',
     review: reviewAfterText(),
   }
+})
+
+// ---------- 弯曲矫正的自动重测（M14；放在这里：要用到上面的 busy、save） ----------
+
+// 开着时方向、纠斜变了：停下 300 毫秒后重测（又变了就重新等）。
+watch(
+  () => (dewarpStale.value ? geomKey(settings.value) : null),
+  (k) => {
+    if (dewarpTimer) clearTimeout(dewarpTimer)
+    dewarpTimer = null
+    if (k) scheduleRedetect()
+  },
+)
+// 当时别的检测、保存占着：它们完了再等一会儿测（自动转正、自动纠斜测完还要改参数）。
+watch([detecting, busy], ([d, b]) => {
+  if (!d && !b && dewarpStale.value && !dewarpTimer) scheduleRedetect()
 })
 
 // ---------- 打开、关上（放在最后：立即执行时要用到上面的变量） ----------
@@ -1459,6 +1612,43 @@ watch(
                     :data-tone="deskewNote.tone"
                   >{{ deskewNote.text }}</p>
                   <div class="row">
+                    <span class="lab">弯曲矫正</span>
+                    <button
+                      type="button"
+                      class="tool"
+                      :disabled="!detectable"
+                      title="测文字行的弯曲，把弯的行拉直"
+                      data-testid="edit-dewarp-auto"
+                      @click="autoDewarp()"
+                    >
+                      <LoaderCircleIcon v-if="detecting === 'dewarp'" class="size-3.5 animate-spin" />自动
+                    </button>
+                    <span
+                      v-if="settings.dewarp"
+                      class="hint"
+                      data-testid="edit-dewarp-status"
+                      :data-state="dewarpStale ? 'redetecting' : 'on'"
+                    >{{ dewarpStale ? '正在重测…' : '已拉直（自动）' }}</span>
+                    <button
+                      type="button"
+                      class="tool ghost ml-auto"
+                      :disabled="!editable || !settings.dewarp"
+                      data-testid="edit-dewarp-clear"
+                      @click="clearDewarp()"
+                    >
+                      清除
+                    </button>
+                  </div>
+                  <p
+                    v-if="dewarpNote"
+                    class="hint mt-0.5 leading-relaxed"
+                    :class="{ 'text-warn': dewarpNote.tone === 'warn', 'text-destructive': dewarpNote.tone === 'error' }"
+                    data-testid="edit-auto-note"
+                    data-item="dewarp"
+                    :data-tone="dewarpNote.tone"
+                  >{{ dewarpNote.text }}</p>
+                  <p class="hint mt-0.5 mb-1.5 leading-relaxed" data-testid="edit-dewarp-desc">{{ DEWARP_NOTE }}</p>
+                  <div class="row">
                     <span class="lab">擦除</span>
                     <button
                       type="button"
@@ -1473,7 +1663,7 @@ watch(
                     <button
                       type="button"
                       class="tool"
-                      :disabled="!editable"
+                      :disabled="!detectable"
                       title="找靠近纸边、排成一排的装订孔，框出来擦掉"
                       data-testid="edit-erase-holes"
                       @click="findHoles()"
@@ -1493,7 +1683,7 @@ watch(
                     :data-tone="eraseNote.tone"
                   >{{ eraseNote.text }}</p>
                   <p v-if="erasing" class="hint mt-1 leading-relaxed" data-testid="edit-erase-hint">
-                    在图上拖出要擦的地方，可以连续拖多个；拖框移动、拖角调整，点框角上的 × 删掉。已框 {{ eraseCount }} 处（最多 {{ ERASE_MAX }} 处）。
+                    在图上拖出要擦的地方，可以连续拖多个；拖框移动、拖角调整，点框角上的 × 或按 <kbd class="kbd-inline">Delete</kbd> 删掉选中的框。已框 {{ eraseCount }} 处（最多 {{ ERASE_MAX }} 处）。
                   </p>
                   <p v-else-if="eraseCount" class="hint mt-1" data-testid="edit-erase-status">{{ eraseText(settings.erase) }}</p>
                   <p class="mt-1 mb-1.5 text-xs leading-relaxed text-warn" data-testid="edit-erase-note">{{ ERASE_NOTE }}</p>
@@ -1512,7 +1702,7 @@ watch(
                     <button
                       type="button"
                       class="tool"
-                      :disabled="!editable"
+                      :disabled="!detectable"
                       title="找纸张边缘，框住纸面（裁掉或涂白外面的黑边）"
                       data-testid="edit-crop-auto"
                       @click="autoCrop()"
@@ -1559,6 +1749,22 @@ watch(
 
                 <div class="grp" data-testid="edit-clean" :data-unsupported="cleanupUnsupported ? 'true' : undefined">
                   <h5>清理</h5>
+                  <div class="row">
+                    <button
+                      type="button"
+                      class="sw"
+                      :class="{ on: !!settings.spine }"
+                      role="switch"
+                      :aria-checked="!!settings.spine"
+                      aria-label="书脊阴影"
+                      :disabled="!editable"
+                      data-testid="edit-spine"
+                      :data-on="!!settings.spine"
+                      @click="toggleSpine()"
+                    />
+                    <span class="lab wide">书脊阴影</span>
+                  </div>
+                  <p class="hint -mt-0.5 mb-1.5 leading-relaxed" data-testid="edit-spine-note">{{ SPINE_NOTE }}</p>
                   <div v-for="op in (['despeckle', 'whiten'] as const)" :key="op" class="row">
                     <button
                       type="button"
@@ -1636,6 +1842,36 @@ watch(
                     <span v-if="baseNotColor" class="hint ml-auto" data-testid="edit-gray-note">原图不是彩色的</span>
                     <span v-else class="hint ml-auto">彩色转成灰度，红章变灰</span>
                   </div>
+                  <div class="row">
+                    <button
+                      type="button"
+                      class="sw"
+                      :class="{ on: !!settings.sharpen }"
+                      role="switch"
+                      :aria-checked="!!settings.sharpen"
+                      aria-label="锐化"
+                      :disabled="!editable"
+                      data-testid="edit-sharpen"
+                      :data-on="!!settings.sharpen"
+                      @click="toggleLevel('sharpen')"
+                    />
+                    <span class="lab wide">锐化</span>
+                    <span class="seg ml-auto" role="radiogroup" aria-label="锐化的强度">
+                      <button
+                        v-for="lv in CLEAN_LEVELS"
+                        :key="lv"
+                        type="button"
+                        role="radio"
+                        :aria-checked="settings.sharpen === lv"
+                        :class="{ on: settings.sharpen === lv }"
+                        :disabled="!editable"
+                        data-testid="edit-sharpen-level"
+                        :data-level="lv"
+                        @click="pickLevel('sharpen', lv)"
+                      >{{ LEVEL_LABEL[lv] }}</button>
+                    </span>
+                  </div>
+                  <p class="hint -mt-0.5 mb-1 leading-relaxed" data-testid="edit-sharpen-note">{{ SHARPEN_NOTE }}</p>
                   <div class="row">
                     <button
                       type="button"
@@ -1819,6 +2055,14 @@ watch(
   padding: 0 4px;
   background: #3a3a37;
   color: #ddd;
+}
+.kbd-inline {
+  font: 11px var(--font-mono);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 3px;
+  background: var(--muted);
 }
 .edit-kbd.pri {
   background: #f1f0ec;

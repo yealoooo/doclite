@@ -1,18 +1,19 @@
 <script setup lang="ts">
 // 图像处理页右栏的批量面板（M12-4，requirements 5.12"图像处理页"，Mockup 第 2 节右栏）：
 // - 各项一个开关，按生效顺序：校正一组：旋转（左转 / 右转 / 180° / 自动转正，四选一；自动转正发 orient: true，不发 rotate）、
-//   自动纠斜、去装订孔（M13，holes: true）、去黑边（裁掉 / 涂白）；清理一组（M12-5，默认都关）：去噪点、背景白化（小 / 中 / 大，
-//   选中的页都写成同一档）；颜色一组（M13，默认都关）：亮度对比度（开关加两个 −100～100 的数字框，开着时两项不能都是 0）、
-//   灰度、二值化（M12-5 放在清理里，M13 挪到这里；自动：每页自己算阈值；手动：同一个阈值 1–255，数字框；开着就提示红章会变黑、
-//   慎用）。客户端旧（去噪点、背景白化、二值化报 not_supported_yet）时三项关掉、禁用，提示升级客户端。
+//   自动纠斜、弯曲矫正（M14，dewarp: true，每页自己测）、去装订孔（M13，holes: true）、去黑边（裁掉 / 涂白）；清理一组（M12-5，
+//   默认都关）：书脊阴影（M14，spine: true）、去噪点、背景白化（小 / 中 / 大，选中的页都写成同一档）；颜色一组（M13，默认都关）：
+//   亮度对比度（开关加两个 −100～100 的数字框，开着时两项不能都是 0）、灰度、锐化（M14，小 / 中 / 大，sharpen）、二值化（M12-5
+//   放在清理里，M13 挪到这里；自动：每页自己算阈值；手动：同一个阈值 1–255，数字框；开着就提示红章会变黑、慎用）。M14 的三项
+//   默认关。客户端旧（去噪点、背景白化、二值化报 not_supported_yet）时三项关掉、禁用，提示升级客户端。
 //   只改打开的项，每页原来的其他参数保留。选中的页里有已驳回的写"其中 n 页已驳回，处理后回去再审"。
 // - 预览选中的前 3 页：`imageedit_batch_preview`（处理前后并排），翻页、刷新；开关变了停 300 毫秒自动重取；superseded 忽略；
 //   changed: false 写"这一页不会变"。
 // - "开始处理 n 页"：`imageedit_batch_start`（label 是文件夹路径）。一批最多 2000 页；有一批在处理、撤销时不能开始；上一批
 //   暂停着没做完时先确认（开始新的一批后上一批不再显示，也不能继续、撤销了）。
-// 截图脚本用的属性：data-testid=batch-panel（data-ops：JSON）；batch-op（data-op：rotate、deskew、holes、crop、despeckle、whiten、
-// adjust、grayscale、binarize；data-on）、batch-rotate（data-value：270、90、180、auto）、batch-crop-mode（data-mode）；batch-clean
-// （data-unsupported）、batch-clean-level（data-op、data-level）；batch-color、batch-adjust（data-op：brightness、contrast；数字框）、
+// 截图脚本用的属性：data-testid=batch-panel（data-ops：JSON）；batch-op（data-op：rotate、deskew、dewarp、holes、crop、spine、despeckle、
+// whiten、adjust、grayscale、sharpen、binarize；data-on）、batch-rotate（data-value：270、90、180、auto）、batch-crop-mode（data-mode）；
+// batch-clean（data-unsupported）、batch-clean-level（data-op：despeckle、whiten、sharpen；data-level）；batch-color、batch-adjust（data-op：brightness、contrast；数字框）、
 // batch-adjust-zero、batch-gray-binarize；batch-binarize-mode（data-mode：auto、manual）、batch-binarize-threshold（数字框）、
 // batch-binarize-auto、batch-binarize-warn、batch-clean-old；batch-rejected；batch-preview（data-state：idle、loading、ready、error；
 // data-file-id、data-changed）、batch-preview-prev/next/refresh、batch-preview-unchanged、batch-preview-pos；batch-start（data-reason）。
@@ -34,6 +35,7 @@ import {
   GRAY_BINARIZE_NOTE,
   LEVEL_LABEL,
   noteCleanupUnsupported,
+  SHARPEN_NOTE,
   shellErrorCode,
   THRESHOLD_MAX,
   THRESHOLD_MIN,
@@ -69,6 +71,11 @@ const rotateOn = ref(false)
 /** 'auto' 是自动转正（M13）。 */
 const rotate = ref<90 | 180 | 270 | 'auto'>(90)
 const deskewOn = ref(true)
+// 弯曲矫正、书脊阴影、锐化（M14）：默认都关。
+const dewarpOn = ref(false)
+const spineOn = ref(false)
+const sharpenOn = ref(false)
+const sharpenLevel = ref<CleanLevel>('small')
 // 去装订孔、颜色一组（M13）：默认都关。
 const holesOn = ref(false)
 const cropOn = ref(true)
@@ -90,12 +97,15 @@ const ops = computed<BatchOps>(() => {
   if (rotateOn.value && rotate.value === 'auto') o.orient = true
   else if (rotateOn.value && rotate.value !== 'auto') o.rotate = rotate.value
   if (deskewOn.value) o.deskew = true
+  if (dewarpOn.value) o.dewarp = true
   if (holesOn.value) o.holes = true
   if (cropOn.value) o.crop = { mode: cropMode.value }
+  if (spineOn.value) o.spine = true
   if (cleanOn.despeckle) o.despeckle = levels.despeckle
   if (cleanOn.whiten) o.whiten = levels.whiten
   if (adjustOn.value && !adjustZero.value) o.adjust = { brightness: clampAdjust(adjustVal.brightness), contrast: clampAdjust(adjustVal.contrast) }
   if (grayOn.value) o.grayscale = true
+  if (sharpenOn.value) o.sharpen = sharpenLevel.value
   if (cleanOn.binarize) o.binarize = { threshold: binMode.value === 'auto' ? 0 : clampThreshold(Number(threshold.value) || 128) }
   return o
 })
@@ -125,6 +135,10 @@ function pickLevel(op: 'despeckle' | 'whiten', lv: CleanLevel) {
   if (cleanupUnsupported.value) return
   levels[op] = lv
   cleanOn[op] = true
+}
+function pickSharpen(lv: CleanLevel) {
+  sharpenLevel.value = lv
+  sharpenOn.value = true
 }
 function pickBinMode(m: 'auto' | 'manual') {
   if (cleanupUnsupported.value) return
@@ -321,6 +335,11 @@ async function doStart() {
         <span class="val">每页自己测，小于 0.3° 不动</span>
       </div>
       <div class="row">
+        <button type="button" class="sw" :class="{ on: dewarpOn }" role="switch" :aria-checked="dewarpOn" data-testid="batch-op" data-op="dewarp" :data-on="dewarpOn" @click="dewarpOn = !dewarpOn" />
+        <span class="lab">弯曲矫正</span>
+        <span class="val">每页自己测，测不出的不矫正</span>
+      </div>
+      <div class="row">
         <button type="button" class="sw" :class="{ on: holesOn }" role="switch" :aria-checked="holesOn" data-testid="batch-op" data-op="holes" :data-on="holesOn" @click="holesOn = !holesOn" />
         <span class="lab">去装订孔</span>
         <span class="val">每页自己找，填成纸色</span>
@@ -345,6 +364,11 @@ async function doStart() {
     </div>
     <div class="grp" data-testid="batch-clean" :data-unsupported="cleanupUnsupported ? 'true' : undefined">
       <h5>清理</h5>
+      <div class="row">
+        <button type="button" class="sw" :class="{ on: spineOn }" role="switch" :aria-checked="spineOn" data-testid="batch-op" data-op="spine" :data-on="spineOn" @click="spineOn = !spineOn" />
+        <span class="lab">书脊阴影</span>
+        <span class="val">靠书脊发暗的一条提亮</span>
+      </div>
       <div v-for="op in (['despeckle', 'whiten'] as const)" :key="op" class="row">
         <button
           type="button"
@@ -412,6 +436,25 @@ async function doStart() {
         <span class="val">彩色的页转成灰度，红章变灰</span>
       </div>
       <div class="row">
+        <button type="button" class="sw" :class="{ on: sharpenOn }" role="switch" :aria-checked="sharpenOn" aria-label="锐化" data-testid="batch-op" data-op="sharpen" :data-on="sharpenOn" @click="sharpenOn = !sharpenOn" />
+        <span class="lab">锐化</span>
+        <span class="seg" role="radiogroup" aria-label="锐化的强度">
+          <button
+            v-for="lv in CLEAN_LEVELS"
+            :key="lv"
+            type="button"
+            role="radio"
+            :aria-checked="sharpenOn && sharpenLevel === lv"
+            :class="{ on: sharpenOn && sharpenLevel === lv }"
+            data-testid="batch-clean-level"
+            data-op="sharpen"
+            :data-level="lv"
+            @click="pickSharpen(lv)"
+          >{{ LEVEL_LABEL[lv] }}</button>
+        </span>
+      </div>
+      <p v-if="sharpenOn" class="hint pl-[34px]" data-testid="batch-sharpen-note">{{ SHARPEN_NOTE }}</p>
+      <div class="row">
         <button
           type="button"
           class="sw"
@@ -464,7 +507,9 @@ async function doStart() {
       </template>
       <p v-if="grayOn && cleanOn.binarize" class="mt-1 pl-[34px] text-xs text-muted-foreground" data-testid="batch-gray-binarize">{{ GRAY_BINARIZE_NOTE }}</p>
     </div>
-    <p class="hint leading-relaxed">只改打开的项，页上原来的其他设置保留（比如以前手动裁过的页，裁剪不变）。方向、纠斜测不出，找不到装订孔、黑边的页，这一项不变。</p>
+    <p class="hint leading-relaxed" data-testid="batch-only-on">
+      只改打开的项，页上原来的其他设置保留（比如以前手动裁过的页，裁剪不变）。方向、纠斜测不出，找不到装订孔、黑边的页，这一项不变；弯曲矫正测不出、本来就直的页不矫正；原来矫正过弯曲的页转了方向、纠斜时重测；书脊阴影找不到阴影的页不变。
+    </p>
     <p v-if="rejected" class="rounded-md bg-destructive-soft px-2.5 py-1.5 text-xs text-destructive" data-testid="batch-rejected">
       其中 {{ rejected }} 页已驳回，处理后回去再审
     </p>

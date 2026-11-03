@@ -10,7 +10,7 @@
 // （A_03 已驳回、A_05 页面之外修成 v2），跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
 //
 // 桥在页面里模拟（scripts/lib/wails-mock.mjs 的 installImageBatchMock；清理三项、亮度对比度、灰度用 window.__mockCleanup 粗略模拟）：
-// 检测返回固定值（角度 −2.4°，几页按页指定测不出、0.2°、没有黑边；方向默认 0°、装订孔默认左边 2 个，M13），批量用定时器推进、发 imageedit:batch；处理完的页用 canvas 从原图按合并后的参数生成，真的发到 server 的 edit 接口
+// 检测返回固定值（角度 −2.4°，几页按页指定测不出、0.2°、没有黑边；方向默认 0°、装订孔默认左边 2 个，M13；弯曲默认 17 × 9 的网格，M14），批量用定时器推进、发 imageedit:batch；处理完的页用 canvas 从原图按合并后的参数生成，真的发到 server 的 edit 接口
 // （带 batch_id），撤销真的调 restore；几页按页指定跳过的原因、失败（A_04 图太大、B_03 原图取不到、B_04 第一次失败）。
 // 批次记录在 sessionStorage：每张截图是新的浏览器上下文，所以每张自己开始自己的批次。
 //
@@ -37,6 +37,9 @@
 //   A_01 转 180°、带 2 个装订孔的框，测不出方向的 A_06 rotate 不变（做完的卡片 m13-batch-orient）。
 // - m13-batch-color（M13）：盒 B 只开颜色一组：亮度 10、对比度 20、灰度，预览（m13-batch-color-preview）→ 两项都是 0 不能开始、灰度和
 //   二值化都开提示以二值化为准（m13-batch-adjust-zero）→ 开始处理 4 页：彩色的 B_01 写 grayscale，灰度的 B_02 不写（m13-batch-color）。
+// - m14-batch-more（M14）：盒 B 只开弯曲矫正、书脊阴影、锐化 小（各项按生效顺序，默认都关），预览 B_01 写"弯曲矫正、…书脊阴影、…
+//   锐化 小"（m14-batch-preview）、测不出弯曲的 B_02 不写弯曲矫正 → 开始处理 4 页：batch_start 的 ops 是 {dewarp, spine, sharpen}，
+//   B_01 写 17 × 9 的网格、B_02 不写，卡片写"弯曲矫正、书脊阴影、锐化 小"（m14-batch-more）。
 // - m12-image-browser：浏览器里 /image 提示"请在客户端中使用"。
 
 import { createHash } from 'node:crypto'
@@ -926,7 +929,7 @@ const shots = [
 
       // 去装订孔：放在自动纠斜和去黑边之间（生效顺序）。
       const order = await page.$$eval('[data-testid=batch-op]', (els) => els.map((e) => e.dataset.op).join(','))
-      assert(order === 'rotate,deskew,holes,crop,despeckle,whiten,adjust,grayscale,binarize', `各项按生效顺序：${order}`)
+      assert(order === 'rotate,deskew,dewarp,holes,crop,spine,despeckle,whiten,adjust,grayscale,sharpen,binarize', `各项按生效顺序：${order}`)
       await click(page, '[data-testid=batch-op][data-op=holes]')
       await waitPreview(page)
       d = await imageData(page)
@@ -1029,6 +1032,71 @@ const shots = [
       assert(s1?.adjust?.brightness === 10 && s1.adjust.contrast === 20 && s1.grayscale === true, `B_01 的参数：${JSON.stringify(s1)}`)
       assert(s2?.adjust?.contrast === 20 && !s2.grayscale, `B_02（灰度原图）不写 grayscale：${JSON.stringify(s2)}`)
       console.log(`  ✓ 开始处理 4 页：ops 带 adjust、grayscale，做完 4 页；B_01（彩色）写 grayscale、B_02（灰度）不写；卡片写"${opsText}"`)
+    },
+  },
+  {
+    name: 'm14-batch-more',
+    path: '/image',
+    shell: true,
+    waitUntil: IDLE,
+    async init(page) {
+      const ctx = await context()
+      // 弯曲：默认每页 17 × 9 的网格，B_02 测不出。
+      await shellInit(page, 'scanner', { cfg: { stepMs: 300, dewarps: { [ctx.F('B_02').file_id]: null } } })
+    },
+    async prepare(page) {
+      const ctx = await context()
+      const F = ctx.F
+      await openImage(page, ctx.boxB.id)
+      await waitPreview(page)
+      let d = await imageData(page)
+      const ops0 = JSON.parse(d.ops)
+      assert(!ops0.dewarp && !ops0.spine && !ops0.sharpen, `弯曲矫正、书脊阴影、锐化默认关：${d.ops}`)
+      const order = await page.$$eval('[data-testid=batch-op]', (els) => els.map((e) => e.dataset.op).join(','))
+      assert(order === 'rotate,deskew,dewarp,holes,crop,spine,despeckle,whiten,adjust,grayscale,sharpen,binarize', `各项按生效顺序：${order}`)
+      const note = await page.$eval('[data-testid=batch-only-on]', (el) => el.textContent.replace(/\s+/g, ''))
+      assert(note.startsWith('只改打开的项') && note.includes('弯曲矫正测不出、本来就直的页不矫正'), `说明：${note}`)
+
+      // 只开这三项：关掉自动纠斜、去黑边；锐化点"小"就打开。
+      await click(page, '[data-testid=batch-op][data-op=deskew]')
+      await click(page, '[data-testid=batch-op][data-op=crop]')
+      await click(page, '[data-testid=batch-op][data-op=dewarp]')
+      await click(page, '[data-testid=batch-op][data-op=spine]')
+      await click(page, '[data-testid=batch-clean-level][data-op=sharpen][data-level=medium]')
+      await click(page, '[data-testid=batch-clean-level][data-op=sharpen][data-level=small]')
+      await waitPreview(page)
+      d = await imageData(page)
+      assert(d.ops === '{"dewarp":true,"spine":true,"sharpen":"small"}', `三项的 ops：${d.ops}`)
+      const sharpenNote = await page.$eval('[data-testid=batch-sharpen-note]', (el) => el.textContent.trim())
+      assert(sharpenNote === '字边更清楚，会改变原貌，需要时再开', `锐化的说明：${sharpenNote}`)
+      let pv = (await calls(page, 'imageedit_batch_preview')).at(-1)
+      assert(JSON.stringify(pv.ops) === d.ops && pv.fileId === F('B_01').file_id, `batch_preview 的参数：${JSON.stringify(pv)}`)
+      let text = await page.$eval('[data-testid=batch-preview]', (el) => el.textContent)
+      assert(/处理后（.*弯曲矫正、.*书脊阴影、.*锐化 小/.test(text), `处理后的说明：${text}`)
+      await page.screenshot({ path: `${OUT}/m14-batch-preview.png` })
+      // B_02 测不出弯曲：不写弯曲矫正，书脊阴影、锐化照写。
+      await click(page, '[data-testid=batch-preview-next]')
+      await waitPreview(page)
+      d = await imageData(page)
+      text = await page.$eval('[data-testid=batch-preview]', (el) => el.textContent)
+      assert(d.preview.fileId === F('B_02').file_id && !text.includes('弯曲矫正') && /书脊阴影.*锐化 小/.test(text), `B_02 测不出弯曲：${text}`)
+      await click(page, '[data-testid=batch-preview-prev]')
+      await waitPreview(page)
+      console.log('  ✓ 弯曲矫正、书脊阴影、锐化（小）默认关、按生效顺序；只开这三项时 ops {dewarp, spine, sharpen: small}，预览 B_01 写"弯曲矫正、…书脊阴影、…锐化 小"，测不出弯曲的 B_02 不写弯曲矫正')
+
+      // 开始处理 4 页：B_01 写网格，B_02 不写；都写 spine、sharpen。
+      await click(page, '[data-testid=batch-start]')
+      await waitCard(page, 'finished', 60000)
+      const start = (await calls(page, 'imageedit_batch_start')).at(-1)
+      assert(JSON.stringify(start.ops) === '{"dewarp":true,"spine":true,"sharpen":"small"}' && start.fileIds.length === 4, `batch_start 的 ops：${JSON.stringify(start.ops)}`)
+      d = await imageData(page)
+      const opsText = await page.$eval('[data-testid=batch-ops]', (el) => el.textContent.replace(/\s+/g, ' ').trim())
+      assert(d.counts === '完成 4 页 · 跳过 0 页' && opsText.startsWith('弯曲矫正、书脊阴影、锐化 小'), `做完：${d.counts} ${opsText}`)
+      const s1 = (await snapshotsOf(ctx, F('B_01').file_id)).at(-1).edit_ops?.settings
+      const s2 = (await snapshotsOf(ctx, F('B_02').file_id)).at(-1).edit_ops?.settings
+      assert(s1?.dewarp?.cols === 17 && s1.dewarp.rows === 9 && s1.dewarp.dy.length === 153 && s1.spine === true && s1.sharpen === 'small', `B_01 的参数：${JSON.stringify(s1).slice(0, 300)}`)
+      assert(s2 && !('dewarp' in s2) && s2.spine === true && s2.sharpen === 'small', `B_02（测不出弯曲）的参数：${JSON.stringify(s2)}`)
+      console.log(`  ✓ 开始处理 4 页：ops 带 dewarp、spine、sharpen，做完 4 页；B_01 写 17 × 9 的网格，B_02 测不出不写；卡片写"${opsText}"`)
     },
   },
   {

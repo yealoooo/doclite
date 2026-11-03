@@ -6,12 +6,15 @@
 // - 保存 `imageedit_save {fileId, snapshotId, expectedVersionNo, settings}`：壳从原图生成、编码、做封面、上传 edit，
 //   同步返回 server 的结果或原样的错误；进度是事件 `imageedit:progress`。
 // - 自动检测 `imageedit_detect {fileId, snapshotId, settings, detect}`（M12-4，修图窗口的"自动""自动去黑边"；M13 加"自动"转正、
-//   "找装订孔"）：壳在缩小图上测方向（在原图上，给的是这一页应该的 rotate，不是增量）、纠斜角度（按 settings.rotate 转过、
-//   没纠斜的图）、黑边的框和装订孔（按 rotate、deskew 转过的图），结果换算到全尺寸；测不出为 null，没找到装订孔是 []。
+//   "找装订孔"；M14 加弯曲矫正的"自动"）：壳在缩小图上测方向（在原图上，给的是这一页应该的 rotate，不是增量）、纠斜角度（按
+//   settings.rotate 转过、没纠斜的图）、弯曲（按 rotate、deskew 转过的图，给一张位移网格）、黑边的框和装订孔（按 rotate、deskew、
+//   dewarp 处理过的图），结果换算到全尺寸；测不出为 null，没找到装订孔是 []。
 // - snapshotId 一律是"原图"：当前版本的 base_snapshot_id，为空时就是当前版本自己（每次都从原图按全部参数生成）。
-// - 参数（edit_ops 的 settings）按固定顺序生效：旋转 → 纠斜 → 擦除 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 →
-//   二值化（去噪点、背景白化、二值化 M12-5；擦除、亮度对比度、灰度 M13）。裁剪框、擦除框的坐标是全尺寸原图旋转、纠斜之后的
-//   像素（预览给的 full_width × full_height）。
+// - 参数（edit_ops 的 settings）按固定顺序生效：旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 →
+//   亮度对比度 → 灰度 → 锐化 → 二值化（去噪点、背景白化、二值化 M12-5；擦除、亮度对比度、灰度 M13；弯曲矫正、书脊阴影、锐化 M14）。
+//   裁剪框、擦除框的坐标是全尺寸原图旋转、纠斜、弯曲矫正之后的像素（预览给的 full_width × full_height；弯曲矫正不改尺寸）。
+// - 弯曲矫正（M14）的网格只由自动检测给出，界面不改网格；它是在某个方向、纠斜角度上测的，方向、纠斜变了就要重测（修图窗口
+//   里自动重测，测不出就关掉）。
 // - 三个清理项 M12-4 及以前的客户端没有：预览、保存、批量带上它们时报 code `not_supported_yet`。界面第一次碰到就记在
 //   cleanupUnsupported（客户端运行中不会换版本），之后三项禁用、提示升级客户端。
 
@@ -59,23 +62,44 @@ export interface EditAdjust {
   contrast: number
 }
 
-/** 去噪点、背景白化的档。 */
+/** 去噪点、背景白化、锐化（M14）的档。 */
 export type CleanLevel = 'small' | 'medium' | 'large'
 export const CLEAN_LEVELS: readonly CleanLevel[] = ['small', 'medium', 'large']
+
+/**
+ * 弯曲矫正（M14）的位移网格：cols × rows 个点均匀铺满旋转、纠斜之后的图，dy 按行排（rows × cols 个整数，−1000～1000，图高的
+ * 万分之一）。只由自动检测给出；dy 全是 0 同 null。
+ */
+export interface EditDewarp {
+  cols: number
+  rows: number
+  dy: number[]
+}
+/** 网格的限制（同 client/BRIDGE.md）。 */
+export const DEWARP_GRID_MIN = 2
+export const DEWARP_GRID_MAX = 25
+export const DEWARP_POINTS_MAX = 200
+export const DEWARP_DY_MAX = 1000
 
 /** edit_ops 的 settings（不认识的键原样带上）。 */
 export interface EditSettings {
   rotate?: EditRotate
   deskew?: { angle: number; auto?: boolean } | null
+  /** 弯曲矫正的网格（M14，只由自动检测给出）。 */
+  dewarp?: EditDewarp | null
   /** 最多 ERASE_MAX 个，空数组同 null（M13）。 */
   erase?: EraseBox[] | null
   crop?: EditCrop | null
+  /** 书脊阴影：true 时提亮靠书脊发暗的一条；false 同 null（M14）。 */
+  spine?: boolean | null
   despeckle?: CleanLevel | null
   whiten?: CleanLevel | null
   /** 两项都是 0 同 null（M13）。 */
   adjust?: EditAdjust | null
   /** true 时彩色转灰度；false 同 null（M13）。 */
   grayscale?: boolean | null
+  /** 锐化（M14）：只调亮度的细节。 */
+  sharpen?: CleanLevel | null
   /** threshold 0 = 自动，1–255 = 手动（亮度低于阈值的算黑）。 */
   binarize?: { threshold: number } | null
   [key: string]: unknown
@@ -86,12 +110,13 @@ export interface EditPreview {
   url: string
   width: number
   height: number
-  /** 全尺寸原图旋转、纠斜之后的尺寸 = 裁剪框的坐标系。 */
+  /** 全尺寸原图旋转、纠斜之后的尺寸（弯曲矫正不改尺寸）= 裁剪框的坐标系。 */
   full_width: number
   full_height: number
   /** 保存时生成的图的尺寸。 */
   output_width: number
   output_height: number
+  /** 黑白的结果是 TIFF（G4，M14 起；之前是 1 位 PNG）。 */
   format: 'jpeg' | 'png' | 'tiff'
   color_mode: 'bw' | 'gray' | 'color'
   dpi: number | null
@@ -154,6 +179,10 @@ export const ERASE_MAX = 30
 export const ADJUST_MAX = 100
 /** 擦除一直显示的说明（requirements 5.12：界面写明）。 */
 export const ERASE_NOTE = '框里会填成纸色。只擦污渍、黑线、装订孔；批注、印章和字不要擦（档案要保持原貌）'
+/** 弯曲矫正、书脊阴影、锐化的说明（M14）。 */
+export const DEWARP_NOTE = '书页靠书脊弯起来的文字行拉直'
+export const SPINE_NOTE = '书页靠书脊发暗的一条提亮；没有阴影的页不变'
+export const SHARPEN_NOTE = '字边更清楚，会改变原貌，需要时再开'
 /** 灰度、二值化都开着时的提示。 */
 export const GRAY_BINARIZE_NOTE = '灰度和二值化都开着：以二值化为准（结果是黑白）'
 
@@ -214,22 +243,24 @@ export async function saveEdit(args: SaveArgs, onProgress: (p: EditProgress) => 
   }
 }
 
-export type DetectItem = 'orient' | 'deskew' | 'crop' | 'holes'
+export type DetectItem = 'orient' | 'deskew' | 'dewarp' | 'crop' | 'holes'
 
 export interface DetectArgs {
   fileId: string
   snapshotId: string
-  /** 窗口里现在的参数，壳只用 rotate、deskew。 */
+  /** 窗口里现在的参数，壳只用 rotate、deskew、dewarp（dewarp 只在找黑边、装订孔时用）。 */
   settings: Record<string, unknown>
   detect: DetectItem[]
 }
 
-/** `imageedit_detect` 的结果（M12-4；orient、holes 是 M13 加的）。 */
+/** `imageedit_detect` 的结果（M12-4；orient、holes 是 M13 加的，dewarp 是 M14 加的）。 */
 export interface EditDetect {
   /** detect 里没有 orient 时为 null；rotate 是这一页应该用的 settings.rotate（不是增量），null 是测不出（M13）。 */
   orient?: { rotate: EditRotate | null } | null
   /** detect 里没有 deskew 时为 null；angle 为 null 是测不出。 */
   deskew: { angle: number | null } | null
+  /** detect 里没有 dewarp 时为 null；grid 是这一页该用的 settings.dewarp，null 是测不出或行本来就直（M14）。 */
+  dewarp?: { grid: EditDewarp | null } | null
   /** 全尺寸、旋转纠斜之后的整数坐标（同 settings.crop，不带 mode）；没找到黑边为 null。 */
   crop: { x: number; y: number; w: number; h: number } | null
   /** detect 里没有 holes 时为 null，没找到是 []；坐标同 crop（M13）。 */
@@ -239,7 +270,7 @@ export interface EditDetect {
   elapsed_ms: number
 }
 
-/** 自动检测（修图窗口的"自动""自动去黑边""找装订孔"）。客户端旧（M12-2、M12-3）时 reject kind `unsupported`。 */
+/** 自动检测（修图窗口的"自动""自动去黑边""找装订孔"、弯曲矫正的"自动"）。客户端旧（M12-2、M12-3）时 reject kind `unsupported`。 */
 export function detectEdit(args: DetectArgs) {
   return invoke<EditDetect>('imageedit_detect', { ...args })
 }
@@ -277,7 +308,7 @@ export function roundAngle(a: number): number {
 }
 
 /** settings 里界面自己处理的键（其余的原样带上）。 */
-const KNOWN = new Set(['rotate', 'deskew', 'erase', 'crop', 'despeckle', 'whiten', 'adjust', 'grayscale', 'binarize'])
+const KNOWN = new Set(['rotate', 'deskew', 'dewarp', 'erase', 'crop', 'spine', 'despeckle', 'whiten', 'adjust', 'grayscale', 'sharpen', 'binarize'])
 
 function level(v: unknown): CleanLevel | null {
   return CLEAN_LEVELS.includes(v as CleanLevel) ? (v as CleanLevel) : null
@@ -301,6 +332,22 @@ function validBox(b: unknown): b is { x: number; y: number; w: number; h: number
   return [r.x, r.y, r.w, r.h].every((x) => num(x) !== null) && (r.w as number) > 0 && (r.h as number) > 0
 }
 
+/** 弯曲矫正的网格：写法对（cols、rows 2–25、点数 ≤ 200、dy 个数对、都是数）、dy 不全是 0 时取整、夹在 ±1000 里；否则 null。 */
+export function normalizeDewarp(v: unknown): EditDewarp | null {
+  if (!v || typeof v !== 'object') return null
+  const g = v as { cols?: unknown; rows?: unknown; dy?: unknown }
+  const cols = num(g.cols)
+  const rows = num(g.rows)
+  if (cols === null || rows === null || !Number.isInteger(cols) || !Number.isInteger(rows)) return null
+  if (cols < DEWARP_GRID_MIN || cols > DEWARP_GRID_MAX || rows < DEWARP_GRID_MIN || rows > DEWARP_GRID_MAX || cols * rows > DEWARP_POINTS_MAX) return null
+  if (!Array.isArray(g.dy) || g.dy.length !== cols * rows || !g.dy.every((x) => num(x) !== null)) return null
+  const dy = (g.dy as number[]).map((x) => {
+    const r = Math.max(-DEWARP_DY_MAX, Math.min(DEWARP_DY_MAX, Math.round(x)))
+    return r === 0 ? 0 : r
+  })
+  return dy.some((x) => x !== 0) ? { cols, rows, dy } : null
+}
+
 /** 读进来的 settings（当前版本的 edit_ops.settings，可能没有）规整成界面用的样子。 */
 export function normalizeSettings(raw: unknown): EditSettings {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
@@ -314,6 +361,8 @@ export function normalizeSettings(raw: unknown): EditSettings {
   const dk = src.deskew as { angle?: unknown; auto?: unknown } | null | undefined
   const angle = dk ? num(dk.angle) : null
   if (angle !== null && roundAngle(angle) !== 0) out.deskew = { angle: roundAngle(angle), ...(dk!.auto === true ? { auto: true } : {}) }
+  const dw = normalizeDewarp(src.dewarp)
+  if (dw) out.dewarp = dw
   if (Array.isArray(src.erase)) {
     const boxes = src.erase.filter(validBox).slice(0, ERASE_MAX)
     if (boxes.length) {
@@ -337,6 +386,7 @@ export function normalizeSettings(raw: unknown): EditSettings {
       ...(c.auto === true ? { auto: true } : {}),
     }
   }
+  if (src.spine === true) out.spine = true
   const ds = level(src.despeckle)
   if (ds) out.despeckle = ds
   const wh = level(src.whiten)
@@ -348,23 +398,31 @@ export function normalizeSettings(raw: unknown): EditSettings {
     if (brightness || contrast) out.adjust = { brightness, contrast }
   }
   if (src.grayscale === true) out.grayscale = true
+  const sh = level(src.sharpen)
+  if (sh) out.sharpen = sh
   const bin = src.binarize as { threshold?: unknown } | null | undefined
   const t = bin && typeof bin === 'object' ? num(bin.threshold) : null
   if (t !== null) out.binarize = { threshold: t <= 0 ? 0 : clampThreshold(t) }
   return out
 }
 
-/** 发给壳的 settings：没开的项不写（空的 erase、两项都是 0 的 adjust、false 的 grayscale 也不写）。 */
+/**
+ * 发给壳的 settings：没开的项不写（空的 erase、两项都是 0 的 adjust、false 的 grayscale、false 的 spine、dy 全是 0 的 dewarp
+ * 也不写），按生效顺序写。
+ */
 export function bridgeSettings(s: EditSettings): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   if (s.rotate) out.rotate = s.rotate
   if (s.deskew && s.deskew.angle !== 0) out.deskew = { ...s.deskew }
+  if (s.dewarp && s.dewarp.dy.some((x) => x !== 0)) out.dewarp = { cols: s.dewarp.cols, rows: s.dewarp.rows, dy: [...s.dewarp.dy] }
   if (s.erase?.length) out.erase = s.erase.map((b) => ({ ...b }))
   if (s.crop) out.crop = { ...s.crop }
+  if (s.spine) out.spine = true
   if (s.despeckle) out.despeckle = s.despeckle
   if (s.whiten) out.whiten = s.whiten
   if (s.adjust && (s.adjust.brightness || s.adjust.contrast)) out.adjust = { brightness: s.adjust.brightness, contrast: s.adjust.contrast }
   if (s.grayscale) out.grayscale = true
+  if (s.sharpen) out.sharpen = s.sharpen
   if (s.binarize) out.binarize = { threshold: s.binarize.threshold }
   for (const [k, v] of Object.entries(s)) {
     if (KNOWN.has(k)) continue
@@ -386,14 +444,14 @@ function stable(v: unknown): string {
   return JSON.stringify(v)
 }
 
-/** 比较用的写法：擦除框不看先后（同壳）。 */
+/** 比较用的写法：擦除框不看先后（同壳），弯曲矫正的网格按值比。 */
 function comparable(s: EditSettings): string {
   const o = bridgeSettings(s)
   if (Array.isArray(o.erase)) o.erase = o.erase.map(stable).sort()
   return stable(o)
 }
 
-/** 两组参数生成的图一样（"自动"只是显示用的标记，不算；擦除框不看先后）。 */
+/** 两组参数生成的图一样（"自动"只是显示用的标记，不算；擦除框不看先后；网格按值比）。 */
 export function sameSettings(a: EditSettings, b: EditSettings): boolean {
   return comparable(a) === comparable(b)
 }
@@ -427,7 +485,7 @@ export function adjustText(a: EditAdjust | null | undefined): string {
   return parts.join('、')
 }
 
-/** 参数摘要：右转 90°、纠斜 −3.2°（自动）、擦除 2 处、裁剪（自动）、亮度 +10、灰度。没有调整时"没有调整"。 */
+/** 参数摘要：右转 90°、纠斜 −3.2°（自动）、弯曲矫正、擦除 2 处、裁剪（自动）、书脊阴影、亮度 +10、灰度、锐化 小。没有调整时"没有调整"。 */
 export function settingsSummary(raw: EditSettings | Record<string, unknown> | null | undefined): string {
   const s = normalizeSettings(raw)
   const parts: string[] = []
@@ -435,12 +493,15 @@ export function settingsSummary(raw: EditSettings | Record<string, unknown> | nu
   else if (s.rotate === 180) parts.push('旋转 180°')
   else if (s.rotate === 270) parts.push('左转 90°')
   if (s.deskew) parts.push(`纠斜 ${angleText(s.deskew.angle)}${s.deskew.auto ? '（自动）' : ''}`)
+  if (s.dewarp) parts.push('弯曲矫正')
   if (s.erase?.length) parts.push(eraseText(s.erase))
   if (s.crop) parts.push(`${s.crop.mode === 'fill' ? '框外涂白' : '裁剪'}${s.crop.auto ? '（自动）' : ''}`)
+  if (s.spine) parts.push('书脊阴影')
   if (s.despeckle) parts.push(`去噪点 ${LEVEL_LABEL[s.despeckle]}`)
   if (s.whiten) parts.push(`背景白化 ${LEVEL_LABEL[s.whiten]}`)
   if (s.adjust) parts.push(adjustText(s.adjust))
   if (s.grayscale) parts.push('灰度')
+  if (s.sharpen) parts.push(`锐化 ${LEVEL_LABEL[s.sharpen]}`)
   if (s.binarize) parts.push(s.binarize.threshold ? `二值化（阈值 ${s.binarize.threshold}）` : '二值化（自动阈值）')
   return parts.length ? parts.join('、') : '没有调整'
 }
@@ -468,8 +529,12 @@ export function turnText(delta: number): string {
   return d === 90 ? '右转了 90°' : d === 270 ? '左转了 90°' : d === 180 ? '转了 180°' : '没转'
 }
 
-/** 保存后的格式：JPEG（和原图一样，质量 95）、PNG、TIFF（requirements 5.12"输出格式"）。 */
+/**
+ * 保存后的格式：JPEG（和原图一样，质量 95）、PNG、TIFF（requirements 5.12"输出格式"）。黑白的结果 M14 起是 TIFF G4；M13 及以前的
+ * 客户端给的是 1 位 PNG。
+ */
 export function formatText(format: EditPreview['format'], colorMode: EditPreview['color_mode'], baseMime: string | null | undefined): string {
+  if (format === 'tiff' && colorMode === 'bw') return 'TIFF（G4 压缩，黑白 1 位）'
   const same =
     (format === 'jpeg' && baseMime === 'image/jpeg') ||
     (format === 'png' && baseMime === 'image/png') ||
