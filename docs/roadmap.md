@@ -713,6 +713,10 @@
 - 原因：缓存启动时后台的 sweep 会删空的 `<file_id>` 目录；存入时先建目录再改名，中间正好被 sweep 删掉，改名失败（`no such file or directory`，macOS 上也见过 `invalid argument`），这一次存不进（下载白做，不出错页）。和 server 测试同时跑、`-race` 连跑 300 次能复现 2 次。
 - 改法：`imagecache` 的 `put` 改名失败时重建目录再试一次（sweep 每个目录只删一次）。同样的压力下连跑 800 次都过。
 
+### [x] M14-1c 客户端把"0 是黑"的 CCITT TIFF 解成反色（M14-2c 发现）
+- 原因：CCITT（MH、G3、G4）的白段解成 0 位，0 是白是黑由 PhotometricInterpretation 定；libtiff、macOS 的解码、server 导出 PDF（BlackIs1）都按它，`golang.org/x/image/tiff` 不管它。所以 BlackIsZero（1，Pillow 等用 libtiff 写的）的黑白 TIFF 在客户端看图、封面、修图里都是反色；最常见的 WhiteIsZero 不受影响。已经上传的这种页的封面是反的（server 不能补生成封面，要重扫或修一次图才会换）。
+- 改法：`imgdecode` 解 CCITT 压缩、BlackIsZero 的 TIFF 后反相；测试把 G4 样本的这个标签改成 1，解出来要黑白相反（和 sips、Pillow 一致）。
+
 ### [ ] M14-2a client：弯曲矫正、书脊阴影
 - 算法（`internal/imageedit`）、参数校验、检测命令的 `dewarp`、每页合并（含改了方向、纠斜时重测）、批量 ops。
 - 合成样本：书页弯曲（单页靠书脊一边弯、两页摊开中间弯、弯得轻和重的、带书脊阴影的），没弯的公文、表格、竖排、照片、空白页（不能被拉坏），书脊阴影在左、右、中间、上边的，带黑边的、有深色照片的（不能被当成阴影）。

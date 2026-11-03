@@ -1,9 +1,11 @@
 package imgdecode
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"image"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -139,4 +141,66 @@ func meanRGB(img image.Image, x0, y0, x1, y1 float64) [3]float64 {
 		}
 	}
 	return [3]float64{sum[0] / n, sum[1] / n, sum[2] / n}
+}
+
+// CCITT 的 0 位是白是黑看 PhotometricInterpretation：把 G4 样本（WhiteIsZero）的这个标签改成 BlackIsZero，解出来要和原样本
+// 黑白相反（libtiff、macOS 的 sips 都这样解；x/image/tiff 自己解会和原样本一样）。
+func TestCCITTBlackIsZero(t *testing.T) {
+	path := filepath.Join(samplesDir, "tiff-g4-1bit.tif")
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := readIFD(bytesReaderAt(b), int64(len(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := int64(src.bo.Uint32(b[4:]))
+	count := int64(src.bo.Uint16(b[first:]))
+	patched := false
+	for i := range count {
+		e := b[first+2+i*12:]
+		if src.bo.Uint16(e) == tagPhotometric {
+			src.bo.PutUint16(e[8:], 1)
+			patched = true
+		}
+	}
+	if !patched {
+		t.Fatal("样本没有 PhotometricInterpretation")
+	}
+	bz := filepath.Join(t.TempDir(), "g4-blackiszero.tif")
+	if err := os.WriteFile(bz, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	decode := func(p string) *image.Gray {
+		s, err := Open(p, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := s.Decode(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return img.(*image.Gray)
+	}
+	want, got := decode(path), decode(bz)
+	for i, v := range want.Pix {
+		want.Pix[i] = 255 - v
+	}
+	if !bytes.Equal(want.Pix, got.Pix) {
+		t.Error("BlackIsZero 的 G4 解出来没有和 WhiteIsZero 的黑白相反")
+	}
+}
+
+type bytesReaderAt []byte
+
+func (b bytesReaderAt) ReadAt(p []byte, off int64) (int, error) {
+	if off >= int64(len(b)) {
+		return 0, io.EOF
+	}
+	n := copy(p, b[off:])
+	if n < len(p) {
+		return n, io.EOF
+	}
+	return n, nil
 }

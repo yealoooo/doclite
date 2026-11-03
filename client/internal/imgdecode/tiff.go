@@ -35,6 +35,9 @@ const (
 	tagJPEGIF          = 513 // 旧式 JPEG：JPEGInterchangeFormat
 	tagJPEGIFLength    = 514
 
+	compMH    = 2
+	compG3    = 3
+	compG4    = 4
 	compOJPEG = 6
 	compJPEG  = 7
 
@@ -207,8 +210,13 @@ func (s *Source) TIFFSamples() (bits, samples int, ok bool) {
 }
 
 // decodeTIFF：JPEG 压缩的自己解，其余交给 x/image/tiff。第一个 IFD 读不出来时也交给它（由它报错）。
+//
+// CCITT（MH、G3、G4）压缩：码里的白段解成 0 位、黑段解成 1 位，0 是白还是黑由 PhotometricInterpretation 定（libtiff、
+// 系统的解码、server 导出 PDF 的 BlackIs1 都这样）；x/image/tiff 不管它，总把白段解成白，所以 BlackIsZero（1，Pillow 等
+// 用 libtiff 写的）的解出来是反色，这里再反过来。
 func decodeTIFF(ctx context.Context, r *ctxFile, size int64) (image.Image, error) {
 	d, err := readIFD(r, size)
+	ccittBlackIsZero := false
 	if err == nil {
 		var comp uint32
 		comp, err = d.uint(tagCompression, 1)
@@ -219,6 +227,18 @@ func decodeTIFF(ctx context.Context, r *ctxFile, size int64) (image.Image, error
 			}
 			return l.decode(ctx, r)
 		}
+		if err == nil && (comp == compMH || comp == compG3 || comp == compG4) {
+			pi, err := d.uint(tagPhotometric, 0)
+			ccittBlackIsZero = err == nil && pi == 1
+		}
 	}
-	return tiff.Decode(r)
+	img, err := tiff.Decode(r)
+	if err == nil && ccittBlackIsZero {
+		if g, ok := img.(*image.Gray); ok {
+			for i := range g.Pix {
+				g.Pix[i] = 255 - g.Pix[i]
+			}
+		}
+	}
+	return img, err
 }
