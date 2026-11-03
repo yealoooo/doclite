@@ -1,11 +1,13 @@
 // Package imageedit 是修图的处理引擎（requirements 5.12、第 6 节"修图引擎"）：参数模型（edit_ops 的 settings）、
-// 按固定顺序从原图生成（旋转 → 纠斜 → 擦除 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 → 二值化）、
-// 按输出规则编码（JPEG 质量 95、PNG、1 位 PNG、TIFF Deflate，DPI 照抄原图）。纯算法加编码，不依赖壳；解码用 internal/imgdecode，读像素、转正
-// 用 internal/tiles（和封面、切块同一套），内存预算和它们共用（tiles.MemoryBudget）。
+// 按固定顺序从原图生成（旋转 → 纠斜 → 擦除 → 裁剪 / 涂白 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 → 锐化 → 二值化）、
+// 按输出规则编码（JPEG 质量 95、PNG、1 位 TIFF G4、TIFF Deflate，DPI 照抄原图，带上原图的 ICC 和 EXIF 的几项）。
+// 纯算法加编码，不依赖壳；解码用 internal/imgdecode，读像素、转正用 internal/tiles（和封面、切块同一套），内存预算和
+// 它们共用（tiles.MemoryBudget）。
 //
 // M12-2 有旋转、手动纠斜、裁剪和涂白；M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）和批量处理每页的
 // 参数合并（batch.go）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）；M13 加了自动转正（orient.go）、擦除和找装订孔
-// （erase.go、holes.go）、亮度对比度和灰度（adjust.go）。
+// （erase.go、holes.go）、亮度对比度和灰度（adjust.go）；M14 加了锐化（sharpen.go）、黑白存 TIFF G4（g4.go）、
+// 保留 ICC 和 EXIF（meta.go）。
 // 同一组参数生成两次结果逐字节一样：几何变换、清理全用整数运算（纠斜的三角函数只在开头算一次、换成定点数；清理用
 // 查表和定点数），多线程只按行分工，压缩器是确定的。
 package imageedit
@@ -40,8 +42,10 @@ type Settings struct {
 	// Adjust 是亮度、对比度（M13，各 −100～100）：两项都是 0 时规整成 nil（不写）。
 	Adjust *Adjust `json:"adjust,omitempty"`
 	// Grayscale：彩色转灰度（M13）；false 不写。
-	Grayscale bool      `json:"grayscale,omitempty"`
-	Binarize  *Binarize `json:"binarize,omitempty"`
+	Grayscale bool `json:"grayscale,omitempty"`
+	// Sharpen 是锐化（M14，sharpen.go）：small / medium / large。
+	Sharpen  *string   `json:"sharpen,omitempty"`
+	Binarize *Binarize `json:"binarize,omitempty"`
 }
 
 // EraseBox 是一个擦除框。Auto 是"找装订孔"找到的（只用来显示；批量"去装订孔"只换掉 auto 的框）。
@@ -116,7 +120,7 @@ func errorf(code, format string, args ...any) *Error {
 
 func invalid(format string, args ...any) *Error { return errorf(CodeInvalidSettings, format, args...) }
 
-// levels 是去噪点、背景白化的档位。
+// levels 是去噪点、背景白化、锐化（M14）的档位。
 var levels = map[string]bool{"small": true, "medium": true, "large": true}
 
 // ParseSettings 解析、校验页面给的 settings（JSON 对象）：不认识的键、类型不对、取值超出范围是 invalid_settings。
@@ -151,9 +155,9 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 			return Settings{}, invalid("裁剪的方式只能是 cut（裁掉）或 fill（涂白）")
 		}
 	}
-	for _, v := range []*string{st.Despeckle, st.Whiten} {
+	for _, v := range []*string{st.Despeckle, st.Whiten, st.Sharpen} {
 		if v != nil && !levels[*v] {
-			return Settings{}, invalid("去噪点、背景白化只能是 small、medium、large 或 null")
+			return Settings{}, invalid("去噪点、背景白化、锐化只能是 small、medium、large 或 null")
 		}
 	}
 	if b := st.Binarize; b != nil && (b.Threshold < 0 || b.Threshold > 255) {

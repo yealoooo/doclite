@@ -77,7 +77,7 @@ func TestBatchPreviewSettingsBefore(t *testing.T) {
 	if p := preview(); string(p.SettingsBefore) != `{"rotate":180}` || p.SettingsAfter.Rotate != 270 {
 		t.Fatalf("有参数时 settings_before：%s %+v", p.SettingsBefore, p.SettingsAfter)
 	}
-	// 开二值化：处理后的预览是 1 位 PNG、黑白，带这次用的阈值；处理前的没有阈值（null）。
+	// 开二值化：处理后保存成 1 位 TIFF G4（M14）、黑白，带这次用的阈值；处理前的没有阈值（null）。
 	res, err := b.Invoke(context.Background(), "imageedit_batch_preview",
 		json.RawMessage(`{"fileId":"`+fid+`","ops":{"whiten":"medium","binarize":{"threshold":0}}}`))
 	if err != nil {
@@ -85,7 +85,7 @@ func TestBatchPreviewSettingsBefore(t *testing.T) {
 	}
 	p := res.(*BatchPreview)
 	raw, _ := json.Marshal(p.Before)
-	if a := p.After; a.Format != "png" || a.ColorMode != "bw" || a.BinarizeThreshold == nil || *a.BinarizeThreshold < 1 ||
+	if a := p.After; a.Format != "tiff" || a.ColorMode != "bw" || a.BinarizeThreshold == nil || *a.BinarizeThreshold < 1 ||
 		!bytes.Contains(raw, []byte(`"binarize_threshold":null`)) || *p.SettingsAfter.Whiten != "medium" {
 		t.Fatalf("开二值化的批量预览：%+v，处理前 %s", p.After, raw)
 	}

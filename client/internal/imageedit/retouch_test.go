@@ -124,7 +124,7 @@ func TestAdjustGray(t *testing.T) {
 		{"tiff-lzw-rgb.tif", imagehdr.TIFF, imagehdr.ColorGray},
 		{"png-alpha.png", imagehdr.PNG, imagehdr.ColorGray},
 		{"jpeg-gray.jpg", imagehdr.JPEG, imagehdr.ColorGray},
-		{"bmp-1bit.bmp", imagehdr.PNG, imagehdr.ColorBW},
+		{"bmp-1bit.bmp", imagehdr.TIFF, imagehdr.ColorBW},
 	} {
 		path := filepath.Join(samplesDir, tc.file)
 		p, err := Generate(context.Background(), path, gray, GenerateOptions{})

@@ -670,6 +670,58 @@ BatchPage = {
 - **耗时**（M3 Pro，A4 300 dpi 彩色 JPEG）：缩小图上转正约 60 ms、找装订孔约 35 ms；批量一页（解码 + 转正、纠斜、找装订孔
   + 擦除 + 亮度对比度 + 灰度 + 编码，不含上传）约 0.3 秒。
 
+**实现说明**（M14-2c，客户端；不改上面的约定。参数是在合成的公文扫描件上调的，常量在 `internal/imageedit` 的 `sharpen.go`、
+`orient.go`，拿到真实扫描件后和 M12、M13 的一起重调）：
+
+- **锐化**（`sharpen.go`）：USM，只做在亮度上。Y 是亮度（灰度图就是像素，彩色按 0.299/0.587/0.114），B 是 Y 的高斯模糊，
+  d = Y − B：|d| ≤ 阈值的不动（纸面的颗粒、JPEG 的噪点），阈值到 2 倍阈值之间按 (|d| − 阈值) / 阈值 逐渐加上，≥ 2 倍的整个加上：
+  Y' = Y + 强度 × d。再限制过冲：Y' 不超过 Y 的 3×3 邻域里最亮的（不比旁边的纸白，不出白边；纠斜补白的角、涂白的框边上也
+  不起线），比 3×3 里最暗的还暗的部分只留一半（模糊成灰的细笔画能加深，粗笔画、红章的边上不起明显的黑圈）。灰度图写 Y'；
+  彩色三个通道各加同一个 Y' − Y（碰到 0、255 截断），色相不变、不出彩边。
+
+  | 档 | σ | 300 dpi 约 | 强度 | 阈值（亮度级） |
+  |---|---|---|---|---|
+  | `small` | 0.08 mm | 0.9 像素 | 0.75 | 4 |
+  | `medium` | 0.10 mm | 1.2 像素 | 1.2 | 4 |
+  | `large` | 0.13 mm | 1.5 像素 | 1.8 | 5 |
+
+  σ 按原图 DPI（没写按 300）× 缩小的比例换算，取到 1/16 像素，不到 0.25 像素（缩得很小的图）不锐化；核半径 ceil(3σ)，权重
+  换成和为 4096 的整数，横、纵两遍整数卷积，增量查表；多线程按行分段（每段 64 行，都读同一份不变的亮度副本），同一组参数
+  结果一样。1 位黑白的原图没开二值化时不锐化（结果照样阈值成黑白，开不开一样）。内存：整张处理多一份亮度（每像素 1 字节）。
+  耗时（M3 Pro，A4 300 dpi）：全尺寸约 20 ms，预览（长边 2400）约 8–11 ms。效果（合成的公文，先按 σ 1.0–1.6 像素模糊）：
+  σ 1.0 的那页字边 10%–90% 的过渡从 2.67 像素到 2.31 / 2.05 / 1.66，纸面亮度的标准差不变（2.82），字边 3 像素内比纸白的像素 0。
+- **黑白存 TIFF G4**（`g4.go`、`encode.go`）：自己写的 T.6 编码器：每行记下变化点，和上一行（第一行对假想的全白行）按通过、
+  垂直（|a1 − b1| ≤ 3）、水平三种模式编码，游程码是 T.4 的表 2、表 3（超过 2560 的先写若干个 2560 的扩展组合码），不用扩展码
+  （非压缩模式）；高位在前，最后写 EOFB（两个 EOL）、补齐到整字节；像素 < 128 算黑。文件是小端的经典 TIFF：文件头、一个条带
+  （从偏移 8 起）、IFD0：ImageWidth、ImageLength（LONG）、BitsPerSample 1、Compression 4、PhotometricInterpretation 0
+  （WhiteIsZero：G4 的黑游程就是黑，x/image/tiff、libtiff、server 导出 PDF 的 CCITTFaxDecode 不写 BlackIs1 都这样理解）、
+  FillOrder 1、StripOffsets、SamplesPerPixel 1、RowsPerStrip = 高、StripByteCounts、XResolution / YResolution（dpi/1，原图有 DPI
+  时）、T6Options 0、ResolutionUnit 2（英寸），再加 EXIF 的几项（见下）。用 `golang.org/x/image/ccitt` 的解码器做往返测试（随机、
+  全白、全黑、细线、棋盘、宽 1、奇数宽、0–5200 的游程），客户端的 imgdecode、切块解得了。server 的上传检查收，导出 PDF 时原样
+  嵌入（CCITTFaxDecode，`/K -1 /Columns 宽 /Rows 高`，不写 BlackIs1）。
+  大小和编码耗时（A4 300 dpi，M3 Pro；1 位 PNG 是 M14 之前的写法）：公文正文 104 KB → 53 KB（29 ms → 7 ms），以表格为主的页
+  57 → 27 KB，彩色公文二值化 110 → 56 KB（libtiff 写的同一页 G4 是 54 KB）；抖动的照片（1 位、误差扩散）G4 是 2.7 MB，PNG 681 KB
+  （G4 按行编游程，不擅长这种）。
+- **ICC 和 EXIF**（`meta.go`，保存时从原图文件读，`encode.go` 写）：
+  - 读：JPEG 在 SOS 之前的段里第一个 APP1 `Exif\0\0`、所有 APP2 `ICC_PROFILE\0`（按序号拼，缺段、重复、段数前后不一致就不要）；
+    PNG 逐块读到 IEND：IDAT 之前的第一个 iCCP（zlib 解开）、第一个 eXIf，块的 CRC 要对；TIFF 第一个 IFD 的 34675（UNDEFINED 或
+    BYTE）和文字标签、34665 指向的 Exif 子 IFD；WebP 的 ICCP 块、EXIF 块（前面多写了 `Exif\0\0` 的也认）。EXIF 大端、小端都认，
+    只取 8 项、类型要是 ASCII（到第一个 NUL 为止，全是空白、超过 4 KiB 的不要）。ICC 要像个配置文件：≥ 132 字节、头里的长度不超过
+    实际长度（多出的截掉）、`acsp`、设备类是 mntr / scnr / prtr / spac、颜色空间是 RGB 或 GRAY（CMYK、Lab 的不认），最大 8 MiB。
+    防坏数据：偏移、长度越界的不读，段和块最多看 65536 个，一个 IFD 最多 1024 个条目；读不出的部分当没有。
+  - 写 ICC：结果是彩色而配置文件是 RGB、或结果是灰度而配置文件是 GRAY 时原样写（彩色开了灰度、黑白、CMYK 原图都不写）：JPEG 的
+    APP2（每段最多 65519 字节，最多 255 段）、PNG 的 iCCP（名字 `ICC Profile`）、TIFF 的 34675（UNDEFINED）。
+  - 写 EXIF：新写一段小端的 TIFF 结构：IFD0 里有的文字标签（ImageDescription、Make、Model、DateTime、Artist、Copyright），有拍摄
+    时间时加 34665 指向 Exif 子 IFD（ExifVersion `0230`——子 IFD 必有的一项——和 DateTimeOriginal、DateTimeDigitized），没有 IFD1
+    （缩略图）；JPEG 写成 APP1（放不进一段时不写），PNG 写成 eXIf（在 IDAT 之前），TIFF 直接写在自己的 IFD0 和 Exif 子 IFD 里。
+    方向、缩略图、GPS、Software、厂商私有的都不带，server 读出的方向是 1。
+  - 位置：JPEG 是 SOI、APP0（JFIF，有 DPI 时）、APP1、APP2…，之后是 Go 编码器写的内容；PNG 是 IHDR、iCCP、pHYs、eXIf、IDAT。
+    预览图、封面不带。
+- **仿宋、楷体的自动转正**：仿宋的横竖笔画差不多粗，字正着时笔画比只有 1.00～1.09，`orientStroke` 从 1.05 降到 1.02（转错仍靠
+  行距和标点的票挡住）。合成公文（直接读华文仿宋、楷体的字体文件，三号、四号字，转 0 / 90 / 180 / 270，歪 −8°～8°）：楷体
+  横排 40 页都测出、都对（改前改后一样）；仿宋横排 40 页测出 32 页、都对（原来 19 页）；竖排的仿宋、楷体 32 页都测不出。M13 的
+  全部样本重跑：转错仍是 0，原来测得出的都还测得出（M12-5 的样本多测出 1 页）。
+
 ### 设置页（能力 `settings`）
 
 客户端的设置页（web 的 `/settings`，只在客户端里出现）用：

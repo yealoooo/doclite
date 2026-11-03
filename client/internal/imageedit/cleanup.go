@@ -116,9 +116,10 @@ func lumaOf(r, g, b byte) int {
 	return int((19595*uint32(r) + 38470*uint32(g) + 7471*uint32(b) + 1<<15) >> 16)
 }
 
-// hasCleanup：开了去噪点、背景白化、亮度对比度、灰度、二值化中的哪一项（裁剪之后的几步）。
+// hasCleanup：开了去噪点、背景白化、亮度对比度、灰度、锐化（M14）、二值化中的哪一项（裁剪之后的几步）。
 func (st Settings) hasCleanup() bool {
-	return st.Despeckle != nil || st.Whiten != nil || st.Binarize != nil || st.Adjust != nil || st.Grayscale
+	return st.Despeckle != nil || st.Whiten != nil || st.Binarize != nil || st.Adjust != nil || st.Grayscale ||
+		st.Sharpen != nil
 }
 
 // pxPerMM 是图上每毫米的像素数：原图 DPI（没有按 300）× 缩小的比例（全尺寸是 1）。
@@ -129,17 +130,17 @@ func pxPerMM(dpi int, scale float64) float64 {
 	return float64(dpi) / 25.4 * scale
 }
 
-// cleanup 按 st 在 r 上依次去噪点、背景白化、亮度对比度（M13）、灰度（M13）、二值化，返回结果和二值化实际用的阈值
-// （没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的缩小图），要就地改时先复制一份。
-// bilevelSrc：原图是 1 位黑白（不白化）。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做）；
-// 只开了灰度的彩色图在亮度对比度之后才转。
+// cleanup 按 st 在 r 上依次去噪点、背景白化、亮度对比度（M13）、灰度（M13）、锐化（M14）、二值化，返回结果和二值化实际
+// 用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的缩小图），要就地改时先复制一份。
+// bilevelSrc：原图是 1 位黑白（不白化；没开二值化时也不锐化）。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步
+// 都在灰度上做）；只开了灰度的彩色图在亮度对比度之后才转。
 func cleanup(r *Raster, owned bool, st Settings, mm float64, bilevelSrc bool) (*Raster, int) {
 	if st.Binarize != nil && r.Ch == 3 {
 		r, owned = toGray(r), true
 	}
 	whiten := st.Whiten != nil && !bilevelSrc
 	if !owned && (st.Despeckle != nil || whiten || st.Adjust != nil || st.Binarize != nil) {
-		r = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}
+		r, owned = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}, true
 	}
 	if st.Despeckle != nil || whiten {
 		bg := estimateBackground(r, mm)
@@ -154,7 +155,13 @@ func cleanup(r *Raster, owned bool, st Settings, mm float64, bilevelSrc bool) (*
 		applyLUT(r, adjustLUT(a.Brightness, a.Contrast))
 	}
 	if st.Grayscale && r.Ch == 3 {
-		r = toGray(r)
+		r, owned = toGray(r), true
+	}
+	if st.Sharpen != nil && (!bilevelSrc || st.Binarize != nil) {
+		if !owned {
+			r = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}
+		}
+		sharpen(r, *st.Sharpen, mm)
 	}
 	t := 0
 	if b := st.Binarize; b != nil {

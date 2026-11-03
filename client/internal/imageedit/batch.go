@@ -27,11 +27,12 @@ type Ops struct {
 	Crop *OpsCrop `json:"crop,omitempty"`
 	// Holes：每页去装订孔（M13）。
 	Holes bool `json:"holes,omitempty"`
-	// Despeckle、Whiten、Adjust、Grayscale、Binarize：每页的这一项写成它（M12-5、M13）。
+	// Despeckle、Whiten、Adjust、Grayscale、Sharpen、Binarize：每页的这一项写成它（M12-5、M13、M14）。
 	Despeckle *string   `json:"despeckle,omitempty"`
 	Whiten    *string   `json:"whiten,omitempty"`
 	Adjust    *Adjust   `json:"adjust,omitempty"`
 	Grayscale bool      `json:"grayscale,omitempty"`
+	Sharpen   *string   `json:"sharpen,omitempty"`
 	Binarize  *Binarize `json:"binarize,omitempty"`
 }
 
@@ -54,6 +55,7 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 		Whiten    *string   `json:"whiten"`
 		Adjust    *Adjust   `json:"adjust"`
 		Grayscale *bool     `json:"grayscale"`
+		Sharpen   *string   `json:"sharpen"`
 		Binarize  *Binarize `json:"binarize"`
 	}
 	raw = bytes.TrimSpace(raw)
@@ -89,9 +91,9 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 		ops.Crop = &OpsCrop{Mode: in.Crop.Mode}
 	}
 	ops.Holes = in.Holes != nil && *in.Holes
-	for _, v := range []*string{in.Despeckle, in.Whiten} {
+	for _, v := range []*string{in.Despeckle, in.Whiten, in.Sharpen} {
 		if v != nil && !levels[*v] {
-			return Ops{}, invalid("去噪点、背景白化只能是 small、medium、large 或 null")
+			return Ops{}, invalid("去噪点、背景白化、锐化只能是 small、medium、large 或 null")
 		}
 	}
 	if a := in.Adjust; a != nil {
@@ -105,10 +107,10 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 	if b := in.Binarize; b != nil && (b.Threshold < 0 || b.Threshold > 255) {
 		return Ops{}, invalid("二值化的阈值要在 0（自动）到 255 之间")
 	}
-	ops.Despeckle, ops.Whiten, ops.Adjust, ops.Binarize = in.Despeckle, in.Whiten, in.Adjust, in.Binarize
+	ops.Despeckle, ops.Whiten, ops.Adjust, ops.Sharpen, ops.Binarize = in.Despeckle, in.Whiten, in.Adjust, in.Sharpen, in.Binarize
 	ops.Grayscale = in.Grayscale != nil && *in.Grayscale
 	if ops.Rotate == 0 && !ops.Orient && !ops.Deskew && ops.Crop == nil && !ops.Holes && ops.Despeckle == nil &&
-		ops.Whiten == nil && ops.Adjust == nil && !ops.Grayscale && ops.Binarize == nil {
+		ops.Whiten == nil && ops.Adjust == nil && !ops.Grayscale && ops.Sharpen == nil && ops.Binarize == nil {
 		return Ops{}, invalid("批量处理至少要开一项")
 	}
 	return ops, nil
@@ -160,7 +162,7 @@ func RotateSettings(st Settings, delta, w, h int) Settings {
 // Merge 按批量的参数改一页的 settings（BRIDGE.md"每页的合并"）：先转（或自动转正：在原图上测方向，rotate 写成测出的角度；
 // 测不出不变；框都跟着转），再自动纠斜（在转过、没纠斜的图上测；|角度| < 0.3 → 不纠斜，测不出 → 不变），再自动去黑边（在转过、
 // 纠斜之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉原来 auto 的擦除框，手动的保留，合起来最多
-// MaxErase 个；没找到 → 不变），最后写上去噪点、背景白化、亮度对比度、灰度（color 为 false 时不写）、二值化
+// MaxErase 个；没找到 → 不变），最后写上去噪点、背景白化、亮度对比度、灰度（color 为 false 时不写）、锐化、二值化
 // （[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的全尺寸；color 是原图是彩色（[IsColor]）。不改 cur。
 func Merge(cur Settings, ops Ops, w, h int, color bool, d Detector) Settings {
 	delta := ops.Rotate
@@ -211,7 +213,7 @@ func Merge(cur Settings, ops Ops, w, h int, color bool, d Detector) Settings {
 	return WithCleanup(st, ops, color)
 }
 
-// WithCleanup 把批量参数里开着的去噪点、背景白化、亮度对比度、灰度（color 为 false 时不写）、二值化写进 st（其他项
+// WithCleanup 把批量参数里开着的去噪点、背景白化、亮度对比度、灰度（color 为 false 时不写）、锐化、二值化写进 st（其他项
 // 不动）。批量生成时先用它得到初始参数（[GenerateOptions.Prepare] 不能改输出格式、不能另开这几项：输出格式、内存预算按
 // 初始参数定；这时还不知道原图是不是彩色，color 给 true——灰度、黑白的原图开不开灰度输出一样），合并的结果里这几项和它
 // 一样（灰度的原图上灰度不写）。不改 st。
@@ -231,6 +233,10 @@ func WithCleanup(st Settings, ops Ops, color bool) Settings {
 	}
 	if ops.Grayscale && color {
 		out.Grayscale = true
+	}
+	if ops.Sharpen != nil {
+		v := *ops.Sharpen
+		out.Sharpen = &v
 	}
 	if ops.Binarize != nil {
 		v := *ops.Binarize
@@ -283,7 +289,7 @@ func Same(a, b Settings) bool {
 		return *p
 	}
 	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && adj(a.Adjust) == adj(b.Adjust) &&
-		a.Grayscale == b.Grayscale && bin(a.Binarize) == bin(b.Binarize)
+		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize)
 }
 
 // sameBoxes：两组擦除框一样（不看先后、不看 auto）。
@@ -328,6 +334,10 @@ func (st Settings) clone() Settings {
 	if st.Adjust != nil {
 		v := *st.Adjust
 		out.Adjust = &v
+	}
+	if st.Sharpen != nil {
+		v := *st.Sharpen
+		out.Sharpen = &v
 	}
 	if st.Binarize != nil {
 		v := *st.Binarize

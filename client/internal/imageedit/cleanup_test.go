@@ -198,7 +198,7 @@ func TestWhiten(t *testing.T) {
 	}
 }
 
-// 二值化：自动阈值（Otsu，不低于纸面的 3/4）和手动阈值；结果只有黑白；彩色原图开了二值化存成 1 位 PNG，
+// 二值化：自动阈值（Otsu，不低于纸面的 3/4）和手动阈值；结果只有黑白；彩色原图开了二值化存成 1 位 TIFF G4（M14），
 // 预览给出这次用的阈值。
 func TestBinarize(t *testing.T) {
 	src := plain(300, 200, 230)
@@ -222,7 +222,7 @@ func TestBinarize(t *testing.T) {
 		t.Fatal("手动阈值 100：浅色字（160）应白")
 	}
 
-	// 彩色 JPEG 原图开二值化：1 位 PNG，server 读出 bw；预览是单通道黑白、带阈值。
+	// 彩色 JPEG 原图开二值化：1 位 TIFF G4（M14），server 读出 bw；预览是单通道黑白、带阈值。
 	path := filepath.Join(samplesDir, "jpeg-exif6.jpg")
 	st := Settings{Despeckle: level("small"), Whiten: level("medium"), Binarize: &Binarize{}}
 	p, err := Generate(context.Background(), path, st, GenerateOptions{})
@@ -230,7 +230,7 @@ func TestBinarize(t *testing.T) {
 		t.Fatal(err)
 	}
 	hdr, err := imagehdr.Parse(bytes.NewReader(p.Data), int64(len(p.Data)), 0)
-	if err != nil || hdr.Format != imagehdr.PNG || hdr.ColorMode != imagehdr.ColorBW || p.Threshold == 0 ||
+	if err != nil || hdr.Format != imagehdr.TIFF || hdr.ColorMode != imagehdr.ColorBW || p.Threshold == 0 ||
 		p.Output.ColorMode() != imagehdr.ColorBW {
 		t.Fatalf("彩色原图二值化后：%+v %v，阈值 %d", hdr, err, p.Threshold)
 	}

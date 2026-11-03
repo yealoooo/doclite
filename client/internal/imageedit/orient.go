@@ -43,8 +43,9 @@ const (
 	// orientMinVotes、orientVoteRatio：判定要的票数和倍数。
 	orientMinVotes  = 5
 	orientVoteRatio = 3
-	// orientStroke：字是正的（或倒的）那个方向上，横向的笔画宽至少是竖向的这么多倍（另一个方向上反过来）。
-	orientStroke = 1.05
+	// orientStroke：字是正的（或倒的）那个方向上，横向的笔画宽至少是竖向的这么多倍（另一个方向上反过来）。仿宋的横竖笔画
+	// 差不多粗（正着时约 1.00～1.09），M14-2c 从 1.05 降到 1.02（转错仍靠行距和标点的票挡住，竖排的仿宋、楷体仍测不出）。
+	orientStroke = 1.02
 	// orientLineGap：行是横的：相邻两行的空隙的中位数至少是行高的这么多倍。
 	orientLineGap = 0.3
 )

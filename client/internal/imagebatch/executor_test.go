@@ -234,6 +234,9 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			b, _ := io.ReadAll(p)
 			form[p.FormName()] = string(b)
+			if p.FormName() == "file" {
+				form["file_name"] = p.FileName()
+			}
 		}
 		ff.edits = append(ff.edits, form)
 		if ff.editFail > 0 {
@@ -579,7 +582,7 @@ func TestBatchRestart(t *testing.T) {
 	}
 }
 
-// 批量开清理三项：每页的 settings 写上这三项（原来的旋转保留），开了二值化的结果是 1 位 PNG，已经是这几项的页跳过
+// 批量开清理三项：每页的 settings 写上这三项（原来的旋转保留），开了二值化的结果是 1 位 TIFF G4（M14），已经是这几项的页跳过
 // （unchanged）。
 func TestBatchCleanup(t *testing.T) {
 	f := newFakeServer(t)
@@ -620,8 +623,8 @@ func TestBatchCleanup(t *testing.T) {
 		edit := f.files[fid].edits[0]
 		data := []byte(edit["file"])
 		hdr, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
-		if err != nil || hdr.Format != imagehdr.PNG || hdr.ColorMode != imagehdr.ColorBW {
-			t.Errorf("%s：开了二值化应存 1 位 PNG：%+v %v", fid, hdr, err)
+		if err != nil || hdr.Format != imagehdr.TIFF || hdr.ColorMode != imagehdr.ColorBW || edit["file_name"] != "v.tif" {
+			t.Errorf("%s：开了二值化应存 1 位 TIFF G4（v.tif）：%+v %v %q", fid, hdr, err, edit["file_name"])
 		}
 		if !strings.Contains(edit["edit_ops"], `"binarize":{"threshold":0}`) {
 			t.Errorf("%s 的 edit_ops：%s", fid, edit["edit_ops"])

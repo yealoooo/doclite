@@ -230,9 +230,9 @@ func TestOutput(t *testing.T) {
 		{"jpeg-cmyk.jpg", imagehdr.JPEG, imagehdr.ColorColor},    // CMYK → RGB
 		{"tiff-lzw-rgb.tif", imagehdr.TIFF, imagehdr.ColorColor}, // TIFF → TIFF（Deflate）
 		{"tiff-none-gray8.tif", imagehdr.TIFF, imagehdr.ColorGray},
-		{"tiff-g4-1bit.tif", imagehdr.PNG, imagehdr.ColorBW}, // 1 位 → 1 位 PNG
-		{"png-1bit.png", imagehdr.PNG, imagehdr.ColorBW},
-		{"bmp-1bit.bmp", imagehdr.PNG, imagehdr.ColorBW},
+		{"tiff-g4-1bit.tif", imagehdr.TIFF, imagehdr.ColorBW}, // 1 位 → 1 位 TIFF G4（M14）
+		{"png-1bit.png", imagehdr.TIFF, imagehdr.ColorBW},
+		{"bmp-1bit.bmp", imagehdr.TIFF, imagehdr.ColorBW},
 		{"png-alpha.png", imagehdr.PNG, imagehdr.ColorColor}, // 透明铺白
 		{"bmp-gray4.bmp", imagehdr.PNG, imagehdr.ColorGray},
 		{"bmp-rgb24.bmp", imagehdr.PNG, imagehdr.ColorColor},
@@ -297,7 +297,7 @@ func TestBilevelStaysBilevel(t *testing.T) {
 	}
 	g, ok := img.(*image.Gray)
 	if !ok {
-		t.Fatalf("1 位 PNG 应解成 *image.Gray，是 %T", img)
+		t.Fatalf("1 位 TIFF 应解成 *image.Gray，是 %T", img)
 	}
 	for _, v := range g.Pix {
 		if v != 0 && v != 255 {
@@ -306,7 +306,7 @@ func TestBilevelStaysBilevel(t *testing.T) {
 	}
 }
 
-// 同一组参数生成两次，结果逐字节一样（JPEG、并行压缩的 TIFF、1 位 PNG）；预览也一样。
+// 同一组参数生成两次，结果逐字节一样（JPEG、并行压缩的 TIFF、1 位 TIFF G4）；预览也一样。
 func TestDeterministic(t *testing.T) {
 	st := Settings{Rotate: 270, Deskew: &Deskew{Angle: -3.2}, Crop: &Crop{X: 30, Y: 40, W: 500, H: 300, Mode: CropFill}}
 	for _, f := range []string{"jpeg-exif6.jpg", "tiff-lzw-rgb.tif", "bmp-1bit.bmp"} {

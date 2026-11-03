@@ -42,7 +42,8 @@ func Open(path string) (*Source, error) {
 // Estimate 是全尺寸按 st 生成、输出成 out 时内存峰值的估算（字节）。几个阶段同时存活的数据（px 是像素数，
 // P = px × 处理时的通道数，R = px × 输出的通道数；只有开了灰度的彩色原图 P ≠ R）：解码（解出来的图 + TIFF 条带的缓冲，同
 // tiles.DecodeEstimate）→ 转正（解出来的图 + P）→ 旋转、纠斜、擦除、裁剪（每步 2P：没转的图擦除前复制一份）→ 清理、
-// 亮度对比度、灰度（开了任何一项：上一步的图 + 自己的一份，2P；去噪点另有每像素 4 字节的块号）→ 编码：JPEG、PNG 彩色要一份
+// 亮度对比度、灰度、锐化（开了任何一项：上一步的图 + 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有 1 字节的
+// 亮度副本）→ 编码：JPEG、PNG 彩色要一份
 // RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，封面的 RGBA 在编码之前用完）。取最大的
 // 那段 ×2（Go 的垃圾回收留的余量）+ 16 MB。
 func (s *Source) Estimate(out Output, st Settings) int64 {
@@ -62,6 +63,9 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 		clean = 2 * work
 		if st.Despeckle != nil {
 			clean += 4 * px
+		}
+		if st.Sharpen != nil {
+			clean += px // 亮度的副本（M14）
 		}
 	}
 	return max(tiles.DecodeEstimate(s.src)+2*work, 2*max(2*work, encode, clean)+16<<20)
@@ -160,7 +164,7 @@ type GenerateOptions struct {
 	// Prepare（可为 nil）在解码之后、生成之前调用，拿到预览用的缩小图（长边 PreviewLongEdge，和 [LoadPreview] 得到的
 	// 逐像素一样，所以在它上面自动测的结果和修图窗口里一样），返回最终的参数（批量处理：合并、自动测）。返回错误时不再生成
 	// （批量里"参数没有变化"用它跳过）。返回的参数的输出格式、处理的通道数要和 st 一样，st 没开清理（去噪点、背景白化、
-	// 亮度对比度、灰度、二值化）时它也不能开，st 没开去噪点时它也不能开（输出格式、内存预算按 st 定；批量要先把这几项合进
+	// 亮度对比度、灰度、锐化、二值化）时它也不能开，st 没开去噪点时它也不能开（输出格式、内存预算按 st 定；批量要先把这几项合进
 	// st，见 [WithCleanup]）。
 	Prepare func(pv *Preview) (Settings, error)
 }
@@ -251,7 +255,7 @@ func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions
 	}
 	progress(PhaseEncoding)
 	t = time.Now()
-	data, err := Encode(r, img, out, p.DPI)
+	data, err := Encode(r, img, out, p.DPI, ReadMeta(path, s.Info.Format))
 	if err != nil {
 		return nil, &Error{Code: string(imgdecode.KindIO), Msg: err.Error()}
 	}
