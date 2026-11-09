@@ -41,8 +41,8 @@ func Open(path string) (*Source, error) {
 
 // Estimate 是全尺寸按 st 生成、输出成 out 时内存峰值的估算（字节）。几个阶段同时存活的数据（px 是像素数，
 // P = px × 处理时的通道数，R = px × 输出的通道数；只有开了灰度的彩色原图 P ≠ R）：解码（解出来的图 + TIFF 条带的缓冲，同
-// tiles.DecodeEstimate）→ 转正（解出来的图 + P）→ 旋转、纠斜、擦除、裁剪（每步 2P：没转的图擦除前复制一份；开了弯曲矫正
-// 3P：转正后的图、纠斜后的图、矫正后的图）→ 书脊阴影（2P，同下）→ 清理、亮度对比度、灰度、锐化（开了任何一项：上一步的图 +
+// tiles.DecodeEstimate）→ 转正（解出来的图 + P）→ 旋转、纠斜、弯曲矫正、擦除、裁剪（每步 2P：上一步的图和这一步的，上一步的
+// 做完就放掉，见 [Render]；没转的图擦除前复制一份）→ 书脊阴影（2P，同下）→ 清理、亮度对比度、灰度、锐化（开了任何一项：上一步的图 +
 // 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有每像素 1 字节：彩色的亮度，或灰度在复制过的图上另写的新图）
 // → 编码：JPEG、PNG 彩色要一份
 // RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，封面的 RGBA 在编码之前用完）。取最大的
@@ -60,9 +60,6 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 		encode = r + max(conv, 2*r)
 	}
 	geo := 2 * work
-	if st.Dewarp != nil {
-		geo += work
-	}
 	var clean int64
 	if st.hasCleanup() {
 		clean = 2 * work
@@ -180,7 +177,8 @@ type GenerateOptions struct {
 const PreviewLongEdge = 2400
 
 // prepareExtra 是 Prepare 另占的内存：缩小图（长边 2400，最多 3 通道，约 12 MB）和自动检测的临时数据（转正、纠斜、
-// 去黑边、找装订孔依次做，一步做完才做下一步；最多的是转正：灰度、几张掩码、两个方向转过的掩码，一共分配约 66 MB）。
+// 弯曲矫正、去黑边、找装订孔依次做，一步做完才做下一步；最多的是转正：灰度、几张掩码、两个方向转过的掩码，一共分配约 66 MB；
+// [Preview.Detector] 另留着上一次转过、纠斜、矫正的缩小图和图外掩码，约 16 MB）。
 const prepareExtra = 96 << 20
 
 // Generate 从原图全尺寸生成（保存用）：读文件头 → 核对参数 → 占内存预算 → 解码、转正 → 按参数生成 → 编码。
@@ -200,12 +198,7 @@ func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions
 	out := OutputFor(s.Info, st)
 	need := s.Estimate(out, st)
 	if opt.Prepare != nil {
-		// 批量：自动测可能开弯曲矫正（Prepare 里才知道），内存按开着估。
-		est := st
-		if est.Dewarp == nil {
-			est.Dewarp = &Dewarp{}
-		}
-		need = s.Estimate(out, est) + prepareExtra
+		need += prepareExtra
 	}
 	if err := s.acquire(ctx, need); err != nil {
 		return nil, err

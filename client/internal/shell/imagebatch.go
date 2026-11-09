@@ -221,11 +221,12 @@ func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMes
 		return nil, err
 	}
 	// 按 orient → deskew → dewarp → crop、holes 的顺序测：orient 测出的方向、deskew 测出的角度、dewarp 测出的网格给后面几项用。
+	det := pv.Detector()
 	res := &EditDetect{}
 	rot := st.Rotate
 	if want["orient"] {
 		res.Orient = &DetectOrient{}
-		if r, ok := pv.DetectOrient(); ok {
+		if r, ok := det.DetectOrient(); ok {
 			res.Orient.Rotate, rot = &r, r
 		}
 	}
@@ -237,7 +238,7 @@ func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMes
 	if want["deskew"] {
 		res.Deskew = &DetectDeskew{}
 		angle = 0
-		if a, ok := pv.DetectDeskew(rot); ok {
+		if a, ok := det.DetectDeskew(rot); ok {
 			res.Deskew.Angle = &a
 			if math.Abs(a) >= imageedit.DeskewMin {
 				angle = a
@@ -245,18 +246,22 @@ func (s *Shell) editDetect(ctx context.Context, fid, sid string, raw json.RawMes
 		}
 	}
 	dw := st.Dewarp
-	if want["dewarp"] {
-		dw = pv.DetectDewarp(rot, angle)
+	switch {
+	case want["dewarp"]:
+		dw = det.DetectDewarp(rot, angle)
 		res.Dewarp = &DetectDewarp{Grid: dw}
+	case (want["crop"] || want["holes"]) && imageedit.DewarpStale(st, rot, angle):
+		// 这次测出了新的方向、角度，原来的网格对不上了：同合并，按新的图重测再给去黑边、找装订孔用（结果里 dewarp 仍是 null）。
+		dw = det.DetectDewarp(rot, angle)
 	}
 	if want["crop"] {
-		if c := pv.DetectCrop(rot, angle, dw); c != nil {
+		if c := det.DetectCrop(rot, angle, dw); c != nil {
 			res.Crop = &DetectBox{X: c.X, Y: c.Y, W: c.W, H: c.H}
 		}
 	}
 	if want["holes"] {
 		res.Holes = []DetectBox{}
-		for _, b := range pv.DetectHoles(rot, angle, dw) {
+		for _, b := range det.DetectHoles(rot, angle, dw) {
 			res.Holes = append(res.Holes, DetectBox{X: b.X, Y: b.Y, W: b.W, H: b.H})
 		}
 	}
@@ -302,7 +307,7 @@ func (s *Shell) batchPreview(ctx context.Context, ex *imagebatch.Executor, fid s
 	if !stillLatest() {
 		return nil, errSuperseded
 	}
-	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv)
+	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv.Detector())
 	res := &BatchPreview{FileID: fid, VersionNo: cur.VersionNo, Changed: !imageedit.Same(before, after),
 		SettingsBefore: json.RawMessage("{}"), SettingsAfter: after}
 	if cur.HasSettings() { // 当前版本没有参数（原始上传、重扫、复制、恢复成没修过的那一版）时是 {}

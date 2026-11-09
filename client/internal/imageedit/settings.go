@@ -191,7 +191,7 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 
 // normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust、位移全是 0 的 dewarp 是 nil（edit_ops 里不写）。不改 st 指向的值。
 func (st Settings) normalized() Settings {
-	if d := st.Dewarp; d != nil && d.flat() {
+	if d := st.Dewarp; d != nil && d.zero() {
 		st.Dewarp = nil
 	}
 	if len(st.Erase) == 0 {

@@ -207,18 +207,14 @@ type background struct {
 	v                []int32 // [(gy·gx + gx) · nc + c]
 }
 
-// estimateBackground 估计每个格子的纸色（算法见文件开头）。
-func estimateBackground(r *Raster, mm float64) *background {
-	cell := max(4, int(math.Round(bgCellMM*mm)))
-	gx, gy := (r.W+cell-1)/cell, (r.H+cell-1)/cell
-	nc := 1
-	if r.Ch == 3 {
-		nc = 4
-	}
-	n := gx * gy
-	val := make([]int32, n*nc) // 格子的纸色（×16）
-	known := make([]bool, n)
-	saturated := make([]bool, n)
+// paperGrid 是纸色格子的公共部分（清理的纸色 [estimateBackground]、书脊阴影的纸面亮度共用）：图分成 cell 像素的格子
+// （gx × gy 个，按 [gy][gx] 排），每格数亮度。差不多全白（≥ bgSaturated）的像素占一半以上的格子是"全白"的：这种格子占全图
+// 一半以上时纸本来就是白的（过曝、1 位黑白），算 255；否则是纠斜、弯曲矫正补的白、涂白的框外，不算（−1）。其余格子是不全白的
+// 像素亮度的 90% 分位（字只占格子的一小部分）。each（可为 nil）在算出一格的分位之后调用（各行格子并行；c 是格子的下标，
+// [x0, x1)×[y0, y1) 是它的范围，p 是分位）。
+func paperGrid(r *Raster, cell, gx, gy int, each func(c, x0, y0, x1, y1, p int)) []int {
+	level := make([]int, gx*gy)
+	saturated := make([]bool, gx*gy)
 	parallelFor(gy, 4, func(j0, j1 int) {
 		var hist [256]int32
 		for j := j0; j < j1; j++ {
@@ -238,8 +234,9 @@ func estimateBackground(r *Raster, mm float64) *background {
 						}
 					}
 				}
+				c := j*gx + i
 				if 2*sat >= total {
-					saturated[j*gx+i] = true
+					saturated[c] = true
 					continue
 				}
 				// 非全白像素的 90% 分位
@@ -252,52 +249,78 @@ func estimateBackground(r *Raster, mm float64) *background {
 						break
 					}
 				}
-				var sum [4]int64
-				cnt := int64(0)
-				for y := y0; y < y1; y++ {
-					for x := x0; x < x1; x++ {
-						k := y*r.W + x
-						l := pixLuma(r, k)
-						if l < p || l >= bgSaturated {
-							continue
-						}
-						cnt++
-						if r.Ch == 3 {
-							q := r.Pix[k*3 : k*3+3]
-							sum[0] += int64(q[0])
-							sum[1] += int64(q[1])
-							sum[2] += int64(q[2])
-							sum[3] += int64(l)
-						} else {
-							sum[0] += int64(l)
-						}
-					}
+				level[c] = p
+				if each != nil {
+					each(c, x0, y0, x1, y1, p)
 				}
-				c := j*gx + i
-				for k := 0; k < nc; k++ {
-					val[c*nc+k] = int32((sum[k]*16 + cnt/2) / cnt)
-				}
-				known[c] = true
 			}
 		}
 	})
-	lum := func(v []int32, c int) int32 { return v[c*nc+nc-1] }
-	// 全白的格子过半：纸本来就是白的（过曝、1 位黑白），全白的格子就是纸（255）；否则它们是纠斜补的角、涂白的框外，
-	// 不算（用旁边的纸色补）。
 	nsat := 0
 	for _, v := range saturated {
 		if v {
 			nsat++
 		}
 	}
-	if 2*nsat >= n {
-		for c, v := range saturated {
-			if v {
-				for k := 0; k < nc; k++ {
-					val[c*nc+k] = 255 * 16
-				}
-				known[c] = true
+	for c, v := range saturated {
+		if v {
+			if 2*nsat >= len(saturated) {
+				level[c] = 255
+			} else {
+				level[c] = -1
 			}
+		}
+	}
+	return level
+}
+
+// estimateBackground 估计每个格子的纸色（算法见文件开头）。
+func estimateBackground(r *Raster, mm float64) *background {
+	cell := max(4, int(math.Round(bgCellMM*mm)))
+	gx, gy := (r.W+cell-1)/cell, (r.H+cell-1)/cell
+	nc := 1
+	if r.Ch == 3 {
+		nc = 4
+	}
+	n := gx * gy
+	val := make([]int32, n*nc) // 格子的纸色（×16）
+	known := make([]bool, n)
+	// 不全白的格子：亮度在 90% 分位以上（不算全白的）像素的平均颜色。
+	level := paperGrid(r, cell, gx, gy, func(c, x0, y0, x1, y1, p int) {
+		var sum [4]int64
+		cnt := int64(0)
+		for y := y0; y < y1; y++ {
+			for x := x0; x < x1; x++ {
+				k := y*r.W + x
+				l := pixLuma(r, k)
+				if l < p || l >= bgSaturated {
+					continue
+				}
+				cnt++
+				if r.Ch == 3 {
+					q := r.Pix[k*3 : k*3+3]
+					sum[0] += int64(q[0])
+					sum[1] += int64(q[1])
+					sum[2] += int64(q[2])
+					sum[3] += int64(l)
+				} else {
+					sum[0] += int64(l)
+				}
+			}
+		}
+		for k := 0; k < nc; k++ {
+			val[c*nc+k] = int32((sum[k]*16 + cnt/2) / cnt)
+		}
+		known[c] = true
+	})
+	lum := func(v []int32, c int) int32 { return v[c*nc+nc-1] }
+	// 全白的格子过半（paperGrid 给 255）：纸本来就是白的，全白的格子就是纸；不到一半的（−1）不算，用旁边的纸色补。
+	for c, v := range level {
+		if v == 255 {
+			for k := 0; k < nc; k++ {
+				val[c*nc+k] = 255 * 16
+			}
+			known[c] = true
 		}
 	}
 

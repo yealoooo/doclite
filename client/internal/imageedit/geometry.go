@@ -4,6 +4,7 @@ import (
 	"image"
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 
 	"doclite/client/internal/imagehdr"
@@ -17,6 +18,11 @@ type Raster struct {
 
 func newRaster(w, h, ch int) *Raster {
 	return &Raster{W: w, H: h, Ch: ch, Pix: make([]byte, w*h*ch)}
+}
+
+// clone 复制一份。
+func (r *Raster) clone() *Raster {
+	return &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: slices.Clone(r.Pix)}
 }
 
 // Image 换成 image.Image（编码、生成封面用）：灰度是 *image.Gray（共用像素），RGB 是 *image.RGBA（复制一份）。
@@ -206,14 +212,22 @@ func threshold(r *Raster) {
 // 裁剪框、擦除框是全尺寸上的坐标，按比例换算到 r 上（r 是全尺寸时就是原值）；清理、擦除的尺寸按 info.DPI 和缩小的比例换算，
 // 弯曲矫正的网格按比例。beforeCrop 时停在擦除、裁剪之前（修图窗口框选时看的图：转过、纠斜、弯曲矫正之后，不擦、不清理）。
 // 不改 r（没有要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化实际用的阈值（没开为 0）。
+//
+// 每一步生成新的一张时，上一步的图就不再引用（调用方也不再用 r 时可以回收），所以同时存活的最多是两张（[Source.Estimate]）；
+// owned 记着当前的图是不是 Render 自己生成的（是才能就地改）。
 func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raster, int) {
-	in := r
-	r = rotate(r, st.Rotate)
+	owned := false
+	step := func(next *Raster) { // 这一步可能原样返回（没做），生成了新的一张才归 Render 所有
+		if next != r {
+			r, owned = next, true
+		}
+	}
+	step(rotate(r, st.Rotate))
 	if d := st.Deskew; d != nil {
-		r = deskew(r, d.Angle)
+		step(deskew(r, d.Angle))
 	}
 	if d := st.Dewarp; d != nil {
-		r = dewarp(r, d)
+		step(dewarp(r, d))
 	}
 	gw, gh := GeometrySize(info.Width, info.Height, st.Rotate)
 	scale := float64(r.W) / float64(gw)
@@ -221,26 +235,26 @@ func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raste
 		return r, 0
 	}
 	if len(st.Erase) > 0 {
-		if r == in {
-			r = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}
+		if !owned {
+			step(r.clone())
 		}
 		eraseBoxes(r, st.Erase, gw, gh, pxPerMM(info.DPI, scale), isBilevelSource(info))
 	}
 	if c := st.Crop; c != nil {
 		x0, y0, x1, y1 := scaleRect(c, r.W, r.H, gw, gh)
 		if c.Mode == CropCut {
-			r = cut(r, x0, y0, x1, y1)
+			step(cut(r, x0, y0, x1, y1))
 		} else {
-			r = fill(r, x0, y0, x1, y1)
+			step(fill(r, x0, y0, x1, y1))
 		}
 	}
 	if st.Spine && !isBilevelSource(info) {
-		r = spineShadow(r, r != in, pxPerMM(info.DPI, scale))
+		step(spineShadow(r, owned, pxPerMM(info.DPI, scale)))
 	}
 	if !st.hasCleanup() {
 		return r, 0
 	}
-	return cleanup(r, r != in, st, info, scale)
+	return cleanup(r, owned, st, info, scale)
 }
 
 // scaleRect 把全尺寸 gw×gh 上的裁剪框换算到 w×h 的图上：左上取下整、右下取上整（框里的内容不会少），

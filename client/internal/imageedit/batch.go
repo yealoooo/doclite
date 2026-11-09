@@ -127,7 +127,7 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 	return ops, nil
 }
 
-// Detector 是合并时的自动检测（[Preview] 实现）。
+// Detector 是合并时的自动检测（[Preview.Detector] 给出）。
 type Detector interface {
 	// DetectOrient 在原图（只按文件里的方向转正）上测文字的方向：返回这一页应该用的 settings.rotate；测不出时 ok 为 false。
 	DetectOrient() (rotate int, ok bool)
@@ -143,8 +143,8 @@ type Detector interface {
 
 // RotateSettings 在 st 上再顺时针转 delta 度（0、90、180、270）：原来有裁剪框、擦除框的，框跟着转（和 web 的 rotateCrop
 // 同一个换算：转 90 时 x' = H − (y+h)、y' = x、宽高互换，W×H 是原来转过之后的全尺寸）。w×h 是转正后原图的全尺寸。
-// 纠斜绕画布中心转，和 90° 的整数倍旋转可以交换，所以框跟着转仍框住同样的内容。弯曲矫正的网格转不了，转了就去掉
-// （[Merge] 按新的图重测）。不改 st。
+// 纠斜绕画布中心转，和 90° 的整数倍旋转可以交换，所以框跟着转仍框住同样的内容。弯曲矫正的网格转不了，原样留着，由 [Merge]
+// 决定重测（[DewarpStale]）。不改 st。
 func RotateSettings(st Settings, delta, w, h int) Settings {
 	out := st.clone()
 	delta = ((delta % 360) + 360) % 360
@@ -170,18 +170,24 @@ func RotateSettings(st Settings, delta, w, h int) Settings {
 		turn(&e.X, &e.Y, &e.W, &e.H)
 	}
 	out.Rotate = (st.Rotate + delta) % 360
-	out.Dewarp = nil
 	return out
+}
+
+// DewarpStale：cur 的弯曲矫正网格对不上按 rotate、angle（纠斜的角度，不纠斜是 0）转过、纠斜的图了——原来有网格，方向或纠斜
+// 的角度变了。合并（[Merge]）、自动检测（imageedit_detect）遇到时按新的图重测网格。
+func DewarpStale(cur Settings, rotate int, angle float64) bool {
+	return cur.Dewarp != nil && (rotate != cur.Rotate || angle != deskewAngle(cur.Deskew))
 }
 
 // Merge 按批量的参数改一页的 settings（BRIDGE.md"每页的合并"）：先转（或自动转正：在原图上测方向，rotate 写成测出的角度；
 // 测不出不变；框都跟着转），再自动纠斜（在转过、没纠斜的图上测；|角度| < 0.3 → 不纠斜，测不出 → 不变），再弯曲矫正（M14：
-// 在转过、纠斜之后的图上测，测不出、行本来就直 → 不矫正；没开弯曲矫正、但原来有网格而旋转或纠斜的角度变了的，网格对不上了，
-// 同样重测），再自动去黑边（在转过、纠斜、弯曲矫正之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉
-// 原来 auto 的擦除框，手动的保留，合起来最多 MaxErase 个；没找到 → 不变），再书脊阴影（M14），最后写上去噪点、背景白化、
-// 亮度对比度、灰度、锐化、二值化（[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的全尺寸；mode 是原图的颜色
-// （文件头的 ColorMode）：1 位黑白的原图不写书脊阴影（和背景白化、锐化一样对它没有效果，写了只会出一个像素不变的新版本）。
-// 不改 cur。
+// 在转过、纠斜之后的图上测，测不出、行本来就直 → 不矫正；没开弯曲矫正、但原来的网格对不上了的（[DewarpStale]）同样重测），
+// 再自动去黑边（在转过、纠斜、弯曲矫正之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉原来 auto 的
+// 擦除框，手动的保留，合起来最多 MaxErase 个；没找到 → 不变），再书脊阴影（M14），最后写上去噪点、背景白化、亮度对比度、
+// 灰度、锐化、二值化（[WithCleanup]）。纠斜的角度或网格变了时（M14-4a），原来自动测出的裁剪框、擦除框框的是挪动之前的内容：
+// 没开去黑边、去装订孔也按新的图重测（裁剪的方式不变；找不到、没找到不变），手画的框不动。检测都在清理之前的图上做。w×h 是
+// 转正后原图的全尺寸；mode 是原图的颜色（文件头的 ColorMode）：1 位黑白的原图不写书脊阴影（和背景白化、锐化一样对它没有
+// 效果，写了只会出一个像素不变的新版本）。不改 cur。
 func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector) Settings {
 	delta := ops.Rotate
 	if ops.Orient {
@@ -201,18 +207,22 @@ func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector)
 		}
 	}
 	angle := deskewAngle(st.Deskew)
-	if ops.Dewarp || (cur.Dewarp != nil && (st.Rotate != cur.Rotate || angle != deskewAngle(cur.Deskew))) {
+	if ops.Dewarp || DewarpStale(cur, st.Rotate, angle) {
 		st.Dewarp = d.DetectDewarp(st.Rotate, angle)
-	} else {
-		st.Dewarp = cur.Dewarp.clone()
 	}
-	if ops.Crop != nil {
-		if c := d.DetectCrop(st.Rotate, angle, st.Dewarp); c != nil {
-			c.Mode, c.Auto = ops.Crop.Mode, true
-			st.Crop = c
+	moved := angle != deskewAngle(cur.Deskew) || !st.Dewarp.same(cur.Dewarp)
+	if c := st.Crop; ops.Crop != nil || (moved && c != nil && c.Auto) {
+		if found := d.DetectCrop(st.Rotate, angle, st.Dewarp); found != nil {
+			found.Auto = true
+			if ops.Crop != nil {
+				found.Mode = ops.Crop.Mode
+			} else {
+				found.Mode = c.Mode
+			}
+			st.Crop = found
 		}
 	}
-	if ops.Holes {
+	if ops.Holes || (moved && slices.ContainsFunc(st.Erase, func(e EraseBox) bool { return e.Auto })) {
 		if holes := d.DetectHoles(st.Rotate, angle, st.Dewarp); len(holes) > 0 {
 			var erase []EraseBox
 			for _, e := range st.Erase {

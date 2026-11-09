@@ -351,10 +351,10 @@ func validRow(list []holeCand, group []int, side int, mm float64, w, h int) bool
 
 // DetectHoles 在缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正（M14，可为 nil）之后的图上找装订孔（找装订孔、去装订孔）：
 // 返回全尺寸、旋转纠斜之后的整数坐标的框（Auto 为 true，比孔大一圈）；没找到为 nil。
-func (p *Preview) DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox {
-	r, outside := p.geometry(deg, angle, dw)
-	gw, gh := GeometrySize(p.Info.Width, p.Info.Height, deg)
-	boxes := detectHoles(r, outside, pxPerMM(p.Info.DPI, float64(r.W)/float64(gw)))
+func (d *previewDetector) DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox {
+	r, outside := d.geometry(deg, angle, dw, true)
+	gw, gh := GeometrySize(d.p.Info.Width, d.p.Info.Height, deg)
+	boxes := detectHoles(r, outside, pxPerMM(d.p.Info.DPI, float64(r.W)/float64(gw)))
 	var out []EraseBox
 	for _, b := range boxes {
 		x0, y0, x1, y1 := toFull(b[0], b[1], b[2], b[3], r.W, r.H, gw, gh)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"math"
 	"math/rand"
+	"slices"
 	"strings"
 	"testing"
 
@@ -14,8 +15,8 @@ import (
 
 // gridShift 是网格在 w×h 的图上 (x, y) 处的位移（像素；同生成的插值，浮点）。
 func gridShift(d *Dewarp, w, h int, x, y float64) float64 {
-	bx, wx := axisWeightsF(min(max((x+0.5)/float64(w)*float64(d.Cols-1), 0), float64(d.Cols-1)), d.Cols)
-	by, wy := axisWeightsF(min(max((y+0.5)/float64(h)*float64(d.Rows-1), 0), float64(d.Rows-1)), d.Rows)
+	bx, wx := dewarpWeights(min(max((x+0.5)/float64(w)*float64(d.Cols-1), 0), float64(d.Cols-1)), d.Cols)
+	by, wy := dewarpWeights(min(max((y+0.5)/float64(h)*float64(d.Rows-1), 0), float64(d.Rows-1)), d.Rows)
 	s := 0.0
 	for j := 0; j < 4; j++ {
 		for i := 0; i < 4; i++ {
@@ -113,8 +114,25 @@ func TestDewarpRender(t *testing.T) {
 	}
 }
 
+// gridShear 是网格 d（w×h 的图上）里整页的竖直错切：各列在 [y0, y1] 上的平均位移随 x（[x0, x1]）变化的斜率（最小二乘）。
+func gridShear(d *Dewarp, w, h int, x0, x1, y0, y1 float64) float64 {
+	var xs, ys []float64
+	var idx []int
+	for x := x0; x <= x1; x += 20 {
+		m, n := 0.0, 0.0
+		for y := y0; y <= y1; y += 20 {
+			m += gridShift(d, w, h, x, y)
+			n++
+		}
+		idx = append(idx, len(xs))
+		xs, ys = append(xs, x), append(ys, m/n)
+	}
+	_, b := dewarpLineFit(xs, ys, idx, 0)
+	return b
+}
+
 // 检测：画的书页在书脊（左边）旁弯了，测出的网格和画的位移差不到 2 像素，按它生成后行是直的；没弯的、歪了一点没弯的、
-// 竖排、空白、每行各弯各的页测不出。
+// 竖排、空白、每行各弯各的页测不出（看是哪一条挡的）。弯页歪着、没纠斜：不超过 0.3° 的倾斜一起拉平，更歪的只拉弯、不错切。
 func TestDetectDewarp(t *testing.T) {
 	bend := func(x, y float64) float64 { return 22 * math.Exp(-x/150) * (y - 650) / 650 }
 	page := bentPage(1, bend)
@@ -135,7 +153,7 @@ func TestDetectDewarp(t *testing.T) {
 	if worst > 2 {
 		t.Fatalf("测出的位移和画的最多差 %.1f 像素", worst)
 	}
-	if lines, _ := dewarpLines(dewarp(page, g)); len(lines) < 20 {
+	if lines, _, _ := dewarpLines(dewarp(page, g)); len(lines) < 20 {
 		t.Fatalf("拉直后只连出 %d 行", len(lines))
 	} else {
 		for _, l := range lines {
@@ -149,17 +167,43 @@ func TestDetectDewarp(t *testing.T) {
 	for i := range phase {
 		phase[i] = rng.Float64() * 6.28
 	}
-	for name, img := range map[string]*Raster{
-		"没弯的":     bentPage(2, func(x, y float64) float64 { return 0 }),
-		"歪 0.25°": deskew(bentPage(3, func(x, y float64) float64 { return 0 }), 0.25),
-		"竖排":      docPage(true, 4),
-		"空白":      plain(1000, 1400, 240),
-		"每行各弯各的": bentPage(6, func(x, y float64) float64 {
-			return 10 * math.Sin(x/90+phase[int(y-100)/44])
-		}),
+	for _, tc := range []struct {
+		name string
+		img  *Raster
+		why  []string
+	}{
+		{"没弯的", bentPage(2, func(x, y float64) float64 { return 0 }), []string{dewarpStraight}},
+		{"歪 0.25°", deskew(bentPage(3, func(x, y float64) float64 { return 0 }), 0.25), []string{dewarpStraight}},
+		{"竖排", docPage(true, 4), []string{dewarpBadPitch, dewarpFewLines}},
+		{"空白", plain(1000, 1400, 240), []string{dewarpNoText, dewarpFewBlobs}},
+		{"每行各弯各的", bentPage(6, func(x, y float64) float64 { return 10 * math.Sin(x/90+phase[int(y-100)/44]) }),
+			[]string{dewarpUneven, dewarpPoorFit, dewarpOutliers}},
 	} {
-		if g := detectDewarp(img); g != nil {
-			t.Errorf("%s的页测出了网格 %v", name, g.DY)
+		g, why := dewarpDetail(tc.img)
+		if g != nil || !slices.Contains(tc.why, why) {
+			t.Errorf("%s的页：网格 %v，原因 %q，应为 %q", tc.name, g, why, tc.why)
+		}
+	}
+	// 弯页歪着、没纠斜（M14-4a）：网格里整页的错切 = 加回去的倾斜，只有不超过 0.3° 时才有。
+	for _, a := range []float64{0.25, 1, 3, 6} {
+		img := deskew(page, a)
+		g := detectDewarp(img)
+		if g == nil {
+			t.Fatalf("歪 %.2f°：没测出", a)
+		}
+		shear, want := gridShear(g, img.W, img.H, 150, 850, 200, 1150), 0.0
+		if a <= DeskewMin {
+			want = math.Tan(a * math.Pi / 180)
+		}
+		if math.Abs(shear-want) > 0.0015 {
+			t.Errorf("歪 %.2f°：网格的错切 %.5f（%.2f°），应为 %.5f", a, shear, math.Atan(shear)*180/math.Pi, want)
+		}
+		lines, _, _ := dewarpLines(dewarp(img, g))
+		for _, l := range lines {
+			if b := bow(l.xs, l.ys); b > 3 {
+				t.Errorf("歪 %.2f°：拉直后还有一行弯 %.1f 像素", a, b)
+				break
+			}
 		}
 	}
 }
@@ -192,61 +236,103 @@ func shadowPage(depth, width float64) *Raster {
 	return r
 }
 
-// 书脊阴影：贴着左边（转 90° 后在上边）逐渐变暗的一条提亮到旁边纸面的亮度，字按同一比例；没阴影、陡的黑边、贴边的深色块、
-// 整页从一边渐暗的页一个像素都不动。
+// flipX 左右翻过来。
+func flipX(r *Raster) *Raster {
+	out := newRaster(r.W, r.H, r.Ch)
+	for y := 0; y < r.H; y++ {
+		for x := 0; x < r.W; x++ {
+			copy(out.Pix[(y*r.W+x)*r.Ch:(y*r.W+x+1)*r.Ch], r.Pix[(y*r.W+r.W-1-x)*r.Ch:])
+		}
+	}
+	return out
+}
+
+// sideBySide 把 a、b（一样高）左右拼起来。
+func sideBySide(a, b *Raster) *Raster {
+	out := newRaster(a.W+b.W, a.H, a.Ch)
+	for y := 0; y < a.H; y++ {
+		copy(out.Pix[y*out.W*a.Ch:], a.Pix[y*a.W*a.Ch:(y+1)*a.W*a.Ch])
+		copy(out.Pix[(y*out.W+a.W)*a.Ch:], b.Pix[y*b.W*b.Ch:(y+1)*b.W*b.Ch])
+	}
+	return out
+}
+
+// 书脊阴影：贴着左、右、上、下边，和两页摊开时在中间（竖着、横着）逐渐变暗的一条提亮到旁边纸面的亮度，字按同一比例，
+// 颜色不变；同一条阴影放在两页摊开的中间和贴边一样找得到（M14-4a）；缩小图（预览）上找到的带和全尺寸的一样。没阴影、
+// 陡的黑边、贴边的深色块、整页从一边渐暗的页一个像素都不动。
 func TestSpineShadow(t *testing.T) {
 	const mm = 300 / 25.4
-	page := shadowPage(0.45, 110)
-	for _, deg := range []int{0, 90} {
-		in := rotate(page, deg)
-		out := spineShadow(in, false, mm)
-		if out == in {
-			t.Fatalf("转 %d°：没找到阴影", deg)
+	page := shadowPage(0.45, 110) // 900×1200，阴影在左边
+	spread := sideBySide(flipX(page), page)
+	// at(u, v)：shadowPage 上的 (u, v)（u 是离书脊的距离，v 沿书脊）在这张图上的位置。两页摊开的看右边那页。
+	for _, tc := range []struct {
+		name       string
+		img        *Raster
+		axis, side int
+		at         func(u, v int) (int, int)
+	}{
+		{"左边", page, 0, 0, func(u, v int) (int, int) { return u, v }},
+		{"上边", rotate(page, 90), 1, 0, func(u, v int) (int, int) { return 1199 - v, u }},
+		{"右边", rotate(page, 180), 0, 1, func(u, v int) (int, int) { return 899 - u, 1199 - v }},
+		{"下边", rotate(page, 270), 1, 1, func(u, v int) (int, int) { return v, 899 - u }},
+		{"两页摊开（竖着）", spread, 0, 2, func(u, v int) (int, int) { return 900 + u, v }},
+		{"两页摊开（横着）", rotate(spread, 90), 1, 2, func(u, v int) (int, int) { return 1199 - v, 900 + u }},
+	} {
+		in := tc.img
+		band, _, _, ok := spineFind(in, mm)
+		if !ok || band.axis != tc.axis || band.side != tc.side {
+			t.Fatalf("%s：没找到阴影（%+v，%v）", tc.name, band, ok)
 		}
-		paper := func(r *Raster, x0, x1 int) float64 { // 这几列（转 90° 时是行）里纸面的亮度（G 通道，90% 分位附近）
+		out := spineShadow(in, false, mm)
+		paper := func(r *Raster, u0, u1 int) float64 { // 离书脊 [u0, u1) 的纸面亮度（G 通道的 90% 分位）
 			var v []int
-			for k := 0; k < 600; k++ {
-				for x := x0; x < x1; x++ {
-					px, py := x, 300+k
-					if deg == 90 {
-						px, py = r.W-1-(300+k), x
-					}
-					v = append(v, int(r.Pix[(py*r.W+px)*3+1]))
+			for k := 300; k < 900; k++ {
+				for u := u0; u < u1; u++ {
+					x, y := tc.at(u, k)
+					v = append(v, int(r.Pix[(y*r.W+x)*3+1]))
 				}
 			}
-			return float64(pctInt(v, 90))
+			return float64(quantile(v, 0.90))
 		}
 		ref := paper(in, 600, 700)
 		before, after := paper(in, 4, 20), paper(out, 4, 20)
 		if before > 0.7*ref || math.Abs(after-ref) > 0.05*ref {
-			t.Fatalf("转 %d°：阴影里纸面 %.0f → %.0f，旁边 %.0f", deg, before, after, ref)
+			t.Fatalf("%s：阴影里纸面 %.0f → %.0f，旁边 %.0f", tc.name, before, after, ref)
 		}
 		// 字（最暗的像素）按同一比例提亮：和纸面的比例不变（差不到 0.08）。
 		ink := func(r *Raster) float64 {
 			lo := 255
-			for k := 0; k < 600; k++ {
-				for x := 60; x < 90; x++ {
-					px, py := x, 300+k
-					if deg == 90 {
-						px, py = r.W-1-(300+k), x
-					}
-					lo = min(lo, int(r.Pix[(py*r.W+px)*3+1]))
+			for k := 300; k < 900; k++ {
+				for u := 60; u < 90; u++ {
+					x, y := tc.at(u, k)
+					lo = min(lo, int(r.Pix[(y*r.W+x)*3+1]))
 				}
 			}
 			return float64(lo)
 		}
 		if rb, ra := ink(in)/paper(in, 60, 90), ink(out)/paper(out, 60, 90); math.Abs(rb-ra) > 0.08 {
-			t.Fatalf("转 %d°：字和纸的比例 %.2f → %.2f", deg, rb, ra)
+			t.Fatalf("%s：字和纸的比例 %.2f → %.2f", tc.name, rb, ra)
 		}
 		// 红的还是红的：同一个像素三个通道乘同一个系数。
-		rx, ry := 10, 10
-		if deg == 90 {
-			rx, ry = in.W-1-10, 10
-		}
-		r0, r1 := in.Pix[(ry*in.W+rx)*3:], out.Pix[(ry*out.W+rx)*3:]
+		x, y := tc.at(10, 10)
+		r0, r1 := in.Pix[(y*in.W+x)*3:], out.Pix[(y*out.W+x)*3:]
 		share := func(p []byte) float64 { return float64(p[0]) / float64(int(p[0])+int(p[1])+int(p[2])) }
 		if r1[0] <= r0[0] || math.Abs(share(r1)-share(r0)) > 0.01 {
-			t.Fatalf("转 %d°：颜色变了 %v → %v", deg, r0[:3], r1[:3])
+			t.Fatalf("%s：颜色变了 %v → %v", tc.name, r0[:3], r1[:3])
+		}
+		// 预览（缩小一半）上找到的带和全尺寸的一样：每一段的起止差不到一格（毫米一样，格子对得上）。
+		small, sp, scell, ok := spineFind(downscale(in, in.W/2, in.H/2), mm/2)
+		_, fp, fcell, _ := spineFind(in, mm)
+		if !ok || small.axis != band.axis || small.side != band.side || len(small.sides) != len(band.sides) {
+			t.Fatalf("%s：预览上找到的 %+v，全尺寸 %+v", tc.name, small, band)
+		}
+		for i, sd := range band.sides {
+			ps := small.sides[i]
+			for _, e := range [][2]int{{(fp.lo + sd.b) * fcell, (sp.lo + ps.b) * scell * 2}, {(fp.lo + sd.e) * fcell, (sp.lo + ps.e) * scell * 2}} {
+				if max(e[0]-e[1], e[1]-e[0]) > fcell {
+					t.Errorf("%s：预览上的带 %+v（格子 %d），全尺寸 %+v（格子 %d）", tc.name, ps, scell, sd, fcell)
+				}
+			}
 		}
 	}
 	plainPage := shadowPage(0, 1)
@@ -263,7 +349,8 @@ func TestSpineShadow(t *testing.T) {
 			}
 		}
 	}
-	for name, img := range map[string]*Raster{"没阴影的": plainPage, "黑边": border, "贴边的深色块": block, "从左往右渐亮": gradient} {
+	for name, img := range map[string]*Raster{"没阴影的": plainPage, "黑边": border, "贴边的深色块": block, "从左往右渐亮": gradient,
+		"两页摊开、没阴影": sideBySide(flipX(plainPage), plainPage)} {
 		keep := append([]byte(nil), img.Pix...)
 		if out := spineShadow(img, true, mm); out != img || !bytes.Equal(img.Pix, keep) {
 			t.Errorf("%s页被改了", name)
@@ -330,7 +417,7 @@ func TestSettingsM14(t *testing.T) {
 func itoa(v int) string { b, _ := json.Marshal(v); return string(b) }
 
 // 合并（M14）：开了弯曲矫正按转过、纠斜之后的图测（测不出写 null），去黑边、去装订孔在矫正之后的图上测；没开弯曲矫正时
-// 原来的网格保留，但转了方向、纠斜的角度变了的要重测；书脊阴影写上；比较时网格按值比。
+// 原来的网格保留，但转了方向、纠斜的角度变了的要重测；纠斜角度、网格变了时自动的框重测；书脊阴影写上；比较时网格按值比。
 func TestMergeM14(t *testing.T) {
 	old := &Dewarp{Cols: 2, Rows: 2, DY: []int{1, 2, 3, 4}}
 	fresh := &Dewarp{Cols: 25, Rows: 8, DY: make([]int, 200)}
@@ -363,8 +450,10 @@ func TestMergeM14(t *testing.T) {
 	if got = Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f); !got.Dewarp.same(old) || !Same(got, cur) {
 		t.Fatalf("纠斜角度没变：%+v", got)
 	}
-	if RotateSettings(cur, 180, 1000, 600).Dewarp != nil {
-		t.Fatal("转了方向，原来的网格不能留着")
+	// 网格去留只在 Merge 里定：RotateSettings 原样留着，转了方向、改了纠斜角度的算对不上（DewarpStale）。
+	if !RotateSettings(cur, 180, 1000, 600).Dewarp.same(old) || !DewarpStale(cur, 270, 1.5) || !DewarpStale(cur, 90, 0) ||
+		DewarpStale(cur, 90, 1.5) || DewarpStale(Settings{Rotate: 90}, 0, 3) {
+		t.Fatal("DewarpStale 不对")
 	}
 	// 比较：网格按值、书脊阴影。
 	b := cur.clone()
@@ -377,11 +466,59 @@ func TestMergeM14(t *testing.T) {
 	if Same(cur, b) {
 		t.Fatal("书脊阴影不一样")
 	}
+	// 纠斜的角度、网格变了（M14-4a）：原来自动测出的裁剪框、擦除框按新的图重测（裁剪的方式不变；手画的擦除框留着），
+	// 手画的裁剪框不动；几何没变时不测。
+	auto := Settings{Rotate: 90, Deskew: &Deskew{Angle: 1.5, Auto: true}, Dewarp: old,
+		Crop:  &Crop{X: 1, Y: 2, W: 300, H: 400, Mode: CropFill, Auto: true},
+		Erase: []EraseBox{{X: 5, Y: 5, W: 9, H: 9, Auto: true}, {X: 50, Y: 50, W: 5, H: 5}}}
+	hole := EraseBox{X: 20, Y: 30, W: 8, H: 8}
+	f = &fakeDetector{angle: -2.4, angleOK: true, grid: fresh, box: &Crop{X: 3, Y: 4, W: 200, H: 300}, holes: []EraseBox{hole}}
+	got = Merge(auto, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f)
+	hole.Auto = true
+	if strings.Join(f.calls, ",") != "deskew,dewarp,crop,holes" || !f.gridSeen.same(fresh) || f.cropTilt != -2.4 ||
+		*got.Crop != (Crop{X: 3, Y: 4, W: 200, H: 300, Mode: CropFill, Auto: true}) ||
+		!slices.Equal(got.Erase, []EraseBox{{X: 50, Y: 50, W: 5, H: 5}, hole}) {
+		t.Fatalf("纠斜变了：%+v，调用 %v", got, f.calls)
+	}
+	// 只有网格变了（开了弯曲矫正）也重测；找不到框时原来的留着。
+	f = &fakeDetector{grid: fresh}
+	if got = Merge(auto, Ops{Dewarp: true}, 1000, 600, imagehdr.ColorColor, f); strings.Join(f.calls, ",") != "dewarp,crop,holes" ||
+		*got.Crop != *auto.Crop || !sameBoxes(got.Erase, auto.Erase) {
+		t.Fatalf("网格变了、找不到框：%+v，调用 %v", got, f.calls)
+	}
+	// 几何没变：不测；手画的裁剪框、只有手画的擦除框：不测。
+	f = &fakeDetector{grid: old.clone(), angle: 1.5, angleOK: true}
+	if Merge(auto, Ops{Deskew: true, Dewarp: true}, 1000, 600, imagehdr.ColorColor, f); strings.Join(f.calls, ",") != "deskew,dewarp" {
+		t.Fatalf("几何没变不该重测框：%v", f.calls)
+	}
+	manual := auto.clone()
+	manual.Crop.Auto, manual.Erase = false, manual.Erase[1:]
+	f = &fakeDetector{angle: -2.4, angleOK: true, grid: fresh, box: &Crop{X: 3, Y: 4, W: 200, H: 300}}
+	if got = Merge(manual, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f); strings.Join(f.calls, ",") != "deskew,dewarp" ||
+		*got.Crop != *manual.Crop {
+		t.Fatalf("手画的框不该重测：%+v，调用 %v", got, f.calls)
+	}
+
 	ops, err := ParseOps(json.RawMessage(`{"dewarp":true,"spine":true}`))
 	if err != nil || !ops.Dewarp || !ops.Spine {
 		t.Fatalf("ParseOps：%+v %v", ops, err)
 	}
 	if _, err := ParseOps(json.RawMessage(`{"dewarp":false,"spine":null}`)); err == nil {
 		t.Fatal("一项都没开")
+	}
+}
+
+// 内存估算（M14-4a）：弯曲矫正、书脊阴影不多算一份（Render 每一步只同时留两张图）。
+func TestEstimateDewarp(t *testing.T) {
+	s, err := Open(samplesDir + "/jpeg-rgb.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := Settings{Rotate: 90, Deskew: &Deskew{Angle: 2}}
+	full := base
+	full.Dewarp, full.Spine = &Dewarp{Cols: 2, Rows: 2, DY: []int{10, 0, 0, 10}}, true
+	out := OutputFor(s.Info, base)
+	if a, b := s.Estimate(out, base), s.Estimate(out, full); a != b {
+		t.Fatalf("开了弯曲矫正、书脊阴影估 %d 字节，没开 %d", b, a)
 	}
 }

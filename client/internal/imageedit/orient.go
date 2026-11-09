@@ -22,10 +22,7 @@ package imageedit
 //
 // 参数是在合成的公文扫描件上调的（M13-2a），拿到真实扫描件后重调这些常量。
 
-import (
-	"math"
-	"slices"
-)
+import "math"
 
 const (
 	// orientDirRatio：横、竖两个方向投影的最高分要差这么多倍才算分得清。
@@ -75,22 +72,11 @@ func orientFrames(r *Raster) ([2]orientFrame, bool) {
 	if w < 64 || h < 64 {
 		return frames, false
 	}
-	g := luma(r)
-	hist := histogram(g)
-	paper := percentile(hist, 0.80)
-	t := min(otsu(hist), paper-40)
-	if t <= 0 {
+	dark, ok := textMask(r)
+	if !ok {
 		return frames, false
 	}
-	dark := make([]bool, w*h)
-	for i, x := range g {
-		dark[i] = int(x) < t
-	}
-	border := floodFromEdges(w, h, dark)
-	for i := range dark {
-		dark[i] = dark[i] && !border[i] && !reddish(r, i)
-	}
-	glyph := glyphPixels(dark, w, h, max(8, max(w, h)/25))
+	glyph := blobMask(glyphBlobs(dark, w, h, max(8, max(w, h)/25)), w*h)
 	var xs, ys []int32
 	for i, d := range glyph {
 		if d {
@@ -232,13 +218,23 @@ func strokeRatio(ink []bool, w, h int, lineH float64) float64 {
 	return (float64(hs) / float64(hn)) / (float64(vs) / float64(vn))
 }
 
-// glyphPixels 是 dark 里外接框的宽、高都不超过 maxSide 的 8 连通块（字大小的块：照片、大片深色、表格框线、长横线都去掉）。
-func glyphPixels(dark []bool, w, h, maxSide int) []bool {
-	out := make([]bool, len(dark))
-	for _, c := range labelBoxes(dark, w, h, true) {
-		if c.x1-c.x0+1 > maxSide || c.y1-c.y0+1 > maxSide {
-			continue
+// glyphBlobs 是 dark 里外接框的宽、高都不超过 maxSide 的 8 连通块（带像素；字大小的块：照片、大片深色、表格框线、长横线
+// 都去掉），按第一个像素的扫描顺序。
+func glyphBlobs(dark []bool, w, h, maxSide int) []blob {
+	all := labelBoxes(dark, w, h, true)
+	out := all[:0]
+	for _, c := range all {
+		if c.x1-c.x0+1 <= maxSide && c.y1-c.y0+1 <= maxSide {
+			out = append(out, c)
 		}
+	}
+	return out
+}
+
+// blobMask 是 blobs 的像素的掩码（n 个像素）。
+func blobMask(blobs []blob, n int) []bool {
+	out := make([]bool, n)
+	for _, c := range blobs {
 		for _, i := range c.pix {
 			out[i] = true
 		}
@@ -253,10 +249,25 @@ type blob struct {
 	pix            []int32
 }
 
-// labelBoxes 给 mask 里的 8 连通块算外接框和像素数（按第一个像素的扫描顺序）。withPix 时带上各像素的下标。
+// labelBoxes 给 mask 里的 8 连通块算外接框和像素数（按第一个像素的扫描顺序）。withPix 时带上各像素的下标（按走到的顺序）。
 func labelBoxes(mask []bool, w, h int, withPix bool) []blob {
-	seen := make([]bool, len(mask))
 	var out []blob
+	var pix []int32
+	var visit func(x, y int)
+	if withPix {
+		visit = func(x, y int) { pix = append(pix, int32(y*w+x)) }
+	}
+	eachBlob(mask, w, h, visit, func(b blob) {
+		b.pix, pix = pix, nil
+		out = append(out, b)
+	})
+	return out
+}
+
+// eachBlob 逐个走 mask 里的 8 连通块（按第一个像素的扫描顺序，块里深度优先）：走到每个像素时调 visit（可为 nil），一块
+// 走完时调 done（外接框、像素数，不带 pix）。
+func eachBlob(mask []bool, w, h int, visit func(x, y int), done func(b blob)) {
+	seen := make([]bool, len(mask))
 	var stack []int32
 	for start, d := range mask {
 		if !d || seen[start] {
@@ -265,15 +276,14 @@ func labelBoxes(mask []bool, w, h int, withPix bool) []blob {
 		b := blob{x0: start % w, y0: start / w, x1: start % w, y1: start / w}
 		stack = append(stack[:0], int32(start))
 		seen[start] = true
-		var pix []int32
 		for len(stack) > 0 {
 			i := int(stack[len(stack)-1])
 			stack = stack[:len(stack)-1]
 			b.n++
-			if withPix {
-				pix = append(pix, int32(i))
-			}
 			x, y := i%w, i/w
+			if visit != nil {
+				visit(x, y)
+			}
 			b.x0, b.x1 = min(b.x0, x), max(b.x1, x)
 			b.y0, b.y1 = min(b.y0, y), max(b.y1, y)
 			for dy := -1; dy <= 1; dy++ {
@@ -289,10 +299,8 @@ func labelBoxes(mask []bool, w, h int, withPix bool) []blob {
 				}
 			}
 		}
-		b.pix = pix
-		out = append(out, b)
+		done(b)
 	}
-	return out
 }
 
 // punctVotes 在转正后（行是横的）的字的掩码上数标点的票（见文件开头）。
@@ -316,7 +324,7 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 	if len(nz) == 0 {
 		return v, 0, 0
 	}
-	t := max(1, int(percentileInt(nz, 0.95))/50)
+	t := max(1, int(quantile(nz, 0.95))/50)
 	type band struct{ y0, y1 int } // [y0, y1)
 	var bands []band
 	for y := 0; y < h; {
@@ -436,18 +444,4 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 		gap = float64(median(gaps))
 	}
 	return v, medH, gap
-}
-
-// percentileInt 是 v 的 q 分位（0–1，最近的秩）。
-func percentileInt(v []int64, q float64) int64 {
-	s := append([]int64(nil), v...)
-	slices.Sort(s)
-	k := min(len(s)-1, max(0, int(math.Ceil(q*float64(len(s))))-1))
-	return s[k]
-}
-
-// DetectOrient 在缩小图（只按文件里的方向转正）上测这一页应该用的 settings.rotate（自动转正）；测不出（空白页、照片、
-// 以表格为主、竖排、证据不够）时 ok 为 false。
-func (p *Preview) DetectOrient() (int, bool) {
-	return detectOrient(p.Img)
 }

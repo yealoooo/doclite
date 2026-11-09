@@ -437,7 +437,7 @@
   }
   ```
 
-  没开的项写 null 或不写。`dewarp` 是弯曲矫正的位移网格（cols × rows 个点均匀铺满旋转、纠斜之后的图，dy 是每个点上下挪的距离，单位是图高的万分之一；实际一般是 17 × 9 左右，写法见 `client/BRIDGE.md`），只由自动测出来。`crop`、`erase` 的坐标是旋转、纠斜、弯曲矫正之后的像素，`mode` 是 cut（裁掉）或 fill（涂白）；`erase` 里 `auto` 的是找装订孔找到的；`despeckle`、`whiten`、`sharpen` 是 small / medium / large；`adjust` 两项都是 0 同不写；`binarize.threshold` 0 = 自动。`engine` 是算法版本：算法以后改了，旧版本照旧，下次保存按新算法算（M13、M14 只加了项，没改原来几项的算法，仍是 `doclite-client/1`）。`batch_id` 只在批量处理时有。
+  没开的项写 null 或不写。`dewarp` 是弯曲矫正的位移网格（cols × rows 个点均匀铺满旋转、纠斜之后的图，dy 是每个点上下挪的距离，单位是图高的万分之一；自动测出的是 25 × 8，写法见 `client/BRIDGE.md`），只由自动测出来。`crop`、`erase` 的坐标是旋转、纠斜、弯曲矫正之后的像素，`mode` 是 cut（裁掉）或 fill（涂白）；`erase` 里 `auto` 的是找装订孔找到的；`despeckle`、`whiten`、`sharpen` 是 small / medium / large；`adjust` 两项都是 0 同不写；`binarize.threshold` 0 = 自动。`engine` 是算法版本：算法以后改了，旧版本照旧，下次保存按新算法算（M13、M14 只加了项，没改原来几项的算法，仍是 `doclite-client/1`）。`batch_id` 只在批量处理时有。
 - 当前版本照旧是 max(version_no)，旧版本不改不删（硬性规则 2）。**空间**：每保存一次多存一整张图，恢复不占空间。修图窗口里调参数不存，点"保存为新版本"才出版本；参数和当前版本一样时不能保存，批量里没有变化的页跳过。
 
 **状态**【用户 2026-10-30】：

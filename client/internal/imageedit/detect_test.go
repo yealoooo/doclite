@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"math/rand"
+	"slices"
 	"testing"
 
 	"doclite/client/internal/imagehdr"
@@ -131,7 +132,7 @@ func TestDetectCrop(t *testing.T) {
 	for i := range rot.Pix {
 		board.Pix[i] = rot.Pix[i]
 	}
-	m := dewarpOutside(board.W, board.H, -4, nil)
+	m := outsideMask(board.W, board.H, -4, nil)
 	for i, out := range m {
 		if out {
 			for c := 0; c < 3; c++ {
@@ -141,11 +142,12 @@ func TestDetectCrop(t *testing.T) {
 	}
 	pv := &Preview{Img: board}
 	pv.Info.Width, pv.Info.Height = board.W, board.H
-	a, ok := pv.DetectDeskew(0)
+	det := pv.Detector()
+	a, ok := det.DetectDeskew(0)
 	if !ok || math.Abs(a-4) > 0.15 {
 		t.Fatalf("底板上的纸：测出 %.1f°（%v）", a, ok)
 	}
-	c := pv.DetectCrop(0, a, nil)
+	c := det.DetectCrop(0, a, nil)
 	// 纠斜之后纸在中间 (100, 100)–(1000, 1350)。
 	if c == nil || c.X < 100 || c.X > 118 || c.Y < 100 || c.Y > 118 || c.X+c.W > 1000 || c.X+c.W < 982 ||
 		c.Y+c.H > 1350 || c.Y+c.H < 1332 {
@@ -327,6 +329,55 @@ func TestMerge(t *testing.T) {
 		var e *Error
 		if !errors.As(err, &e) || e.Code != code {
 			t.Errorf("%s：%v，应为 %s", raw, err, code)
+		}
+	}
+}
+
+// 去黑边、找装订孔带弯曲矫正的网格（M14）：在矫正之后的图上找；矫正挪出图补的白（图外掩码）和图边一样算纸外的起点——
+// 纸整个往下挪了，上边先是补的白、再是黑边，黑边照样找得到（不算补的白就找不到）；装订孔跟着挪。
+func TestDetectWithGrid(t *testing.T) {
+	down := &Dewarp{Cols: 2, Rows: 2, DY: []int{-300, -300, -300, -300}} // 内容往下挪图高的 3%
+	canvas := fillRaster(900, 1310, 3, 25)
+	textPage(canvas, 0, 60, 900, 1250, 11) // 只有上边有黑边
+	pv := &Preview{Img: canvas}
+	pv.Info.Width, pv.Info.Height = canvas.W, canvas.H
+	det := pv.Detector()
+	if c := det.DetectCrop(0, 0, nil); c == nil || c.Y < 60 || c.Y > 60+12 || c.X != 0 || c.H != 1310-c.Y {
+		t.Fatalf("没矫正：框 %+v", c)
+	}
+	shift := 1310 * 3 / 100
+	if c := det.DetectCrop(0, 0, down); c == nil || c.Y < 60+shift || c.Y > 60+shift+12 || c.X != 0 {
+		t.Fatalf("矫正后：框 %+v", c)
+	}
+	r, outside := det.(*previewDetector).geometry(0, 0, down, true)
+	if n := len(slices.DeleteFunc(slices.Clone(outside), func(b bool) bool { return !b })); n < shift*900 || n > (shift+1)*900 {
+		t.Fatalf("图外掩码有 %d 个像素，应为上边 %d 行", n, shift)
+	}
+	if _, y0, _, _, ok := detectCrop(r, nil); ok && y0 > 0 {
+		t.Fatalf("不算补的白也找到了上边的黑边（y0 = %d）：测试没测到图外掩码", y0)
+	}
+
+	// 装订孔（同 TestHoles 的页），矫正后跟着往下挪。
+	const dpi = 150
+	mm := pxPerMM(dpi, 1)
+	page := plain(1300, 1800, 25)
+	rect(page, 50, 50, 1290, 1790, 240)
+	textPage(page, 260, 250, 900, 1300, 5)
+	rect(page, 50, 50, 1290, 250, 240)
+	cx, cys := 50+10*mm, []float64{50 + 1740/2 - 40*mm, 50 + 1740/2 + 40*mm}
+	for _, cy := range cys {
+		disk(page, cx, cy, 6*mm, 25)
+	}
+	pv = &Preview{Img: page}
+	pv.Info.Width, pv.Info.Height, pv.Info.DPI = page.W, page.H, dpi
+	boxes := pv.Detector().DetectHoles(0, 0, down)
+	if len(boxes) != 2 {
+		t.Fatalf("矫正后的装订孔：%+v", boxes)
+	}
+	for i, b := range boxes {
+		cy := cys[i] + 1800*0.03
+		if float64(b.X) > cx-3*mm || float64(b.X+b.W) < cx+3*mm || float64(b.Y) > cy-3*mm || float64(b.Y+b.H) < cy+3*mm || !b.Auto {
+			t.Fatalf("框 %+v 没盖住挪过的孔 (%.0f, %.0f)", b, cx, cy)
 		}
 	}
 }

@@ -269,7 +269,7 @@ func (e *Executor) generateAndUpload(j pageJob, snaps *Snapshots, cur *Snapshot,
 	// 不写给 1 位黑白的原图——输出一样，不写才判得出"参数没有变化"，不出像素不变的新版本。
 	p, err := imageedit.Generate(ctx, orig.Path, imageedit.WithCleanup(cur0, j.ops, imagehdr.ColorColor), imageedit.GenerateOptions{
 		Prepare: func(pv *imageedit.Preview) (imageedit.Settings, error) {
-			st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv)
+			st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv.Detector())
 			if imageedit.Same(st, cur0) {
 				return st, errUnchanged
 			}

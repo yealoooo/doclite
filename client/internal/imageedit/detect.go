@@ -19,6 +19,7 @@ package imageedit
 // 参数是在合成的公文扫描件上调的（M12-4，还没有真实样本）；拿到真实扫描件后重调这些常量。
 
 import (
+	"cmp"
 	"math"
 	"runtime"
 	"slices"
@@ -34,6 +35,9 @@ const (
 	skewMinPeak = 2.0
 	// skewMaxPoints：投影最多用这么多个深色像素（多了按扫描顺序等间隔抽取）。
 	skewMaxPoints = 400_000
+	// textPaperQ、textMinContrast：取字的阈值至少比纸面（亮度的这个分位）暗这么多（[textMask]）。
+	textPaperQ      = 0.80
+	textMinContrast = 40
 )
 
 // luma 是灰度（单通道直接用；RGB 按 0.299/0.587/0.114，同 tiles 转灰度的权重）。
@@ -151,19 +155,17 @@ func floodFromEdges(w, h int, pass []bool) []bool {
 	return seen
 }
 
-// detectSkew 测 r（转过、没纠斜的缩小图）上文字行的倾斜：返回要纠正的角度（正数顺时针，同 Settings.Deskew.Angle，
-// 按 0.1° 取整）；测不出时 ok 为 false。
-func detectSkew(r *Raster) (angle float64, ok bool) {
+// textMask 是取字的第一步（自动纠斜、自动转正、测弯曲共用）：灰度 → 阈值（Otsu，且至少比纸面——亮度的 textPaperQ 分位——
+// 暗 textMinContrast）→ 去掉和图边连着的深色（黑边、底板；从图边泛洪）和红色（印章、红头）。阈值不到 1（整张很暗）时 ok
+// 为 false。
+func textMask(r *Raster) ([]bool, bool) {
 	w, h := r.W, r.H
-	if w < 32 || h < 32 {
-		return 0, false
-	}
 	g := luma(r)
 	hist := histogram(g)
-	paper := percentile(hist, 0.80)
-	t := min(otsu(hist), paper-40)
+	paper := percentile(hist, textPaperQ)
+	t := min(otsu(hist), paper-textMinContrast)
 	if t <= 0 {
-		return 0, false
+		return nil, false
 	}
 	dark := make([]bool, w*h)
 	for i, v := range g {
@@ -172,6 +174,20 @@ func detectSkew(r *Raster) (angle float64, ok bool) {
 	border := floodFromEdges(w, h, dark)
 	for i := range dark {
 		dark[i] = dark[i] && !border[i] && !reddish(r, i)
+	}
+	return dark, true
+}
+
+// detectSkew 测 r（转过、没纠斜的缩小图）上文字行的倾斜：返回要纠正的角度（正数顺时针，同 Settings.Deskew.Angle，
+// 按 0.1° 取整）；测不出时 ok 为 false。
+func detectSkew(r *Raster) (angle float64, ok bool) {
+	w, h := r.W, r.H
+	if w < 32 || h < 32 {
+		return 0, false
+	}
+	dark, ok := textMask(r)
+	if !ok {
+		return 0, false
 	}
 	// 只用字大小的连通块（8 连通，外接框高不超过图高的 1/25）：照片、大片深色、印章、表格的框线都去掉。
 	xs, ys := smallComponents(dark, w, h, max(8, h/25))
@@ -295,10 +311,19 @@ func argmax(v []int64) int {
 	return bi
 }
 
-func median(v []int64) int64 {
+// median 是 v 的中位数：排好序后下标 n/2 的那个（偶数个时取中间两个里大的那个）。不改 v；v 不能是空的。
+func median[T cmp.Ordered](v []T) T {
 	s := slices.Clone(v)
 	slices.Sort(s)
 	return s[len(s)/2]
+}
+
+// quantile 是 v 的 q 分位（0–1，最近的秩：排好序后的第 ⌈q·n⌉ 个，至少第 1 个；q·n 按浮点算）。不改 v；v 不能是空的。
+// 和 [median] 的取法不同（q = 0.5、偶数个时取中间两个里小的那个）：两种都是原来各处的取法，检测的参数是按它们调的，不合并。
+func quantile[T cmp.Ordered](v []T, q float64) T {
+	s := slices.Clone(v)
+	slices.Sort(s)
+	return s[min(len(s)-1, max(0, int(math.Ceil(q*float64(len(s))))-1))]
 }
 
 // projectionScore：把点（相对画布中心的 2 倍坐标）顺时针转 deg 度后的纵坐标 y' = x·sin + y·cos 按 1 像素分行计数，
@@ -487,38 +512,96 @@ func sideEdge(lines, length int, at func(line, k int) int, dark func(int) bool, 
 	return e, true
 }
 
-// geometry 是缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正之后的图，和其中补白的像素（都没做时为 nil）。
-func (p *Preview) geometry(deg int, angle float64, dw *Dewarp) (*Raster, []bool) {
-	r := rotate(p.Img, deg)
-	if angle != 0 {
-		r = deskew(r, angle)
+// Detector 是这张缩小图上的自动检测（[Detector] 的实现）。转过、纠斜、弯曲矫正之后的图和图外掩码按（方向, 角度, 网格）
+// 留着上一次的：同一次合并、同一次检测命令里先测纠斜、再测弯曲、再找黑边和装订孔，旋转、纠斜、矫正都只做一次（能从上一次
+// 接着做的接着做）。一个 Detector 不并发用，用完就丢（不长期占着内存）；同一张 Preview 可以同时有几个。
+func (p *Preview) Detector() Detector { return &previewDetector{p: p} }
+
+type previewDetector struct {
+	p *Preview
+	// 上一次的几何：缩小图按 deg、angle、dw 转过、纠斜、矫正之后的图 img；outside 是其中补白的像素（要的时候才算，
+	// hasOutside 表示算过，没纠斜、没矫正时是 nil）。
+	deg        int
+	angle      float64
+	dw         *Dewarp
+	img        *Raster
+	outside    []bool
+	hasOutside bool
+}
+
+// geometry 是缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正之后的图；withOutside 时另给图外掩码（[outsideMask]）。
+// 返回的图、掩码是共用的，不能改。
+func (d *previewDetector) geometry(deg int, angle float64, dw *Dewarp, withOutside bool) (*Raster, []bool) {
+	if d.img == nil || d.deg != deg || d.angle != angle || !d.dw.same(dw) {
+		var r *Raster
+		switch {
+		case d.img != nil && d.deg == deg && d.dw == nil && d.angle == angle: // 只差弯曲矫正
+			r = d.img
+		case d.img != nil && d.deg == deg && d.dw == nil && d.angle == 0: // 转过、没纠斜
+			r = deskew(d.img, angle)
+		default:
+			r = deskew(rotate(d.p.Img, deg), angle)
+		}
+		if dw != nil {
+			r = dewarp(r, dw)
+		}
+		*d = previewDetector{p: d.p, deg: deg, angle: angle, dw: dw.clone(), img: r}
 	}
-	if dw != nil {
-		r = dewarp(r, dw)
+	if withOutside && !d.hasOutside {
+		d.outside, d.hasOutside = outsideMask(d.img.W, d.img.H, angle, dw), true
 	}
-	return r, dewarpOutside(r.W, r.H, angle, dw)
+	return d.img, d.outside
+}
+
+// outsideMask 是 w×h 的图按 angle 纠斜、按 d 弯曲矫正之后补白的像素（来自原图以外；找黑边、装订孔时和图边一样算纸外的
+// 起点）：同一套变换转一张全黑的图，变白的就是。没纠斜、没矫正时为 nil。
+func outsideMask(w, h int, angle float64, d *Dewarp) []bool {
+	if angle == 0 && d == nil {
+		return nil
+	}
+	r := &Raster{W: w, H: h, Ch: 1, Pix: make([]byte, w*h)}
+	r = deskew(r, angle)
+	if d != nil {
+		r = dewarp(r, d)
+	}
+	out := make([]bool, w*h)
+	for i, v := range r.Pix {
+		out[i] = v > 127
+	}
+	return out
+}
+
+// DetectOrient 在缩小图（只按文件里的方向转正）上测这一页应该用的 settings.rotate（自动转正）；测不出（空白页、照片、
+// 以表格为主、竖排、证据不够）时 ok 为 false。
+func (d *previewDetector) DetectOrient() (int, bool) {
+	return detectOrient(d.p.Img)
 }
 
 // DetectDeskew 在缩小图按 deg 转过、没纠斜的图上测文字行的倾斜（自动纠斜）：返回要纠正的角度（0.1° 一档，正数顺时针）；
 // 测不出（空白页、照片、没有成行的字）时 ok 为 false。
-func (p *Preview) DetectDeskew(deg int) (float64, bool) {
-	return detectSkew(rotate(p.Img, deg))
+func (d *previewDetector) DetectDeskew(deg int) (float64, bool) {
+	r, _ := d.geometry(deg, 0, nil, false)
+	return detectSkew(r)
+}
+
+// DetectDewarp 在缩小图按 deg、angle 转过、纠斜之后的图上测文字行的弯曲（弯曲矫正的"自动"、批量的弯曲矫正）：返回这一页
+// 该用的网格；测不出（没有成行的横排字）、行本来就直时为 nil。
+func (d *previewDetector) DetectDewarp(deg int, angle float64) *Dewarp {
+	r, _ := d.geometry(deg, angle, nil, false)
+	return detectDewarp(r)
 }
 
 // DetectCrop 在缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正（M14，可为 nil）之后的图上找纸面（自动去黑边）：返回全尺寸、
 // 旋转纠斜之后的整数坐标的框（Mode 为空）；纸边外没有明显的深色边、找不到纸边时为 nil。
-func (p *Preview) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
-	r, outside := p.geometry(deg, angle, dw)
+func (d *previewDetector) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
+	r, outside := d.geometry(deg, angle, dw, true)
 	x0, y0, x1, y1, ok := detectCrop(r, outside)
 	if !ok {
 		return nil
 	}
-	gw, gh := GeometrySize(p.Info.Width, p.Info.Height, deg)
+	gw, gh := GeometrySize(d.p.Info.Width, d.p.Info.Height, deg)
 	// 换算到全尺寸：左上取下整、右下取上整（框里的东西不会少），落在图内。
-	fx0 := int(int64(x0) * int64(gw) / int64(r.W))
-	fy0 := int(int64(y0) * int64(gh) / int64(r.H))
-	fx1 := min(gw, int((int64(x1)*int64(gw)+int64(r.W)-1)/int64(r.W)))
-	fy1 := min(gh, int((int64(y1)*int64(gh)+int64(r.H)-1)/int64(r.H)))
+	fx0, fy0, fx1, fy1 := toFull(x0, y0, x1, y1, r.W, r.H, gw, gh)
 	if fx1 <= fx0 || fy1 <= fy0 {
 		return nil
 	}
