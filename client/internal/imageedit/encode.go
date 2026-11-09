@@ -61,9 +61,6 @@ func OutputFor(info imagehdr.Info, st Settings) Output {
 	return Output{Format: imagehdr.PNG, Gray: gray}
 }
 
-// IsColor：原图解成彩色（3 个通道）处理。灰度、1 位黑白的原图开不开灰度一样（批量"灰度"不写进这种页）。
-func IsColor(info imagehdr.Info) bool { return workChannels(info, Settings{}) == 3 }
-
 // workChannels 是解码、处理时每像素的字节数：开了二值化的、灰度和黑白的原图 1；其余 3（开了灰度的彩色原图也按彩色
 // 处理，到"灰度"这一步才转：背景白化、亮度对比度在彩色上做，和预览一样）。
 func workChannels(info imagehdr.Info, st Settings) int {
@@ -257,13 +254,45 @@ func (iw *insertWriter) Write(p []byte) (int, error) {
 const (
 	tiffStripBytes = 256 << 10
 
+	// 条目的类型。
 	tiffASCII     = 2
 	tiffShort     = 3
 	tiffLong      = 4
 	tiffRational  = 5
 	tiffUndefined = 7
+
+	// 图像本身的标签（EXIF、ICC 的在 meta.go）。
+	tagImageWidth      = 256
+	tagImageLength     = 257
+	tagBitsPerSample   = 258
+	tagCompression     = 259
+	tagPhotometric     = 262
+	tagFillOrder       = 266
+	tagStripOffsets    = 273
+	tagSamplesPerPixel = 277
+	tagRowsPerStrip    = 278
+	tagStripByteCounts = 279
+	tagXResolution     = 282
+	tagYResolution     = 283
+	tagPlanarConfig    = 284
+	tagT6Options       = 293
+	tagResolutionUnit  = 296
+	tagPredictor       = 317
+
+	compressionG4      = 4 // CCITT G4（T.6）
+	compressionDeflate = 8 // Deflate（Adobe）
+
+	photometricWhiteIsZero = 0
+	photometricBlackIsZero = 1
+	photometricRGB         = 2
+
+	fillOrderMSB       = 1 // 高位在前
+	planarContig       = 1 // 一个平面（RGBRGB…）
+	predictorHorizon   = 2 // 水平差分
+	resolutionUnitInch = 2
 )
 
+// tiffEntry 是要写进 IFD 的一个条目（读 TIFF 用 imgdecode 的）。
 type tiffEntry struct {
 	tag, typ uint16
 	count    uint32
@@ -286,9 +315,9 @@ func longs(v ...int) []byte {
 	return b
 }
 
-// ifdBytes 写一个 IFD（entries 已按标签号排好，没有下一个 IFD），从文件里的偏移 at 开始：条目数、条目、0、放不下的值
+// encodeIFD 写一个 IFD（entries 已按标签号排好，没有下一个 IFD），从文件里的偏移 at 开始：条目数、条目、0、放不下的值
 // （各自从偶数偏移开始）。
-func ifdBytes(entries []tiffEntry, at int) []byte {
+func encodeIFD(entries []tiffEntry, at int) []byte {
 	ifdLen := 2 + 12*len(entries) + 4
 	out := make([]byte, 0, ifdLen)
 	var tail []byte
@@ -313,16 +342,16 @@ func ifdBytes(entries []tiffEntry, at int) []byte {
 	return append(out, tail...)
 }
 
-// buildIFDs 写 IFD0（entries）和 Exif 子 IFD（sub 不空时；IFD0 里加 34665 指向它），从文件里的偏移 at（偶数）开始。
-// 两个 IFD 的条目按标签号排好。
-func buildIFDs(entries, sub []tiffEntry, at int) []byte {
-	entries = slices.Clone(entries)
+// encodeIFDs 写 IFD0（entries）和 Exif 子 IFD（sub 不空时；IFD0 里加 34665 指向它），从文件里的偏移 at（偶数）开始。
+// 两个 IFD 的条目按标签号排好（在副本上排，不改调用方的切片）。
+func encodeIFDs(entries, sub []tiffEntry, at int) []byte {
+	entries, sub = slices.Clone(entries), slices.Clone(sub)
 	if len(sub) > 0 {
 		entries = append(entries, tiffEntry{tagExifIFD, tiffLong, 1, longs(0)})
 	}
 	byTag := func(a, b tiffEntry) int { return int(a.tag) - int(b.tag) }
 	slices.SortFunc(entries, byTag)
-	out := ifdBytes(entries, at)
+	out := encodeIFD(entries, at)
 	if len(sub) == 0 {
 		return out
 	}
@@ -332,12 +361,12 @@ func buildIFDs(entries, sub []tiffEntry, at int) []byte {
 			entries[i].data = longs(subAt)
 		}
 	}
-	out = ifdBytes(entries, at) // 长度不变
+	out = encodeIFD(entries, at) // 长度不变
 	if len(out)&1 == 1 {
 		out = append(out, 0)
 	}
 	slices.SortFunc(sub, byTag)
-	return append(out, ifdBytes(sub, subAt)...)
+	return append(out, encodeIFD(sub, subAt)...)
 }
 
 // tiffFile 拼文件：文件头、各条带（从偏移 8 起依次放）、IFD。entries 是图像本身的标签（不含条带的位置、DPI），这里加上
@@ -352,20 +381,20 @@ func tiffFile(strips [][]byte, entries []tiffEntry, dpi int, meta Meta) ([]byte,
 	}
 	off += off & 1 // IFD 从偶数偏移开始
 	entries = append(slices.Clone(entries),
-		tiffEntry{273, tiffLong, uint32(n), longs(offsets...)},
-		tiffEntry{279, tiffLong, uint32(n), longs(counts...)})
+		tiffEntry{tagStripOffsets, tiffLong, uint32(n), longs(offsets...)},
+		tiffEntry{tagStripByteCounts, tiffLong, uint32(n), longs(counts...)})
 	if dpi > 0 {
 		entries = append(entries,
-			tiffEntry{282, tiffRational, 1, longs(dpi, 1)},
-			tiffEntry{283, tiffRational, 1, longs(dpi, 1)},
-			tiffEntry{296, tiffShort, 1, shorts(2)}) // 英寸
+			tiffEntry{tagXResolution, tiffRational, 1, longs(dpi, 1)},
+			tiffEntry{tagYResolution, tiffRational, 1, longs(dpi, 1)},
+			tiffEntry{tagResolutionUnit, tiffShort, 1, shorts(resolutionUnitInch)})
 	}
 	if meta.ICC != nil {
 		entries = append(entries, tiffEntry{tagICC, tiffUndefined, uint32(len(meta.ICC)), meta.ICC})
 	}
 	exif0, sub := meta.exifEntries()
 	entries = append(entries, exif0...)
-	ifd := buildIFDs(entries, sub, off)
+	ifd := encodeIFDs(entries, sub, off)
 	size := int64(off) + int64(len(ifd))
 	if size > math.MaxUint32 {
 		return nil, errors.New("TIFF 超过 4 GB，写不了")
@@ -413,24 +442,24 @@ func encodeTIFF(r *Raster, dpi int, meta Meta) ([]byte, error) {
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("压缩 TIFF 失败：%w", err)
 	}
-	photometric := 1
+	photometric := photometricBlackIsZero
 	if ch == 3 {
-		photometric = 2
+		photometric = photometricRGB
 	}
 	bits := make([]int, ch)
 	for k := range bits {
 		bits[k] = 8
 	}
 	return tiffFile(strips, []tiffEntry{
-		{256, tiffLong, 1, longs(w)},
-		{257, tiffLong, 1, longs(h)},
-		{258, tiffShort, uint32(ch), shorts(bits...)},
-		{259, tiffShort, 1, shorts(8)}, // Deflate（Adobe）
-		{262, tiffShort, 1, shorts(photometric)},
-		{277, tiffShort, 1, shorts(ch)},
-		{278, tiffLong, 1, longs(rps)},
-		{284, tiffShort, 1, shorts(1)}, // 一个平面
-		{317, tiffShort, 1, shorts(2)}, // 水平差分
+		{tagImageWidth, tiffLong, 1, longs(w)},
+		{tagImageLength, tiffLong, 1, longs(h)},
+		{tagBitsPerSample, tiffShort, uint32(ch), shorts(bits...)},
+		{tagCompression, tiffShort, 1, shorts(compressionDeflate)},
+		{tagPhotometric, tiffShort, 1, shorts(photometric)},
+		{tagSamplesPerPixel, tiffShort, 1, shorts(ch)},
+		{tagRowsPerStrip, tiffLong, 1, longs(rps)},
+		{tagPlanarConfig, tiffShort, 1, shorts(planarContig)},
+		{tagPredictor, tiffShort, 1, shorts(predictorHorizon)},
 	}, dpi, meta)
 }
 
@@ -440,15 +469,15 @@ func encodeG4TIFF(r *Raster, dpi int, meta Meta) ([]byte, error) {
 		return nil, errors.New("1 位 TIFF 只能从灰度图写")
 	}
 	return tiffFile([][]byte{encodeG4(r)}, []tiffEntry{
-		{256, tiffLong, 1, longs(r.W)},
-		{257, tiffLong, 1, longs(r.H)},
-		{258, tiffShort, 1, shorts(1)},
-		{259, tiffShort, 1, shorts(4)}, // CCITT G4（T.6）
-		{262, tiffShort, 1, shorts(0)}, // WhiteIsZero
-		{266, tiffShort, 1, shorts(1)}, // FillOrder：高位在前
-		{277, tiffShort, 1, shorts(1)},
-		{278, tiffLong, 1, longs(r.H)}, // 一个条带
-		{293, tiffLong, 1, longs(0)},   // T6Options：不用非压缩模式
+		{tagImageWidth, tiffLong, 1, longs(r.W)},
+		{tagImageLength, tiffLong, 1, longs(r.H)},
+		{tagBitsPerSample, tiffShort, 1, shorts(1)},
+		{tagCompression, tiffShort, 1, shorts(compressionG4)},
+		{tagPhotometric, tiffShort, 1, shorts(photometricWhiteIsZero)},
+		{tagFillOrder, tiffShort, 1, shorts(fillOrderMSB)},
+		{tagSamplesPerPixel, tiffShort, 1, shorts(1)},
+		{tagRowsPerStrip, tiffLong, 1, longs(r.H)}, // 一个条带
+		{tagT6Options, tiffLong, 1, longs(0)},      // 不用非压缩模式
 	}, dpi, meta)
 }
 

@@ -10,7 +10,8 @@ package imageedit
 //     NUL 为止，全是空白的不要，超过 maxExifString 的不要）；方向、缩略图、GPS、厂商私有的和其余的都不带。
 //   - ICC 要像个配置文件（≥ 132 字节、头里的长度不超过实际、`acsp`、设备类是 mntr / scnr / prtr / spac），颜色空间记下来
 //     （RGB 或 GRAY，其余不要），写的时候只在和结果的颜色一样时写（彩色开了灰度、黑白的结果、CMYK 的原图都不写）。
-//   - 文件里的偏移、长度、个数都不可信：读之前查范围，个数、大小有上限；读不出、写法不认识的就当没有，不报错。
+//   - 文件里的偏移、长度、个数都不可信：读之前查范围，个数、大小有上限；读不出、写法不认识的就当没有，不报错。TIFF 结构
+//     （TIFF 文件，JPEG、PNG、WebP 里的 EXIF）用 imgdecode 的 IFD 读取（[imgdecode.ReadTIFFDir]，和解码同一套防坏数据的检查）。
 
 import (
 	"bytes"
@@ -21,6 +22,7 @@ import (
 	"os"
 
 	"doclite/client/internal/imagehdr"
+	"doclite/client/internal/imgdecode"
 )
 
 const (
@@ -30,8 +32,6 @@ const (
 	maxExifString = 4096
 	// maxMetaSegments：JPEG 的段、PNG 和 WebP 的块最多看这么多个。
 	maxMetaSegments = 1 << 16
-	// maxExifEntries：一个 IFD 最多这么多个条目。
-	maxExifEntries = 1024
 )
 
 // EXIF 的标签（IFD0 和 Exif 子 IFD）。
@@ -98,7 +98,7 @@ func readMeta(ra io.ReaderAt, size int64, format imagehdr.Format) Meta {
 	case imagehdr.PNG:
 		m.png()
 	case imagehdr.TIFF:
-		m.tiff(0, size, true)
+		m.tiff(ra, 0, size, true)
 	case imagehdr.WebP:
 		m.webp()
 	}
@@ -183,7 +183,7 @@ func (m *metaReader) jpeg() {
 		case marker == 0xE1 && !exifDone && plen > 6:
 			if sig, ok := m.read(payload, 6); ok && string(sig) == "Exif\x00\x00" {
 				exifDone = true
-				m.tiff(payload+6, min(payload+plen, m.size), false)
+				m.tiff(m.ra, payload+6, min(payload+plen, m.size)-payload-6, false)
 			}
 		case marker == 0xE2 && plen > int64(len(iccSig))+2:
 			p, ok := m.read(payload, plen)
@@ -237,7 +237,7 @@ func (m *metaReader) png() {
 			}
 			data := body[4 : 4+n]
 			if typ == "eXIf" {
-				m.tiffBytes(data)
+				m.tiff(bytes.NewReader(data), 0, n, false)
 				break
 			}
 			// 名字（1–79 字节）、NUL、压缩方法 0、zlib 数据。
@@ -279,126 +279,49 @@ func (m *metaReader) webp() {
 			if typ == "ICCP" {
 				m.setICC(data)
 			} else if m.meta.Exif == nil {
-				m.tiffBytes(bytes.TrimPrefix(data, []byte("Exif\x00\x00")))
+				data = bytes.TrimPrefix(data, []byte("Exif\x00\x00"))
+				m.tiff(bytes.NewReader(data), 0, int64(len(data)), false)
 			}
 		}
 		pos += 8 + n + n&1
 	}
 }
 
-// tiffBytes 读一段内存里的 TIFF 结构（PNG 的 eXIf、WebP 的 EXIF）。
-func (m *metaReader) tiffBytes(b []byte) {
-	sub := &metaReader{ra: bytes.NewReader(b), size: int64(len(b))}
-	sub.tiff(0, int64(len(b)), false)
-	if m.meta.Exif == nil {
-		m.meta.Exif = sub.meta.Exif
+// tiff 读 ra 里从 base 起、长 size 字节的 TIFF 结构：第一个 IFD 的几个文字标签、Exif 子 IFD 的两个时间，withICC 时还有
+// 34675 的 ICC（TIFF 文件；JPEG 里的 EXIF 不看）。读不出的部分当没有。
+func (m *metaReader) tiff(ra io.ReaderAt, base, size int64, withICC bool) {
+	ifd0, err := imgdecode.ReadTIFFDir(ra, base, size)
+	if err != nil {
+		return
+	}
+	m.exifText(ifd0, exifIFD0Tags)
+	if sub, err := ifd0.SubDir(tagExifIFD); err == nil && sub != nil {
+		m.exifText(sub, exifSubTags)
+	}
+	if withICC {
+		if icc, err := ifd0.Bytes(tagICC, maxICC); err == nil && icc != nil {
+			m.setICC(icc)
+		}
 	}
 }
 
-// tiffEntryRef 是 IFD 里的一个条目。
-type tiffEntryRef struct {
-	typ   uint16
-	count uint32
-	val   []byte // 4 字节的值或偏移
-}
-
-// tiff 读 [base, end) 里的 TIFF 结构（偏移相对 base）：第一个 IFD 的几个文字标签、Exif 子 IFD 的两个时间，withICC 时还有
-// 34675（TIFF 文件；JPEG 里的 EXIF 不看）。
-func (m *metaReader) tiff(base, end int64, withICC bool) {
-	h, ok := m.read(base, 8)
-	if !ok || end-base < 8 {
-		return
-	}
-	var bo binary.ByteOrder
-	switch string(h[:4]) {
-	case "II*\x00":
-		bo = binary.LittleEndian
-	case "MM\x00*":
-		bo = binary.BigEndian
-	default:
-		return
-	}
-	limit := end - base
-	// at 读 IFD 里 off 处起的条目（off 相对 base）。
-	at := func(off int64) map[uint16]tiffEntryRef {
-		if off < 8 || off+2 > limit {
-			return nil
-		}
-		b, ok := m.read(base+off, 2)
-		if !ok {
-			return nil
-		}
-		n := int64(bo.Uint16(b))
-		if n > maxExifEntries || off+2+12*n > limit {
-			return nil
-		}
-		raw, ok := m.read(base+off+2, 12*n)
-		if !ok {
-			return nil
-		}
-		out := map[uint16]tiffEntryRef{}
-		for i := int64(0); i < n; i++ {
-			e := raw[12*i : 12*i+12]
-			tag := bo.Uint16(e)
-			if _, dup := out[tag]; !dup {
-				out[tag] = tiffEntryRef{bo.Uint16(e[2:]), bo.Uint32(e[4:]), e[8:12]}
-			}
-		}
-		return out
-	}
-	// value 读一个条目的值（类型 typ 的每个元素 size 字节），最多 maxLen 字节。
-	value := func(e tiffEntryRef, size, maxLen int64) ([]byte, bool) {
-		n := int64(e.count) * size
-		if e.count == 0 || n > maxLen {
-			return nil, false
-		}
-		if n <= 4 {
-			return bytes.Clone(e.val[:n]), true
-		}
-		off := int64(bo.Uint32(e.val))
-		if off > limit || n > limit-off {
-			return nil, false
-		}
-		return m.read(base+off, n)
-	}
-	text := func(ifd map[uint16]tiffEntryRef, tag uint16) {
-		e, ok := ifd[tag]
-		if !ok || e.typ != 2 {
-			return
-		}
-		v, ok := value(e, 1, maxExifString)
-		if !ok {
-			return
+// exifText 记下 d 里 tags 这几项文字：ASCII，到第一个 NUL 为止；全是空白、超过 maxExifString 的不要。
+func (m *metaReader) exifText(d *imgdecode.TIFFDir, tags []uint16) {
+	for _, tag := range tags {
+		v, err := d.ASCII(tag, maxExifString)
+		if err != nil || v == nil {
+			continue
 		}
 		if k := bytes.IndexByte(v, 0); k >= 0 {
 			v = v[:k]
 		}
 		if len(bytes.TrimSpace(v)) == 0 {
-			return
+			continue
 		}
 		if m.meta.Exif == nil {
 			m.meta.Exif = map[uint16][]byte{}
 		}
 		m.meta.Exif[tag] = v
-	}
-	ifd0 := at(int64(bo.Uint32(h[4:])))
-	if ifd0 == nil {
-		return
-	}
-	for _, tag := range exifIFD0Tags {
-		text(ifd0, tag)
-	}
-	if e, ok := ifd0[tagExifIFD]; ok && (e.typ == 4 || e.typ == 13) && e.count == 1 {
-		if sub := at(int64(bo.Uint32(e.val))); sub != nil {
-			for _, tag := range exifSubTags {
-				text(sub, tag)
-			}
-		}
-	}
-	if e, ok := ifd0[tagICC]; withICC && ok && (e.typ == 7 || e.typ == 1) {
-		if v, ok := value(e, 1, maxICC); ok {
-			m.setICC(v)
-		}
 	}
 }
 
@@ -409,7 +332,7 @@ func (m Meta) exifTIFF() []byte {
 	if len(ifd0) == 0 && len(sub) == 0 {
 		return nil
 	}
-	return append([]byte{'I', 'I', 42, 0, 8, 0, 0, 0}, buildIFDs(ifd0, sub, 8)...)
+	return append([]byte{'I', 'I', 42, 0, 8, 0, 0, 0}, encodeIFDs(ifd0, sub, 8)...)
 }
 
 // exifEntries 是 IFD0 的几项、Exif 子 IFD 的几项（有子 IFD 时加 ExifVersion 0230：子 IFD 必有的一项）。

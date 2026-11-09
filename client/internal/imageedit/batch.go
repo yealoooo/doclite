@@ -7,6 +7,8 @@ import (
 	"io"
 	"math"
 	"slices"
+
+	"doclite/client/internal/imagehdr"
 )
 
 // 批量处理的参数和每页的合并（requirements 5.12"图像处理页"，client/BRIDGE.md"自动检测、批量处理"）：只改打开的项，
@@ -177,9 +179,10 @@ func RotateSettings(st Settings, delta, w, h int) Settings {
 // 在转过、纠斜之后的图上测，测不出、行本来就直 → 不矫正；没开弯曲矫正、但原来有网格而旋转或纠斜的角度变了的，网格对不上了，
 // 同样重测），再自动去黑边（在转过、纠斜、弯曲矫正之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉
 // 原来 auto 的擦除框，手动的保留，合起来最多 MaxErase 个；没找到 → 不变），再书脊阴影（M14），最后写上去噪点、背景白化、
-// 亮度对比度、灰度（color 为 false 时不写）、锐化、二值化（[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的
-// 全尺寸；color 是原图是彩色（[IsColor]）。不改 cur。
-func Merge(cur Settings, ops Ops, w, h int, color bool, d Detector) Settings {
+// 亮度对比度、灰度、锐化、二值化（[WithCleanup]）。检测都在清理之前的图上做。w×h 是转正后原图的全尺寸；mode 是原图的颜色
+// （文件头的 ColorMode）：1 位黑白的原图不写书脊阴影（和背景白化、锐化一样对它没有效果，写了只会出一个像素不变的新版本）。
+// 不改 cur。
+func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector) Settings {
 	delta := ops.Rotate
 	if ops.Orient {
 		delta = 0
@@ -227,23 +230,25 @@ func Merge(cur Settings, ops Ops, w, h int, color bool, d Detector) Settings {
 			st.Erase = erase
 		}
 	}
-	if ops.Spine {
+	if ops.Spine && mode != imagehdr.ColorBW {
 		st.Spine = true
 	}
-	return WithCleanup(st, ops, color)
+	return WithCleanup(st, ops, mode)
 }
 
-// WithCleanup 把批量参数里开着的去噪点、背景白化、亮度对比度、灰度（color 为 false 时不写）、锐化、二值化写进 st（其他项
-// 不动）。批量生成时先用它得到初始参数（[GenerateOptions.Prepare] 不能改输出格式、不能另开这几项：输出格式、内存预算按
-// 初始参数定；这时还不知道原图是不是彩色，color 给 true——灰度、黑白的原图开不开灰度输出一样），合并的结果里这几项和它
-// 一样（灰度的原图上灰度不写）。不改 st。
-func WithCleanup(st Settings, ops Ops, color bool) Settings {
+// WithCleanup 把批量参数里开着的去噪点、背景白化、亮度对比度、灰度、锐化、二值化写进 st（其他项不动）。mode 是原图的颜色：
+// 对它没有效果的项不写——灰度只写给彩色的原图，背景白化、锐化不写给 1 位黑白的原图（不写才和原来的参数一样、[Same] 判为
+// 没变化，不出像素不变的新版本）；去噪点、亮度对比度、二值化对 1 位黑白的原图有效果，照写。批量生成时先用它得到初始参数
+// （[GenerateOptions.Prepare] 不能改输出格式、不能另开这几项：输出格式、内存预算按初始参数定；这时还不知道原图的颜色，mode
+// 给 imagehdr.ColorColor，几项都写上），合并的结果里这几项和它一样或者少写。不改 st。
+func WithCleanup(st Settings, ops Ops, mode imagehdr.ColorMode) Settings {
 	out := st.clone()
+	bilevel := mode == imagehdr.ColorBW
 	if ops.Despeckle != nil {
 		v := *ops.Despeckle
 		out.Despeckle = &v
 	}
-	if ops.Whiten != nil {
+	if ops.Whiten != nil && !bilevel {
 		v := *ops.Whiten
 		out.Whiten = &v
 	}
@@ -251,10 +256,10 @@ func WithCleanup(st Settings, ops Ops, color bool) Settings {
 		v := *ops.Adjust
 		out.Adjust = &v
 	}
-	if ops.Grayscale && color {
+	if ops.Grayscale && mode == imagehdr.ColorColor {
 		out.Grayscale = true
 	}
-	if ops.Sharpen != nil {
+	if ops.Sharpen != nil && !bilevel {
 		v := *ops.Sharpen
 		out.Sharpen = &v
 	}

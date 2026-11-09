@@ -6,6 +6,8 @@ import (
 	"math"
 	"math/rand"
 	"testing"
+
+	"doclite/client/internal/imagehdr"
 )
 
 // textPage 画一页"文字"：w×h 的纸（亮度 245）上一行行小黑块（像字，大小、笔画随机），左上角在 (ox, oy)，画在 canvas 上。
@@ -244,29 +246,29 @@ func TestMerge(t *testing.T) {
 
 	// 只开自动纠斜：测出 0.2° → 不纠斜；测出 −3.4° → 记成具体数值、auto；测不出 → 不变。框不动。
 	f := &fakeDetector{angle: 0.2, angleOK: true}
-	got := Merge(cur, Ops{Deskew: true}, 1000, 600, true, f)
+	got := Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f)
 	if got.Deskew != nil || *got.Crop != *cur.Crop || got.Rotate != 90 {
 		t.Fatalf("0.2° 应不纠斜：%+v", got)
 	}
 	f = &fakeDetector{angle: -3.4, angleOK: true}
-	got = Merge(cur, Ops{Deskew: true}, 1000, 600, true, f)
+	got = Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f)
 	if got.Deskew == nil || got.Deskew.Angle != -3.4 || !got.Deskew.Auto || len(f.calls) != 1 {
 		t.Fatalf("−3.4° 应纠斜：%+v %v", got, f.calls)
 	}
-	got = Merge(cur, Ops{Deskew: true}, 1000, 600, true, &fakeDetector{})
+	got = Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{})
 	if !Same(got, cur) {
 		t.Fatalf("测不出应不变：%+v", got)
 	}
 
 	// 转 + 自动纠斜 + 去黑边：去黑边在转过、纠斜之后的图上测（用这次测出的角度），框记成具体数值。
 	f = &fakeDetector{angle: 1.5, angleOK: true, box: &Crop{X: 5, Y: 6, W: 500, H: 900}}
-	got = Merge(cur, Ops{Rotate: 270, Deskew: true, Crop: &OpsCrop{Mode: CropCut}}, 1000, 600, true, f)
+	got = Merge(cur, Ops{Rotate: 270, Deskew: true, Crop: &OpsCrop{Mode: CropCut}}, 1000, 600, imagehdr.ColorColor, f)
 	if got.Rotate != 0 || got.Deskew.Angle != 1.5 || f.cropDeg != 0 || f.cropTilt != 1.5 ||
 		*got.Crop != (Crop{X: 5, Y: 6, W: 500, H: 900, Mode: CropCut, Auto: true}) {
 		t.Fatalf("转、纠斜、去黑边：%+v %+v", got, f)
 	}
 	// 去黑边找不到：框不变（跟着转过的）。
-	got = Merge(cur, Ops{Rotate: 180, Crop: &OpsCrop{Mode: CropCut}}, 1000, 600, true, &fakeDetector{})
+	got = Merge(cur, Ops{Rotate: 180, Crop: &OpsCrop{Mode: CropCut}}, 1000, 600, imagehdr.ColorColor, &fakeDetector{})
 	if *got.Crop != (Crop{X: 490, Y: 780, W: 100, H: 200, Mode: CropFill}) {
 		t.Fatalf("找不到黑边时框应不变：%+v", *got.Crop)
 	}
@@ -282,15 +284,15 @@ func TestMerge(t *testing.T) {
 	withClean := cur
 	withClean.Whiten = level("small")
 	ops := Ops{Despeckle: level("medium"), Whiten: level("large"), Binarize: &Binarize{Threshold: 0}}
-	got = Merge(withClean, ops, 1000, 600, true, &fakeDetector{})
+	got = Merge(withClean, ops, 1000, 600, imagehdr.ColorColor, &fakeDetector{})
 	if *got.Despeckle != "medium" || *got.Whiten != "large" || got.Binarize == nil || got.Binarize.Threshold != 0 ||
 		*got.Crop != *cur.Crop || got.Rotate != 90 || *withClean.Whiten != "small" || Same(got, withClean) {
 		t.Fatalf("清理三项的合并：%+v", got)
 	}
-	if init := WithCleanup(withClean, ops, true); !Same(init, got) {
+	if init := WithCleanup(withClean, ops, imagehdr.ColorColor); !Same(init, got) {
 		t.Fatalf("初始参数应和合并的结果一样：%+v", init)
 	}
-	if !Same(Merge(got, ops, 1000, 600, true, &fakeDetector{}), got) {
+	if !Same(Merge(got, ops, 1000, 600, imagehdr.ColorColor, &fakeDetector{}), got) {
 		t.Fatal("已经是这几项的页应不变（跳过）")
 	}
 

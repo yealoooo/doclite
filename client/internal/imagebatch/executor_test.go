@@ -631,3 +631,39 @@ func TestBatchCleanup(t *testing.T) {
 		}
 	}
 }
+
+// 1 位黑白的原图：锐化、背景白化、书脊阴影对它没有效果，批量不写，参数没变化就跳过（不出像素不变的新版本，驳回的页不会
+// 因此回到待审）；去噪点照写。
+func TestBatchBilevelSource(t *testing.T) {
+	bw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "samples", "bmp-1bit.bmp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newFakeServer(t)
+	bwPage, grayPage := fileID(1), fileID(2)
+	f.add(bwPage, bw)
+	f.add(grayPage, page(0, 1))
+	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	defer e.Shutdown()
+	if _, err := e.Start(projectID, "黑白", []string{bwPage, grayPage},
+		json.RawMessage(`{"spine":true,"whiten":"medium","sharpen":"large"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st := wait(t, e)
+	if st.Counts.Done != 1 || st.Counts.Skipped != 1 || *pageOf(st, bwPage).Reason != ReasonUnchanged ||
+		len(f.files[bwPage].edits) != 0 {
+		t.Fatalf("1 位黑白的原图应跳过：%+v", st.Counts)
+	}
+	if p := pageOf(st, grayPage).Settings; !p.Spine || *p.Whiten != "medium" || *p.Sharpen != "large" {
+		t.Fatalf("灰度原图的 settings：%+v", p)
+	}
+	if _, err := e.Start(projectID, "黑白", []string{bwPage}, json.RawMessage(`{"despeckle":"small","sharpen":"small"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st = wait(t, e)
+	p := pageOf(st, bwPage)
+	if st.Counts.Done != 1 || *p.Settings.Despeckle != "small" || p.Settings.Sharpen != nil ||
+		strings.Contains(f.files[bwPage].edits[0]["edit_ops"], "sharpen") {
+		t.Fatalf("去噪点照写、锐化不写：%+v %+v", st.Counts, p.Settings)
+	}
+}

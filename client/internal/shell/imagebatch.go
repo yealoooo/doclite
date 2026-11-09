@@ -302,7 +302,7 @@ func (s *Shell) batchPreview(ctx context.Context, ex *imagebatch.Executor, fid s
 	if !stillLatest() {
 		return nil, errSuperseded
 	}
-	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, imageedit.IsColor(pv.Info), pv)
+	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv)
 	res := &BatchPreview{FileID: fid, VersionNo: cur.VersionNo, Changed: !imageedit.Same(before, after),
 		SettingsBefore: json.RawMessage("{}"), SettingsAfter: after}
 	if cur.HasSettings() { // 当前版本没有参数（原始上传、重扫、复制、恢复成没修过的那一版）时是 {}

@@ -43,7 +43,8 @@ func Open(path string) (*Source, error) {
 // P = px × 处理时的通道数，R = px × 输出的通道数；只有开了灰度的彩色原图 P ≠ R）：解码（解出来的图 + TIFF 条带的缓冲，同
 // tiles.DecodeEstimate）→ 转正（解出来的图 + P）→ 旋转、纠斜、擦除、裁剪（每步 2P：没转的图擦除前复制一份；开了弯曲矫正
 // 3P：转正后的图、纠斜后的图、矫正后的图）→ 书脊阴影（2P，同下）→ 清理、亮度对比度、灰度、锐化（开了任何一项：上一步的图 +
-// 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有 1 字节的亮度副本）→ 编码：JPEG、PNG 彩色要一份
+// 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有每像素 1 字节：彩色的亮度，或灰度在复制过的图上另写的新图）
+// → 编码：JPEG、PNG 彩色要一份
 // RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，封面的 RGBA 在编码之前用完）。取最大的
 // 那段 ×2（Go 的垃圾回收留的余量）+ 16 MB。
 func (s *Source) Estimate(out Output, st Settings) int64 {
@@ -68,8 +69,10 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 		if st.Despeckle != nil {
 			clean += 4 * px
 		}
-		if st.Sharpen != nil {
-			clean += px // 亮度的副本（M14）
+		// 锐化（M14）读上一步的图写新图：彩色另有一份亮度；灰度的新图就是"自己的一份"，前面几项已经复制过一份时另算。
+		if st.Sharpen != nil && !isBilevelSource(s.Info) &&
+			(work > px || st.Despeckle != nil || st.Whiten != nil || st.Adjust != nil || st.Binarize != nil) {
+			clean += px
 		}
 	}
 	return max(tiles.DecodeEstimate(s.src)+2*work, 2*max(geo, encode, clean)+16<<20)

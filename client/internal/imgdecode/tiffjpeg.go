@@ -172,7 +172,7 @@ func (d *ifd) jpegLayout(comp int) (*jpegLayout, error) {
 	}
 	l.offsets, l.counts = offsets[:n], counts[:n]
 
-	tables, err := d.bytes(tagJPEGTables, maxTables)
+	tables, err := d.bytes(tagJPEGTables, maxTables, false)
 	if err != nil {
 		return nil, err
 	}

@@ -13,6 +13,7 @@ import (
 
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/imageedit"
+	"doclite/client/internal/imagehdr"
 	"doclite/client/internal/upload"
 )
 
@@ -263,11 +264,12 @@ func (e *Executor) generateAndUpload(j pageJob, snaps *Snapshots, cur *Snapshot,
 	}
 	var cover []byte
 	ctx, cancel := context.WithTimeout(e.ctx, generateTimeout)
-	// 去噪点、背景白化、亮度对比度、灰度、二值化先合进初始参数（输出格式、内存预算按它定；合并的结果里这几项一样，
-	// 只是灰度、黑白的原图上灰度不写——输出一样）。
-	p, err := imageedit.Generate(ctx, orig.Path, imageedit.WithCleanup(cur0, j.ops, true), imageedit.GenerateOptions{
+	// 去噪点、背景白化、亮度对比度、灰度、锐化、二值化先合进初始参数（输出格式、内存预算按它定；还不知道原图的颜色，
+	// 几项都写上）。合并的结果里这几项一样，只是对原图没有效果的不写：灰度只写给彩色的原图，背景白化、锐化（和书脊阴影）
+	// 不写给 1 位黑白的原图——输出一样，不写才判得出"参数没有变化"，不出像素不变的新版本。
+	p, err := imageedit.Generate(ctx, orig.Path, imageedit.WithCleanup(cur0, j.ops, imagehdr.ColorColor), imageedit.GenerateOptions{
 		Prepare: func(pv *imageedit.Preview) (imageedit.Settings, error) {
-			st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, imageedit.IsColor(pv.Info), pv)
+			st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv)
 			if imageedit.Same(st, cur0) {
 				return st, errUnchanged
 			}

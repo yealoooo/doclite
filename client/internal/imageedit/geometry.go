@@ -240,7 +240,7 @@ func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raste
 	if !st.hasCleanup() {
 		return r, 0
 	}
-	return cleanup(r, r != in, st, pxPerMM(info.DPI, scale), isBilevelSource(info))
+	return cleanup(r, r != in, st, info, scale)
 }
 
 // scaleRect 把全尺寸 gw×gh 上的裁剪框换算到 w×h 的图上：左上取下整、右下取上整（框里的内容不会少），

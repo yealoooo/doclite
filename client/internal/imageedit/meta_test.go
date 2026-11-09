@@ -86,7 +86,7 @@ func srcExif(bigEndian bool) []byte {
 	ifd0 = append(ifd0, tiffEntry{274, tiffShort, 1, shorts(6)}, tiffEntry{305, tiffASCII, 6, []byte("Scan\x00\x00")},
 		tiffEntry{34853, tiffLong, 1, longs(8)})
 	sub = append(sub, tiffEntry{37500, tiffUndefined, 8, []byte("NIKON\x00\x01\x02")})
-	b := append([]byte{'I', 'I', 42, 0, 8, 0, 0, 0}, buildIFDs(ifd0, sub, 8)...)
+	b := append([]byte{'I', 'I', 42, 0, 8, 0, 0, 0}, encodeIFDs(ifd0, sub, 8)...)
 	if bigEndian {
 		b = toBigEndianTIFF(b)
 	}
@@ -364,5 +364,53 @@ func TestMetaCorrupt(t *testing.T) {
 		b[i] ^= 0x5A
 		readMeta(bytes.NewReader(b), int64(len(b)), imagehdr.PNG)
 		readMeta(bytes.NewReader(b[:i]), int64(i), imagehdr.PNG)
+	}
+}
+
+// WebP 的 ICCP、EXIF 块（EXIF 前面多写了 `Exif\0\0` 的也认，奇数长度的块后面补一个字节）；大端的 TIFF 带 ICC；JPEG 的
+// ICC 段乱序（按序号拼）。
+func TestMetaFormats(t *testing.T) {
+	icc := fakeICC(1001, "RGB ") // 奇数长度
+	exif := srcExif(false)
+	chunk := func(typ string, data []byte) []byte {
+		out := binary.LittleEndian.AppendUint32([]byte(typ), uint32(len(data)))
+		out = append(out, data...)
+		if len(data)&1 == 1 {
+			out = append(out, 0)
+		}
+		return out
+	}
+	for name, exifData := range map[string][]byte{"EXIF": exif, "带 Exif 头的 EXIF": append([]byte("Exif\x00\x00"), exif...)} {
+		body := append([]byte("WEBP"), chunk("VP8X", make([]byte, 10))...)
+		body = append(body, chunk("ICCP", icc)...)
+		body = append(body, chunk("EXIF", exifData)...)
+		body = append(body, chunk("VP8L", []byte{0x2F, 0, 0, 0, 0})...)
+		data := append(binary.LittleEndian.AppendUint32([]byte("RIFF"), uint32(len(body))), body...)
+		m := readMeta(bytes.NewReader(data), int64(len(data)), imagehdr.WebP)
+		if !bytes.Equal(m.ICC, icc) || len(m.Exif) != 8 || string(m.Exif[tagModel]) != "fi-7160" {
+			t.Errorf("WebP（%s）：ICC %d 字节、EXIF %d 项", name, len(m.ICC), len(m.Exif))
+		}
+	}
+
+	ifd0, sub := Meta{Exif: srcFields()}.exifEntries()
+	ifd0 = append(ifd0, tiffEntry{tagICC, tiffUndefined, uint32(len(icc)), icc})
+	be := toBigEndianTIFF(append([]byte{'I', 'I', 42, 0, 8, 0, 0, 0}, encodeIFDs(ifd0, sub, 8)...))
+	if m := readMeta(bytes.NewReader(be), int64(len(be)), imagehdr.TIFF); !bytes.Equal(m.ICC, icc) || len(m.Exif) != 8 ||
+		string(m.Exif[tagDateTimeDigitized]) != "2025:03:18 09:29:59" {
+		t.Errorf("大端 TIFF：ICC %d 字节、EXIF %d 项", len(m.ICC), len(m.Exif))
+	}
+
+	// encodeIFDs 在副本上排序，不改调用方的切片。
+	unsorted := []tiffEntry{{tagDateTimeOriginal, tiffASCII, 2, []byte("x\x00")}, {tagExifVersion, tiffUndefined, 4, []byte("0230")}}
+	encodeIFDs(nil, unsorted, 8)
+	if unsorted[0].tag != tagDateTimeOriginal {
+		t.Error("encodeIFDs 改了调用方的 sub")
+	}
+
+	big := fakeICC(3000, "GRAY")
+	segs := iccSegments(big, 1000)
+	data := jpegWith(t, testRGB(16, 16), nil, [][]byte{segs[2], segs[0], segs[1]})
+	if m := readMeta(bytes.NewReader(data), int64(len(data)), imagehdr.JPEG); !bytes.Equal(m.ICC, big) || m.ICCSpace != "GRAY" {
+		t.Errorf("ICC 段乱序：读出 %d 字节（%q）", len(m.ICC), m.ICCSpace)
 	}
 }

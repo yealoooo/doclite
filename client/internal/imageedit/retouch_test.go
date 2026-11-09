@@ -147,7 +147,7 @@ func TestAdjustGray(t *testing.T) {
 	if r, _, _ := pv.Render(gray, false); r.Ch != 1 || pv.Img.Ch != 3 {
 		t.Fatalf("开了灰度的预览应是灰度：%d 通道", r.Ch)
 	}
-	if OutputFor(pv.Info, gray).ColorMode() != imagehdr.ColorGray || !IsColor(pv.Info) {
+	if OutputFor(pv.Info, gray).ColorMode() != imagehdr.ColorGray || pv.Info.ColorMode != imagehdr.ColorColor {
 		t.Fatal("彩色原图开了灰度应存成灰度")
 	}
 }
@@ -196,40 +196,40 @@ func TestSettingsM13(t *testing.T) {
 func TestMergeM13(t *testing.T) {
 	cur := Settings{Rotate: 90, Crop: &Crop{X: 10, Y: 20, W: 100, H: 200, Mode: CropFill},
 		Erase: []EraseBox{{X: 1, Y: 2, W: 3, H: 4}, {X: 50, Y: 60, W: 10, H: 10, Auto: true}}}
-	got := Merge(cur, Ops{Orient: true}, 1000, 600, true, &fakeDetector{orient: 270, orientOK: true})
+	got := Merge(cur, Ops{Orient: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{orient: 270, orientOK: true})
 	want := RotateSettings(cur, 180, 1000, 600)
 	if got.Rotate != 270 || !Same(got, want) || *got.Crop != *want.Crop || got.Erase[0] != want.Erase[0] {
 		t.Fatalf("转正到 270°：%+v", got)
 	}
-	if got = Merge(cur, Ops{Orient: true}, 1000, 600, true, &fakeDetector{}); !Same(got, cur) {
+	if got = Merge(cur, Ops{Orient: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{}); !Same(got, cur) {
 		t.Fatalf("测不出方向应不变：%+v", got)
 	}
 	f := &fakeDetector{orient: 0, orientOK: true, angle: 2, angleOK: true,
 		holes: []EraseBox{{X: 5, Y: 6, W: 7, H: 8, Auto: true}, {X: 900, Y: 6, W: 7, H: 8, Auto: true}}}
-	got = Merge(cur, Ops{Orient: true, Deskew: true, Holes: true}, 1000, 600, true, f)
+	got = Merge(cur, Ops{Orient: true, Deskew: true, Holes: true}, 1000, 600, imagehdr.ColorColor, f)
 	manual := RotateSettings(cur, 270, 1000, 600).Erase[0]
 	if len(f.calls) != 3 || f.calls[0] != "orient" || f.calls[1] != "deskew" || f.calls[2] != "holes" || f.holesDeg != 0 ||
 		f.holesTilt != 2 || len(got.Erase) != 3 || got.Erase[0] != manual || got.Erase[1] != f.holes[0] || !got.Erase[2].Auto {
 		t.Fatalf("转正、纠斜、去装订孔：%v %+v", f.calls, got.Erase)
 	}
-	if got = Merge(cur, Ops{Holes: true}, 1000, 600, true, &fakeDetector{}); !Same(got, cur) || !got.Erase[1].Auto {
+	if got = Merge(cur, Ops{Holes: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{}); !Same(got, cur) || !got.Erase[1].Auto {
 		t.Fatalf("没找到孔应不变：%+v", got.Erase)
 	}
 	many := Settings{}
 	for i := range 29 {
 		many.Erase = append(many.Erase, EraseBox{X: i, Y: 0, W: 1, H: 1})
 	}
-	got = Merge(many, Ops{Holes: true}, 1000, 600, true, &fakeDetector{holes: f.holes})
+	got = Merge(many, Ops{Holes: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{holes: f.holes})
 	if len(got.Erase) != MaxErase || got.Erase[29] != f.holes[0] {
 		t.Fatalf("合起来最多 30 个：%d", len(got.Erase))
 	}
 
 	ops := Ops{Adjust: &Adjust{Brightness: 5, Contrast: -10}, Grayscale: true}
-	got = Merge(cur, ops, 1000, 600, true, &fakeDetector{})
-	if *got.Adjust != *ops.Adjust || !got.Grayscale || !Same(WithCleanup(cur, ops, true), got) || Same(got, cur) {
+	got = Merge(cur, ops, 1000, 600, imagehdr.ColorColor, &fakeDetector{})
+	if *got.Adjust != *ops.Adjust || !got.Grayscale || !Same(WithCleanup(cur, ops, imagehdr.ColorColor), got) || Same(got, cur) {
 		t.Fatalf("亮度对比度、灰度：%+v", got)
 	}
-	if got = Merge(cur, Ops{Grayscale: true}, 1000, 600, false, &fakeDetector{}); got.Grayscale || !Same(got, cur) {
+	if got = Merge(cur, Ops{Grayscale: true}, 1000, 600, imagehdr.ColorGray, &fakeDetector{}); got.Grayscale || !Same(got, cur) {
 		t.Fatal("原图不是彩色的页灰度不写（不算变化）")
 	}
 

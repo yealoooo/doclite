@@ -8,6 +8,8 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+
+	"doclite/client/internal/imagehdr"
 )
 
 // gridShift 是网格在 w×h 的图上 (x, y) 处的位移（像素；同生成的插值，浮点）。
@@ -336,29 +338,29 @@ func TestMergeM14(t *testing.T) {
 	cur := Settings{Rotate: 90, Deskew: &Deskew{Angle: 1.5}, Dewarp: old}
 
 	f := &fakeDetector{grid: fresh, box: &Crop{X: 1, Y: 1, W: 10, H: 10}}
-	got := Merge(cur, Ops{Dewarp: true, Crop: &OpsCrop{Mode: CropCut}, Spine: true}, 1000, 600, true, f)
+	got := Merge(cur, Ops{Dewarp: true, Crop: &OpsCrop{Mode: CropCut}, Spine: true}, 1000, 600, imagehdr.ColorColor, f)
 	if !got.Dewarp.same(fresh) || !got.Spine || f.dewarpDeg != 90 || !f.gridSeen.same(fresh) ||
 		strings.Join(f.calls, ",") != "dewarp,crop" {
 		t.Fatalf("开了弯曲矫正：%+v，调用 %v", got, f.calls)
 	}
-	if got = Merge(cur, Ops{Dewarp: true}, 1000, 600, true, &fakeDetector{}); got.Dewarp != nil {
+	if got = Merge(cur, Ops{Dewarp: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{}); got.Dewarp != nil {
 		t.Fatal("测不出时应不矫正")
 	}
 	// 没开弯曲矫正：只开清理时原来的网格不动；转了方向、改了纠斜的要重测。
 	f = &fakeDetector{grid: fresh}
-	if got = Merge(cur, Ops{Despeckle: level("small")}, 1000, 600, true, f); !got.Dewarp.same(old) || len(f.calls) != 0 {
+	if got = Merge(cur, Ops{Despeckle: level("small")}, 1000, 600, imagehdr.ColorColor, f); !got.Dewarp.same(old) || len(f.calls) != 0 {
 		t.Fatalf("只开清理：网格 %+v，调用 %v", got.Dewarp, f.calls)
 	}
 	for name, ops := range map[string]Ops{"转 90°": {Rotate: 90}, "纠斜": {Deskew: true}} {
 		f = &fakeDetector{grid: fresh, angle: -2.4, angleOK: true}
-		got = Merge(cur, ops, 1000, 600, true, f)
+		got = Merge(cur, ops, 1000, 600, imagehdr.ColorColor, f)
 		if !got.Dewarp.same(fresh) || !strings.Contains(strings.Join(f.calls, ","), "dewarp") {
 			t.Errorf("%s 后应重测：网格 %+v，调用 %v", name, got.Dewarp, f.calls)
 		}
 	}
 	// 纠斜测出的和原来一样：不重测。
 	f = &fakeDetector{grid: fresh, angle: 1.5, angleOK: true}
-	if got = Merge(cur, Ops{Deskew: true}, 1000, 600, true, f); !got.Dewarp.same(old) || !Same(got, cur) {
+	if got = Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f); !got.Dewarp.same(old) || !Same(got, cur) {
 		t.Fatalf("纠斜角度没变：%+v", got)
 	}
 	if RotateSettings(cur, 180, 1000, 600).Dewarp != nil {

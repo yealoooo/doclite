@@ -131,10 +131,11 @@ func pxPerMM(dpi int, scale float64) float64 {
 }
 
 // cleanup 按 st 在 r 上依次去噪点、背景白化、亮度对比度（M13）、灰度（M13）、锐化（M14）、二值化，返回结果和二值化实际
-// 用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的缩小图），要就地改时先复制一份。
-// bilevelSrc：原图是 1 位黑白（不白化；没开二值化时也不锐化）。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步
-// 都在灰度上做）；只开了灰度的彩色图在亮度对比度之后才转。
-func cleanup(r *Raster, owned bool, st Settings, mm float64, bilevelSrc bool) (*Raster, int) {
+// 用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的缩小图），要就地改时先复制一份（锐化
+// 自己读 r 写新图，不用先复制）。info 是原图的文件头（DPI、是不是 1 位黑白），scale 是缩小的比例。1 位黑白的原图不白化、
+// 不锐化。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做）；只开了灰度的彩色图在亮度对比度之后才转。
+func cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64) (*Raster, int) {
+	mm, bilevelSrc := pxPerMM(info.DPI, scale), isBilevelSource(info)
 	if st.Binarize != nil && r.Ch == 3 {
 		r, owned = toGray(r), true
 	}
@@ -157,11 +158,8 @@ func cleanup(r *Raster, owned bool, st Settings, mm float64, bilevelSrc bool) (*
 	if st.Grayscale && r.Ch == 3 {
 		r, owned = toGray(r), true
 	}
-	if st.Sharpen != nil && (!bilevelSrc || st.Binarize != nil) {
-		if !owned {
-			r = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}
-		}
-		sharpen(r, *st.Sharpen, mm)
+	if st.Sharpen != nil && !bilevelSrc {
+		r = sharpen(r, owned, *st.Sharpen, info.DPI, scale)
 	}
 	t := 0
 	if b := st.Binarize; b != nil {
@@ -905,5 +903,5 @@ func binarize(r *Raster, threshold int) int {
 	return t
 }
 
-// isBilevelSource：原图是 1 位黑白（不白化）。
+// isBilevelSource：原图是 1 位黑白（不白化、不锐化、不做书脊阴影）。
 func isBilevelSource(info imagehdr.Info) bool { return info.ColorMode == imagehdr.ColorBW }
