@@ -2,8 +2,8 @@
 // 修图窗口左边的预览（M12-3，requirements 5.12）：显示壳给的预览图（<img>，同源地址），适合窗口、放大缩小（按钮、滚轮），
 // 放大后拖动平移；框选裁剪时在图上拖出框（拖角调整、拖框移动）。框选擦除（M13）时画出所有擦除框，在空白处拖出新框（可以
 // 连续拖多个），拖框移动、拖角调整，框角上的 × 删掉；拖的时候只在这里画，松手才交给修图窗口（一次拖动改一次参数）。
-// 最后点过、拖过（含刚拖出来）的擦除框是"选中的"（M14，框线加粗），修图窗口按 Delete / Backspace 删它（selectedBox()）；
-// 点空白处、框的个数变了（删了、找装订孔换了、清除）、退出框选时不再选中。
+// 选中的擦除框（M14，框线加粗；修图窗口按 Delete / Backspace 删它）由修图窗口管（selected）：点在框上发 select（下标），点空白处
+// 发 select(null)；刚拖出来的、删了、整个换框时选谁由修图窗口定。
 // 坐标都是预览图的像素，换算成全尺寸像素由修图窗口做。
 // 截图脚本用的属性：data-testid=edit-stage（data-cropping、data-erasing、data-scale）；edit-preview-img；crop-box（data-x/y/w/h，
 // 预览像素）；erase-box（data-index、data-auto、data-selected、data-x/y/w/h，预览像素；正在拖出的新框 data-index="new"）、
@@ -31,6 +31,8 @@ const props = defineProps<{
   erasing?: boolean
   /** 擦除框（预览图的像素）；erasing 时才显示。auto 的是找装订孔找到的。 */
   boxes?: (StageRect & { auto?: boolean })[]
+  /** 选中的擦除框（boxes 的下标）。 */
+  selected?: number | null
 }>()
 
 const emit = defineEmits<{
@@ -41,6 +43,8 @@ const emit = defineEmits<{
   'update-box': [index: number, rect: StageRect]
   /** 删掉第 index 个擦除框。 */
   'remove-box': [index: number]
+  /** 点了第 index 个擦除框（null：点在空白处）。 */
+  select: [index: number | null]
   /** 缩放比例（屏幕像素 / 预览图像素）。 */
   scale: [s: number]
 }>()
@@ -89,34 +93,7 @@ function zoomOut() {
   zoomAt(1 / 1.25)
 }
 
-// ---------- 选中的擦除框（M14：键盘删） ----------
-
-/** 最后点过、拖过的擦除框（props.boxes 的下标）。 */
-const selected = ref<number | null>(null)
-/** 刚拖出一个新框交给修图窗口：框多了一个时选中它（满了没加上就不选）。 */
-let addPending = false
-
-watch(
-  () => props.boxes?.length ?? 0,
-  (n, old) => {
-    selected.value = addPending && n === old + 1 ? n - 1 : null
-    addPending = false
-  },
-)
-watch(
-  () => props.erasing,
-  (on) => {
-    if (!on) selected.value = null
-  },
-)
-
-/** 选中的擦除框的下标（没有、不在框选擦除时为 null）。 */
-function selectedBox(): number | null {
-  const i = selected.value
-  return props.erasing && i !== null && i < (props.boxes?.length ?? 0) ? i : null
-}
-
-defineExpose({ fit, zoomIn, zoomOut, selectedBox })
+defineExpose({ fit, zoomIn, zoomOut })
 
 useResizeObserver(box, () => {
   if (fitted.value) fit()
@@ -196,9 +173,8 @@ function onDown(e: PointerEvent) {
     if (hit >= 0 && handle) drag = { kind: 'box-resize', index: hit, corner: handle, rect: { ...list[hit]! } }
     else if (hit >= 0) drag = { kind: 'box-move', index: hit, ox: p.x, oy: p.y, rect: { ...list[hit]! } }
     else drag = { kind: 'box-new', ox: p.x, oy: p.y }
-    // 点在框上就选中它；点空白处不再选中（拖出新框后选中新框）。
-    selected.value = hit >= 0 ? hit : null
-    addPending = false
+    // 点在框上就选中它；点空白处不再选中（拖出新框后修图窗口选中新框）。
+    emit('select', hit >= 0 ? hit : null)
     draft.value = null
   } else if (props.cropping && props.width && props.height) {
     const p = toImage(e)
@@ -259,10 +235,8 @@ function onUp(e: PointerEvent) {
   draft.value = null
   box.value?.releasePointerCapture(e.pointerId)
   if (!d || !props.erasing) return
-  if (d.index === null) {
-    addPending = true
-    emit('add-box', d.rect)
-  } else emit('update-box', d.index, d.rect)
+  if (d.index === null) emit('add-box', d.rect)
+  else emit('update-box', d.index, d.rect)
 }
 
 /** 擦除框：拖着的那个画拖到的位置，正在拖出的新框画在最后。 */
@@ -379,12 +353,12 @@ function knobStyle(c: string) {
         v-for="b in shownBoxes"
         :key="b.key"
         class="absolute border-solid"
-        :style="boxStyle(b.rect, b.auto, b.index !== null && b.index === selectedBox())"
+        :style="boxStyle(b.rect, b.auto, b.index !== null && b.index === props.selected)"
         data-testid="erase-box"
         :data-box="b.index ?? undefined"
         :data-index="b.index ?? 'new'"
         :data-auto="b.auto ? 'true' : undefined"
-        :data-selected="b.index !== null && b.index === selectedBox() ? 'true' : undefined"
+        :data-selected="b.index !== null && b.index === props.selected ? 'true' : undefined"
         :data-x="Math.round(b.rect.x)"
         :data-y="Math.round(b.rect.y)"
         :data-w="Math.round(b.rect.w)"

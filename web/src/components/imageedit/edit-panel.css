@@ -1,0 +1,117 @@
+/* 修图窗口右栏（调整面板、保存后、版本页签）的小控件，样式照 Mockup doclite-image-editor.html 第 3 节。只作用在 .edit-panel 里面。 */
+.edit-panel .grp {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 10px;
+  margin-bottom: 8px;
+}
+.edit-panel .grp h5 {
+  font-size: 13px;
+  font-weight: 600;
+  margin: 0 0 6px;
+}
+.edit-panel .row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  margin: 5px 0;
+}
+.edit-panel .row .lab {
+  min-width: 34px;
+  color: var(--foreground);
+}
+.edit-panel .row .lab.wide {
+  min-width: 56px;
+}
+.edit-panel .sw {
+  position: relative;
+  flex: none;
+  width: 26px;
+  height: 15px;
+  border-radius: 8px;
+  background: #d6d5cf;
+}
+.edit-panel .sw::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  transition: left 0.12s;
+}
+.edit-panel .sw.on {
+  background: var(--info);
+}
+.edit-panel .sw.on::after {
+  left: 13px;
+}
+.edit-panel .sw:disabled {
+  opacity: 0.45;
+}
+/* 放在 components 层里：不分层的样式总是盖过 Tailwind 的工具类，带颜色的提示（hint text-warn、text-destructive、
+   text-sealed）会显示成灰色（M12-6）。 */
+@layer components {
+  .edit-panel .hint {
+    font-size: 12px;
+    color: var(--muted-foreground);
+  }
+}
+.edit-panel .tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.edit-panel .tool:hover:not(:disabled) {
+  background: var(--muted);
+}
+.edit-panel .tool.ghost {
+  border-color: transparent;
+  color: var(--muted-foreground);
+}
+.edit-panel .tool.on {
+  outline: 2px solid var(--info);
+  outline-offset: 1px;
+}
+.edit-panel .tool:disabled {
+  opacity: 0.45;
+}
+.edit-panel .seg {
+  display: inline-flex;
+  background: var(--muted);
+  border-radius: 6px;
+  padding: 2px;
+}
+.edit-panel .seg button {
+  font-size: 12px;
+  padding: 1px 8px;
+  border-radius: 4px;
+  color: var(--muted-foreground);
+}
+.edit-panel .seg button.on {
+  background: var(--background);
+  color: var(--foreground);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.edit-panel .seg button:disabled {
+  opacity: 0.45;
+}
+.edit-panel .kbd-inline {
+  font: 11px var(--font-mono);
+  border: 1px solid var(--border);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  padding: 0 3px;
+  background: var(--muted);
+}

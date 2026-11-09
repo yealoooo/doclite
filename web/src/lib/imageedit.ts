@@ -116,7 +116,7 @@ export interface EditPreview {
   /** 保存时生成的图的尺寸。 */
   output_width: number
   output_height: number
-  /** 黑白的结果是 TIFF（G4，M14 起；之前是 1 位 PNG）。 */
+  /** 黑白的结果是 TIFF（G4）。 */
   format: 'jpeg' | 'png' | 'tiff'
   color_mode: 'bw' | 'gray' | 'color'
   dpi: number | null
@@ -260,7 +260,7 @@ export interface EditDetect {
   /** detect 里没有 deskew 时为 null；angle 为 null 是测不出。 */
   deskew: { angle: number | null } | null
   /** detect 里没有 dewarp 时为 null；grid 是这一页该用的 settings.dewarp，null 是测不出或行本来就直（M14）。 */
-  dewarp?: { grid: EditDewarp | null } | null
+  dewarp: { grid: EditDewarp | null } | null
   /** 全尺寸、旋转纠斜之后的整数坐标（同 settings.crop，不带 mode）；没找到黑边为 null。 */
   crop: { x: number; y: number; w: number; h: number } | null
   /** detect 里没有 holes 时为 null，没找到是 []；坐标同 crop（M13）。 */
@@ -529,10 +529,7 @@ export function turnText(delta: number): string {
   return d === 90 ? '右转了 90°' : d === 270 ? '左转了 90°' : d === 180 ? '转了 180°' : '没转'
 }
 
-/**
- * 保存后的格式：JPEG（和原图一样，质量 95）、PNG、TIFF（requirements 5.12"输出格式"）。黑白的结果 M14 起是 TIFF G4；M13 及以前的
- * 客户端给的是 1 位 PNG。
- */
+/** 保存后的格式：JPEG（和原图一样，质量 95）、PNG、TIFF（requirements 5.12"输出格式"）。黑白的结果是 TIFF G4。 */
 export function formatText(format: EditPreview['format'], colorMode: EditPreview['color_mode'], baseMime: string | null | undefined): string {
   if (format === 'tiff' && colorMode === 'bw') return 'TIFF（G4 压缩，黑白 1 位）'
   const same =
@@ -541,6 +538,5 @@ export function formatText(format: EditPreview['format'], colorMode: EditPreview
     (format === 'tiff' && baseMime === 'image/tiff')
   if (format === 'jpeg') return same ? 'JPEG（和原图一样，质量 95）' : 'JPEG（质量 95）'
   if (format === 'tiff') return same ? 'TIFF（和原图一样，无损）' : 'TIFF（无损）'
-  if (colorMode === 'bw') return 'PNG（1 位黑白，无损）'
   return same ? 'PNG（和原图一样，无损）' : 'PNG（无损）'
 }

@@ -534,8 +534,9 @@ function imageCleanupMock() {
  *   预览、批量预览、开始处理都报 code not_supported_yet。
  * - M14：弯曲矫正的检测（detect 的 dewarp、ops 的 dewarp）默认每页给一张 17 × 9 的网格（靠左边弯得多，按测的方向、纠斜略有不同）；
  *   dewarps：{file_id: 网格 | null}（null = 测不出、行本来就直）按页覆盖，运行中可以改。ops 的 dewarp 每页写成测出的（测不出写 null），
- *   没开 dewarp 而这一页原来有网格、方向或纠斜变了的重测一次（同壳）；spine、sharpen 照写。开了二值化（或黑白原图）时预览的 format
- *   是 tiff。
+ *   没开 dewarp 而这一页原来有网格、方向或纠斜变了的重测一次（同壳）；spine、sharpen 照写，但 1 位黑白原图的页不写 spine、whiten、
+ *   sharpen（开不开一样，同壳）。开了二值化（或黑白原图）时预览的 format 是 tiff。detectMs：imageedit_detect 要多久（默认 250，
+ *   运行中可以改：`window.__mockBatch.cfg.detectMs = 1500`，测重测时面板不锁用）。
  * 批次记录存在 sessionStorage（同一个标签页里换页、刷新都还在）：页面重新加载时，处理中的一批变成 paused（closed）、处理中的页回到
  * pending，像关掉客户端再打开。window.__mockBatch：{cfg, batches, pause(reason)（把最近一批停下，原因可以是 auth_required、
  * server_changed）, reset()}。
@@ -712,7 +713,7 @@ function imageBatchMock(cfg) {
   }
   /**
    * 合并一页（同壳）：旋转加上去或自动转正（框跟着转）→ 自动纠斜 → 弯曲矫正（开了就测；没开而原来有网格、方向或纠斜变了就重测）
-   * → 去装订孔 → 自动去黑边 → 书脊阴影、清理、颜色、锐化照写。
+   * → 去装订孔 → 自动去黑边 → 书脊阴影、清理、颜色、锐化照写（1 位黑白原图不写书脊阴影、背景白化、锐化，彩色原图才写灰度）。
    */
   function merge(fileId, base, before, ops) {
     const s = JSON.parse(JSON.stringify(before))
@@ -742,11 +743,12 @@ function imageBatchMock(cfg) {
       const box = cropFor(fileId, base, s.rotate || 0)
       if (box) s.crop = { ...box, mode: ops.crop.mode, auto: true }
     }
-    if (ops.spine) s.spine = true
-    for (const k of CLEAN) if (ops[k]) s[k] = JSON.parse(JSON.stringify(ops[k]))
+    const bw = base.color_mode === 'bw'
+    if (ops.spine && !bw) s.spine = true
+    for (const k of CLEAN) if (ops[k] && !(bw && k === 'whiten')) s[k] = JSON.parse(JSON.stringify(ops[k]))
     if (ops.adjust) s.adjust = { ...ops.adjust }
     if (ops.grayscale && base.color_mode === 'color') s.grayscale = true
-    if (ops.sharpen) s.sharpen = ops.sharpen
+    if (ops.sharpen && !bw) s.sharpen = ops.sharpen
     const after = clean(s)
     return { after, changed: strip(clean(before)) !== strip(after) }
   }
@@ -977,7 +979,7 @@ function imageBatchMock(cfg) {
       const list = await snapshots(args.fileId)
       const snap = list && snapsCache.get(args.snapshotId)
       if (!snap) throw err('invalid_request', 'not_found', '这一版不在客户端的来源记录里')
-      await wait(250)
+      await wait(cfg.detectMs ?? 250)
       // 测出方向时别的项按测出的方向测（同壳）。
       const orient = args.detect.includes('orient') ? { rotate: orientFor(args.fileId) } : null
       const rot = orient?.rotate ?? (args.settings?.rotate || 0)
