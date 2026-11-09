@@ -256,7 +256,7 @@ export interface DetectArgs {
 /** `imageedit_detect` 的结果（M12-4；orient、holes 是 M13 加的，dewarp 是 M14 加的）。 */
 export interface EditDetect {
   /** detect 里没有 orient 时为 null；rotate 是这一页应该用的 settings.rotate（不是增量），null 是测不出（M13）。 */
-  orient?: { rotate: EditRotate | null } | null
+  orient: { rotate: EditRotate | null } | null
   /** detect 里没有 deskew 时为 null；angle 为 null 是测不出。 */
   deskew: { angle: number | null } | null
   /** detect 里没有 dewarp 时为 null；grid 是这一页该用的 settings.dewarp，null 是测不出或行本来就直（M14）。 */
@@ -264,7 +264,7 @@ export interface EditDetect {
   /** 全尺寸、旋转纠斜之后的整数坐标（同 settings.crop，不带 mode）；没找到黑边为 null。 */
   crop: { x: number; y: number; w: number; h: number } | null
   /** detect 里没有 holes 时为 null，没找到是 []；坐标同 crop（M13）。 */
-  holes?: { x: number; y: number; w: number; h: number }[] | null
+  holes: { x: number; y: number; w: number; h: number }[] | null
   full_width: number
   full_height: number
   elapsed_ms: number
