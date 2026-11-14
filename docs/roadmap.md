@@ -842,3 +842,14 @@
 - **结果**（2026-11-15，4872690）：改 26 个 web 文件、`m2-review.mjs`、验收清单；shellpages 只有错误页的处理办法，不用改。去掉文件目录、归类、审核、分配、图像处理、修图窗口、看板、导出、系统管理里约 45 处操作说明；"按住空格看原图"改成按钮"看原图 空格"；审核台没有当前文件时不再剩一条空操作区。保留：没有项目时的处理办法、驳回说明的"Shift+Enter 换行"占位符、批量暂停黄框、"归档 →"变灰的原因、警告和错误里的补救说明、只有一句"请选择…"的空状态、按钮快捷键标记和 title。
   - 鼠标是唯一做法的提示也按用户的例子去掉了（件列表双击打开、件详情双击看原图、/image 双击单页修图、审核列表 Ctrl/Shift 多选、修图窗口拖框），功能没改。
   - build、vue-tsc 过；截图 m3-catalog-info、m9-catalog、m12-image-batch、m12-image-edit、m3-dashboard、m3-catalog-settings、m1-projects、m7-license、m1-shell、m0、m2-review、m2-assign 全过；m1-organize 9 过 1 失败（上传 toast 盖住文件、右键菜单出不来），原代码同样失败，不是这次改的。导出页、文件名搜索没有截图脚本。web 已 release，客户端已重新编译。
+
+## M16 Wails 升级到正式版（用户 2026-11-15）
+
+用户："好的升级下吧"。客户端从 Wails v3.0.0-beta.29 升到正式版 v3.1.0（锁死这个版本）。收益主要是稳定和安全：Windows 两处崩溃修复、Go 1.26.10 的证书校验修复、事件顺序和并发修复，以及不再跟着 beta 改接口。功能、界面、BRIDGE.md 的约定都不变。
+
+### [ ] M16-1 client：升级 Wails v3.1.0、Go 1.26
+- `client/go.mod` 改成 `go 1.26.0`、`toolchain go1.26.10`，靠 `GOTOOLCHAIN=auto` 自动下载；本机 Homebrew 的 Go 和 server 都不动（server 还是 Go 1.25）。命令行工具重装成 `wails3@v3.1.0`。
+- 按编译和测试出来的问题改代码；构建任务（Taskfile、build/ 下的配置）只改新版跑不起来的地方，不用新版的新功能（YAML 构建、无 CGO 后端等）。
+- 网页直接调 `/wails/runtime`（`web/src/lib/wails.ts`），壳有桥的白名单（BRIDGE.md"桥的白名单"）：核对新版的调用格式，白名单、自检照样能用。
+- CLAUDE.md、README 里的 Go、Wails 版本同步改。
+- **完成标志：** client 的 gofmt、vet（含 windows）、`go test ./...`；`wails3 task build`、`wails3 package`；打包的客户端 `--smoke` 通过；用 devshell 的截图脚本（m1-shell、m12-image-edit、m12-image-batch 等）通过。
