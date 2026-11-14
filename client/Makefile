@@ -4,8 +4,9 @@ WAILS ?= $(HOME)/go/bin/wails3
 
 .PHONY: build run
 
+# client 要 Go 1.26（go.mod 的 toolchain go1.26.10），本机的 Go 是 1.25 时由 go 自动下载，所以不能用 GOTOOLCHAIN=local。
 build:
-	GOTOOLCHAIN=local $(WAILS) task build
+	GOTOOLCHAIN=auto $(WAILS) task build
 
 run: build
 	./bin/Doclite

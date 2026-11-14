@@ -59,7 +59,7 @@
 
 ## 本机开发
 
-需要 Go 1.25、Node 23 / npm 11、Docker Desktop。**数据库在远程**：用户的一台公网云服务器上的 PostgreSQL 18.6；**S3 在本机 Docker**：SeaweedFS 4.48（2026-10-16 起；详细约定见 `CLAUDE.md` 的"开发环境"）。
+需要 Go 1.25（server 用；client 要 Go 1.26，由 `client/go.mod` 的 `toolchain go1.26.10` 在 `GOTOOLCHAIN=auto` 下自动下载，见[桌面客户端](#桌面客户端)）、Node 23 / npm 11、Docker Desktop。**数据库在远程**：用户的一台公网云服务器上的 PostgreSQL 18.6；**S3 在本机 Docker**：SeaweedFS 4.48（2026-10-16 起；详细约定见 `CLAUDE.md` 的"开发环境"）。
 
 **S3**（第一次、或者 Docker Desktop 没开时）：
 
@@ -206,7 +206,7 @@ cd web && INIT_ADMIN_PASSWORD=<管理员密码> npm run screenshots -- --spec sc
 
 ## 桌面客户端
 
-Wails v3（命令行工具 `wails3`，`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.0.0-beta.29`）。目前只有 Mac 的构建；Windows 的构建和安装包在 M8（打包交付）做。
+Wails v3.1.0（锁死这个版本；命令行工具 `wails3`，`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`）。client 要 Go 1.26：`client/go.mod` 写了 `go 1.26.0`、`toolchain go1.26.10`，本机的 Go 是 1.25 时 `go`、`wails3` 在 `client/` 下自动下载并切换到 1.26.10（`GOTOOLCHAIN=auto`，默认就是；设了 `GOTOOLCHAIN=local` 会编译不了），不用升级本机的 Go，server 照旧用 Go 1.25。目前只有 Mac 的构建；Windows 的构建和安装包在 M8（打包交付）做。
 
 **界面随客户端打包，版本跟客户端走**（M7-6，参照 Element：网页版和桌面版共用界面，桌面版打包指定版本的网页产物）。客户端不依赖 web 的源码，只要 web 的产物包：
 

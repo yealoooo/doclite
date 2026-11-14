@@ -28,7 +28,7 @@
 - **数据库**：生产 PostgreSQL 18，开发用远程服务器上的 18.6（见"开发环境"），只用 16 也有的特性（主键由应用生成 UUIDv7）。
 - **存储**：只支持 S3 兼容存储，默认 SeaweedFS。
 - **web**：Vue 3 + Vite + TypeScript + Tailwind 4 + shadcn-vue（reka-ui）+ Pinia + vue-router，npm。**从上一版原样复制过来**（`web/`），接口不变所以基本不用改；只有和桌面客户端打交道的部分（原来调 Tauri）在做客户端时改成调 Wails。本机单独启动（vite dev 或 preview，把 `/api` 代理给 server），只在改界面、跑截图脚本时用；交付不提供网页服务，web 编成产物包嵌进客户端。
-- **client**：Wails v3。界面随客户端打包、版本跟客户端走（M7-6）：web 打出带版本号的产物包（`npm run release`），客户端按 `client/WEB_VERSION` 取产物包嵌进去，不依赖 web 源码；客户端的"服务器地址"是 server 的接口地址（本地 `http://127.0.0.1:9080`），客户端不依赖网页服务。连接服务器、连不上、需要升级几页是客户端自带的。上传队列、热文件夹、本机图片缓存、大图切块、托盘用 Go 写。
+- **client**：Wails v3.1.0（锁死这个版本，M16），Go 1.26（`client/go.mod` 写 `go 1.26.0`、`toolchain go1.26.10`，本机的 Go 1.25 由 `GOTOOLCHAIN=auto` 自动下载 1.26.10，不用升级 Homebrew 的 Go）。界面随客户端打包、版本跟客户端走（M7-6）：web 打出带版本号的产物包（`npm run release`），客户端按 `client/WEB_VERSION` 取产物包嵌进去，不依赖 web 源码；客户端的"服务器地址"是 server 的接口地址（本地 `http://127.0.0.1:9080`），客户端不依赖网页服务。连接服务器、连不上、需要升级几页是客户端自带的。上传队列、热文件夹、本机图片缓存、大图切块、托盘用 Go 写。
 - **交付**：只有客户端（Windows 安装包，界面在客户端里），**不提供网页服务和浏览器访问**（用户 2026-10-17）。服务器上用 Docker 跑 server、PostgreSQL、SeaweedFS（可选 portainer），客户是 Windows 服务器上的 WSL2 + Docker，内网离线。打包交付（M8）暂缓，现在只做编译、运行、验证功能；本地验证不用打包（`wails3 task build` 后直接运行）。开发机的 Docker 只用来跑本机 S3（`server/dev/compose.yml`），不做镜像构建。
 
 ## 三个模块
@@ -99,7 +99,7 @@ docs/
 - **S3**：本机 Docker 里的 SeaweedFS 4.48（`weed mini`，镜像版本写死在 `server/dev/compose.yml`），只监听 `127.0.0.1:8333`，开发用的固定密钥 `doclite-dev` / `doclite-dev-secret`，数据在 Docker 数据卷 `doclite-dev_s3data`。桶 `doclite`（开发和测试共用，测试的对象在 `apitest/<日期>/…` 下）、`doclite-migrate-test`（存储迁移的第二个桶，测试也用）。启动：`docker compose -f server/dev/compose.yml up -d`（Docker Desktop 开着就会随它自动起来）；`docker` 命令在 `/Applications/Docker.app/Contents/Resources/bin/`，不在默认 PATH 里时加上。用户服务器上也有 SeaweedFS 4.48，2026-10-16 起不再给 Doclite 用。
 - **网络**：到数据库往返约 43 ms（服务器出口带宽 6 Mbps）。一个接口请求要几次数据库往返，比本机慢得多；图片、导出物在本机 S3，不受带宽影响。不跑性能测试（`-tags perf`：远程的数字没有意义，还会往库里造 10 万行）。
 - **本机代理**：这台 Mac 开着 Clash Verge（TUN 模式，环境变量里有 `http_proxy=http://127.0.0.1:7897`），到远程的连接都经过它（Go 不会代理 127.0.0.1）。Go 代码连 S3 不走 `http_proxy`（server 的 S3 客户端、测试的 `testTransport` 都是直连）；测试里不要用 `http.Get`、`http.DefaultClient`、默认 Transport 的 `httputil.ReverseProxy`。
-- **工具链**：Go 1.25、Node 23、npm 11。Wails v3 命令行工具 `~/go/bin/wails3`（v3.0.0-beta.29）。
+- **工具链**：Go 1.25（Homebrew；server 用它）、Node 23、npm 11。client 要 Go 1.26：`client/go.mod` 的 `toolchain go1.26.10` 在 `GOTOOLCHAIN=auto`（默认）下自动下载，在 `client/` 下跑 `go`、`wails3` 时自动切换，不要设 `GOTOOLCHAIN=local`。Wails v3 命令行工具 `~/go/bin/wails3`（v3.1.0，`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`）。
 - **环境变量**：`server/.env`（不提交）。**不要修改或重新生成 `MASTER_KEY`，不要打印它。** 模板写在 `server/.env.example`。
 - **端口**：用户自己的 server 跑在 9080，**不要碰**。子任务起 server 用 29080、29081、29082，预览用 24173、24174、24175（每个并行任务用一组，总控在派任务时指定）。起 server 时还要设自己的 `TMP_DIR`（比如 scratchpad 里的任务子目录）：`.env` 里的 `/tmp/doclite` 是共用的，server 启动时会清空其中的 `uploads/`。
 
