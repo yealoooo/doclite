@@ -847,9 +847,13 @@
 
 用户："好的升级下吧"。客户端从 Wails v3.0.0-beta.29 升到正式版 v3.1.0（锁死这个版本）。收益主要是稳定和安全：Windows 两处崩溃修复、Go 1.26.10 的证书校验修复、事件顺序和并发修复，以及不再跟着 beta 改接口。功能、界面、BRIDGE.md 的约定都不变。
 
-### [ ] M16-1 client：升级 Wails v3.1.0、Go 1.26
+### [x] M16-1 client：升级 Wails v3.1.0、Go 1.26
 - `client/go.mod` 改成 `go 1.26.0`、`toolchain go1.26.10`，靠 `GOTOOLCHAIN=auto` 自动下载；本机 Homebrew 的 Go 和 server 都不动（server 还是 Go 1.25）。命令行工具重装成 `wails3@v3.1.0`。
 - 按编译和测试出来的问题改代码；构建任务（Taskfile、build/ 下的配置）只改新版跑不起来的地方，不用新版的新功能（YAML 构建、无 CGO 后端等）。
 - 网页直接调 `/wails/runtime`（`web/src/lib/wails.ts`），壳有桥的白名单（BRIDGE.md"桥的白名单"）：核对新版的调用格式，白名单、自检照样能用。
 - CLAUDE.md、README 里的 Go、Wails 版本同步改。
 - **完成标志：** client 的 gofmt、vet（含 windows）、`go test ./...`；`wails3 task build`、`wails3 package`；打包的客户端 `--smoke` 通过；用 devshell 的截图脚本（m1-shell、m12-image-edit、m12-image-batch 等）通过。
+- **结果**（2026-11-15，6c6ad3e）：只改 `client/go.mod`、`go.sum`（Wails v3.1.0；x/image 0.45、x/sys 0.48 是 Wails 要求的最低版本）、`client/Makefile`（`GOTOOLCHAIN=local` → `auto`，否则 1.25 编不了）、CLAUDE.md、README。Go 代码、web、桥的白名单、BRIDGE.md、Taskfile、packaging 都不用改：用到的接口名字和签名没变，运行时调用格式、对象编号、分块上限、事件推送都没变。
+  - 新版顺带修了：macOS 上 WKWebView 丢二进制请求体（超过 512 KB 的分块调用在 beta.29 上其实会被白名单当空请求体拦下，没专门测）；Windows WebView2 不带 Content-Length。
+  - gofmt、vet（含 windows）、`go test ./...` 过；`wails3 task build`、`wails3 package`、`build:dev`、`make build` 过；打包客户端 `--smoke` 两遍退出码 0（30 步含 nav_guard、runtime_guard；admin 加逐页和主流程五步）；m1-shell 14/14、m12-image-edit 12/12、m12-image-batch 12/12、m2-review 14/15（not-assignee 一步在 vite dev 下会掐掉 `/stream` 模块请求，换 vite preview 通过，和升级无关）；m1-organize 两处失败对照旧版同样失败。可执行文件 18.94 MB → 19.02 MB。
+  - 只能在 Windows 上验证的（M8 时记得）：两处崩溃修复、WebView2 请求体、确认框改用 TaskDialog（要 comctl32 v6 manifest 才显示自定义按钮文字，否则退回 MessageBox）。
