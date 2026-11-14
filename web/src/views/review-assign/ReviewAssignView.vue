@@ -802,8 +802,7 @@ useEventListener(window, 'focus', () => {
             <template v-if="presentFiles.length === 0">
               <span>这个文件夹里没有直接放的文件</span>
               <span v-if="folderCounts && folderCounts.total > 0" class="text-xs">
-                子文件夹里共 {{ folderCounts.total.toLocaleString() }} 个文件（{{ folderCounts.unassigned.toLocaleString() }} 个待分配）：
-                在左边选子文件夹，或者在右边把整个文件夹分给一个人
+                子文件夹里共 {{ folderCounts.total.toLocaleString() }} 个文件（{{ folderCounts.unassigned.toLocaleString() }} 个待分配）
               </span>
             </template>
             <span v-else>没有「{{ statusFilter === 'all' ? '全部' : REVIEW_STATUS[statusFilter].label }}」的文件</span>
@@ -817,7 +816,6 @@ useEventListener(window, 'focus', () => {
           data-testid="selection-bar"
         >
           <span>已选 {{ selection.count.value }} 个文件</span>
-          <span class="text-muted-foreground">Shift 选区间，Ctrl/⌘ 加选，Ctrl/⌘+A 全选</span>
           <div class="flex-1" />
           <button type="button" class="text-muted-foreground hover:text-foreground" @click="selection.clear()">
             取消选择（Esc）

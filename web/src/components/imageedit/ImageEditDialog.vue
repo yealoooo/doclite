@@ -897,8 +897,8 @@ const statusLine = computed(() => {
 const showingLabel = computed(() => {
   if (showing.value === 'original') return '原图（没有调整）'
   if (showing.value === 'version' && viewing.value) return `正在看 v${viewing.value.version_no}（${snapshotTypeLabel(viewing.value.snapshot_type)}）`
-  if (cropping.value) return '框选裁剪：拖出要保留的范围'
-  if (erasing.value) return '框选擦除：拖出要擦的地方，可以连续拖多个'
+  if (cropping.value) return '框选裁剪'
+  if (erasing.value) return '框选擦除'
   return null
 })
 
@@ -997,7 +997,7 @@ onBeforeUnmount(resetFile)
             @pointerup="holdOriginal(false)"
             @pointerleave="holdOriginal(false)"
           >
-            按住 <kbd class="edit-kbd">空格</kbd> 看原图
+            看原图 <kbd class="edit-kbd">空格</kbd>
           </button>
           <button type="button" class="edit-btn ghost" :disabled="busy" data-testid="edit-close" @click="requestClose()">
             {{ dirty ? '放弃' : '关闭' }}
@@ -1173,7 +1173,7 @@ onBeforeUnmount(resetFile)
                     <button v-if="save.conflict" type="button" class="ml-1 font-medium underline" data-testid="edit-reopen" @click="reopen()">重新打开</button>
                   </div>
                   <p class="hint mt-2 leading-relaxed">
-                    点一版在左边看它。恢复 = 再加一个新版本，内容和那一版一样（不复制图片）。
+                    恢复 = 再加一个新版本，内容和那一版一样（不复制图片）。
                   </p>
                 </template>
               </template>

@@ -59,8 +59,6 @@ function locationOf(path: string): string {
       <span v-if="result?.truncated" class="shrink-0 rounded bg-warn-soft px-1.5 text-warn" data-testid="search-truncated">
         只显示前 {{ result.items.length }} 个，请输入更具体的关键字
       </span>
-      <div class="flex-1" />
-      <span class="shrink-0">Esc 或清空搜索框回到文件列表</span>
     </div>
     <p v-if="error" class="m-4 rounded-md bg-destructive-soft px-3 py-2 text-sm text-destructive" role="alert">{{ error }}</p>
     <div
@@ -69,7 +67,7 @@ function locationOf(path: string): string {
       data-testid="search-empty"
     >
       <span>没有文件名含「{{ props.query }}」的文件</span>
-      <span class="text-xs">只搜当前文件夹和它的子文件夹；要搜整个项目，先回到根文件夹</span>
+      <span class="text-xs">只搜当前文件夹和它的子文件夹</span>
     </div>
     <ul v-else-if="result" class="min-h-0 flex-1 overflow-y-auto">
       <li v-for="hit in result.items" :key="hit.folder_file_id">

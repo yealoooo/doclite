@@ -830,11 +830,10 @@ function onRescanFinished() {
               </div>
               <div
                 v-else-if="entries.length === 0"
-                class="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted-foreground"
+                class="flex flex-1 items-center justify-center text-sm text-muted-foreground"
                 data-testid="folder-empty"
               >
-                <span>这个文件夹是空的</span>
-                <span class="text-xs">可以新建子文件夹，或上传文件、文件夹（也可以在这里点右键）</span>
+                这个文件夹是空的
               </div>
               <FileGrid
                 v-else

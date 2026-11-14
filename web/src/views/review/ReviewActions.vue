@@ -191,140 +191,133 @@ const stateNote = computed(() => {
 
 <template>
   <div
+    v-if="props.item"
     class="flex flex-col gap-2 border-t bg-background px-3.5 pt-3 pb-3"
     data-testid="review-actions"
-    :data-file-id="props.item?.file_id"
+    :data-file-id="props.item.file_id"
     :data-panel="open ? 'open' : 'closed'"
     :data-can-act="props.canAct ? 'true' : 'false'"
   >
-    <template v-if="props.item">
-      <!-- 待审：驳回原因 + 通过、驳回 -->
-      <template v-if="isOpenItem">
-        <div
-          ref="panelEl"
-          tabindex="-1"
-          class="flex flex-col gap-2 rounded-lg outline-none"
-          :class="open ? 'bg-destructive-soft/40 p-2.5 ring-1 ring-destructive/20' : ''"
-          data-testid="reject-panel"
-        >
-          <div class="flex flex-col gap-0.5">
-            <span class="text-xs font-medium" :class="open ? 'text-destructive' : 'text-muted-foreground'">驳回原因</span>
-            <span v-if="open" class="text-2xs text-muted-foreground">按 1–9 勾选 · Tab 写说明 · Enter 确认 · Esc 取消</span>
+    <!-- 待审：驳回原因 + 通过、驳回 -->
+    <template v-if="isOpenItem">
+      <div
+        ref="panelEl"
+        tabindex="-1"
+        class="flex flex-col gap-2 rounded-lg outline-none"
+        :class="open ? 'bg-destructive-soft/40 p-2.5 ring-1 ring-destructive/20' : ''"
+        data-testid="reject-panel"
+      >
+        <span class="text-xs font-medium" :class="open ? 'text-destructive' : 'text-muted-foreground'">驳回原因</span>
+        <div class="flex flex-wrap gap-1.5">
+          <span v-if="!props.reasons && props.reasonsError" class="text-xs text-destructive" data-testid="reject-reasons-error">
+            取不到原因列表：{{ props.reasonsError }}
+            <button type="button" class="ml-1 underline" @mousedown.prevent @click="emit('retryReasons')">重试</button>
+          </span>
+          <span v-else-if="!props.reasons" class="text-xs text-muted-foreground">正在取原因列表…</span>
+          <button
+            v-for="(code, i) in props.reasons ?? []"
+            :key="code"
+            type="button"
+            tabindex="-1"
+            class="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs transition-colors"
+            :class="
+              selected.includes(code)
+                ? 'bg-destructive text-white'
+                : 'bg-muted text-foreground hover:bg-muted-foreground/15 disabled:opacity-50'
+            "
+            :disabled="!props.canAct"
+            data-testid="reject-reason"
+            :data-code="code"
+            :data-index="i + 1"
+            :data-checked="selected.includes(code) ? 'true' : 'false'"
+            @mousedown.prevent
+            @click="onReasonClick(code)"
+          >
+            <span
+              v-if="open && i < 9"
+              class="font-mono text-2xs"
+              :class="selected.includes(code) ? 'text-white/80' : 'text-muted-foreground'"
+            >{{ i + 1 }}</span>
+            {{ rejectReasonLabel(code) }}
+          </button>
+        </div>
+        <template v-if="open">
+          <div class="relative">
+            <textarea
+              ref="commentEl"
+              v-model="comment"
+              rows="3"
+              class="block w-full resize-none rounded-md border bg-background px-2.5 py-1.5 text-compact outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+              :placeholder="needsComment ? '说明（选了“其他”，必填）' : '说明（可选，Shift+Enter 换行）'"
+              data-testid="reject-comment"
+            />
+            <span
+              class="absolute right-2 bottom-1 font-mono text-2xs"
+              :class="commentChars > props.commentMax ? 'text-destructive' : 'text-muted-foreground'"
+            >{{ commentChars }}/{{ props.commentMax }}</span>
           </div>
-          <div class="flex flex-wrap gap-1.5">
-            <span v-if="!props.reasons && props.reasonsError" class="text-xs text-destructive" data-testid="reject-reasons-error">
-              取不到原因列表：{{ props.reasonsError }}
-              <button type="button" class="ml-1 underline" @mousedown.prevent @click="emit('retryReasons')">重试</button>
-            </span>
-            <span v-else-if="!props.reasons" class="text-xs text-muted-foreground">正在取原因列表…</span>
-            <button
-              v-for="(code, i) in props.reasons ?? []"
-              :key="code"
-              type="button"
-              tabindex="-1"
-              class="inline-flex h-6 items-center gap-1 rounded-full px-2 text-xs transition-colors"
-              :class="
-                selected.includes(code)
-                  ? 'bg-destructive text-white'
-                  : 'bg-muted text-foreground hover:bg-muted-foreground/15 disabled:opacity-50'
-              "
-              :disabled="!props.canAct"
-              data-testid="reject-reason"
-              :data-code="code"
-              :data-index="i + 1"
-              :data-checked="selected.includes(code) ? 'true' : 'false'"
+          <p v-if="errorText" class="text-xs text-destructive" data-testid="reject-error">{{ errorText }}</p>
+          <div class="flex gap-1.5">
+            <Button variant="outline" size="sm" class="flex-1" data-testid="reject-cancel" @mousedown.prevent @click="cancel()">
+              <XIcon />取消<span class="kbd">Esc</span>
+            </Button>
+            <Button
+              variant="destructive"
+              size="sm"
+              class="flex-1"
+              :disabled="props.busy || !props.canAct"
+              data-testid="reject-confirm"
               @mousedown.prevent
-              @click="onReasonClick(code)"
+              @click="confirm()"
             >
-              <span
-                v-if="open && i < 9"
-                class="font-mono text-2xs"
-                :class="selected.includes(code) ? 'text-white/80' : 'text-muted-foreground'"
-              >{{ i + 1 }}</span>
-              {{ rejectReasonLabel(code) }}
-            </button>
+              {{ props.busy ? '提交中…' : '确认驳回' }}<span class="kbd">Enter</span>
+            </Button>
           </div>
-          <template v-if="open">
-            <div class="relative">
-              <textarea
-                ref="commentEl"
-                v-model="comment"
-                rows="3"
-                class="block w-full resize-none rounded-md border bg-background px-2.5 py-1.5 text-compact outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
-                :placeholder="needsComment ? '说明（选了“其他”，必填）' : '说明（可选，Shift+Enter 换行）'"
-                data-testid="reject-comment"
-              />
-              <span
-                class="absolute right-2 bottom-1 font-mono text-2xs"
-                :class="commentChars > props.commentMax ? 'text-destructive' : 'text-muted-foreground'"
-              >{{ commentChars }}/{{ props.commentMax }}</span>
-            </div>
-            <p v-if="errorText" class="text-xs text-destructive" data-testid="reject-error">{{ errorText }}</p>
-            <div class="flex gap-1.5">
-              <Button variant="outline" size="sm" class="flex-1" data-testid="reject-cancel" @mousedown.prevent @click="cancel()">
-                <XIcon />取消<span class="kbd">Esc</span>
-              </Button>
-              <Button
-                variant="destructive"
-                size="sm"
-                class="flex-1"
-                :disabled="props.busy || !props.canAct"
-                data-testid="reject-confirm"
-                @mousedown.prevent
-                @click="confirm()"
-              >
-                {{ props.busy ? '提交中…' : '确认驳回' }}<span class="kbd">Enter</span>
-              </Button>
-            </div>
-          </template>
-        </div>
+        </template>
+      </div>
 
-        <p v-if="props.blockedHint && !open" class="text-center text-2xs text-muted-foreground" data-testid="review-blocked">
-          {{ props.blockedHint }}
-        </p>
-        <div v-if="!open" class="flex gap-1.5">
-          <Button
-            variant="destructive"
-            class="flex-1"
-            :disabled="!props.canAct || props.busy"
-            data-testid="review-reject"
-            @mousedown.prevent
-            @click="emit('openRequest', null)"
-          >
-            驳回重扫<span class="kbd">R</span>
-          </Button>
-          <Button
-            variant="success"
-            class="flex-1"
-            :disabled="!props.canAct || props.busy"
-            data-testid="review-approve"
-            @mousedown.prevent
-            @click="emit('approve')"
-          >
-            <CheckIcon />{{ props.busy ? '提交中…' : '通过' }}<span class="kbd">A</span>
-          </Button>
-        </div>
-      </template>
-
-      <!-- 已审、历史 -->
-      <template v-else>
-        <p class="text-xs leading-5 text-muted-foreground" data-testid="review-state-note">{{ stateNote }}</p>
+      <p v-if="props.blockedHint && !open" class="text-center text-2xs text-muted-foreground" data-testid="review-blocked">
+        {{ props.blockedHint }}
+      </p>
+      <div v-if="!open" class="flex gap-1.5">
         <Button
-          v-if="canReopen"
-          variant="outline"
-          size="sm"
-          :disabled="props.busy"
-          data-testid="review-reopen"
+          variant="destructive"
+          class="flex-1"
+          :disabled="!props.canAct || props.busy"
+          data-testid="review-reject"
           @mousedown.prevent
-          @click="emit('reopen')"
+          @click="emit('openRequest', null)"
         >
-          <RotateCcwIcon />撤回通过
+          驳回重扫<span class="kbd">R</span>
         </Button>
-      </template>
+        <Button
+          variant="success"
+          class="flex-1"
+          :disabled="!props.canAct || props.busy"
+          data-testid="review-approve"
+          @mousedown.prevent
+          @click="emit('approve')"
+        >
+          <CheckIcon />{{ props.busy ? '提交中…' : '通过' }}<span class="kbd">A</span>
+        </Button>
+      </div>
     </template>
-    <p class="text-center text-2xs leading-4 text-muted-foreground">
-      ← → 翻页 · 空格 适合窗口/100% · + − 0 缩放 · [ ] 旋转 · C 对比 · A 通过 · R 驳回
-    </p>
+
+    <!-- 已审、历史 -->
+    <template v-else>
+      <p class="text-xs leading-5 text-muted-foreground" data-testid="review-state-note">{{ stateNote }}</p>
+      <Button
+        v-if="canReopen"
+        variant="outline"
+        size="sm"
+        :disabled="props.busy"
+        data-testid="review-reopen"
+        @mousedown.prevent
+        @click="emit('reopen')"
+      >
+        <RotateCcwIcon />撤回通过
+      </Button>
+    </template>
   </div>
 </template>
 

@@ -281,7 +281,7 @@ async function enable(user: UserItem) {
       <p>
         你不是系统管理员。系统管理员账号、有你没有的系统管理权限的账号（名字旁带<LockIcon
           class="mx-0.5 inline size-3.5 align-[-2px] text-muted-foreground"
-        />）只能由系统管理员修改；系统管理员角色、含有你没有的系统管理菜单的角色也不能分配。相关按钮已禁用，鼠标移上去可以看到原因。
+        />）只能由系统管理员修改；系统管理员角色、含有你没有的系统管理菜单的角色也不能分配。相关按钮已禁用。
       </p>
     </div>
 

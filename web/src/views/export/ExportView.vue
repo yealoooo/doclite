@@ -421,11 +421,10 @@ const counts = computed(() => {
           <ErrorState v-else-if="list.state.value === 'error'" class="py-16" :message="`导出任务加载失败：${list.error.value}`" @retry="list.load()" />
           <div
             v-else-if="list.state.value === 'ready' && !tasks.length"
-            class="flex flex-col items-center gap-2 px-6 py-16 text-center text-sm text-muted-foreground"
+            class="px-6 py-16 text-center text-base font-medium text-foreground"
             data-testid="export-empty"
           >
-            <div class="text-base font-medium text-foreground">还没有导出任务</div>
-            <p>在归类页选一个节点或条目点"导出"，或者点右上角的"新建导出"。</p>
+            还没有导出任务
           </div>
           <template v-else>
             <ExportTaskRow

@@ -19,7 +19,7 @@
 // 截图脚本用的属性：edit-rotate-left/right/180、edit-rotate-auto、edit-deskew（range）、edit-deskew-value、edit-deskew-auto、
 // edit-deskew-nudge（data-step：-0.1、0.1）、edit-deskew-reset；edit-dewarp-auto、edit-dewarp-clear、edit-dewarp-status（data-state：on、
 // redetecting）、edit-dewarp-note；edit-erase-toggle、edit-erase-holes、edit-erase-clear、edit-erase-status、edit-erase-hint、
-// edit-erase-note；edit-crop-toggle、edit-crop-auto、edit-crop-clear、edit-crop-mode（data-mode）、edit-crop-hint；edit-auto-note（EditNote）；
+// edit-erase-note；edit-crop-toggle、edit-crop-auto、edit-crop-clear、edit-crop-mode（data-mode）；edit-auto-note（EditNote）；
 // edit-clean（data-unsupported）、edit-clean-op（data-op：despeckle、whiten、binarize；data-on）、edit-clean-level（data-op、data-level）；
 // edit-spine（data-on）、edit-spine-note；edit-bw-note（data-op：spine、whiten、sharpen）；edit-color、edit-adjust（data-op：brightness、
 // contrast；range）、edit-adjust-value（data-op）、edit-adjust-reset（data-op）、edit-gray（data-on）、edit-gray-note、edit-gray-binarize；
@@ -460,9 +460,7 @@ const BW_NOTE = '原图是黑白的'
         </button>
       </div>
       <EditNote item="erase" :note="detect.notes.erase" class="mt-0.5" />
-      <p v-if="erasing" class="hint mt-1 leading-relaxed" data-testid="edit-erase-hint">
-        在图上拖出要擦的地方，可以连续拖多个；拖框移动、拖角调整，点框角上的 × 或按 <kbd class="kbd-inline">Delete</kbd> 删掉选中的框。已框 {{ eraseCount }} 处（最多 {{ ERASE_MAX }} 处）。
-      </p>
+      <p v-if="erasing" class="hint mt-1" data-testid="edit-erase-hint">已框 {{ eraseCount }} 处（最多 {{ ERASE_MAX }} 处）。</p>
       <p v-else-if="eraseCount" class="hint mt-1" data-testid="edit-erase-status">{{ eraseText(settings.erase) }}</p>
       <p class="mt-1 mb-1.5 text-xs leading-relaxed text-warn" data-testid="edit-erase-note">{{ ERASE_NOTE }}</p>
       <div class="row">
@@ -510,10 +508,7 @@ const BW_NOTE = '原图是黑白的'
         <span class="hint">{{ cropMode === 'cut' ? '框外裁掉' : '框外涂白，尺寸不变' }}</span>
       </div>
       <EditNote item="crop" :note="detect.notes.crop" class="mt-0.5" />
-      <p v-if="cropping" class="hint mt-1 leading-relaxed" data-testid="edit-crop-hint">
-        在图上拖出要保留的范围，拖四个角调整、拖框移动。{{ cropMode === 'cut' ? '框外裁掉。' : '框外涂白，尺寸不变。' }}
-      </p>
-      <p v-else-if="settings.crop" class="hint mt-1">
+      <p v-if="settings.crop" class="hint mt-1">
         框：{{ settings.crop.w }}×{{ settings.crop.h }}（{{ settings.crop.mode === 'fill' ? '框外涂白' : '框外裁掉' }}{{ settings.crop.auto ? '，自动' : '' }}）
       </p>
     </div>

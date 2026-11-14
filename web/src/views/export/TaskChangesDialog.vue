@@ -97,7 +97,7 @@ function fieldValue(v: unknown): string {
         class="shrink-0 rounded-md bg-destructive-soft px-3 py-2 text-xs text-destructive"
         data-testid="task-changes-failed"
       >
-        取交付后变更失败：{{ props.entry?.error }}。{{ data ? '下面是上一次取到的，可能已过时；' : '' }}会自动重试，也可以点"刷新"。
+        取交付后变更失败：{{ props.entry?.error }}。{{ data ? '下面是上一次取到的，可能已过时；' : '' }}会自动重试。
       </p>
       <div class="min-h-0 flex-1 overflow-y-auto rounded-lg border">
         <div v-if="state === 'loading'" class="flex items-center gap-2 p-4 text-xs text-muted-foreground">

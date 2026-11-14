@@ -268,7 +268,7 @@ async function confirmDelete() {
           </TableRow>
           <TableRow v-if="data && data.items.length === 0">
             <TableCell colspan="6" class="py-10 text-center text-muted-foreground">
-              {{ keyword.trim() || status ? '没有符合条件的项目' : '还没有项目，点右上角「新建项目」' }}
+              {{ keyword.trim() || status ? '没有符合条件的项目' : '还没有项目' }}
             </TableCell>
           </TableRow>
           <TableRow v-if="!data && loading">

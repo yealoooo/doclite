@@ -89,7 +89,7 @@ watch(
       <dt class="text-muted-foreground">监控目录</dt>
       <dd class="min-w-0">
         <code v-if="config" class="font-mono text-xs break-all text-foreground" data-testid="settings-hotfolder-dir">{{ config.watch_dir }}</code>
-        <span v-else class="text-muted-foreground">还没设置：在扫描上传页选扫描软件保存文件的文件夹</span>
+        <span v-else class="text-muted-foreground">还没设置</span>
       </dd>
       <template v-if="config">
         <dt class="text-muted-foreground">上传到</dt>

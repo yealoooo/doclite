@@ -372,7 +372,7 @@ onMounted(() => {
         <span v-if="detail" class="min-w-0 truncate border-l pl-3 text-sm text-muted-foreground" data-testid="image-folder-path">{{ folderLabel }}</span>
       </template>
       <template #actions>
-        <span v-if="batch.support.value === 'ok'" class="hidden text-xs text-muted-foreground lg:inline">处理在本机进行，关掉客户端会停，再打开点"继续"接着做</span>
+        <span v-if="batch.support.value === 'ok'" class="hidden text-xs text-muted-foreground lg:inline">处理在本机进行，关掉客户端会停</span>
         <StreamStatus v-if="available && project.current" :state="stream.state.value" />
       </template>
     </PageHeader>
@@ -466,9 +466,8 @@ onMounted(() => {
           这个文件夹下超过 {{ LOAD_CAP }} 页，只列出了前 {{ LOAD_CAP }} 页；一批最多 {{ MAX_BATCH_PAGES }} 页，页多的请选下级文件夹分批处理。
         </p>
 
-        <div v-if="!folderQuery" class="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted-foreground" data-testid="image-pick-folder">
-          <span>在左边选一个文件夹</span>
-          <span class="text-xs">选有下级文件夹的文件夹，就是下面全部的页（适合一次处理一整盒）</span>
+        <div v-if="!folderQuery" class="flex flex-1 items-center justify-center text-sm text-muted-foreground" data-testid="image-pick-folder">
+          在左边选一个文件夹
         </div>
         <ErrorState v-else-if="sub.state.value === 'error'" class="flex-1" :message="sub.error.value" @retry="sub.load(folderQuery)" />
         <div v-else-if="sub.state.value !== 'ready'" class="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
@@ -487,7 +486,7 @@ onMounted(() => {
           @open="openEdit"
         />
         <p v-if="folderQuery && sub.state.value === 'ready'" class="shrink-0 border-t px-4 py-1.5 text-2xs text-muted-foreground">
-          单击勾选（按住 Shift 连选），双击一页打开修图窗口单独修。封面上的版本号随时更新；修过的标"已修图"。
+          封面上的版本号随时更新；修过的标"已修图"。
         </p>
       </section>
 
@@ -495,7 +494,6 @@ onMounted(() => {
       <aside class="w-80 shrink-0 overflow-y-auto border-l p-3">
         <div v-if="batch.support.value === 'unsupported'" class="rounded-lg bg-warn-soft px-3 py-2.5 text-sm" role="alert" data-testid="image-batch-old">
           <div class="font-medium text-warn">{{ BATCH_TOO_OLD }}</div>
-          <div class="mt-1 text-xs text-foreground/80">双击中间的页还可以单独修图。</div>
         </div>
         <div v-else-if="batch.support.value === 'checking'" class="flex items-center gap-2 text-xs text-muted-foreground">
           <LoaderCircleIcon class="size-3.5 animate-spin" />正在读本机的批量记录…

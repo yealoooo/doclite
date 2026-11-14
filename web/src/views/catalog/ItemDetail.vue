@@ -934,7 +934,6 @@ defineExpose({
           <span v-if="newAfterLock.size" class="text-info">锁定后有新版本 {{ newAfterLock.size }}</span>
           <span class="flex-1" />
           <span v-if="modifying" class="text-modifying">修改中：这里还是上次归档时的页</span>
-          <span v-else>双击看原图</span>
         </div>
         <div v-if="!item.pages.length" class="flex flex-1 items-center justify-center text-xs text-muted-foreground">没有页</div>
         <div v-else class="flex min-h-0 flex-1 flex-col" :class="modifying && 'opacity-60'">
@@ -993,7 +992,7 @@ defineExpose({
         >
           <Undo2Icon />撤销归档…
         </Button>
-        <span v-if="dirty" class="w-full text-2xs text-muted-foreground">有未保存的修改（Ctrl 或 ⌘ + S 保存）</span>
+        <span v-if="dirty" class="w-full text-2xs text-muted-foreground">有未保存的修改</span>
       </div>
 
       <ConfirmDialog

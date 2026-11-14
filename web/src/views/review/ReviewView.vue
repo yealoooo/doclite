@@ -658,8 +658,8 @@ const actionHint = computed(() => {
   if (!it || !isPending(it)) return null
   if (busyIds.has(it.file_id)) return '正在提交…'
   if (!info.value) return '正在取图片信息…'
-  if (compareHidesCurrent.value) return '对比里右边不是当前版本：退出对比（C）后再审'
-  if (compareShowsOld.value) return '正在看上一轮的版本：按 V 切回当前版本再审'
+  if (compareHidesCurrent.value) return '对比里右边不是当前版本：退出对比后再审'
+  if (compareShowsOld.value) return '正在看上一轮的版本：切回当前版本再审'
   switch (seen.value) {
     case 'loading':
       return '原图加载完才能审'
@@ -1178,7 +1178,6 @@ const emptyText = computed(() => {
             </button>
           </PopoverTrigger>
           <PopoverContent align="start" class="w-80 gap-2 p-2">
-            <div class="px-2 pt-1 text-xs text-muted-foreground">点项目切过去（左上角的项目切换器也可以）</div>
             <button
               v-for="p in otherProjectRows"
               :key="p.project_id"
@@ -1299,7 +1298,7 @@ const emptyText = computed(() => {
           data-testid="review-empty"
         >
           <span>{{ emptyText }}</span>
-          <span v-if="list.otherOpen.value" class="text-xs">其他项目还有 {{ list.otherOpen.value }} 个待审，见页头</span>
+          <span v-if="list.otherOpen.value" class="text-xs">其他项目还有 {{ list.otherOpen.value }} 个待审</span>
         </div>
         <ReviewList
           v-else
@@ -1321,12 +1320,9 @@ const emptyText = computed(() => {
         />
 
         <div class="shrink-0 border-t px-3 py-2" data-testid="batch-bar" :data-selected="selection.count.value" :data-eligible="batchEligible.length">
-          <div class="mb-1.5 text-2xs text-muted-foreground">
-            <template v-if="selection.count.value > 1">
-              已选 {{ selection.count.value }} 个，其中待审 {{ batchEligible.length }} 个
-              <button type="button" class="ml-1 underline hover:text-foreground" @click="currentId ? selection.set([currentId]) : selection.clear()">取消</button>
-            </template>
-            <template v-else>Ctrl/⌘ 点选多个、Shift 点选一段，再批量通过</template>
+          <div v-if="selection.count.value > 1" class="mb-1.5 text-2xs text-muted-foreground">
+            已选 {{ selection.count.value }} 个，其中待审 {{ batchEligible.length }} 个
+            <button type="button" class="ml-1 underline hover:text-foreground" @click="currentId ? selection.set([currentId]) : selection.clear()">取消</button>
           </div>
           <Button
             variant="outline"
@@ -1487,7 +1483,7 @@ const emptyText = computed(() => {
             class="pointer-events-none absolute bottom-3 left-1/2 z-20 -translate-x-1/2 rounded-full bg-foreground/85 px-3 py-1 text-xs text-background"
             data-testid="review-showing-old"
           >
-            正在看上一轮的版本 · 按 V 切回当前版本再审
+            正在看上一轮的版本
           </div>
         </div>
 

@@ -246,14 +246,13 @@ const folderKeyOf = folderKey
         />
         <div class="flex h-8 shrink-0 items-center gap-2 border-b px-3 text-2xs text-muted-foreground">
           <template v-if="subfolders.length">
-            <span class="min-w-0 truncate">双击打开 · 选中文件夹（Ctrl/⌘、Shift 多选）拖到右边归档</span>
-            <span class="flex-1" />
             <StatusBadge
               v-if="currentSummary"
               :status="currentSummary.done === currentSummary.total ? ARCHIVE_STATE.archived : ARCHIVE_STATE.none"
               data-testid="pane-summary"
             >已归档 {{ currentSummary.done }}/{{ currentSummary.total }}</StatusBadge>
             <StatusBadge v-if="currentSummary?.modifying" :status="ARCHIVE_STATE.modifying">修改中 {{ currentSummary.modifying }}</StatusBadge>
+            <span class="flex-1" />
           </template>
           <template v-else-if="folder">
             <span class="min-w-0 truncate">{{ files.length }} 个文件（按顺序）<template v-if="folder.archive?.source_status === 'sealed'"> · 已封存，只能重扫</template></span>

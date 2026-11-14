@@ -107,11 +107,3 @@
 .edit-panel .seg button:disabled {
   opacity: 0.45;
 }
-.edit-panel .kbd-inline {
-  font: 11px var(--font-mono);
-  border: 1px solid var(--border);
-  border-bottom-width: 2px;
-  border-radius: 4px;
-  padding: 0 3px;
-  background: var(--muted);
-}

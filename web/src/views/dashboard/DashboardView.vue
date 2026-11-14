@@ -322,7 +322,6 @@ onBeforeUnmount(() => {
       <div>
         <div class="mb-2.5 flex items-baseline gap-2.5">
           <h2 class="text-sm font-semibold text-foreground">按文件夹</h2>
-          <span class="text-xs text-muted-foreground">点箭头展开下一层</span>
           <div class="flex-1" />
           <Button v-if="expanded.size" variant="ghost" size="xs" data-testid="collapse-all" @click="collapseAll">全部收起</Button>
         </div>

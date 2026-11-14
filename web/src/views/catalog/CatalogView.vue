@@ -1237,7 +1237,7 @@ const templateHint = computed(() => {
                     </button>
                     <CategoryTree :tree="tree" :selected-id="categoryQuery" :drop-target-id="dropTarget" @select="selectCategory" />
                     <div v-if="!tree.topLevel.value.length" class="p-3 text-xs text-muted-foreground" data-testid="category-tree-empty">
-                      还没有归类节点。点上面的 <FolderPlusIcon class="inline size-3.5" /> 新建全宗，再逐级建门类、年度、保管期限、机构。
+                      还没有归类节点
                     </div>
                   </template>
                 </div>
@@ -1344,18 +1344,14 @@ const templateHint = computed(() => {
               <ErrorState v-else-if="listState === 'error' && !items.length" class="flex-1" :message="listError" @retry="loadList" />
               <div
                 v-else-if="listState === 'ready' && !items.length"
-                class="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center text-xs text-muted-foreground"
+                class="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground"
                 data-testid="item-list-empty"
               >
                 <template v-if="atRoot">顶层没有直接放的件</template>
                 <template v-else-if="category.child_count && category.item_count">
-                  <span>「{{ category.category_name }}」下面是节点，含下级共 {{ category.item_count }} 件，在各自的节点里看</span>
-                  <span>也可以把左边的文件夹拖到这里，直接归到这个节点</span>
+                  「{{ category.category_name }}」下面是节点，含下级共 {{ category.item_count }} 件
                 </template>
-                <template v-else>
-                  <span>「{{ category.category_name }}」里还没有件</span>
-                  <span>把左边的文件夹拖到这里（或者树上的节点），或者选好后点中间的"归档 →"</span>
-                </template>
+                <template v-else>「{{ category.category_name }}」里还没有件</template>
               </div>
               <ItemList
                 v-else
@@ -1372,11 +1368,9 @@ const templateHint = computed(() => {
                 @load-more="loadMore"
                 @retry-more="loadMore"
               />
-              <p v-if="items.length" class="shrink-0 border-t px-3 py-1 text-2xs text-muted-foreground">双击打开一件 · 勾选后可以批量锁定</p>
             </div>
-            <div v-else class="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-sm text-muted-foreground" data-testid="catalog-empty">
-              <p>在归类树里选一个节点，看它里面的件。</p>
-              <p class="text-xs">归档：把左边的文件夹拖到树上的节点。</p>
+            <div v-else class="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground" data-testid="catalog-empty">
+              在归类树里选一个节点，看它里面的件。
             </div>
           </div>
         </div>

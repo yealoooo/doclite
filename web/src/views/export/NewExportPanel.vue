@@ -478,7 +478,7 @@ const scopeHint = computed(() => {
 
           <div class="rounded-lg border" data-testid="scope-entries" :data-count="entries.length">
             <div v-if="!entries.length" class="px-3 py-3 text-xs text-muted-foreground">
-              还没选范围。{{ mode === 'item' ? '从归类树里挑条目。' : '选一个或几个归类节点，导出它们子树里的全部条目。' }}
+              还没选范围
             </div>
             <ul v-else class="max-h-48 divide-y overflow-y-auto">
               <li
@@ -691,7 +691,6 @@ const scopeHint = computed(() => {
               data-testid="precheck-show-all"
               @click="showAll = !showAll"
             >{{ showAll ? '收起' : `查看全部问题（${precheck.not_ready_count.toLocaleString()} 件）` }}</button>
-            <p class="mt-1.5 text-2xs text-muted-foreground">可以只导出就绪的，也可以先回归类里处理这些条目再导出。</p>
           </div>
         </div>
       </section>

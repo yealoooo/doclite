@@ -298,7 +298,6 @@ const summary = computed(() => {
         <dt>内容</dt>
         <dd>{{ folderEntry.folder_count }} 个文件夹 · {{ folderEntry.file_count }} 个文件</dd>
       </dl>
-      <p class="text-xs text-muted-foreground">双击或按 Enter 打开文件夹</p>
     </template>
 
     <!-- ===== 多选 ===== -->
@@ -322,9 +321,6 @@ const summary = computed(() => {
         <dt>无封面</dt>
         <dd>{{ summary.noCover }} 个</dd>
       </dl>
-      <p class="text-xs leading-relaxed text-muted-foreground">
-        单击选一个查看详情；Shift 选区间，Ctrl/⌘ 加选，Ctrl/⌘+A 全选，Esc 取消。
-      </p>
     </template>
 
     <!-- ===== 没选：当前文件夹 ===== -->
@@ -349,7 +345,6 @@ const summary = computed(() => {
       <Button variant="outline" size="sm" data-testid="edit-current-folder" @click="emit('editFolder')">
         <PencilIcon />{{ props.folder.parent_id ? '编辑名称和备注' : '修改备注' }}
       </Button>
-      <p class="text-xs leading-relaxed text-muted-foreground">选中一个文件查看详情和日志；右键可以整理文件和文件夹。</p>
     </template>
   </div>
 </template>

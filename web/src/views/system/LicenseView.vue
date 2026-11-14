@@ -256,7 +256,6 @@ function importErrorText(code: string, message: string): string {
           <div class="flex items-center gap-2">
             <FileUpIcon class="size-4 shrink-0 text-muted-foreground" />
             <h2 class="text-sm font-semibold text-foreground">{{ lic ? '替换许可证' : '导入许可证' }}</h2>
-            <span class="text-xs text-muted-foreground">粘贴 .lic 文件的内容，或选择 .lic 文件</span>
           </div>
           <Textarea
             v-model="text"

@@ -341,7 +341,7 @@ const reviewerLine = computed<{ label: string; name: string | null } | null>(() 
 
     <p v-else class="text-xs leading-relaxed text-muted-foreground">
       一个文件同时只能分给一个人。改派时原来的分配标记为"已取消"，历史都留着；被驳回的文件重扫后会自动再分给上一次的审核人。
-      每次分配都记进文件的操作日志，选中一个文件可以查看。
+      每次分配都记进文件的操作日志。
     </p>
   </div>
 </template>

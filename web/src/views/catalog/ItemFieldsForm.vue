@@ -187,7 +187,7 @@ const inputCls =
       class="mt-3 rounded-md border border-dashed px-3 py-2"
       data-testid="item-orphan-fields"
     >
-      <div class="text-xs font-medium text-muted-foreground">项目设置里已经删掉的著录项（原值保留，保存时不会丢；也可以清空）</div>
+      <div class="text-xs font-medium text-muted-foreground">项目设置里已经删掉的著录项（原值保留，保存时不会丢）</div>
       <div
         v-for="k in orphanKeys"
         :key="k"

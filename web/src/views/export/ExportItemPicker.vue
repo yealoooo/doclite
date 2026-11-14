@@ -152,7 +152,7 @@ function confirm() {
     >
       <DialogHeader>
         <DialogTitle>从归类树选条目</DialogTitle>
-        <DialogDescription>左边选节点，右边勾选它里面直接放的条目；换节点时已勾的会保留。</DialogDescription>
+        <DialogDescription>换节点时，已勾选的条目会保留。</DialogDescription>
       </DialogHeader>
 
       <div class="grid h-96 grid-cols-[minmax(0,5fr)_minmax(0,7fr)] gap-3">
@@ -177,7 +177,7 @@ function confirm() {
               <LoaderCircleIcon class="size-3.5 animate-spin" />正在加载条目…
             </div>
             <p v-else-if="listState === 'error'" class="p-3 text-xs text-destructive">{{ listError }}</p>
-            <p v-else-if="listState === 'ready' && !items.length" class="p-3 text-xs text-muted-foreground">这个节点里没有直接放的条目（下级节点里的在各自的节点里选）。</p>
+            <p v-else-if="listState === 'ready' && !items.length" class="p-3 text-xs text-muted-foreground">这个节点里没有直接放的条目。</p>
             <button
               v-for="it in items"
               :key="it.id"

@@ -46,7 +46,7 @@
 // - m2-review-stale-guards（验收第 1 轮）：
 //   第 1 条：当前文件那一行滚出列表的可见范围后，扫描员重扫出 v2：查看器 5 秒内换成 v2，按 A 审的是 v2（不再 409）；
 //   第 2 条：最后一张待审驳回后（停在它上面）被重扫回来：按 R 面板里没有上一轮的原因和说明，直接按 Enter 被拦下；
-//   第 4 条：第 2 轮文件按 C 对比后，并排时第一次按 V 直接显示左边（上一轮）：操作区不能审、提示"按 V 切回"，按 A 不通过；
+//   第 4 条：第 2 轮文件按 C 对比后，并排时第一次按 V 直接显示左边（上一轮）：操作区不能审、提示"切回当前版本再审"，按 A 不通过；
 //   再按 V 切回当前版本，按 A 通过的是 v2。
 // - m2-review-big-event：505 页按文件夹分给 demo_reviewer、再按子树改派走：页面之外订阅 SSE 核对两次事件都只带
 //   folder_ids（Q10）；分来的靠核对计数发现、整体重拉后出现，改派走的按文件夹整体重拉后消失（都在 5 秒内）。
@@ -918,7 +918,7 @@ export default {
         await page.waitForSelector('[data-testid=review-actions][data-can-act=false]', { timeout: 3000 })
         await page.waitForSelector('[data-testid=review-showing-old]', { timeout: 3000 })
         const hint = await page.$eval('[data-testid=review-blocked]', (e) => e.textContent ?? '')
-        assert(hint.includes('按 V 切回'), `看左边时的提示：${hint}`)
+        assert(hint.includes('切回当前版本再审'), `看左边时的提示：${hint}`)
         await page.mouse.move(5, 895)
         await sleep(300)
         await page.screenshot({ path: path.join(OUT_DIR, 'm2-review-showing-old.png') })
@@ -936,7 +936,7 @@ export default {
         }
         assert(r3.review_status === 'approved' && r3.reviews.at(-1).snapshot_id === rs2.snapshot_id, `切回当前版本按 A 之后 ${r3.review_status}`)
         await rest(page)
-        console.log('  ✓ 第 4 条：并排时按 V 直接显示上一轮，这时 A 被拦下（提示按 V 切回）；切回当前版本后 A 通过的是 v2')
+        console.log('  ✓ 第 4 条：并排时按 V 直接显示上一轮，这时 A 被拦下（提示切回当前版本再审）；切回当前版本后 A 通过的是 v2')
       },
       async after() {
         await dropTemp(tempStale)

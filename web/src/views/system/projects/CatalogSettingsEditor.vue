@@ -343,7 +343,7 @@ const problems = computed(() => props.draft.fields.map((f) => fieldProblems(f, p
         项目设置里有 {{ props.draft.skippedFields }} 个著录项格式不对（以前写入的），这里读不出来；改了著录项或模板再保存时会去掉它们。
       </p>
       <p v-if="props.draft.fields.length === 0" class="rounded-lg bg-muted/50 px-3 py-4 text-center text-xs text-muted-foreground">
-        还没有著录项，条目只有题名。点「添加著录项」加上责任者、文号、日期、密级……
+        还没有著录项，条目只有题名。
       </p>
 
       <ol class="flex flex-col gap-2">

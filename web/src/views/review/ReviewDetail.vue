@@ -164,7 +164,7 @@ function recordStatus(r: FileReviewRow): StatusStyle {
               上一轮<template v-if="prevVersion">（v{{ prevVersion }}）</template>因<b class="font-medium">“{{ rejectReasonsText(props.prevReject.reject_reasons) }}”</b>被驳回
             </div>
             <div v-if="props.prevReject.comment" class="text-muted-foreground">说明：{{ props.prevReject.comment }}</div>
-            <div class="text-muted-foreground">{{ props.prevReject.reviewer_name }} · {{ formatDateTime(props.prevReject.reviewed_at) }} · 按 C 和这一版对比</div>
+            <div class="text-muted-foreground">{{ props.prevReject.reviewer_name }} · {{ formatDateTime(props.prevReject.reviewed_at) }}</div>
           </div>
         </div>
       </div>
