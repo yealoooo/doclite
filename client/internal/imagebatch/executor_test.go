@@ -116,6 +116,18 @@ type fakeServer struct {
 	restores     int
 	// current 是壳里配置的服务器（测试里可以换成别的，模拟换服务器地址）。
 	current atomic.Value
+	// folderRules、uploaded：存成新文件（M17，ops_test.go）时按文件名定预检、上传怎么回；uploaded 是收下的文件名。
+	folderRules map[string]*folderRule
+	uploaded    []string
+}
+
+// folderRule 是一个文件名在预检、上传时的表现。
+type folderRule struct {
+	check     string // 预检："dup" 内容重复、"already" 同名同内容已在这个文件夹
+	uploadDup bool   // 上传回 409 duplicate_content
+	fail500   int    // 接下来这么多次上传回 500
+	drop      int    // 接下来这么多次上传不回响应（断开连接）
+	uploads   int    // 收到了几次上传
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
@@ -179,6 +191,10 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if len(parts) == 4 && parts[0] == "api" && parts[1] == "folders" && r.Method == http.MethodPost {
+		f.serveFolder(w, r, parts[3])
 		return
 	}
 	if len(parts) != 4 || parts[0] != "api" || parts[1] != "files" {
@@ -291,6 +307,68 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 			ops: json.RawMessage(`{"source_snapshot_id":"` + src.id + `"}`), data: src.data}
 		ff.snaps = append(ff.snaps, s)
 		reply(w, http.StatusCreated, map[string]any{"file_id": parts[2], "snapshot_id": s.id, "version_no": s.no})
+	default:
+		apiErr(w, http.StatusNotFound, "not_found")
+	}
+}
+
+// serveFolder 是假的预检（files:check）和上传（files），按 folderRules 回。调用方持有 f.mu。
+func (f *fakeServer) serveFolder(w http.ResponseWriter, r *http.Request, action string) {
+	rule := func(name string) *folderRule {
+		if ru := f.folderRules[name]; ru != nil {
+			return ru
+		}
+		return &folderRule{}
+	}
+	switch action {
+	case "files:check":
+		var body struct {
+			FileName string `json:"file_name"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		res := map[string]any{"duplicate": nil, "already_uploaded": false, "final_name": body.FileName}
+		switch rule(body.FileName).check {
+		case "dup":
+			res["duplicate"] = map[string]string{"file_name": "别处的.jpg"}
+		case "already":
+			res["already_uploaded"] = true
+		}
+		reply(w, http.StatusOK, res)
+	case "files":
+		mr, err := r.MultipartReader()
+		if err != nil {
+			apiErr(w, http.StatusBadRequest, "invalid_input")
+			return
+		}
+		form := formFields{}
+		for {
+			p, err := mr.NextPart()
+			if err != nil {
+				break
+			}
+			b, _ := io.ReadAll(p)
+			form[p.FormName()] = string(b)
+		}
+		name := form["file_name"]
+		ru := rule(name)
+		ru.uploads++
+		switch {
+		case ru.drop > 0:
+			ru.drop--
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				conn.Close()
+			}
+		case ru.fail500 > 0:
+			ru.fail500--
+			apiErr(w, http.StatusInternalServerError, "internal")
+		case ru.uploadDup:
+			apiErr(w, http.StatusConflict, "duplicate_content")
+		case form["file"] == "" || form["content_sha256"] == "":
+			apiErr(w, http.StatusBadRequest, "invalid_input")
+		default:
+			f.uploaded = append(f.uploaded, name)
+			reply(w, http.StatusCreated, map[string]any{"file_id": f.newID(), "file_name": name})
+		}
 	default:
 		apiErr(w, http.StatusNotFound, "not_found")
 	}

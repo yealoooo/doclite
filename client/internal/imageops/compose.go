@@ -128,7 +128,7 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 // Compose 把一串操作依次叠到一页当前的参数 cur 上（BRIDGE.md"合成"）。w×h 是转正后原图的全尺寸，mode 是原图的颜色，
 // d 是这张图的检测器（自动的由它测；要结果稳定用 [Cache.Detector] 包一层）。manual 为 false 时跳过带【手动】的操作
 // （批量里不是 current 的页）。返回合成后的参数（规整的写法，过了 Check）和每个操作的结果（和 ops 一一对应）；框出了图、
-// 交集为空、擦除框太多是 [*Error]。不改 cur。
+// 手画的框交集为空、手画的擦除框太多是 [*Error]（自动的不报错：记 nothing 或丢掉多出的）。不改 cur。
 func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode imagehdr.ColorMode,
 	d imageedit.Detector) (imageedit.Settings, []Result, error) {
 	st := cur.Clone()
@@ -189,7 +189,11 @@ func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.Detector) (ima
 		case !ok:
 			return st, nothing(), nil
 		case math.Abs(a) < imageedit.DeskewMin:
-			return st, valued(StatusNothing, a), nil
+			// 已经是正的：写成不纠斜（同 BatchOps.deskew）；原来就没有纠斜的是 nothing。
+			if st.Deskew == nil {
+				return st, valued(StatusNothing, a), nil
+			}
+			return skew(0, false), valued(StatusApplied, a), nil
 		}
 		return skew(a, true), valued(StatusApplied, a), nil
 	case TypeDeskewBy:
@@ -222,6 +226,9 @@ func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.Detector) (ima
 		if c := st.Crop; c != nil {
 			var ok bool
 			if box, ok = intersect(box, Box{c.X, c.Y, c.W, c.H}); !ok {
+				if op.Type == TypeCropAuto { // 自动的不让整页失败：当作没测出，裁剪不变
+					return st, nothing(), nil
+				}
 				return st, Result{}, invalid("裁剪框和原来的裁剪框没有重叠的部分")
 			}
 			auto = auto && c.Auto
@@ -253,11 +260,11 @@ func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.Detector) (ima
 			}
 		}
 		for _, e := range found {
+			if len(erase) >= imageedit.MaxErase { // 合起来超过上限：多出的 auto 框不要（同批量的合并）
+				break
+			}
 			e.Auto = true
 			erase = append(erase, e)
-		}
-		if len(erase) > imageedit.MaxErase {
-			return st, Result{}, invalid("擦除框合起来最多 %d 个", imageedit.MaxErase)
 		}
 		st.Erase = erase
 		return st, applied(), nil

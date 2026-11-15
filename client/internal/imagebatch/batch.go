@@ -68,10 +68,10 @@ const (
 	DestLocal   = "local"   // 写到本机文件夹
 )
 
-// Dest 是一批的去向。给页面的写法：inplace `{type}`，folder `{type, folderId}`，local `{type, path}`。
+// Dest 是一批的去向。给页面的写法（snake_case）：inplace `{type}`，folder `{type, folder_id}`，local `{type, path}`。
 type Dest struct {
 	Type     string `json:"type"`
-	FolderID string `json:"folderId,omitempty"`
+	FolderID string `json:"folder_id,omitempty"`
 	// Path 是本机的输出文件夹（local）。
 	Path string `json:"path,omitempty"`
 }

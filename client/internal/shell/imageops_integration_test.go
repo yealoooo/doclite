@@ -6,7 +6,7 @@ package shell
 //
 // 账号默认 demo_scanner / demo123456（DOCLITE_IT_USERNAME、DOCLITE_IT_PASSWORD），项目默认第一个能进的（DOCLITE_IT_PROJECT
 // 指定项目编码）。在项目根下建一个"M17-2 集成 <时间>"文件夹，做完删掉（软删除）。图是现画的，每次运行内容不同（不会和以前
-// 传过的判为重复）。四步：本机 3 张 → 传进一个文件夹（再跑一遍被查重跳过）；本机 3 张 → 写到本机（再跑一遍出现"(1)"）；
+// 传过的判为重复）。四步：本机 3 张 → 传进一个文件夹（再跑一遍不再传，传到别的文件夹被查重跳过）；本机 3 张 → 写到本机（再跑一遍出现"(1)"）；
 // 项目里 3 页 → 原位置（出 edit 版本，能撤销）；项目里 3 页 → 另一个文件夹（出现新文件，原页不动）。
 
 import (
@@ -237,10 +237,17 @@ func TestIntegrationImageOps(t *testing.T) {
 		if _, err := b.Invoke(ctx, "imageedit_batch_undo", json.RawMessage(`{"batchId":"`+st.BatchID+`"}`)); err == nil {
 			t.Error("存成新文件的批次不该能撤销")
 		}
-		// 再跑一遍：三页都被查重跳过，文件夹里还是 3 个。
+		// 再跑一遍：同名同内容已经在这个文件夹里（already_uploaded），三页算做完、不再传，文件夹里还是 3 个。
 		st = run(args)
-		if st.Counts.Skipped != 3 || *st.Pages[0].Reason != imagebatch.ReasonDuplicate || len(list(fromLocal)) != 3 {
-			t.Fatalf("再跑一遍应被查重跳过：%s", describe(st))
+		if st.Counts.Done != 3 || st.Pages[0].Output == nil || st.Pages[0].Output.FileID != nil || len(list(fromLocal)) != 3 {
+			t.Fatalf("再跑一遍应当不再传：%s", describe(st))
+		}
+		// 传到另一个文件夹：内容在项目里已经有了，被查重跳过。
+		other := mkdir(root, "查重")
+		args["dest"] = map[string]any{"type": "folder", "folderId": other}
+		st = run(args)
+		if st.Counts.Skipped != 3 || *st.Pages[0].Reason != imagebatch.ReasonDuplicate || len(list(other)) != 0 {
+			t.Fatalf("内容重复应被跳过：%s", describe(st))
 		}
 	})
 

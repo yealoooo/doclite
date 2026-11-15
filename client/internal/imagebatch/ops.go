@@ -122,7 +122,13 @@ func (e *Executor) StartOps(in OpsStart) (*Status, error) {
 	if ops == nil {
 		ops = []imageops.Op{}
 	}
-	return e.startBatch(&Batch{ProjectID: pid, Label: in.Label, Dest: dest, OpList: ops, Current: in.Current, Pages: pages})
+	st, err := e.startBatch(&Batch{ProjectID: pid, Label: in.Label, Dest: dest, OpList: ops, Current: in.Current, Pages: pages},
+		func() {
+			if dest.Type == DestLocal {
+				cleanLocalTmp(dest.Path)
+			}
+		})
+	return st, err
 }
 
 // deliverFolder 把生成的图当新文件传进去向的文件夹（走普通上传的接口，不进上传队列）：先预检（内容重复、已经传过 →
@@ -138,7 +144,11 @@ func (e *Executor) deliverFolder(j pageJob, p *imageedit.Product, cover []byte) 
 	if err != nil {
 		return e.destFailed(err)
 	}
-	if chk.Duplicate != nil || chk.AlreadyUploaded {
+	if chk.AlreadyUploaded {
+		// 同名同内容已经在这个文件夹里（上一次传上去了、响应丢了，或者重新跑了一遍）：这一页算做完；预检不给文件 id。
+		return outcome{state: PageDone, settings: &st, output: &Output{}}
+	}
+	if chk.Duplicate != nil {
 		return skipped(ReasonDuplicate)
 	}
 	ing, err := e.cfg.API.UploadData(e.ctx, j.server, j.dest.FolderID, name, sha, cover, p.Data)
@@ -166,18 +176,27 @@ func (e *Executor) destFailed(err error) outcome {
 }
 
 // deliverLocal 把生成的图写进本机的输出文件夹：文件名是原文件名换成输出格式的扩展名，已有同名的写成"名字 (1).ext"……，
-// 不覆盖任何已有文件；先写临时文件再改名。找名字、改名一次一个（同一批里两页同名时不互相覆盖）。
+// 不覆盖任何已有文件。先写临时文件，再用排他创建（O_EXCL）占一个名字——已经有了就换下一个，和别的页、别的程序同时写也不会
+// 撞——占到后把临时文件改名到它上面。出错时临时文件、占的名字都删掉。
 func (e *Executor) deliverLocal(j pageJob, p *imageedit.Product) outcome {
-	dir := j.dest.Path
-	fail := func(err error) outcome {
-		e.cfg.Log.Warn("批量修图：写本机文件失败", "dir", dir, "err", err)
+	path, err := writeLocal(j.dest.Path, imageops.OutputName(j.name, p.Output.Format.Ext()), p.Data)
+	if err != nil {
+		e.cfg.Log.Warn("批量修图：写本机文件失败", "dir", j.dest.Path, "err", err)
 		return failed("io", "写不了选的本机文件夹（文件夹不在了、没有权限或磁盘满了）")
 	}
-	tmp, err := os.CreateTemp(dir, ".doclite-*.tmp")
+	st := p.Settings
+	return outcome{state: PageDone, settings: &st, output: &Output{Path: &path}}
+}
+
+// localTmpPattern 是写本机时临时文件的名字。
+const localTmpPattern = ".doclite-*.tmp"
+
+func writeLocal(dir, name string, data []byte) (string, error) {
+	tmp, err := os.CreateTemp(dir, localTmpPattern)
 	if err != nil {
-		return fail(err)
+		return "", err
 	}
-	_, err = tmp.Write(p.Data)
+	_, err = tmp.Write(data)
 	if cerr := tmp.Close(); err == nil {
 		err = cerr
 	}
@@ -186,20 +205,42 @@ func (e *Executor) deliverLocal(j pageJob, p *imageedit.Product) outcome {
 	}
 	if err != nil {
 		_ = os.Remove(tmp.Name())
-		return fail(err)
+		return "", err
 	}
-	e.localMu.Lock()
-	name := imageops.FreeName(imageops.OutputName(j.name, p.Output.Format.Ext()), func(n string) bool {
-		_, err := os.Lstat(filepath.Join(dir, n))
-		return err == nil
+	// 占名字：排他创建成功的那个就是我们的；已经有了（文件、文件夹都算）换下一个，别的错误停下。
+	var claimErr error
+	name = imageops.FreeName(name, func(n string) bool {
+		f, err := os.OpenFile(filepath.Join(dir, n), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			_ = f.Close()
+			return false
+		}
+		if errors.Is(err, os.ErrExist) {
+			return true
+		}
+		if st, serr := os.Lstat(filepath.Join(dir, n)); serr == nil && st != nil {
+			return true // 有的系统上同名的文件夹报的不是 ErrExist
+		}
+		claimErr = err
+		return false
 	})
-	path := filepath.Join(dir, name)
-	err = os.Rename(tmp.Name(), path)
-	e.localMu.Unlock()
-	if err != nil {
+	if claimErr != nil {
 		_ = os.Remove(tmp.Name())
-		return fail(err)
+		return "", claimErr
 	}
-	st := p.Settings
-	return outcome{state: PageDone, settings: &st, output: &Output{Path: &path}}
+	path := filepath.Join(dir, name)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		_ = os.Remove(tmp.Name())
+		_ = os.Remove(path)
+		return "", err
+	}
+	return path, nil
+}
+
+// cleanLocalTmp 删掉输出文件夹里以前留下的临时文件（客户端被杀时没来得及删的）。同一时间只跑一批，不会删到正在写的。
+func cleanLocalTmp(dir string) {
+	old, _ := filepath.Glob(filepath.Join(dir, localTmpPattern))
+	for _, f := range old {
+		_ = os.Remove(f)
+	}
 }

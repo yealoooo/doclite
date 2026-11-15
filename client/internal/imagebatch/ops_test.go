@@ -40,6 +40,7 @@ func TestOpsLocalToLocal(t *testing.T) {
 		{LocalID: "l4", Name: "gone.jpg", LocalPath: filepath.Join(src, "gone.jpg")},
 	}
 	write(out, "b.jpg", []byte("原来就有的文件"))
+	stale := write(out, ".doclite-old.tmp", []byte("上次被杀时留下的临时文件"))
 
 	var events []Event
 	var mu sync.Mutex
@@ -114,7 +115,7 @@ func TestOpsLocalToLocal(t *testing.T) {
 		t.Error("已有的文件被改了")
 	}
 	if left, _ := filepath.Glob(filepath.Join(out, ".doclite-*")); len(left) != 0 {
-		t.Errorf("留下了临时文件：%v", left)
+		t.Errorf("留下了临时文件（含开批前就有的 %s）：%v", filepath.Base(stale), left)
 	}
 	if files, _ := filepath.Glob(filepath.Join(rec, "*.json")); len(files) != 0 {
 		t.Errorf("写到本机的批次不该存盘：%v", files)
@@ -126,6 +127,127 @@ func TestOpsLocalToLocal(t *testing.T) {
 	st = deadlineWait()
 	if p := st.Pages[0]; p.State != PageDone || filepath.Base(*p.Output.Path) != "a (2).jpg" || len(p.Settings.Erase) != 0 {
 		t.Fatalf("再跑一遍：%+v", p)
+	}
+	// 写到本机的批不连 server：换了服务器地址照样查得到；退出登录（DropVolatile）后丢弃。
+	f.current.Store("http://127.0.0.1:1")
+	e.ServerChanged(f.server())
+	if st, err := e.Status("", false); err != nil || st == nil || st.Dest.Type != DestLocal {
+		t.Fatalf("换服务器后写到本机的批应当还查得到：%+v %v", st, err)
+	}
+	e.DropVolatile()
+	if st, _ := e.Status("", false); st != nil {
+		t.Fatalf("退出登录后不存盘的批应当丢弃：%+v", st)
+	}
+}
+
+// 写本机：排他占名字（同名的文件、文件夹都不覆盖，换下一个）；写不了时不留临时文件、不留占的名字。
+func TestWriteLocal(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "a (1).jpg"), 0o755); err != nil { // 同名的文件夹也算占了
+		t.Fatal(err)
+	}
+	var got []string
+	for range 3 {
+		p, err := writeLocal(dir, "a.jpg", []byte("图"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(p); string(data) != "图" {
+			t.Fatalf("%s 的内容不对", p)
+		}
+		got = append(got, filepath.Base(p))
+	}
+	if !slices.Equal(got, []string{"a.jpg", "a (2).jpg", "a (3).jpg"}) {
+		t.Fatalf("占到的名字：%v", got)
+	}
+	// 并发写同一个名字：各占各的，一个都不丢。
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := writeLocal(dir, "b.jpg", []byte{byte(i)}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if files, _ := filepath.Glob(filepath.Join(dir, "b*.jpg")); len(files) != 8 {
+		t.Fatalf("并发写出的文件：%v", files)
+	}
+	if _, err := writeLocal(filepath.Join(dir, "没有这个文件夹"), "c.jpg", []byte("图")); err == nil {
+		t.Fatal("文件夹不在了应当出错")
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, ".doclite-*")); len(left) != 0 {
+		t.Fatalf("留下了临时文件：%v", left)
+	}
+}
+
+// 存成新文件（folder）：预检说内容重复 → skipped duplicate；同名同内容已经在这个文件夹 → done（没有文件 id）；上传时
+// 409 duplicate_content → skipped duplicate；连不上、5xx 自动重试最多 2 次，还不行才 failed。
+func TestOpsFolder(t *testing.T) {
+	f := newFakeServer(t)
+	f.folderRules = map[string]*folderRule{
+		"dup.jpg": {check: "dup"}, "already.jpg": {check: "already"}, "late.jpg": {uploadDup: true},
+		"flaky.jpg": {fail500: 2}, "dropped.jpg": {drop: 1}, "dead.jpg": {fail500: 3},
+	}
+	src := t.TempDir()
+	var sources []Source
+	order := []string{"ok.jpg", "dup.jpg", "already.jpg", "late.jpg", "flaky.jpg", "dropped.jpg", "dead.jpg"}
+	for i, name := range order {
+		p := filepath.Join(src, name)
+		if err := os.WriteFile(p, page(0, int64(i+1)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		sources = append(sources, Source{LocalID: name, Name: name, LocalPath: p})
+	}
+	rec := t.TempDir()
+	e := newExecutor(t, f, rec, nil, nil)
+	defer e.Shutdown()
+	if _, err := e.StartOps(OpsStart{ProjectID: projectID, Label: "本机 → 文件夹", Sources: sources,
+		Ops: opList(t, `[{"type":"rotate","by":90}]`), Dest: Dest{Type: DestFolder, FolderID: fileID(900)}}); err != nil {
+		t.Fatal(err)
+	}
+	st := wait(t, e)
+	want := map[string][2]string{"ok.jpg": {PageDone, ""}, "dup.jpg": {PageSkipped, ReasonDuplicate},
+		"already.jpg": {PageDone, ""}, "late.jpg": {PageSkipped, ReasonDuplicate}, "flaky.jpg": {PageDone, ""},
+		"dropped.jpg": {PageDone, ""}, "dead.jpg": {PageFailed, ""}}
+	for _, p := range st.Pages {
+		w, reason := want[*p.Name], ""
+		if p.Reason != nil {
+			reason = *p.Reason
+		}
+		if p.State != w[0] || reason != w[1] {
+			t.Errorf("%s：%s %s %+v，要 %v", *p.Name, p.State, reason, p.Error, w)
+		}
+		switch *p.Name {
+		case "already.jpg":
+			if p.Output == nil || p.Output.FileID != nil {
+				t.Errorf("already_uploaded 的页算做完、没有文件 id：%+v", p.Output)
+			}
+		case "ok.jpg", "flaky.jpg", "dropped.jpg":
+			if p.Output == nil || p.Output.FileID == nil || *p.Output.FileID == "" {
+				t.Errorf("%s 应当带新文件的 id：%+v", *p.Name, p.Output)
+			}
+		case "dead.jpg":
+			if p.Error == nil || p.Error.Code != "internal" {
+				t.Errorf("一直 500 的页：%+v", p.Error)
+			}
+		}
+	}
+	f.mu.Lock()
+	uploaded := slices.Sorted(slices.Values(f.uploaded))
+	tries := map[string]int{}
+	for name, ru := range f.folderRules {
+		tries[name] = ru.uploads
+	}
+	f.mu.Unlock()
+	if !slices.Equal(uploaded, []string{"dropped.jpg", "flaky.jpg", "ok.jpg"}) || tries["flaky.jpg"] != 3 || tries["dead.jpg"] != 3 ||
+		tries["dropped.jpg"] != 2 || tries["dup.jpg"] != 0 || tries["already.jpg"] != 0 {
+		t.Fatalf("收下的文件 %v，上传次数 %v", uploaded, tries)
+	}
+	if files, _ := filepath.Glob(filepath.Join(rec, "*.json")); len(files) != 0 {
+		t.Errorf("存成新文件的批次不该存盘：%v", files)
 	}
 }
 

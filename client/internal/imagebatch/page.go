@@ -343,6 +343,10 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 			return failed("canceled", "处理超时")
 		case ie.Code == "io" && cur == nil:
 			return failed("io", "读不了这张本机图片（可能被移走或改动了）")
+		case ie.Code == "io":
+			// 原因带本机路径（缓存里的原图）：只写日志。
+			e.cfg.Log.Warn("批量修图：读原图出错", "file_id", j.fileID, "err", ie.Msg)
+			return failed("io", "读原图时本机读写出错")
 		}
 		return failed(ie.Code, ie.Msg)
 	}

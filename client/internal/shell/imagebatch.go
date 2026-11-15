@@ -77,7 +77,7 @@ func (s *Shell) registerImageBatchCommands() {
 	e := s.edit
 	e.batch, e.batchErr = imagebatch.New(imagebatch.Config{
 		Dir: batchesDir(s.cfg.DataDir), Log: s.log, API: s.uploads.api, Images: s.images, Server: s.proxy.Server,
-		Detect: s.ops.detect,
+		Detect: s.ops.detect, Changed: s.ops.forgetCurrent,
 		Emit: func(ev imagebatch.Event) {
 			if app := s.app; app != nil {
 				app.Event.Emit("imageedit:batch", ev)
@@ -138,12 +138,14 @@ func (s *Shell) registerImageBatchCommands() {
 	handle(s, "imageedit_batch_status", func(_ context.Context, a struct {
 		ProjectID string `json:"projectId"`
 		Pages     bool   `json:"pages"`
+		// InplaceOnly（M17-2）：只找去向是原位置的最近一批。
+		InplaceOnly bool `json:"inplaceOnly"`
 	}) (any, error) {
 		ex, err := executor()
 		if err != nil {
 			return nil, err
 		}
-		st, err := ex.Status(a.ProjectID, a.Pages)
+		st, err := ex.StatusOf(a.ProjectID, a.Pages, a.InplaceOnly)
 		if err != nil || st == nil {
 			return nil, err // 没有为 null
 		}

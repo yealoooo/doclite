@@ -3,6 +3,7 @@ package imageops
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -186,6 +187,17 @@ func TestComposeCrop(t *testing.T) {
 	if res[0].Status != StatusNothing || *st.Crop != *cur.Crop {
 		t.Fatalf("没有黑边：%+v %+v", res[0], st.Crop)
 	}
+	// 自动测出的框和已有的框没有交集：不让这一页失败，记 nothing、裁剪不变。
+	far := &fakeDetector{crop: func(int, float64) *imageedit.Crop { return &imageedit.Crop{X: 600, Y: 600, W: 100, H: 100} }}
+	st, res = compose(t, cur, `[{"type":"crop_auto","mode":"fill"}]`, true, imagehdr.ColorColor, far)
+	if res[0].Status != StatusNothing || *st.Crop != *cur.Crop {
+		t.Fatalf("crop_auto 交集为空：%+v %+v", res[0], st.Crop)
+	}
+	// 已有 cut 的框时，擦除框的坐标也加上它的左上角。
+	st, _ = compose(t, cur, `[{"type":"erase","boxes":[{"x":5,"y":6,"w":7,"h":8}]}]`, true, imagehdr.ColorColor, &fakeDetector{})
+	if want := (imageedit.EraseBox{X: 105, Y: 106, W: 7, H: 8}); len(st.Erase) != 1 || st.Erase[0] != want {
+		t.Fatalf("cut 之后的擦除框：%+v，要 %+v", st.Erase, want)
+	}
 }
 
 // 纠斜：自动的写成测出的角度（< 0.3 不变），手拖的在原来的角度上加、限制在 ±15；角度变了，原来自动的裁剪框重测。
@@ -206,8 +218,20 @@ func TestComposeDeskew(t *testing.T) {
 	d.skew = 0.2
 	st, res = compose(t, imageedit.Settings{Deskew: &imageedit.Deskew{Angle: 1}}, `[{"type":"deskew"}]`, true,
 		imagehdr.ColorColor, d)
-	if st.Deskew.Angle != 1 || res[0].Status != StatusNothing || *res[0].Value != 0.2 {
-		t.Fatalf("|角度| < 0.3 不变：%+v %+v", st.Deskew, res[0])
+	if st.Deskew != nil || res[0].Status != StatusApplied || *res[0].Value != 0.2 {
+		t.Fatalf("|角度| < 0.3 写成不纠斜：%+v %+v", st.Deskew, res[0])
+	}
+	if st, res = compose(t, imageedit.Settings{}, `[{"type":"deskew"}]`, true, imagehdr.ColorColor, d); st.Deskew != nil ||
+		res[0].Status != StatusNothing || *res[0].Value != 0.2 {
+		t.Fatalf("原来就没纠斜、已经是正的：%+v %+v", st.Deskew, res[0])
+	}
+	// 手拖的角度越过 ±15 截在 ±15。
+	for _, c := range [][2]float64{{12, 15}, {-30, -15}} {
+		st, _ = compose(t, imageedit.Settings{Deskew: &imageedit.Deskew{Angle: 5, Auto: true}},
+			fmt.Sprintf(`[{"type":"deskew_by","angle":%v}]`, c[0]), true, imagehdr.ColorColor, d)
+		if st.Deskew == nil || st.Deskew.Angle != c[1] || st.Deskew.Auto {
+			t.Fatalf("5° 再加 %v°：%+v，要 %v", c[0], st.Deskew, c[1])
+		}
 	}
 	d.skewOK = false
 	if _, res = compose(t, imageedit.Settings{}, `[{"type":"deskew"}]`, true, imagehdr.ColorColor, d); res[0].Status != StatusNothing || res[0].Value != nil {
@@ -278,6 +302,11 @@ func TestComposeManualAndErase(t *testing.T) {
 	many := make([]imageedit.EraseBox, imageedit.MaxErase)
 	for i := range many {
 		many[i] = imageedit.EraseBox{X: i, Y: 0, W: 1, H: 1}
+	}
+	// 去装订孔加上已有的超过 30 个：多出的 auto 框不要，不报错。
+	st, res = compose(t, imageedit.Settings{Erase: many[:29]}, `[{"type":"holes"}]`, true, imagehdr.ColorColor, d)
+	if len(st.Erase) != imageedit.MaxErase || !st.Erase[29].Auto || st.Erase[29].X != 50 || res[0].Status != StatusApplied {
+		t.Fatalf("去装订孔超过 30 个：%d 个 %+v", len(st.Erase), res[0])
 	}
 	var oe *Error
 	if _, _, err := Compose(imageedit.Settings{Erase: many}, parse(t, `[{"type":"erase","boxes":[{"x":1,"y":1,"w":5,"h":5}]}]`),

@@ -43,6 +43,9 @@ const (
 	// keepOutputDirs：记住最近选的几个输出文件夹；detectSources：检测结果留最近几个来源的。
 	keepOutputDirs = 16
 	detectSources  = 64
+	// currentTTL：预览时读到的一页的当前版本留多久（拖滑块时不每次都发 GET snapshots）；keepCurrent：最多留几页的。
+	currentTTL  = 10 * time.Second
+	keepCurrent = 64
 )
 
 // opsState 是 imageops 的状态：这一组本机图片、选过的输出文件夹、自动检测结果的缓存。
@@ -55,6 +58,40 @@ type opsState struct {
 	// dirs 是选过的输出文件夹（编号 → 路径），dirOrder 是先后。
 	dirs     map[string]string
 	dirOrder []string
+	// current 是预览时读到的各页的当前版本（文件 id → 读到的），留 currentTTL。
+	current map[string]currentEntry
+	// userID 是上次登录成功的用户（换了用户时丢掉不存盘的批）。
+	userID string
+}
+
+type currentEntry struct {
+	server string
+	snaps  *imagebatch.Snapshots
+	at     time.Time
+}
+
+// forgetCurrent 作废读到的一页的当前版本（保存了、批量处理了这一页、409 conflict）；fid 为空时全部作废。
+func (o *opsState) forgetCurrent(fid string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if fid == "" {
+		o.current = nil
+		return
+	}
+	delete(o.current, fid)
+}
+
+// endSession：退出登录、换了用户。这一组本机图片、选过的输出文件夹、读到的当前版本都清掉，不存盘的批取消并丢弃。
+func (s *Shell) endImageOpsSession() {
+	o := s.ops
+	o.clearLocal()
+	o.forgetCurrent("")
+	o.mu.Lock()
+	o.dirs, o.dirOrder = map[string]string{}, nil
+	o.mu.Unlock()
+	if s.edit != nil && s.edit.batch != nil {
+		s.edit.batch.DropVolatile()
+	}
 }
 
 // localImage 是用户选的一张本机图片。
@@ -131,10 +168,27 @@ func opsError(err error) error {
 }
 
 func (s *Shell) registerImageOpsCommands() {
-	// 退出登录时清掉这一组本机图片（换服务器地址在 applyServer 里清）。
-	s.proxy.Observe(func(req *proxy.Request, _ int, _ []byte) {
-		if req.Method == http.MethodPost && req.Path == proxy.LogoutPath {
-			s.ops.clearLocal()
+	// 退出登录、换了用户（登录成功而用户和上次的不一样）时清掉本机图片、输出文件夹，丢掉不存盘的批（换服务器地址在
+	// applyServer 里清本机图片）。同一个用户会话过期后重新登录不算：暂停着的批可以继续。
+	s.proxy.Observe(func(req *proxy.Request, status int, body []byte) {
+		if req.Method != http.MethodPost {
+			return
+		}
+		switch {
+		case req.Path == proxy.LogoutPath:
+			s.endImageOpsSession()
+		case req.Path == proxy.LoginPath && status >= 200 && status < 300:
+			var me struct {
+				ID string `json:"id"`
+			}
+			_ = json.Unmarshal(body, &me)
+			s.ops.mu.Lock()
+			changed := s.ops.userID != "" && me.ID != s.ops.userID
+			s.ops.userID = me.ID
+			s.ops.mu.Unlock()
+			if changed {
+				s.endImageOpsSession()
+			}
 		}
 	})
 
@@ -444,9 +498,16 @@ func (s *Shell) serveLocalThumb(w http.ResponseWriter, r *http.Request) {
 	data := img.thumb
 	o.mu.Unlock()
 	if data == nil {
+		// 给页面的只有固定的说明：原因（可能带本机路径）只写日志。
+		if st, err := os.Stat(img.path); err != nil || !st.Mode().IsRegular() {
+			s.log.Info("本机图片的缩略图：文件不在了或读不了", "path", img.path, "err", err)
+			fail(http.StatusNotFound, "not_found", "这张本机图片不在了或读不了")
+			return
+		}
 		cv := upload.MakeThumb(r.Context(), img.path, localThumbEdge)
 		if cv.Data == nil {
-			fail(http.StatusUnprocessableEntity, "unsupported", "这张图做不了缩略图："+cv.Reason)
+			s.log.Info("本机图片的缩略图做不了", "path", img.path, "reason", cv.Reason)
+			fail(http.StatusUnprocessableEntity, "unsupported", "这张图做不了缩略图")
 			return
 		}
 		data = cv.Data
@@ -478,7 +539,8 @@ type opsPage struct {
 
 // opsLoad 取一页的当前状态：项目里的页读当前版本（同批量：壳自己发 snapshots、带会话，同时记来源），原图是它的 base；本机
 // 图片就是那个文件、参数是空的。
-func (s *Shell) opsLoad(ctx context.Context, src opsSource) (*opsPage, error) {
+// fresh：不用缓存的当前版本，重读（保存前）。
+func (s *Shell) opsLoad(ctx context.Context, src opsSource, fresh bool) (*opsPage, error) {
 	if (src.FileID == "") == (src.LocalID == "") {
 		return nil, proxy.InvalidRequest("source 要么是 fileId，要么是 localId")
 	}
@@ -503,7 +565,7 @@ func (s *Shell) opsLoad(ctx context.Context, src opsSource) (*opsPage, error) {
 	if s.edit.batch == nil {
 		return nil, proxy.InternalDetail("批量修图不可用", s.edit.batchErr)
 	}
-	snaps, err := s.edit.batch.Snapshots(ctx, server, fid)
+	snaps, err := s.currentVersions(ctx, server, fid, fresh)
 	if err != nil {
 		return nil, snapshotsError(ctx, err)
 	}
@@ -518,6 +580,34 @@ func (s *Shell) opsLoad(ctx context.Context, src opsSource) (*opsPage, error) {
 	}
 	pg.pv, pg.cached, err = s.editWork(ctx, fid, pg.base)
 	return pg, err
+}
+
+// currentVersions 读一页的全部版本（GET snapshots，同时记来源）。预览时同一页 currentTTL 内读到的直接用（原图还在来源记录里
+// 才用：登录、退出时来源记录清空）；fresh 时总是重读。
+func (s *Shell) currentVersions(ctx context.Context, server, fid string, fresh bool) (*imagebatch.Snapshots, error) {
+	o := s.ops
+	if !fresh {
+		o.mu.Lock()
+		ent, ok := o.current[fid]
+		o.mu.Unlock()
+		if ok && ent.server == server && time.Since(ent.at) < currentTTL {
+			if cur := ent.snaps.Current(); cur != nil && s.images.Known(fid, cur.Base()) {
+				return ent.snaps, nil
+			}
+		}
+	}
+	snaps, err := s.edit.batch.Snapshots(ctx, server, fid)
+	if err != nil {
+		o.forgetCurrent(fid)
+		return nil, err
+	}
+	o.mu.Lock()
+	if o.current == nil || len(o.current) >= keepCurrent {
+		o.current = map[string]currentEntry{}
+	}
+	o.current[fid] = currentEntry{server: server, snaps: snaps, at: time.Now()}
+	o.mu.Unlock()
+	return snaps, nil
 }
 
 // compose 在这一页上合成（单页：带【手动】的操作都生效）。
@@ -538,7 +628,7 @@ func (s *Shell) opsPreview(ctx context.Context, src opsSource, rawOps json.RawMe
 	ctx, gen, done := e.begin(ctx, &e.opsPreview)
 	defer done()
 	stillLatest := func() bool { return e.latest(&e.opsPreview, gen) }
-	pg, err := s.opsLoad(ctx, src)
+	pg, err := s.opsLoad(ctx, src, false)
 	if err != nil {
 		return nil, err
 	}
@@ -577,7 +667,7 @@ func (s *Shell) opsSave(fid string, expected int64, ops []imageops.Op) (*OpsSave
 	started := time.Now()
 	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
 	defer cancel()
-	pg, err := s.opsLoad(ctx, opsSource{FileID: fid})
+	pg, err := s.opsLoad(ctx, opsSource{FileID: fid}, true)
 	if err != nil {
 		return nil, err
 	}
@@ -585,6 +675,7 @@ func (s *Shell) opsSave(fid string, expected int64, ops []imageops.Op) (*OpsSave
 	out.Cover = upload.RescanCover{Status: upload.CoverNotGenerated}
 	out.EditOps = json.RawMessage("{}")
 	if *pg.versionNo != expected {
+		s.ops.forgetCurrent(fid)
 		out.Error = &upload.RescanFailure{Status: http.StatusConflict, Code: "conflict",
 			Message: "这一页已经有新版本（v" + strconv.FormatInt(*pg.versionNo, 10) + "），请重新打开再修"}
 		out.ElapsedMS = time.Since(started).Milliseconds()

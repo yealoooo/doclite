@@ -107,6 +107,17 @@ func TestImageOpsLocal(t *testing.T) {
 		"current":null,"dest":{"type":"local","dirToken":"nope"}}`); codeOf(err) != "not_found" {
 		t.Fatalf("不认识的 dirToken 应 not_found：%v", err)
 	}
+	// 文件不在了：404，响应里没有本机路径。
+	gone := &localImage{id: "gone", path: filepath.Join(t.TempDir(), "机密文件夹", "x.jpg"), name: "x.jpg"}
+	s.ops.mu.Lock()
+	s.ops.local[gone.id] = gone
+	s.ops.mu.Unlock()
+	rec = httptest.NewRecorder()
+	s.serveLocalThumb(rec, httptest.NewRequest(http.MethodGet, localThumbPrefix+"gone.jpg", nil))
+	if rec.Code != http.StatusNotFound || rec.Header().Get("X-Doclite-Error") != "not_found" ||
+		bytes.Contains(rec.Body.Bytes(), []byte("机密文件夹")) || bytes.Contains(rec.Body.Bytes(), []byte(filepath.Dir(gone.path))) {
+		t.Fatalf("文件不在了的缩略图：%d %s", rec.Code, rec.Body)
+	}
 	if _, err = invoke("imageops_local_clear", `{}`); err != nil {
 		t.Fatal(err)
 	}

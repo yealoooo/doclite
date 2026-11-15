@@ -560,6 +560,7 @@ func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.S
 		}
 		return nil, err
 	}
+	s.ops.forgetCurrent(fid) // 这一页的当前版本变了（或 409：已经被别人改了）
 	out.Timings.UploadMS = time.Since(t).Milliseconds()
 	out.Result, out.Error, out.Attempts = up.Result, up.Error, up.Attempts
 	if up.CoverRejected != nil {

@@ -277,6 +277,7 @@ func (s *Shell) applyServer(server string) error {
 	}
 	if s.ops != nil {
 		s.ops.clearLocal() // 这一组本机图片跟着清掉（M17-2）
+		s.ops.forgetCurrent("")
 	}
 	if s.onServerChanged != nil {
 		s.onServerChanged(server)

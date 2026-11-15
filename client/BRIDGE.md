@@ -443,7 +443,7 @@ requirements 5.12"图像处理页"。自动纠斜、自动去黑边在修图窗�
 | `imageedit_detect` | `{fileId, snapshotId, settings, detect: ('orient' \| 'deskew' \| 'dewarp' \| 'crop' \| 'holes')[]}` | `EditDetect` |
 | `imageedit_batch_preview` | `{fileId, ops}` | `BatchPreview` |
 | `imageedit_batch_start` | `{projectId, label, fileIds, ops}` | `BatchStatus` |
-| `imageedit_batch_status` | `{projectId, pages?: boolean}` | `BatchStatus \| null` |
+| `imageedit_batch_status` | `{projectId, pages?: boolean, inplaceOnly?: boolean}`（`projectId` 可以是 null、`inplaceOnly` 见 imageops，M17） | `BatchStatus \| null` |
 | `imageedit_batch_pause` | `{batchId}` | `BatchStatus` |
 | `imageedit_batch_resume` | `{batchId, retryFailed?: boolean}` | `BatchStatus` |
 | `imageedit_batch_undo` | `{batchId}` | `BatchStatus` |
@@ -874,11 +874,13 @@ Op =
 （为空就是它自己；本机图片就是那个文件）。依次叠每个操作，结果是一组普通的 settings（写法、校验、固定的生效顺序都同 `imageedit`）：
 
 - `rotate`、`orient`：同 `BatchOps.rotate` / `orient`（转角叠加或写成测出的角度，已有的裁剪框、擦除框跟着转；网格重测）；
-- `deskew`：测出的角度写进 `deskew`，|角度| < 0.3 → 不变；`deskew_by`：原来的角度（没有当 0）加上它，限制在 −15～15；
+- `deskew`：测出的角度写进 `deskew`；|角度| < 0.3 → `deskew` 写成 null（同 `BatchOps.deskew`；原来就没有纠斜的记 `nothing`，原来有的记
+  `applied`）；测不出 → 不变；`deskew_by`：原来的角度（没有当 0）加上它，限制在 −15～15；
 - `crop_auto`、`crop`：换算到 settings 的坐标系（已有 `cut` 的裁剪框时加上它的左上角），再和已有的框**取交集**（`mode` 用这次的）；
-  交集为空是 `invalid_ops`；
-- `erase`、`holes`：换算坐标后加进 `erase`（`holes` 的带 `auto: true`，换掉原来 auto 的；合起来最多 30 个，多了是 `invalid_ops`）；
-- `dewarp`：重测网格；`spine`、`grayscale`：置为开；
+  手画的 `crop` 交集为空是 `invalid_ops`；`crop_auto` 测出的框和已有的框没有交集时这个操作记 `nothing`、裁剪不变（自动的操作不让整页失败）；
+- `erase`、`holes`：换算坐标后加进 `erase`（`holes` 的带 `auto: true`，换掉原来 auto 的）。合起来最多 30 个：手画的 `erase` 多了是
+  `invalid_ops`；`holes` 多出的 auto 框不要（同批量的合并）；
+- `dewarp`：重测网格；`spine`：置为开；`grayscale`：只对彩色的原图置为开，灰度、1 位黑白的原图是 `not_applicable`（同 `BatchOps.grayscale`）；
 - `despeckle`、`whiten`、`sharpen`：原来的档和这次的档取大的；`binarize`：写成这次的；
 - `adjust`：两项各自相加，限制在 −100～100；
 - 纠斜角度、弯曲网格变了之后原来 `auto` 的裁剪框、装订孔框重测（同批量的合并，M14-4a）；1 位黑白的原图不写 `whiten`、`spine`、`sharpen`。
@@ -910,17 +912,22 @@ OpsPreview = {
 
 - `inplace`：同 `imageedit_batch_start` 的做法（合成换成上面的），记录存盘、能继续、能撤销；
 - `folder`：每页合成 → 生成、编码、封面 → 走上传的接口传进 `folderId`（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
-  server 说内容重复 → `skipped`（`duplicate`）；其他拒绝（409 `folder_archived`、文件名不合规等）→ `failed`，带 server 的 code、message。
+  server 说内容重复（项目里别处已有）→ `skipped`（`duplicate`）；同名同内容已经在这个文件夹里（`already_uploaded`：上一次其实传上去了，
+  或重新跑了一遍）→ `done`，`output.file_id` 接口给了就带、拿不到为 null；连不上、5xx 自动重试最多 2 次；其他拒绝（409 `folder_archived`、文件名不合规等）→ `failed`，带 server 的 code、message。
   `fileId` 的来源没有变化（`changed: false`）也照样传（等于复制当前这一版的图）；
 - `local`：写进选好的文件夹，文件名同上；已有同名文件时写成 `名字 (1).ext`、`名字 (2).ext`……，不覆盖任何已有文件；不连 server
   （`projectId` 可以是 null）。先写临时文件再改名；
 - `folder`、`local` 的批次不存盘：关掉客户端就没了，不能 `resume` 之外地"继续"（没关客户端时暂停、继续、重试失败的照常），不能撤销
-  （`imageedit_batch_undo` 是 `invalid_state`）。
+  （`imageedit_batch_undo` 是 `invalid_state`）。退出登录、换了用户时这些批取消并丢弃（正在处理的页做完手上这一步就停，之后查不到），
+  `dirToken` 一并失效；`local` 的批不连 server，换服务器地址不暂停、照样查得到、能继续。
 
-状态、暂停、继续、撤销、事件都用 `imageedit_batch_status / pause / resume / undo` 和 `imageedit:batch`。`BatchStatus`、`BatchPage` 加字段：
+状态、暂停、继续、撤销、事件都用 `imageedit_batch_status / pause / resume / undo` 和 `imageedit:batch`。`imageedit_batch_status` 的参数
+（M17）：`projectId` 可以是 null（不属于项目的最近一批：本机图片写到本机、开始时没给项目的）；可选 `inplaceOnly: true` 只找去向是原位置的
+最近一批（界面的"最近一次批量"和撤销用），不带时照旧。`BatchStatus`、`BatchPage` 加字段：
 
 ```ts
-BatchStatus += { dest: Dest（local 的写成 {type:'local', path}）, op_list: Op[] | null }   // 用 imageops 开的批 ops 为 {}、op_list 不为 null
+BatchStatus += { dest: {type:'inplace'} | {type:'folder', folder_id} | {type:'local', path},   // 结果里是 snake_case（参数的 Dest 是 camelCase）
+                 op_list: Op[] | null }   // 用 imageops 开的批 ops 为 {}、op_list 不为 null
 BatchPage   += { local_id: string | null,          // file_id 在本机来源时为 ''
                  name: string | null,
                  output: { file_id: string | null, path: string | null } | null }   // folder：新文件的 id；local：写出的路径
@@ -938,20 +945,19 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
     本机时等于按现在的参数重新生成一份）；
   - "看到的图"：这一页现在有 `cut` 的裁剪框时是那个框，否则是旋转、纠斜之后的整张；`crop`、`erase` 的框出了它是 `invalid_ops`。
     `crop_auto`、`holes` 测出的框本来就在 settings 的坐标系里，不用换算；
-  - `orient`：测不出、测出的方向和现在一样都是 `nothing`（后一种 `value` 是测出的角度）；`deskew`：测不出是 `nothing`，
-    |角度| < 0.3 也是 `nothing`（`value` 是测出的角度，这一页原来的纠斜**不变**——注意和 `BatchOps.deskew` 不同，那边是写成不纠斜）；
-    `deskew_by` 加完按 0.1 取整，正好是 0 时不写 `deskew`，不带 `auto`；
+  - `orient`：测不出、测出的方向和现在一样都是 `nothing`（后一种 `value` 是测出的角度）；`deskew`：测不出是 `nothing`（`value` null），
+    |角度| < 0.3 时 `value` 是测出的角度；`deskew_by` 加完限制在 ±15、按 0.1 取整，正好是 0 时不写 `deskew`，不带 `auto`；
   - `rotate`、`orient`、`deskew`、`deskew_by`、`dewarp` 之后跟着做批量合并的同一段（`imageedit.Resettle`，从 `Merge` 里抽出来的）：
     原来的网格对不上了重测，角度或网格变了原来 `auto` 的裁剪框、装订孔框重测（找不到不变）；
-  - 裁剪框的 `auto`：`crop_auto` 的结果在原来没有框、或原来的框也是 `auto` 时带 `auto`；`crop`（手画）的不带。`holes` 找到的加上手动的超过
-    30 个是 `invalid_ops`（角度变了之后自动重测的那一次同批量：多出的 auto 框不要）；
-  - `grayscale` 只写给彩色的原图（灰度、1 位黑白的是 `not_applicable`，同 `BatchOps.grayscale`：写了只会出一个像素不变的新版本）；
-    `spine`、`whiten`、`sharpen` 对 1 位黑白的原图是 `not_applicable`；`adjust` 加回两项都是 0 时不写；
+  - 裁剪框的 `auto`：`crop_auto` 的结果在原来没有框、或原来的框也是 `auto` 时带 `auto`；`crop`（手画）的不带。`holes` 丢掉多出的 auto 框后仍记 `applied`；
+  - `spine`、`whiten`、`sharpen` 对 1 位黑白的原图是 `not_applicable`；`adjust` 加回两项都是 0 时不写；
   - `results`：`binarize` 的 `value` 是这次预览实际用的阈值（有几个 `binarize` 都填同一个）；批量里跳过的【手动】操作记
     `not_applicable`（只在壳里，批量不给 `results`）；
   - 检测结果的缓存：按来源（项目里的页是 文件 id + 原图快照 id，本机图片是 `local_id`）+ 检测种类 + 测之前的方向、角度、网格记，
     留最近 64 个来源的，单页预览、保存、批量共用。检测本身是确定的（同一张缩小图、同样的参数结果一样），缓存只是不重测。
-- **预览、保存**：`imageops_preview` 每次都重读这一页的当前版本（一次 `GET snapshots`），缩小图和 `imageedit_preview` 共用（最近两张）；
+- **预览、保存**：`imageops_preview` 读到的一页的当前版本留 10 秒（同一个 fileId 连续预览不每次都发 `GET snapshots`；最多留 64 页的）：
+  `imageops_save`、`imageedit_save` 传完（含 409）、批量处理或撤销完这一页、换服务器、退出登录时作废，原图不在来源记录里了也重读；
+  `imageops_save` 保存前总是重读。所以别人在这 10 秒里改了这一页，预览里的 `version_no` 可能还是旧的，保存时会得到 conflict。缩小图和 `imageedit_preview` 共用（最近两张）；
   本机图片不连 server（没配置服务器地址也能预览）。`imageops_save` 和 `imageedit_save` 共用"同时只做一个"（`busy`）；版本号对不上、
   没有变化时结果里 `format`、`sha256` 等是空的，`cover.status` 是 `not_generated`，`edit_ops` 是 `{}`（没有变化时是合成后的）。
 - **本机图片**：
@@ -961,27 +967,31 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
     `too_large`（像素超过上限，或整张处理要的内存超过预算）、`corrupt`（读不了、文件头读不出、文件尾不完整）；
   - 超过 2000 张时按文件名自然排序留前 2000 张再逐个检查，所以 `items` + `skipped` 最多 2000；
   - `local_id` 是 32 位十六进制的随机数，每次选都是新的；缩略图做好的留在内存里（这一组一共最多 96 MB，多了每次现做），
-    失败时同取图地址：404 `not_found`、422 `unsupported`；
+    失败时同取图地址：404 `not_found`（编号不认识、文件不在了或读不了）、422 `unsupported`（做不了），说明是固定的文字、不带路径；
   - 批量开始时把这一批用到的路径记下，之后再换掉、清掉这一组不影响正在跑的批（暂停后继续也可以）。
-- **输出文件夹**：`dir_token` 留最近 16 个，重启客户端后失效（`not_found`）。
+- **输出文件夹**：`dir_token` 留最近 16 个，重启客户端、退出登录、换了用户后失效（`not_found`）。
 - **批量**：
   - 参数：`dest.type` 是 `local` 时 `projectId` 可以是 null，其余要是项目 id；`name` 1–255 字，`inplace` 时可以不给；来源重复是
-    `invalid_request`；仍要求配置了服务器地址（`not_configured`）。`projectId` 为 null 的批用 `imageedit_batch_status {projectId: null}` 查
-    （原来 null 是 `invalid_request`，现在是"不属于项目的最近一批"）；
-  - `BatchStatus.dest`：`{type: 'inplace'}`、`{type: 'folder', folderId}`、`{type: 'local', path}`（照约定的 `Dest` 写，`folderId` 是
-    camelCase）；`imageedit_batch_start` 开的批是 `{type: 'inplace'}`、`op_list: null`；
+    `invalid_request`；`local` 以外的去向要求配置了服务器地址（`not_configured`）；
+  - `imageedit_batch_start` 开的批 `dest` 是 `{type: 'inplace'}`、`op_list: null`；
+  - "换了用户"的判断：登录成功（`POST /api/auth/login` 2xx）而响应里的用户 id 和上一次登录的不一样；同一个用户会话过期后重新登录不算
+    （暂停着的 `folder` 批可以继续）。退出登录不论结果都算；
   - 每页先按 `Prelim`（这一页现在的参数加上不用看图的几项，按彩色写上）定输出格式和内存预算，解码后在缩小图上 `Compose`；
-    合成出错（框出了图、交集为空、擦除框太多）这一页是 `failed`、code `invalid_ops`；
+    合成出错（只有带【手动】的操作会：框出了图、交集为空、擦除框太多，也就是 `current` 那一页）这一页是 `failed`、code `invalid_ops`；
   - `folder`：文件名是 `name` 去掉最后一个扩展名加输出格式的（`jpg`、`png`、`tif`），不改写不合规的名字（同上传队列，server 拒绝就是
-    `failed`）。先发预检 `files:check`：`duplicate` 或 `already_uploaded`（同名同内容已经在这个文件夹里）都是 `skipped`（`duplicate`），
-    不上传；上传时 409 `duplicate_content` 同样；server 不收封面时去掉封面重传一次；401 暂停（`auth_required`）；目标文件夹不在了（404）
+    `failed`）。先发预检 `files:check`：`already_uploaded` → `done`、不上传（预检不给文件 id，`output` 是
+    `{file_id: null, path: null}`）；`duplicate` → `skipped`（`duplicate`）、不上传；上传时 409 `duplicate_content` 同样是 `skipped`；上传得到
+    200（同名同内容已在）照常 `done`、带 `file_id`。连不上（先问一次 `/api/me`，不是会话的问题才重试）、5xx 隔 0.5 秒、1.5 秒各重试一次，
+    还不行是 `failed`（可以"重试失败的"）；server 不收封面时去掉封面重传一次；401 暂停（`auth_required`）；目标文件夹不在了（404）
     是 `failed`。来源是项目里的页时仍核对它在这一批的项目里（`project_mismatch`），`before` 是处理时读到的当前版本，`after` 为 null；
-  - `local`：同名的判断是"输出文件夹里已经有这个名字"（文件、文件夹都算），同一批里两页重名时后做完的那页带 `(1)`；临时文件叫
-    `.doclite-<随机>.tmp`，写在输出文件夹里，改名前出错会删掉；写不了是 `failed`、code `io`（不带路径）；本机图片读不了也是 `io`；
-  - `folder`、`local` 的批留在内存里（和存盘的一起最多 20 批），关掉客户端就没了；`inplace` 的记录里多了 `dest`、`op_list`、`current`，
+  - `local`：先写临时文件（`.doclite-<随机>.tmp`，在输出文件夹里），再用排他创建（`O_CREATE|O_EXCL`）占名字——已经有了（文件、文件夹都算）
+    就换 `(1)`、`(2)`……，和别的页、别的程序同时写也不会覆盖——占到后把临时文件改名到它上面；出错时临时文件和占的名字都删掉。同一批里
+    两页重名时后做完的那页带 `(1)`。开批时删掉输出文件夹里以前留下的 `.doclite-*.tmp`（客户端被杀时没删的）。写不了是 `failed`、code `io`（不带路径）；本机图片读不了也是 `io`；
+  - `folder`、`local` 的批留在内存里（和存盘的一起最多 20 批：超了先淘汰不存盘且做完的，再是不存盘且停着的，最后才删最早的 `inplace`
+    记录），关掉客户端就没了；`inplace` 的记录里多了 `dest`、`op_list`、`current`，
     旧记录读出来当 `inplace`。
 - **shell 侧**：系统对话框经 `Shell.pickLocal`、`Shell.pickOutputDir`（`--smoke` 时不弹，当作取消）；退出登录（`POST /api/auth/logout`）、
-  换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test ./internal/shell/ -run IntegrationImageOps -v`。
+  换了用户、换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test ./internal/shell/ -run IntegrationImageOps -v`。
 
 ### 设置页（能力 `settings`）
 
@@ -1088,7 +1098,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
 | `imageops` | 同 `imageedit`，另外：读用户选的本机图片、把处理结果当新文件传到已配置服务器的某个文件夹、把处理结果写到用户选的本机文件夹 | 本机图片和输出文件夹只能由用户在系统对话框里选，页面只拿到不透明的编号（和用来显示的文件名、路径）；写本机不覆盖已有文件 |
 | `smoke` | 自检用的命令 | 只在 `--smoke` 进程里登记，正常启动时调了是 `unsupported` |
 
-**会把本机路径告诉页面的**（都是为了显示）：`shell_info.data_dir`、`local_dirs` 的三个 `path`（设置页）；`cache_stats.dir`，缓存不可用时 `cache_stats.error` 也可能带路径（设置页的"本机图片缓存"）；`hotfolder_pick_dir` 的结果、`hotfolder_status.config.watch_dir`、`upload_recent` 的 `local_path`、`pick_and_enqueue_upload` 的 `skipped[].path`、`pick_and_rescan` 的 `local_name`（扫描上传页、上传结果）；`upload_status`、热文件夹的 `error` 和上传失败的 `error_message` 可能带用户选的目录。`internal` 错误不带：原始错误只写进客户端日志。
+**会把本机路径告诉页面的**（都是为了显示）：`shell_info.data_dir`、`local_dirs` 的三个 `path`（设置页）；`cache_stats.dir`，缓存不可用时 `cache_stats.error` 也可能带路径（设置页的"本机图片缓存"）；`hotfolder_pick_dir` 的结果、`hotfolder_status.config.watch_dir`、`upload_recent` 的 `local_path`、`pick_and_enqueue_upload` 的 `skipped[].path`、`pick_and_rescan` 的 `local_name`（扫描上传页、上传结果）；`upload_status`、热文件夹的 `error` 和上传失败的 `error_message` 可能带用户选的目录；`imageops_pick_output_dir` 的 `path`、`BatchStatus.dest.path`、`BatchPage.output.path`（图像处理写到本机，M17）。imageops 的错误 message、缩略图的错误体不带本机路径（原因只写日志）。`internal` 错误不带：原始错误只写进客户端日志。
 
 ## 自检用的命令
 

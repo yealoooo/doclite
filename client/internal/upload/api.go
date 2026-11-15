@@ -269,8 +269,22 @@ func (c *Client) Upload(ctx context.Context, expect, path string, in UploadInput
 
 // UploadData 把内存里的一张图当新文件传进文件夹 folderID（`POST /api/folders/{id}/files`，字段同 [Client.Upload]）。M17 的
 // "存成新文件"用（批量处理的结果，不进上传队列）。server 不收封面（400 invalid_cover）时去掉封面再传一次；连不上时先问一次
-// GET /api/me：会话失效（401）、要升级（426）、许可证挡住（403）就返回那个 *APIError。其余错误同 [Client.GetJSON]。
+// GET /api/me：会话失效（401）、要升级（426）、许可证挡住（403）就返回那个 *APIError；其余的连不上和 5xx 自动重试最多 2 次
+// （隔 0.5 秒、1.5 秒；上一次其实已经入库时 server 按同名同内容回 200，不会多出一份）。其余错误同 [Client.GetJSON]。
 func (c *Client) UploadData(ctx context.Context, expect, folderID, fileName, sha string, cover, data []byte) (*Ingested, error) {
+	retries := 0
+	again := func() bool {
+		if retries >= len(uploadDataBackoff) {
+			return false
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(uploadDataBackoff[retries]):
+		}
+		retries++
+		return true
+	}
 	for {
 		body, err := NewBody(fileName, sha, cover, int64(len(data)))
 		if err != nil {
@@ -295,10 +309,18 @@ func (c *Client) UploadData(ctx context.Context, expect, folderID, fileName, sha
 			if me := c.probeSession(ctx, expect); me != nil {
 				return nil, me
 			}
+			if again() {
+				continue
+			}
+		case errors.As(err, &ae) && ae.Status >= 500 && again():
+			continue
 		}
 		return nil, err
 	}
 }
+
+// uploadDataBackoff 是 [Client.UploadData] 重试前等的时间。
+var uploadDataBackoff = []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
 
 // send 发一个 multipart 的 POST：content 是图片的内容（progress 数的就是它，可为 nil 的 progress），assemble 把它
 // 拼成完整的请求体（长度 length）。发送图片时 60 秒没有进展就断开（errStalled）。返回 2xx 的响应体。

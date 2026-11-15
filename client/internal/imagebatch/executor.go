@@ -58,6 +58,8 @@ type Config struct {
 	Server func() string
 	// Emit 发 imageedit:batch 事件（可为 nil）。在单独的协程里按顺序调用。
 	Emit func(Event)
+	// Changed（可为 nil）：项目里的一页处理完或撤销完了（它的当前版本可能变了；壳用它作废读到的当前版本的缓存）。
+	Changed func(fileID string)
 	// Detect 是自动检测结果的缓存（M17 的操作列表用，和单页预览共用；可为 nil）。
 	Detect *imageops.Cache
 }
@@ -76,9 +78,6 @@ type Executor struct {
 	closed  bool
 	// saveErrAt：上次记"记录写不了"的时间（写不了时每 0.5 秒重试，日志一分钟最多记一次）。
 	saveErrAt time.Time
-
-	// localMu：写本机文件夹时找没被占用的名字、改名，一次一个（两页同名时不互相覆盖）。
-	localMu sync.Mutex
 
 	events    *emitter
 	stopSaver chan struct{}
@@ -204,33 +203,49 @@ func (e *Executor) saveLocked(b *Batch) error {
 	return nil
 }
 
-// pruneLocked 只留最近 MaxBatches 批（正在跑的那一批不删）。
+// pruneLocked 只留最近 MaxBatches 批（正在跑的那一批不删）。先淘汰不存盘的（去向是 folder、local：已经做完的优先，再是停着的），
+// 都没有了才删最早的存盘记录——不因为不存盘的批把 inplace 批的记录（撤销要用）挤掉。
 func (e *Executor) pruneLocked() {
+	running := func(b *Batch) bool { return e.run != nil && e.run.b == b }
 	for len(e.batches) > MaxBatches {
-		i := 0
-		if e.run != nil && e.batches[0] == e.run.b {
-			i = 1
+		i := slices.IndexFunc(e.batches, func(b *Batch) bool { return b.volatile() && b.State == StateFinished && !running(b) })
+		if i < 0 {
+			i = slices.IndexFunc(e.batches, func(b *Batch) bool { return b.volatile() && !running(b) })
+		}
+		if i < 0 {
+			i = slices.IndexFunc(e.batches, func(b *Batch) bool { return !running(b) })
+		}
+		if i < 0 {
+			return
 		}
 		b := e.batches[i]
 		e.batches = slices.Delete(e.batches, i, i+1)
 		delete(e.dirty, b)
+		if b.volatile() {
+			continue
+		}
 		if err := os.Remove(filepath.Join(e.cfg.Dir, b.BatchID+".json")); err != nil && !errors.Is(err, os.ErrNotExist) {
 			e.cfg.Log.Warn("删旧的批量修图记录失败", "batch_id", b.BatchID, "err", err)
 		}
 	}
 }
 
-// find 按 id 找当前服务器上的一批。
+// visible：这一批属于现在的服务器；写到本机的批（local）不连 server，换了服务器地址照样查得到、能继续。
+func visible(b *Batch, server string) bool {
+	return b.Dest.Type == DestLocal || (server != "" && b.ServerURL == server)
+}
+
+// findLocked 按 id 找当前服务器上的一批（或写到本机的批）。
 func (e *Executor) findLocked(id string) (*Batch, error) {
 	id = strings.ToLower(strings.TrimSpace(id))
 	server := e.cfg.Server()
-	if server == "" {
-		return nil, proxy.NotConfigured()
-	}
 	for _, b := range e.batches {
-		if b.BatchID == id && b.ServerURL == server {
+		if b.BatchID == id && visible(b, server) {
 			return b, nil
 		}
+	}
+	if server == "" {
+		return nil, proxy.NotConfigured()
 	}
 	return nil, bridgeErr(CodeNotFound, "本机没有这一批的记录（批次记录只在跑这一批的电脑上，最多留最近 20 批）")
 }
@@ -270,15 +285,16 @@ func (e *Executor) Start(projectID, label string, fileIDs []string, rawOps json.
 		pages = append(pages, &Page{FileID: fid, State: PagePending, UpdatedAt: now})
 	}
 
-	return e.startBatch(&Batch{ProjectID: pid, Label: label, Ops: ops, Dest: Dest{Type: DestInplace}, Pages: pages})
+	return e.startBatch(&Batch{ProjectID: pid, Label: label, Ops: ops, Dest: Dest{Type: DestInplace}, Pages: pages}, nil)
 }
 
-// startBatch 记下一批、开始在后台处理（b 的 id、服务器、状态、开始时间由它填）。
-func (e *Executor) startBatch(b *Batch) (*Status, error) {
+// startBatch 记下一批、开始在后台处理（b 的 id、服务器、状态、开始时间由它填）。before（可为 nil）在确定要开始（没有别的批
+// 在跑）之后、派第一页之前调用。
+func (e *Executor) startBatch(b *Batch, before func()) (*Status, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	server := e.cfg.Server()
-	if server == "" {
+	if server == "" && b.Dest.Type != DestLocal {
 		return nil, proxy.NotConfigured()
 	}
 	if e.closed {
@@ -297,6 +313,9 @@ func (e *Executor) startBatch(b *Batch) (*Status, error) {
 		delete(e.dirty, b)
 		return nil, proxy.InternalDetail("批量处理的记录写不了，没有开始", err)
 	}
+	if before != nil {
+		before()
+	}
 	e.batches = append(e.batches, b)
 	e.startRunLocked(b, false)
 	e.pruneLocked()
@@ -310,6 +329,11 @@ func (e *Executor) startBatch(b *Batch) (*Status, error) {
 // Status 是这个服务器上 projectID 这个项目最近开始的一批（没有为 nil）。projectID 为空时是不属于项目的批（M17：本机图片
 // 写到本机、开始时没给项目的）。
 func (e *Executor) Status(projectID string, pages bool) (*Status, error) {
+	return e.StatusOf(projectID, pages, false)
+}
+
+// StatusOf 同 [Executor.Status]；inplaceOnly 时只找去向是原位置的（界面的"最近一次批量"和撤销）。
+func (e *Executor) StatusOf(projectID string, pages, inplaceOnly bool) (*Status, error) {
 	pid := strings.ToLower(projectID)
 	if _, err := uuid.Parse(pid); err != nil && pid != "" {
 		return nil, proxy.InvalidRequest("projectId 不是项目 id")
@@ -317,14 +341,14 @@ func (e *Executor) Status(projectID string, pages bool) (*Status, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	server := e.cfg.Server()
-	if server == "" {
-		return nil, proxy.NotConfigured()
-	}
 	var latest *Batch
 	for _, b := range e.batches {
-		if b.ServerURL == server && b.ProjectID == pid {
+		if visible(b, server) && b.ProjectID == pid && !(inplaceOnly && b.Dest.Type != DestInplace) {
 			latest = b
 		}
+	}
+	if latest == nil && server == "" {
+		return nil, proxy.NotConfigured()
 	}
 	if latest == nil {
 		return nil, nil
@@ -457,9 +481,23 @@ func (e *Executor) Undo(id string) (*Status, error) {
 func (e *Executor) ServerChanged(server string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if r := e.run; r != nil && r.b.ServerURL != server {
+	if r := e.run; r != nil && r.b.ServerURL != server && r.b.Dest.Type != DestLocal {
 		e.pauseLocked(r.b, PauseServerChanged)
 	}
+}
+
+// DropVolatile：退出登录、换了用户时，不存盘的批（去向是 folder、local）取消并丢弃：不再开始新的页，正在处理的页做完手上
+// 这一步就停，之后这些批查不到、不能继续。存盘的 inplace 批不动（401 时照常暂停，重新登录后可以继续、撤销）。
+func (e *Executor) DropVolatile() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for _, b := range e.batches {
+		if b.volatile() {
+			e.pauseLocked(b, PauseAuthRequired)
+			delete(e.dirty, b)
+		}
+	}
+	e.batches = slices.DeleteFunc(e.batches, (*Batch).volatile)
 }
 
 // Shutdown 退出：正在跑的那一批暂停（closed），等正在处理的页做完（最多 3 秒，之后取消），处理中的页回到 pending，
@@ -606,6 +644,9 @@ func (e *Executor) work(r *run, p *Page) {
 		}
 	}()
 
+	if e.cfg.Changed != nil && job.fileID != "" {
+		e.cfg.Changed(job.fileID)
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(r.busy, p)
