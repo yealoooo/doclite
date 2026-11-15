@@ -145,8 +145,12 @@ export function imageEditUnavailableText(): string {
 
 // ---------- 桥 ----------
 
-export function previewOps(source: Source, ops: Op[]) {
-  return invoke<OpsPreview>('imageops_preview', { source, ops })
+/**
+ * 预览。fresh：让壳重读这一页的当前版本（它平时把读到的留 10 秒）——界面自己调接口出了新版本（恢复旧版本）之后的第一次
+ * 预览带上，不然看到的还是旧的那一版。
+ */
+export function previewOps(source: Source, ops: Op[], fresh = false) {
+  return invoke<OpsPreview>('imageops_preview', fresh ? { source, ops, fresh: true } : { source, ops })
 }
 
 /** 保存一页：壳生成、上传，期间的 `imageedit:progress` 转给 onProgress。命令本身失败时抛出 ShellError（带 code）。 */
@@ -162,16 +166,6 @@ export async function saveOps(
   } finally {
     unlisten?.()
   }
-}
-
-/**
- * 让壳忘掉它记着的这一页的当前版本（预览时读到的留 10 秒）：界面自己调接口出了新版本（恢复旧版本）之后用，不然接下来的
- * 预览还是旧的那一版。约定里没有专门的命令，借 `imageops_save` 的规则：版本号对不上时什么都不存、返回 409 的样子，并且
- * 作废记着的版本（client/BRIDGE.md"图像处理的操作"的实现说明）。
- */
-export async function forgetCurrentVersion(fileId: string, oldVersionNo: number) {
-  // oldVersionNo 是出新版本之前的版本号（现在对不上了）；ops 是空的，万一对得上也什么都不存。
-  await invoke<OpsSaveOutcome>('imageops_save', { fileId, expectedVersionNo: oldVersionNo, ops: [] }).catch(() => null)
 }
 
 /** 某个版本本来的样子（历史版本里点一版）。 */

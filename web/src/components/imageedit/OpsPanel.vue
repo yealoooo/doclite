@@ -27,7 +27,6 @@ import {
   DESKEW_STEP,
   type EditTarget,
   editShellErrorText,
-  forgetCurrentVersion,
   type Level,
   LEVEL_LABEL,
   LEVELS,
@@ -311,14 +310,13 @@ async function doRestore(s: SnapshotItem) {
     toast.success(`已恢复，新版本 v${res.version_no}`)
     viewing.value = null
     emit('restored', { fileId: fid, result: res })
-    await forgetCurrentVersion(fid, cur.version_no)
-    await ed.reload()
+    await ed.reload({ fresh: true })
   } catch (e) {
     if (isApiError(e, 'conflict')) toast.error(e.message || '这一页已经有新版本，请重新打开')
     else if (isApiError(e, 'invalid_state')) toast.info('这一版已经是当前版本了')
     else toastOpError(e, errorMessage(e))
     void loadFile()
-    void ed.reload()
+    void ed.reload({ fresh: true })
   } finally {
     restoring.value = null
   }

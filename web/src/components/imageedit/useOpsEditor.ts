@@ -101,6 +101,8 @@ export function useOpsEditor() {
   let nextKey = 1
   let sliderSession: SliderKind | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
+  /** 下一次打开要让壳重读当前版本。 */
+  let freshNext = false
 
   const ready = computed(() => state.value === 'ready')
   const dirty = computed(() => rows.value.length > 0)
@@ -195,8 +197,12 @@ export function useOpsEditor() {
     previewError.value = null
   }
 
-  /** 打开一张图（null：什么都不开）。同一张图再调就是重新读（保存、恢复之后）。 */
-  async function open(src: Source | null) {
+  /**
+   * 打开一张图（null：什么都不开）。同一张图再调就是重新读（保存、恢复之后）。fresh：这一页刚在壳之外出了新版本（恢复
+   * 旧版本），让壳重读当前版本（记到这次预览成功为止）。
+   */
+  async function open(src: Source | null, opts: { fresh?: boolean } = {}) {
+    if (opts.fresh) freshNext = true
     const my = ++gen
     if (timer) clearTimeout(timer)
     timer = null
@@ -213,7 +219,11 @@ export function useOpsEditor() {
     }
     state.value = 'loading'
     try {
-      const p = await serial(() => previewOps(src, []))
+      const p = await serial(async () => {
+        const res = await previewOps(src, [], freshNext)
+        freshNext = false
+        return res
+      })
       if (my !== gen) return
       original.value = p
       shown.value = p
@@ -226,8 +236,8 @@ export function useOpsEditor() {
     }
   }
 
-  function reload() {
-    return open(source.value)
+  function reload(opts: { fresh?: boolean } = {}) {
+    return open(source.value, opts)
   }
 
   // ---------- 改这一串操作 ----------

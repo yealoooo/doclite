@@ -84,6 +84,9 @@ type Shell struct {
 	pickRescan    func() (string, error)                                   // 选重扫件（rescan.go）
 	pickLocal     func(mode string) ([]string, error)                      // 图像处理选本机图片（imageops.go）
 	pickOutputDir func() (string, error)                                   // 图像处理选本机的输出文件夹（imageops.go）
+	// emitHook（可为 nil）：修图的事件（imageedit:batch、imageedit:progress）交给它，不发 Wails 的事件。正式运行时为 nil；
+	// devshell 没有 Wails 的应用，注入自己的（devbridge.go）。
+	emitHook func(name string, data any)
 	// onServerChanged、closeCheck 只在自检时有：换了服务器地址的通知、模拟关窗的结果（tray_status 的 close_check）。
 	onServerChanged func(server string)
 	closeCheck      func() *CloseCheck
@@ -290,4 +293,15 @@ func platformName() string {
 		return "macos"
 	}
 	return runtime.GOOS
+}
+
+// emitEdit 把修图的事件发给页面：正式运行时是 Wails 的事件；有 emitHook（devshell）时交给它。
+func (s *Shell) emitEdit(name string, data any) {
+	if hook := s.emitHook; hook != nil {
+		hook(name, data)
+		return
+	}
+	if app := s.app; app != nil {
+		app.Event.Emit(name, data)
+	}
 }

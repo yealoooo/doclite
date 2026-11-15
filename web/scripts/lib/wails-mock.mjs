@@ -25,8 +25,8 @@
 //    - 修图（M17，能力 imageedit、imageops）不在页面里模拟：`installImageOpsBridge(page)`（在 installWailsMock 之后）把
 //      imageedit_*、imageops_* 全部转给 devshell 的真实现（`POST /__devshell/invoke`，client/internal/shell 的 DevBridge：
 //      合成、检测、预览、保存、批量都是客户端的 Go 代码，上传真的发到 server）。系统对话框用 `setDevshellPicks(base, …)` 事先
-//      给路径；事件 imageedit:batch 壳发不出来（没有 Wails 的应用），这里在有批次在跑时轮询批次状态、按变化补发；
-//      imageedit:progress 不补。见文件末尾。
+//      给路径；事件 imageedit:batch、imageedit:progress 也是壳发的（devshell 把壳发事件的地方注入成发到 `GET /__devshell/events`，
+//      这里收到后派给页面）。见文件末尾。
 // 3. 写法：
 //      import { installWailsMock, shellOrigin } from '../lib/wails-mock.mjs'
 //      init: (page) => installWailsMock(page, { serverUrl: 'http://192.168.1.10:9080' }, (scenario) => {
@@ -346,8 +346,10 @@ export function resetDevshellBridge(base) {
 }
 
 /**
- * 修图的命令（imageedit_*、imageops_*）转给 devshell 的真实现；有批次在处理、撤销时轮询状态补发 imageedit:batch。
- * `window.__shell.opsCalls` 记下每次调用的 {cmd, args, result | error}（断言用）。
+ * 修图的命令（imageedit_*、imageops_*）转给 devshell 的真实现；事件（imageedit:batch、imageedit:progress）也是壳发的：
+ * 第一次调修图命令之前连上 devshell 的 `GET /__devshell/events`（SSE），收到的原样派给页面（`window.__shell.emit`）。
+ * `window.__shell.opsCalls` 记下每次调用的 {cmd, args, result | error}，`window.__shell.opsEvents` 记下收到的事件
+ * {name, data}（断言用）。
  */
 export async function installImageOpsBridge(page) {
   await page.evaluateOnNewDocument(() => {
@@ -358,8 +360,37 @@ export async function installImageOpsBridge(page) {
       if (!res.ok) throw data ?? { kind: 'internal', message: `devshell ${path} → ${res.status}` }
       return data
     }
+
+    // ---- 事件：devshell 推过来的（壳发事件的地方在 devshell 里注入成发到这条连接） ----
+    shell.opsEvents = []
+    let events = null
+    /** 连上事件流；响应头到了（devshell 已经登记了这个页面）才算连上，之后发的命令的事件一条不少。 */
+    const listen = () =>
+      (events ??= (async () => {
+        const res = await window.__shellRawFetch('/__devshell/events')
+        if (!res.ok || !res.body) throw new Error(`devshell events → ${res.status}`)
+        const reader = res.body.getReader()
+        const dec = new TextDecoder()
+        void (async () => {
+          let buf = ''
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            buf += dec.decode(value, { stream: true })
+            for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
+              const line = buf.slice(0, i)
+              if (!line.startsWith('data: ')) continue
+              const ev = JSON.parse(line.slice(6))
+              shell.opsEvents.push(ev)
+              shell.emit(ev.name, ev.data)
+            }
+          }
+        })().catch(() => {}) // 页面要走了
+      })().catch((e) => console.error('[imageops] 事件流连不上', e)))
+
     shell.opsCalls = []
     const real = async (cmd, args) => {
+      await listen()
       const rec = { cmd, args }
       shell.opsCalls.push(rec)
       try {
@@ -371,70 +402,11 @@ export async function installImageOpsBridge(page) {
       }
     }
 
-    // ---- 事件：按批次状态的变化补发 ----
-    let projectId = null
-    let polling = false
-    const seen = new Map() // batch_id → { head, pages: Map(key → updated_at/state) }
-    const headOf = (b) => JSON.stringify([b.state, b.paused_reason, b.counts])
-    function diff(b) {
-      if (!b) return false
-      const { pages, ...batch } = b
-      let s = seen.get(b.batch_id)
-      const fresh = !s
-      if (!s) seen.set(b.batch_id, (s = { head: '', pages: new Map() }))
-      for (const p of pages ?? []) {
-        const key = p.file_id || p.local_id
-        const tag = `${p.updated_at}|${p.state}|${p.undo}`
-        if (s.pages.get(key) !== tag) {
-          s.pages.set(key, tag)
-          if (!fresh) shell.emit('imageedit:batch', { batch, page: p })
-        }
-      }
-      const head = headOf(b)
-      if (head !== s.head) {
-        s.head = head
-        if (!fresh) shell.emit('imageedit:batch', { batch, page: null })
-      }
-      return b.state === 'running' || b.state === 'undoing'
-    }
-    async function poll() {
-      if (polling || !projectId) return
-      polling = true
-      try {
-        let idle = 0
-        while (idle < 3) {
-          await new Promise((r) => setTimeout(r, 120))
-          const [a, b] = await Promise.all([
-            post('invoke', { cmd: 'imageedit_batch_status', args: { projectId, pages: true } }),
-            post('invoke', { cmd: 'imageedit_batch_status', args: { projectId, pages: true, inplaceOnly: true } }),
-          ])
-          const active = [diff(a), b && b.batch_id !== a?.batch_id ? diff(b) : false].some(Boolean)
-          idle = active ? 0 : idle + 1
-        }
-      } catch {
-        // 页面要走了。
-      } finally {
-        polling = false
-      }
-    }
-    /** 命令返回的状态先记下（之后的变化才补发），再开始轮询。 */
-    const tracked = (cmd) => async (args) => {
-      if (args?.projectId) projectId = args.projectId
-      const res = await real(cmd, args)
-      if (res?.batch_id) {
-        if (res.project_id) projectId = res.project_id
-        if (!seen.has(res.batch_id)) seen.set(res.batch_id, { head: headOf(res), pages: new Map((res.pages ?? []).map((p) => [p.file_id || p.local_id, `${p.updated_at}|${p.state}|${p.undo}`])) })
-        if (cmd !== 'imageedit_batch_status') void poll()
-        else if (res.state === 'running' || res.state === 'undoing') void poll()
-      }
-      return res
-    }
-
-    for (const cmd of ['imageedit_preview', 'imageedit_save', 'imageedit_detect', 'imageops_pick_local', 'imageops_local_clear', 'imageops_preview', 'imageops_save', 'imageops_pick_output_dir']) {
+    for (const cmd of [
+      'imageedit_preview', 'imageedit_save', 'imageedit_detect', 'imageops_pick_local', 'imageops_local_clear', 'imageops_preview', 'imageops_save',
+      'imageops_pick_output_dir', 'imageops_batch_start', 'imageedit_batch_status', 'imageedit_batch_pause', 'imageedit_batch_resume', 'imageedit_batch_undo',
+    ]) {
       shell.commands[cmd] = (args) => real(cmd, args)
-    }
-    for (const cmd of ['imageops_batch_start', 'imageedit_batch_status', 'imageedit_batch_pause', 'imageedit_batch_resume', 'imageedit_batch_undo']) {
-      shell.commands[cmd] = tracked(cmd)
     }
   })
 }

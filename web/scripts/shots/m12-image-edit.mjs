@@ -48,6 +48,7 @@ import {
   ONLY,
   opRows,
   opsCalls,
+  opsEvents,
   OUT,
   REV,
   SCANNER,
@@ -394,6 +395,9 @@ const shots = [
     await waitToast(page, '已保存为新版本 v2')
     const save = (await opsCalls(page, 'imageops_save')).at(-1)
     assert(save.args.expectedVersionNo === 1 && save.args.ops.length === 2 && save.result.changed && save.result.result.version_no === 2, `imageops_save：${JSON.stringify(save.args)}`)
+    // 保存的进度是壳发的事件（经 devshell 推过来）。
+    const phases = (await opsEvents(page, 'imageedit:progress')).filter((e) => e.file_id === fid).map((e) => e.phase)
+    assert(phases[0] === 'downloading' && phases.includes('uploading'), `imageedit:progress：${JSON.stringify([...new Set(phases)])}`)
     const snaps = await snapshotsOf(ctx, fid)
     const s = snaps.at(-1).edit_ops?.settings
     assert(snaps.length === 2 && snaps[1].snapshot_type === 'edit' && s?.deskew?.auto && s.crop?.mode === 'cut', `server 上的新版本：${JSON.stringify(snaps.at(-1).edit_ops)}`)
@@ -450,6 +454,11 @@ const shots = [
     list = await page.$$eval('[data-testid=edit-version]', (els) => els.map((el) => ({ v: el.dataset.version, cur: el.dataset.current === 'true', text: el.textContent.replace(/\s+/g, ' ').trim() })))
     const snaps = await snapshotsOf(ctx, fid)
     assert(list[0].v === '3' && list[0].cur && list[0].text.includes('恢复为 v1') && snaps.at(-1).snapshot_type === 'restore', `恢复后：${JSON.stringify(list)}`)
+    // 恢复后的第一次预览带 fresh，壳重读当前版本：是恢复出来的 v3（v1 没有参数；v2 是转了 180° 的），不是它记着的 v2。
+    await page.waitForFunction(() => document.querySelector('[data-testid=image-editor]')?.dataset.version === '3', { timeout: 10000, polling: 50 })
+    const after = (await opsCalls(page, 'imageops_preview')).at(-1)
+    assert(after.args.fresh === true && after.result?.version_no === 3 && after.result.snapshot_id === snaps.at(-1).snapshot_id && !after.result.settings_before.rotate && !after.result.settings_after.rotate, `恢复后的预览：${JSON.stringify({ args: after.args, v: after.result?.version_no, before: after.result?.settings_before })}`)
+    assert((await opsCalls(page, 'imageops_save')).length === 0, '恢复不再借 imageops_save 让壳作废版本')
     await click(page, '[data-testid=versions-back]')
     await waitCanvas(page)
     const d = await editorData(page)

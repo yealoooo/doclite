@@ -19,8 +19,10 @@
 //   - /__devshell/：给页面里的桥模拟用真实实现的命令：POST prepare_tiles {fileId, snapshotId}、GET cache_stats、
 //     POST cache_clear {projectId}；修图（M17）：POST invoke {cmd, args} 调真的 imageedit_*、imageops_* 命令（用页面这次
 //     请求带的会话；失败时回 422 和 {kind, message, code}），POST picks {local?: [路径], outputDir?: 路径} 设置"系统对话框"
-//     下一次选到什么（没设过就是取消），POST bridge_reset 换一个空的数据目录重来（批次记录清空）。事件发不出来，页面里的
-//     模拟按批次状态自己补（web/scripts/lib/wails-mock.mjs 的 installImageOpsBridge）。
+//     下一次选到什么（没设过就是取消），POST bridge_reset 换一个空的数据目录重来（批次记录清空）；GET events 是修图的事件
+//     （imageedit:batch、imageedit:progress；SSE，每条 `data: {"name", "data"}`，连上后先发一行注释）：壳这边发事件的地方
+//     注入成发到这里（shell.NewDevBridge 的 emit），页面里的桥（web/scripts/lib/wails-mock.mjs 的 installImageOpsBridge）
+//     收到后当 Wails 的事件派给页面。连上之前的事件不补。
 package main
 
 import (
@@ -80,7 +82,8 @@ func main() {
 	// Wails 的前端运行时（打包的壳由 Wails 自己在 /wails/runtime.js 提供）。
 	runtimeJS := application.BundledAssetFileServer(fstest.MapFS{})
 
-	// 修图桥：每次 bridge_reset 换一个新的数据目录（批次记录从头开始）。
+	// 修图桥：每次 bridge_reset 换一个新的数据目录（批次记录从头开始）。事件都发到 hub（换了桥，页面的连接不用重连）。
+	hub := &eventHub{log: log, subs: map[chan []byte]struct{}{}}
 	var (
 		bridgeMu sync.Mutex
 		bridge   *shell.DevBridge
@@ -94,7 +97,7 @@ func main() {
 		}
 		bridgeNo++
 		dir := filepath.Join(*cacheDir, "devshell-data", "run-"+itoa(bridgeNo)+"-"+itoa(os.Getpid()))
-		bridge = shell.NewDevBridge(clientVersion, origin, dir, images, log)
+		bridge = shell.NewDevBridge(clientVersion, origin, dir, images, log, hub.emit)
 	}
 	currentBridge := func() *shell.DevBridge {
 		bridgeMu.Lock()
@@ -129,6 +132,13 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("GET /__devshell/events", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			http.Error(w, "只给本页面用", http.StatusForbidden)
+			return
+		}
+		hub.serve(w, r)
 	})
 	mux.HandleFunc("POST /__devshell/picks", func(w http.ResponseWriter, r *http.Request) {
 		if !sameOrigin(r) {
@@ -210,6 +220,68 @@ func main() {
 	if err := http.Serve(ln, mux); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Error("服务出错", "err", err)
 		os.Exit(1)
+	}
+}
+
+// eventHub 把修图桥发的事件推给连着 /__devshell/events 的页面（SSE）。
+type eventHub struct {
+	log  *slog.Logger
+	mu   sync.Mutex
+	subs map[chan []byte]struct{}
+}
+
+// eventBacklog：一个页面最多积压多少条没取走的事件（再多的丢掉、记日志；不能让发事件的协程等页面）。
+const eventBacklog = 4096
+
+// emit 是注入给壳的事件钩子：同一个协程里先后发的事件，每个页面按同样的先后收到。
+func (h *eventHub) emit(name string, data any) {
+	msg, err := json.Marshal(map[string]any{"name": name, "data": data})
+	if err != nil {
+		h.log.Warn("事件编不成 JSON", "name", name, "err", err)
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for ch := range h.subs {
+		select {
+		case ch <- msg:
+		default:
+			h.log.Warn("页面取事件太慢，丢了一条", "name", name)
+		}
+	}
+}
+
+func (h *eventHub) serve(w http.ResponseWriter, r *http.Request) {
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		http.Error(w, "不支持流", http.StatusInternalServerError)
+		return
+	}
+	ch := make(chan []byte, eventBacklog)
+	h.mu.Lock()
+	h.subs[ch] = struct{}{}
+	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		delete(h.subs, ch)
+		h.mu.Unlock()
+	}()
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	// 先登记再回响应头：页面看到响应头之后发的命令，它的事件一条不少。
+	_, _ = io.WriteString(w, ": ready\n\n")
+	flusher.Flush()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case msg := <-ch:
+			if _, err := w.Write(append(append([]byte("data: "), msg...), '\n', '\n')); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
 	}
 }
 

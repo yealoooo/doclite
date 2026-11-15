@@ -8,7 +8,8 @@ package shell
 //   - 会话：页面的接口请求不走这里的会话代理（devshell 把 /api/ 直接转给 web 入口），所以每次调命令时把页面带来的会话
 //     Cookie 放进这里的罐，壳这边发的请求（读版本、上传）用的就是页面的会话；
 //   - 系统对话框（选本机图片、选输出文件夹）换成脚本事先给的路径（SetPicks），没给就当取消；
-//   - 事件（imageedit:batch、imageedit:progress）发不出去（没有 Wails 的应用）：脚本在页面里按批次状态自己补。
+//   - 事件（imageedit:batch、imageedit:progress）不是 Wails 的事件（没有 Wails 的应用）：交给 NewDevBridge 的 emit，
+//     devshell 经 /__devshell/events 推给页面。
 
 import (
 	"context"
@@ -37,11 +38,13 @@ type DevBridge struct {
 }
 
 // NewDevBridge 搭一个只有修图命令的壳。server 是接口的入口（devshell 的 -web），dataDir 放批次记录，images 是 devshell
-// 的图片缓存（和页面取图用的同一个，来源记录共用）。
-func NewDevBridge(version, server, dataDir string, images *imagecache.Service, log *slog.Logger) *DevBridge {
+// 的图片缓存（和页面取图用的同一个，来源记录共用）。emit 收修图的事件（名字、数据；可为 nil），可能在别的协程里调用。
+func NewDevBridge(version, server, dataDir string, images *imagecache.Service, log *slog.Logger,
+	emit func(name string, data any)) *DevBridge {
 	jar := proxy.OpenJar("", server)
 	sess := proxy.New(version, jar, log)
-	s := &Shell{cfg: Config{DataDir: dataDir}, log: log, proxy: sess, commands: map[string]command{}, images: images}
+	s := &Shell{cfg: Config{DataDir: dataDir}, log: log, proxy: sess, commands: map[string]command{}, images: images,
+		emitHook: emit}
 	s.uploads = &uploadState{api: upload.NewClient(sess)}
 	// 壳这边读到的 batch、snapshots 也记来源（原图才取得到）。
 	sess.Observe(func(req *proxy.Request, status int, body []byte) {

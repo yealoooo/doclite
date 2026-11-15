@@ -245,6 +245,11 @@ export async function dragOnImage(page, fx0, fy0, fx1, fy1) {
 }
 
 /** 页面里调过的修图命令（devshell 的真实现）：{cmd, args, result | error}。 */
+/** 页面收到的壳的事件（devshell 推过来的）里名字是 name 的那些的数据。 */
+export function opsEvents(page, name) {
+  return page.evaluate((n) => (window.__shell?.opsEvents ?? []).filter((e) => e.name === n).map((e) => e.data), name)
+}
+
 export function opsCalls(page, cmd) {
   return page.evaluate((c) => (window.__shell?.opsCalls ?? []).filter((x) => x.cmd === c).map((x) => ({ args: x.args, result: x.result ?? null, error: x.error ?? null })), cmd)
 }

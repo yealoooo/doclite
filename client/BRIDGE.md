@@ -821,7 +821,7 @@ requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不
 |---|---|---|
 | `imageops_pick_local` | `{mode: 'files' \| 'folder'}` | `LocalPick` |
 | `imageops_local_clear` | 无 | `null` |
-| `imageops_preview` | `{source: Source, ops: Op[]}` | `OpsPreview` |
+| `imageops_preview` | `{source: Source, ops: Op[], fresh?: boolean}` | `OpsPreview` |
 | `imageops_save` | `{fileId, expectedVersionNo, ops}` | `EditSaveOutcome`（同 `imageedit_save`，另带 `changed: boolean`） |
 | `imageops_pick_output_dir` | 无 | `{cancelled: boolean, dir_token: string \| null, path: string \| null}` |
 | `imageops_batch_start` | `{projectId, label, sources: BatchSource[], ops, current: number \| null, dest: Dest}` | `BatchStatus` |
@@ -887,7 +887,8 @@ Op =
 - 同一个来源、同样的前几个操作，自动测的结果要稳定：壳缓存检测结果（按来源 + 测之前的几何参数），界面每次都发完整的 `ops`，不自己记测出来的值。
 
 **预览** `imageops_preview`：合成 + 画预览（同 `imageedit_preview`：缩小图、最近 4 张、连续请求只保证最后一个，旧的 `superseded`）。
-`ops: []` 就是"打开时的样子"（界面的"原图"按钮）。
+`ops: []` 就是"打开时的样子"（界面的"原图"按钮）。可选 `fresh: true`（M17-3b）：重读这一页的当前版本再预览（壳平时把读到的当前版本
+留 10 秒，见实现说明）——界面自己调接口给这一页出了新版本（恢复旧版本 `POST restore`）之后的第一次预览带上它；本机图片带不带一样。
 
 ```ts
 OpsPreview = {
@@ -914,7 +915,8 @@ OpsPreview = {
 - `folder`：每页合成 → 生成、编码、封面 → 走上传的接口传进 `folderId`（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
   server 说内容重复（项目里别处已有）→ `skipped`（`duplicate`）；同名同内容已经在这个文件夹里（`already_uploaded`：上一次其实传上去了，
   或重新跑了一遍）→ `done`，`output.file_id` 接口给了就带、拿不到为 null；连不上、5xx 自动重试最多 2 次；其他拒绝（409 `folder_archived`、文件名不合规等）→ `failed`，带 server 的 code、message。
-  `fileId` 的来源没有变化（`changed: false`）也照样传（等于复制当前这一版的图）；
+  `fileId` 的来源没有变化（`changed: false`）也照样传（等于复制当前这一版的图）。**新文件按 `sources` 的顺序一个一个传**（M17-3b：
+  前一页传完、跳过或失败了才传下一页，文件夹里的页序和来源一致；生成、编码仍然同时最多 2 页）；
 - `local`：写进选好的文件夹，文件名同上；已有同名文件时写成 `名字 (1).ext`、`名字 (2).ext`……，不覆盖任何已有文件；不连 server
   （`projectId` 可以是 null）。先写临时文件再改名；
 - `folder`、`local` 的批次不存盘：关掉客户端就没了，不能 `resume` 之外地"继续"（没关客户端时暂停、继续、重试失败的照常），不能撤销
@@ -957,7 +959,8 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
     留最近 64 个来源的，单页预览、保存、批量共用。检测本身是确定的（同一张缩小图、同样的参数结果一样），缓存只是不重测。
 - **预览、保存**：`imageops_preview` 读到的一页的当前版本留 10 秒（同一个 fileId 连续预览不每次都发 `GET snapshots`；最多留 64 页的）：
   `imageops_save`、`imageedit_save` 传完（含 409）、批量处理或撤销完这一页、换服务器、退出登录时作废，原图不在来源记录里了也重读；
-  `imageops_save` 保存前总是重读。所以别人在这 10 秒里改了这一页，预览里的 `version_no` 可能还是旧的，保存时会得到 conflict。缩小图和 `imageedit_preview` 共用（最近两张）；
+  `imageops_save` 保存前总是重读，`imageops_preview` 带 `fresh: true` 时也重读（读到的记回去，接着的预览用它）。所以别人在这 10 秒里
+  改了这一页，预览里的 `version_no` 可能还是旧的，保存时会得到 conflict。缩小图和 `imageedit_preview` 共用（最近两张）；
   本机图片不连 server（没配置服务器地址也能预览）。`imageops_save` 和 `imageedit_save` 共用"同时只做一个"（`busy`）；版本号对不上、
   没有变化时结果里 `format`、`sha256` 等是空的，`cover.status` 是 `not_generated`，`edit_ops` 是 `{}`（没有变化时是合成后的）。
 - **本机图片**：
@@ -984,6 +987,11 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
     200（同名同内容已在）照常 `done`、带 `file_id`。连不上（先问一次 `/api/me`，不是会话的问题才重试）、5xx 隔 0.5 秒、1.5 秒各重试一次，
     还不行是 `failed`（可以"重试失败的"）；server 不收封面时去掉封面重传一次；401 暂停（`auth_required`）；目标文件夹不在了（404）
     是 `failed`。来源是项目里的页时仍核对它在这一批的项目里（`project_mismatch`），`before` 是处理时读到的当前版本，`after` 为 null；
+  - `folder` 的顺序（M17-3b）：一页生成、编码好之后，等这一批里排在它前面的页都有了结果（`done`、`skipped`、`failed`）才发预检和上传，
+    所以同一时间只有一页在传，server 收到的先后就是 `sources` 的顺序（等的时候这一页仍是 `processing`，编好的图留在内存里，最多 2 页）。
+    失败的页不挡后面的；"重试失败的"时已经传完的页不动，重试的页排在它们后面（晚到）。暂停时正在处理的页照常按顺序做完；
+    前面的页因为暂停（401、换服务器）回到 `pending` 时，后面已经生成好、还没传的页也回到 `pending`，继续后按顺序重新生成再传。
+    `inplace`、`local` 不排队；
   - `local`：先写临时文件（`.doclite-<随机>.tmp`，在输出文件夹里），再用排他创建（`O_CREATE|O_EXCL`）占名字——已经有了（文件、文件夹都算）
     就换 `(1)`、`(2)`……，和别的页、别的程序同时写也不会覆盖——占到后把临时文件改名到它上面；出错时临时文件和占的名字都删掉。同一批里
     两页重名时后做完的那页带 `(1)`。开批时删掉输出文件夹里以前留下的 `.doclite-*.tmp`（客户端被杀时没删的）。写不了是 `failed`、code `io`（不带路径）；本机图片读不了也是 `io`；

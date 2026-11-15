@@ -147,11 +147,15 @@ type pageJob struct {
 	dest               Dest
 	localID, localPath string
 	name               string
+	// uploadTurn（去向是 folder；可为 nil）在预检、上传之前调用，等轮到这一页（按来源的顺序一页一页传）；返回 false 时
+	// 这一页回到 pending（前面有页要先做）。
+	uploadTurn func() bool
 	// beforeUpload 在发 edit 之前调用：把"派出去过"写进记录（之后客户端被杀，撤销时也知道要查这一页）。
 	beforeUpload func()
 }
 
-// outcome 是一页的结果。pause 不为空时这一批暂停（页回到 pending / 还没撤销），其余字段不用。处理的结果看 state，撤销的
+// outcome 是一页的结果。pause 不为空时这一批暂停（页回到 pending / 还没撤销），其余字段不用；requeue 时只是这一页回到
+// pending（批不暂停）。处理的结果看 state，撤销的
 // 看 undo；recovered（撤销时）是查到这一页其实已经有这一批的 edit，补成 done；notAttempted（撤销时）是查过了没有，不用撤销。
 type outcome struct {
 	state        string
@@ -165,6 +169,7 @@ type outcome struct {
 	pause        string
 	recovered    *outcome
 	notAttempted bool
+	requeue      bool
 }
 
 func failed(code, msg string) outcome {

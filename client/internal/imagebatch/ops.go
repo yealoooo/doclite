@@ -133,7 +133,11 @@ func (e *Executor) StartOps(in OpsStart) (*Status, error) {
 
 // deliverFolder 把生成的图当新文件传进去向的文件夹（走普通上传的接口，不进上传队列）：先预检（内容重复、已经传过 →
 // skipped duplicate），再上传。文件名是原文件名换成输出格式的扩展名；不合规的名字由 server 拒绝（failed，带它的 code）。
+// 预检和上传按来源的顺序一页一页来（uploadTurn）：文件夹里的页序和来源一致。
 func (e *Executor) deliverFolder(j pageJob, p *imageedit.Product, cover []byte) outcome {
+	if j.uploadTurn != nil && !j.uploadTurn() {
+		return outcome{requeue: true}
+	}
 	name := imageops.OutputName(j.name, p.Output.Format.Ext())
 	sum := sha256.Sum256(p.Data)
 	sha := hex.EncodeToString(sum[:])

@@ -496,9 +496,7 @@ func (s *Shell) servePreview(w http.ResponseWriter, r *http.Request) {
 func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.Settings, batch string) (*EditSaveOutcome, error) {
 	started := time.Now()
 	progress := func(phase string, sent, size int64) {
-		if app := s.app; app != nil {
-			app.Event.Emit("imageedit:progress", map[string]any{"file_id": fid, "phase": phase, "sent": sent, "size": size})
-		}
+		s.emitEdit("imageedit:progress", map[string]any{"file_id": fid, "phase": phase, "sent": sent, "size": size})
 	}
 	ops, err := imageedit.EditOps(st, batch)
 	if err != nil {

@@ -1,8 +1,13 @@
 package imagebatch
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"image"
+	"image/jpeg"
 	"math"
+	"math/rand"
 	"os"
 	"path/filepath"
 	"slices"
@@ -248,6 +253,72 @@ func TestOpsFolder(t *testing.T) {
 	}
 	if files, _ := filepath.Glob(filepath.Join(rec, "*.json")); len(files) != 0 {
 		t.Errorf("存成新文件的批次不该存盘：%v", files)
+	}
+}
+
+// bigPage 是一张大得多的图（生成、编码比 page 慢得多）。
+func bigPage(seed int64) []byte {
+	const w, h = 2800, 4000
+	img := image.NewGray(image.Rect(0, 0, w, h))
+	rng := rand.New(rand.NewSource(seed))
+	for i := range img.Pix {
+		img.Pix[i] = uint8(200 + rng.Intn(50))
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
+
+// 存成新文件（folder）：同时处理 2 页，但上传严格按来源的顺序——大图（慢）排在小图前面时，小图先做好也等大图传完。
+// 失败的页不挡后面的；"重试失败的"之后它排在已经传完的后面。
+func TestOpsFolderOrder(t *testing.T) {
+	f := newFakeServer(t)
+	f.folderRules = map[string]*folderRule{"p4.jpg": {fail500: 3}}
+	src := t.TempDir()
+	var sources []Source
+	var names []string
+	for i := range 8 {
+		name := fmt.Sprintf("p%d.jpg", i)
+		data := page(0, int64(i+1))
+		if i%2 == 0 {
+			data = bigPage(int64(i + 1))
+		}
+		p := filepath.Join(src, name)
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		names = append(names, name)
+		sources = append(sources, Source{LocalID: name, Name: name, LocalPath: p})
+	}
+	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	defer e.Shutdown()
+	st, err := e.StartOps(OpsStart{ProjectID: projectID, Label: "按顺序", Sources: sources,
+		Ops: opList(t, `[{"type":"rotate","by":90}]`), Dest: Dest{Type: DestFolder, FolderID: fileID(900)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st = wait(t, e)
+	if st.State != StateFinished || st.Counts.Done != 7 || st.Counts.Failed != 1 {
+		t.Fatalf("第一遍：%s %+v", st.State, st.Counts)
+	}
+	want := slices.DeleteFunc(slices.Clone(names), func(n string) bool { return n == "p4.jpg" })
+	f.mu.Lock()
+	got := slices.Clone(f.uploaded)
+	f.mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Fatalf("收到的顺序 %v，要 %v", got, want)
+	}
+	if _, err := e.Resume(st.BatchID, true); err != nil {
+		t.Fatal(err)
+	}
+	st = wait(t, e)
+	f.mu.Lock()
+	got = slices.Clone(f.uploaded)
+	f.mu.Unlock()
+	if st.Counts.Done != 8 || !slices.Equal(got, append(want, "p4.jpg")) {
+		t.Fatalf("重试之后：%+v，收到的顺序 %v", st.Counts, got)
 	}
 }
 

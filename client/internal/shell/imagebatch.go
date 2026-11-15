@@ -78,11 +78,7 @@ func (s *Shell) registerImageBatchCommands() {
 	e.batch, e.batchErr = imagebatch.New(imagebatch.Config{
 		Dir: batchesDir(s.cfg.DataDir), Log: s.log, API: s.uploads.api, Images: s.images, Server: s.proxy.Server,
 		Detect: s.ops.detect, Changed: s.ops.forgetCurrent,
-		Emit: func(ev imagebatch.Event) {
-			if app := s.app; app != nil {
-				app.Event.Emit("imageedit:batch", ev)
-			}
-		},
+		Emit: func(ev imagebatch.Event) { s.emitEdit("imageedit:batch", ev) },
 	})
 	if e.batchErr != nil {
 		s.log.Error("批量修图的记录目录用不了", "err", e.batchErr)

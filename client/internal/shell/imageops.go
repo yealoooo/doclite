@@ -224,8 +224,9 @@ func (s *Shell) registerImageOpsCommands() {
 	handle(s, "imageops_preview", func(ctx context.Context, a struct {
 		Source opsSource       `json:"source"`
 		Ops    json.RawMessage `json:"ops"`
+		Fresh  bool            `json:"fresh"`
 	}) (any, error) {
-		res, err := s.opsPreview(ctx, a.Source, a.Ops)
+		res, err := s.opsPreview(ctx, a.Source, a.Ops, a.Fresh)
 		if err != nil {
 			return nil, opsError(err)
 		}
@@ -539,7 +540,7 @@ type opsPage struct {
 
 // opsLoad 取一页的当前状态：项目里的页读当前版本（同批量：壳自己发 snapshots、带会话，同时记来源），原图是它的 base；本机
 // 图片就是那个文件、参数是空的。
-// fresh：不用缓存的当前版本，重读（保存前）。
+// fresh：不用缓存的当前版本，重读并更新缓存（保存前；预览带 fresh 时）。
 func (s *Shell) opsLoad(ctx context.Context, src opsSource, fresh bool) (*opsPage, error) {
 	if (src.FileID == "") == (src.LocalID == "") {
 		return nil, proxy.InvalidRequest("source 要么是 fileId，要么是 localId")
@@ -617,8 +618,9 @@ func (s *Shell) opsCompose(pg *opsPage, ops []imageops.Op) (imageedit.Settings, 
 		s.ops.detect.Detector(pg.key, pg.pv.Detector()))
 }
 
-// opsPreview 是 imageops_preview：合成 + 画预览（连续请求只保证最后一个）。
-func (s *Shell) opsPreview(ctx context.Context, src opsSource, rawOps json.RawMessage) (*OpsPreview, error) {
+// opsPreview 是 imageops_preview：合成 + 画预览（连续请求只保证最后一个）。fresh：重读这一页的当前版本（界面自己调接口出了
+// 新版本之后的第一次预览）。
+func (s *Shell) opsPreview(ctx context.Context, src opsSource, rawOps json.RawMessage, fresh bool) (*OpsPreview, error) {
 	started := time.Now()
 	ops, err := imageops.Parse(rawOps)
 	if err != nil {
@@ -628,7 +630,7 @@ func (s *Shell) opsPreview(ctx context.Context, src opsSource, rawOps json.RawMe
 	ctx, gen, done := e.begin(ctx, &e.opsPreview)
 	defer done()
 	stillLatest := func() bool { return e.latest(&e.opsPreview, gen) }
-	pg, err := s.opsLoad(ctx, src, false)
+	pg, err := s.opsLoad(ctx, src, fresh)
 	if err != nil {
 		return nil, err
 	}

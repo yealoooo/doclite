@@ -612,6 +612,9 @@ func (e *Executor) work(r *run, p *Page) {
 	if p.Name != nil {
 		job.name = *p.Name
 	}
+	if b.Dest.Type == DestFolder && !r.undo {
+		job.uploadTurn = func() bool { return e.uploadTurn(r, p) }
+	}
 	job.beforeUpload = func() {
 		e.mu.Lock()
 		if !p.attemptedSaved {
@@ -663,7 +666,7 @@ func (e *Executor) work(r *run, p *Page) {
 		p.Attempted = false // 查过了，server 上没有这一批的 edit，不用撤销
 	case r.undo && out.pause == "":
 		p.Undo, p.Error = str(out.undo), out.err
-	case !r.undo && out.pause != "":
+	case !r.undo && (out.pause != "" || out.requeue):
 		p.State = PagePending
 	case !r.undo:
 		p.State, p.Error, p.Settings = out.state, out.err, out.settings
@@ -683,6 +686,34 @@ func (e *Executor) work(r *run, p *Page) {
 	}
 	e.pageChangedLocked(b, p)
 	e.cond.Broadcast()
+}
+
+// uploadTurn（去向是 folder）：等轮到 p 上传——这一批里排在它前面的页都有了结果（传完、跳过、失败）才轮到它，新文件在
+// 文件夹里的先后就和来源一致（生成、编码照样同时做 Workers 页，只有预检和上传一页一页来）。前面有正在处理的页就等它；
+// 前面有回到 pending 却还没派出去的页（它那一步遇到暂停，或者刚点了"重试失败的"）时返回 false：p 也回到 pending，让前面的
+// 先做，之后重新生成。已经传完的页不动，所以重试的页排在它们后面。
+func (e *Executor) uploadTurn(r *run, p *Page) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for {
+		ahead := false
+		for _, q := range r.b.Pages {
+			if q == p {
+				break
+			}
+			if r.busy[q] {
+				ahead = true
+				break
+			}
+			if q.State == PagePending {
+				return false
+			}
+		}
+		if !ahead {
+			return true
+		}
+		e.cond.Wait()
+	}
 }
 
 // pageChangedLocked：一页变了，过一会儿写盘，发事件。

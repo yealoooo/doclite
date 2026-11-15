@@ -7,7 +7,7 @@
 // 前端地址是 devshell（壳模式）。修图的桥命令不在页面里模拟：经 devshell 走客户端的真实现（scripts/lib/wails-mock.mjs 的
 // installImageOpsBridge）——合成、检测、预览、批量（原位置、传到文件夹、写到本机）都是客户端的 Go 代码，上传真的发到 server，
 // 写本机真的写文件。两处和打包的客户端不一样：系统对话框（选本机图片、选输出文件夹）用 devshell 的替身，脚本事先给路径
-// （setDevshellPicks）；事件 imageedit:batch 由页面里的桥按批次状态补发。
+// （setDevshellPicks）；事件 imageedit:batch 是壳发的，经 devshell 的 /__devshell/events 推给页面。
 // 要先有 `npm run seed` 的 DEMO-A 和演示账号。脚本在 DEMO-A 根下建「截图验证 M17-3 图像处理 <时间>」：「盒 A」6 页（A_01…A_06 是
 // 扫歪了带黑边的彩色页，其中 A_04 是端正的页、A_03 已驳回）、「盒 B」4 页、空的「另存」「本机传来的」「要删的」；本机图片放在
 // SHOTS_TMP（默认系统临时目录）下的 m17-local-<时间>（4 张 JPEG 和一个 .txt），下载到 m17-out-<时间>。跑完最后一张（含 --only
@@ -49,6 +49,7 @@ import {
   ONLY,
   opRows,
   opsCalls,
+  opsEvents,
   OUT,
   SCANNER,
   shellInit,
@@ -428,9 +429,14 @@ const shots = [
     assert(start.args.dest.type === 'folder' && start.args.dest.folderId === ctx.copies.id && start.args.sources.every((s) => s.fileId && s.name), `batch_start：${JSON.stringify(start.args.dest)}`)
     const made = (await childrenOf(ctx, ctx.copies.id)).files
     const orig = (await childrenOf(ctx, ctx.boxB.id)).files
-    // 同时处理 2 页，先传完的排在前面：新文件夹里的顺序不一定是原来的顺序（见返回里的"发现的问题"），这里只核对有哪些。
-    const madeNames = made.map((f) => f.file_name).sort()
-    assert(madeNames.join() === 'B_01.jpg,B_02.jpg,B_03.jpg,B_04.jpg' && made.every((f) => f.review_status === 'unassigned'), `另存里的新文件：${JSON.stringify(made.map((f) => f.file_name))}`)
+    // 新文件按来源的顺序一个一个传（M17-3b）：文件夹里的页序（接口给的顺序；sort_no 是传到时文件夹里的 max + 1）和来源一致。
+    const srcNames = start.args.sources.map((s) => s.name)
+    const madeNames = made.map((f) => f.file_name)
+    const bySort = [...made].sort((a, b) => a.sort_no - b.sort_no).map((f) => f.file_name)
+    assert(srcNames.join() === 'B_01.jpg,B_02.jpg,B_03.jpg,B_04.jpg' && madeNames.join() === srcNames.join() && bySort.join() === srcNames.join() && made.every((f) => f.review_status === 'unassigned'), `另存里的新文件要和来源同序：${JSON.stringify(made.map((f) => [f.file_name, f.sort_no]))}`)
+    // 进度是壳发的事件（每页 processing、done 各一条，加批次本身的）。
+    const evs = await opsEvents(page, 'imageedit:batch')
+    assert(evs.filter((e) => e.batch.batch_id === start.result.batch_id && e.page?.state === 'done').length === 4 && evs.some((e) => !e.page && e.batch.state === 'finished'), `imageedit:batch 事件：${evs.length} 条`)
     assert(orig.every((f) => f.version_no === 1), '原页不动')
     console.log('  ✓ 保存… → 选中的 4 页 → 其他文件夹「另存」（FolderPicker）：4 个新文件（待分配），原页还是 v1，操作留着')
   }),
@@ -478,7 +484,8 @@ const shots = [
     d = await pageData(page)
     assert(d.result?.done === '4' && Object.values(d.marks).every((m) => m === 'done'), `传到项目文件夹：${JSON.stringify(d.result)}`)
     const made = (await childrenOf(ctx, ctx.fromLocal.id)).files
-    assert(made.map((f) => f.file_name).sort().join() === '扫描_001.jpg,扫描_002.jpg,扫描_003.jpg,扫描_004.jpg', `项目里的新文件：${JSON.stringify(made.map((f) => f.file_name))}`)
+    // 同样按来源的顺序传（sort_no 从小到大就是本机图片的顺序）。
+    assert([...made].sort((a, b) => a.sort_no - b.sort_no).map((f) => f.file_name).join() === '扫描_001.jpg,扫描_002.jpg,扫描_003.jpg,扫描_004.jpg', `项目里的新文件要和来源同序：${JSON.stringify(made.map((f) => [f.file_name, f.sort_no]))}`)
     console.log('  ✓ 保存… → 全部 4 张 → 项目文件夹「本机传来的」：4 个新文件，文件名用本机的')
 
     // 下载到本机。
