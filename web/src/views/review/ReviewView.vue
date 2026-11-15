@@ -1396,7 +1396,7 @@ const hintVisible = computed(
       </span>
       <div v-else class="max-w-sm text-center">
         <div class="text-base font-medium text-foreground">没有可进入的项目</div>
-        <p class="mt-1">请联系管理员在「系统管理 › 项目」里给你授权，或在左上角选择一个项目。</p>
+        <p class="mt-1">请联系管理员在「系统管理 › 项目」里给你授权，或在侧栏底部选择一个项目。</p>
       </div>
     </div>
 

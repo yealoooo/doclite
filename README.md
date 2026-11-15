@@ -39,20 +39,20 @@
 
    要 `.app` 时用 `~/go/bin/wails3 package`（产物 `client/bin/Doclite.app`）。第一次启动填服务器地址 **`http://127.0.0.1:9080`**（server 的接口地址）。改了服务器地址会弹系统确认框。关窗口只是缩到托盘（菜单栏图标），托盘里"退出"才真的退出；再次打开会回到已经开着的那个窗口。客户端的设置、会话、上传队列、图片缓存在 `~/Library/Application Support/Doclite/`。
 
-**账号**：`admin` / `admin123456`（系统管理员，什么都能做）；演示账号的密码都是 `demo123456`，常用的有 `demo_scanner`（扫描上传、重扫）、`demo_manager`（审核分配、看板、导出）、`demo_reviewer`（审核）、`demo_cataloger`（归类），全部见[演示账号](#演示账号)。
+**账号**：`admin` / `admin123456`（系统管理员，什么都能做）；演示账号的密码都是 `demo123456`，常用的有 `demo_scanner`（扫描上传、重扫）、`demo_manager`（审核分配、工作台、导出）、`demo_reviewer`（审核）、`demo_cataloger`（归类），全部见[演示账号](#演示账号)。
 
 **可以拿来试的数据**（`npm run seed` 建的，都在项目 DEMO-A，一共 44 页；DEMO-B 是空项目。会改东西的操作随便试，数据不够了就[重建](#演示数据和重建开发库)）：
 
 | 想试 | 用哪里 |
 |---|---|
-| 上传 | 文件目录里新建一个文件夹，用"上传文件 / 上传文件夹"；客户端的"扫描上传"页选一个本机目录当热文件夹，往里放 JPEG、PNG、TIFF、BMP、GIF、WebP。样本在 `server/testdata/samples/`（名字里带 `multipage` 的是故意会被拒的多页 TIFF、多帧 GIF、动画 WebP）；同样内容的图在项目里只入库一次 |
+| 上传 | 文件目录里新建一个文件夹（工具栏"…"菜单），用工具栏右边的"上传"（文件 / 文件夹）；客户端的"扫描上传"页选一个本机目录当热文件夹，往里放 JPEG、PNG、TIFF、BMP、GIF、WebP。样本在 `server/testdata/samples/`（名字里带 `multipage` 的是故意会被拒的多页 TIFF、多帧 GIF、动画 WebP）；同样内容的图在项目里只入库一次 |
 | 浏览、看原图 | 「2025 文书档案」下的盒 WS-2025-001（5 个子文件夹 17 页）、盒 WS-2025-002（3 个子文件夹、「附件（含下级）」和盒里直接放的「盒内目录.png」，19 页）：合成的 A4 扫描页，「2025年第一季度办公会议纪要」第 4 页 DPI 不足，「差旅费报销管理办法」第 2 页没有封面。「格式样本」：JPEG（彩色、灰度、EXIF 方向 6）、PNG（1 位、带透明）、TIFF（G4、LZW、无压缩）各一张，没有封面 |
-| 审核分配 | demo_manager → 审核分配：盒 002 和「格式样本」共 27 页待分配 |
-| 审核 | demo_reviewer → 我的审核：盒 001 还有 5 页待审（「2025年第一季度办公会议纪要」2 页、「关于申请购置档案密集架的请示」3 页）；键盘 A 通过、R 驳回 |
-| 重扫 | demo_scanner → 扫描上传，右边"待重扫"有 2 页：「办公室2024年度工作总结/IMG_0003」（模糊；所在文件夹已归档封存，重扫照常）、「2025年第一季度办公会议纪要/IMG_0002」（歪斜）。重扫件要选一张内容不同的图；重扫后回到 demo_reviewer，C 对比上一轮 |
-| 归档 | demo_cataloger → 归类：左边文件目录，右边归类树 Z001 文书档案 › WS 文书 › 2025 › 永久、30 年 › 办公室、财务科。永久 › 办公室已有 3 件（盒 001 的前 3 个子文件夹，已封存）：0001 已锁定，0002 有 1 页驳回（锁不了），0003 可以锁定。盒 001 剩下的 2 个子文件夹、盒 002 还没归档：把盒 002 拖到"财务科"上看归档预览（「附件（含下级）」被跳过，「盒内目录.png」提示不会归档）。解除封存 → 在文件目录里改 → 重新归档、撤销归档、移到别的节点都可以拿这几件试。著录项"责任者"必填（锁定时查） |
-| 看板 | demo_manager → 项目看板：一行五个数（44 页；审核通过 10；已归档 3 件 9 页；已锁定 1 / 3 件；可导出 1 件 3 页），下面按文件夹逐层展开，盒 001 下归档了的 3 个文件夹写档号 |
-| 导出 | demo_manager → 导出，或在归类树「办公室」上右键"导出…"：0001 就绪，0002、0003 不就绪（没锁定、有页驳回）；客户端里的下载交给系统浏览器 |
+| 审核分配 | demo_manager → 审核分配：盒 002 和「格式样本」共 27 页待分配；工具栏右边"分配给…"点开名单，点一个人就分配（没选文件 = 整个文件夹，先确认） |
+| 审核 | demo_reviewer → 审核：盒 001 还有 5 页待审（「2025年第一季度办公会议纪要」2 页、「关于申请购置档案密集架的请示」3 页）；中间是大图，图下面"驳回 / 通过"，最下面一排缩略图，工具栏的文件夹下拉缩小范围；键盘 A 通过、R 驳回、E 原地修图 |
+| 重扫 | demo_scanner → 扫描上传，工具栏中间切到"待重扫"，有 2 页：「办公室2024年度工作总结/IMG_0003」（模糊；所在文件夹已归档封存，重扫照常）、「2025年第一季度办公会议纪要/IMG_0002」（歪斜）。每行有"修图"和"上传重扫件"，重扫件要选一张内容不同的图；重扫后回到 demo_reviewer，C 对比上一轮 |
+| 归档 | demo_cataloger → 归类：左边文件目录，右边归档目录（两边顶上各一个路径下拉，树收在里面），中间"归档"按钮；归类树 Z001 文书档案 › WS 文书 › 2025 › 永久、30 年 › 办公室、财务科。永久 › 办公室已有 3 件（盒 001 的前 3 个子文件夹，已封存）：0001 已锁定，0002 有 1 页驳回（锁不了），0003 可以锁定。盒 001 剩下的 2 个子文件夹、盒 002 还没归档：把盒 002 拖到"财务科"上看归档预览（「附件（含下级）」被跳过，「盒内目录.png」提示不会归档）。解除封存 → 在文件目录里改 → 重新归档、撤销归档、移到别的节点都可以拿这几件试。著录项"责任者"必填（锁定时查） |
+| 工作台 | demo_manager → 工作台：一行五个数（44 页；审核通过 10；已归档 3 件 9 页；已锁定 1 / 3 件；可导出 1 件 3 页），下面按文件夹逐层展开，盒 001 下归档了的 3 个文件夹写档号 |
+| 导出 | demo_manager → 导出 →"新建导出"，或在归类页「办公室」节点的"…"、右键菜单里点"导出…"：0001 就绪，0002、0003 不就绪（没锁定、有页驳回）；客户端里的下载交给系统浏览器 |
 | 权限 | demo_noproject 没有能进的项目；demo_useradmin 只能管用户和角色；demo_disabled 登录不了；demo_scanner 打开封存的文件夹只看到"联系归类员" |
 | 存储配置 | admin → 系统管理 → 存储配置：新库只有默认存储（不再造存储迁移的演示） |
 | 审计日志、许可证 | admin → 系统管理 → 审计日志（筛选、展开看前后差异）；许可证页在开发版只显示 install_id，不能导入 |
@@ -190,12 +190,14 @@ npm run seed:files -- --base http://127.0.0.1:9080 --user demo_scanner:demo12345
 - `m1-accept`：看封面、权限几张核对 seed 的「2025 文书档案」和 seed 的授权。M10-2 起浏览器里不能上传、不看原图（只显示封面），只测浏览器上传、浏览器看原图的脚本和截图（m1-upload-lan、m2-viewer-lan 等）删掉了，要上传的脚本改用接口传。
 - `m2-accept`：每跑一次在 DEMO-A 根下建一个新的「M2 验收演示 <时间>」（4 个盒 26 页）走一遍审核循环，可以重跑；大图两步用「M2-8 大图样本」（第一次运行时上传 G4 样本、生成 200 MB 的无压缩 TIFF，之后复用）；最后核对 seed 的文件夹计数没变。
 - `m9-catalog`（M9-2，归类页的主流程）：每跑一次在 DEMO-A 建一套新的「M9 归档演示 <时间>」文件夹和全宗 Z<时间>，走一遍归档（拖放、预览）→ 文件目录的封存提示 → 解除封存 → 在文件目录里改 → 重新归档（对比）→ 锁定、批量锁定；要 `npm run seed` 的 DEMO-A 和 demo_scanner（必填的著录项脚本自己填）。M3 的归类脚本（m3-catalog、m3-workbench、m3-accept）随待归类池、按页挂接一起删了。
-- `m12-image-edit`（M17-3，原地的编辑器和各入口）、`m12-image-batch`（M17-3，图像处理页 /image）：壳模式，`--base` 指向 devshell；要 `npm run seed` 的 DEMO-A 和演示账号。修图的桥命令（`imageedit_*`、`imageops_*`）**不在页面里模拟**：`wails-mock.mjs` 的 `installImageOpsBridge` 把它们转给 devshell（`POST /__devshell/invoke`），跑的是客户端的 Go 代码（合成、检测、预览、保存、批量；上传真的发到 server、下载到本机真的写文件）。和打包的客户端不一样的两处：系统对话框（选本机图片、选输出文件夹）用 devshell 的替身，脚本事先给路径（`setDevshellPicks`）；事件 `imageedit:batch` 由页面里的桥按批次状态补发（`imageedit:progress` 不补）。每跑一次各在 DEMO-A 根下建一个「截图验证 M17-3 … <时间>」（扫歪了、带黑边的合成页，`scripts/lib/skewed-page.mjs`，让自动纠斜、去黑边测得出东西），`m12-image-batch` 另在 `SHOTS_TMP` 下建本机图片和输出两个目录，跑完都删掉。截图默认放 `docs/screenshots/m17`。
+- `m12-image-edit`（M17-3，原地的编辑器和各入口）、`m12-image-batch`（M17-3，图像处理页 /image）：壳模式，`--base` 指向 devshell；要 `npm run seed` 的 DEMO-A 和演示账号。修图的桥命令（`imageedit_*`、`imageops_*`）**不在页面里模拟**：`wails-mock.mjs` 的 `installImageOpsBridge` 把它们转给 devshell（`POST /__devshell/invoke`），跑的是客户端的 Go 代码（合成、检测、预览、保存、批量；上传真的发到 server、下载到本机真的写文件）。事件 `imageedit:batch`、`imageedit:progress` 也是客户端的 Go 代码发的：devshell 把它们经 `GET /__devshell/events`（SSE）推给页面，页面里的桥收到后当 Wails 的事件派发（M17-3b；不再由页面按批次状态补发）。和打包的客户端不一样的只有系统对话框（选本机图片、选输出文件夹）：用 devshell 的替身，脚本事先给路径（`setDevshellPicks`）。每跑一次各在 DEMO-A 根下建一个「截图验证 M17-3 … <时间>」（扫歪了、带黑边的合成页，`scripts/lib/skewed-page.mjs`，让自动纠斜、去黑边测得出东西），`m12-image-batch` 另在 `SHOTS_TMP` 下建本机图片和输出两个目录，跑完都删掉。截图默认放 `docs/screenshots/m17`。
+- `m2-review`（M17-4 按新的审核台改过：大图、图下方"驳回 / 通过"、一排缩略图、文件夹下拉和进度、"驳回"上方弹出的原因列表、ⓘ 详情栏、批量视图、E 原地修图）：`--base` 指向 devshell（壳的四张要它）；要「M2-6 审核演示」（`seed:files` 命令在脚本开头），会改状态的断言各自建临时文件夹、做完删掉。`m2-review-not-assignee` 一张靠拦掉页面的实时连接来测，经 devshell 时不稳（M17-1、M17-4 时不过，M17-6 时过了）：不过就用 vite preview 单跑这一张（`--only m2-review-not-assignee --base <vite preview 的地址>`）。`m2-review-stale-guards` 第 1 条（重扫后马上按 A）偶尔按得太早没审上，失败了单跑一遍。`shell-review-edit` 用上面 m12 的修图桥（devshell 的真实现）。
+- `m17-export`（M17-5a，导出页 /export：任务列表、落下的"新建导出"面板）：`--base` 是 vite（preview 或 dev）；要 `npm run seed` 的 DEMO-A，**server 要在执行后台任务**（导出在它里面执行；自己起的 server 设了 `JOB_CONCURRENCY=0` 时，由同一个库上执行后台任务的那个 server 执行）。每跑一次建一套「M17 导出演示 <时间>」文件夹和全宗 X<时间>（跑完删掉；导出任务本身留着），走一遍：从归类节点带范围进来 → 预检 → 导出 → 下载 → 行尾"…"菜单和明细 → 交付后变更 → 只补交有变更的 → 取消 → 按原来的范围重新导出。截图默认放 `docs/screenshots/m17-export`。
 - `m7-storage-migrate`：server 要在执行后台任务（迁移在它里面执行）；要有第二个桶 `doclite-migrate-test`（本机 S3 里已经建好）。脚本自己起一个转发到 SeaweedFS 的慢速代理当"源"存储的 server 地址（让迁移持续几秒），每跑一次在 DEMO-A 的「M7-2 迁移演示」下传一批文件，迁到「M7-2 迁移演示·目标」，跑完"源"迁空并停用。
 - 壳的部分（`m1-shell`、`m1-scan`、`m1-cache` 和 `m1-organize`、`m2-rescan`、`m2-viewer`、`m2-review`、`m2-accept` 里名字带 `shell` 的几张）：`--base` 要指向 **devshell**（见下面）。这几张用 `http://wails.localhost:<端口>` 打开页面（`lib/client.ts` 的 `isShell()` 认 Windows 上 WebView2 的这个地址，Chrome 把 `*.localhost` 解析到本机），在页面脚本运行前注入 Wails 桥的模拟（`scripts/lib/wails-mock.mjs`：拦下 `/wails/runtime` 的命令调用、`_wails.dispatchWailsEvent` 推事件、`_wails.streamFactory` 给实时通道），正式前端代码不改。
 - `m2-accept`：`M2_ACCEPT_SHELL_MOCK=1` 时壳模式审核那两步用上面的模拟（否则改在浏览器里做）；`M2_ACCEPT_SHELL=client/bin/Doclite.app/Contents/MacOS/Doclite`（先 `npm run release`、`wails3 package` 打一个新的）、`M2_ACCEPT_SERVER=<服务器地址>`（server 的接口地址，或 vite 的地址；不设时用 `--base`）时壳重扫、壳的大图两步跑打包的客户端 `--smoke`（`SHOTS_TMP` 下隔离的 `HOME` 和数据目录、后台模式，取图和切块用 seed 的文件夹），不设时壳重扫改用接口模拟、壳的大图跳过。
 
-**devshell**（`client/cmd/devshell`，截图脚本的开发服务器，不打包）：一个端口上做打包的客户端的资产服务器做的事，只是界面从 `-web` 指定的 web 入口（vite dev 或 preview）现取（截图测的是 web 的源码，不是嵌入的产物包）——`/shell/` 是客户端自带的页面（`internal/shellpages`）、`/wails/runtime.js` 是 Wails 的运行时、`/api/` 转给 web 入口（它再转给 server）、取图地址 `/shell/img/…` 用客户端的 Go 代码（`internal/imagecache`、`internal/tiles`）现场下载、缓存、切块；壳模式的地址和客户端一样加 CSP。桥（命令、事件、流）由截图脚本在页面里模拟；修图的命令例外（M17）：`/__devshell/invoke` 调客户端的真实现（`internal/shell` 的 `DevBridge`，只在开发构建里），`/__devshell/picks` 设置系统对话框选到什么，`/__devshell/bridge_reset` 换一个空的数据目录。浏览器的那些截图也可以照常经它跑。
+**devshell**（`client/cmd/devshell`，截图脚本的开发服务器，不打包）：一个端口上做打包的客户端的资产服务器做的事，只是界面从 `-web` 指定的 web 入口（vite dev 或 preview）现取（截图测的是 web 的源码，不是嵌入的产物包）——`/shell/` 是客户端自带的页面（`internal/shellpages`）、`/wails/runtime.js` 是 Wails 的运行时、`/api/` 转给 web 入口（它再转给 server）、取图地址 `/shell/img/…` 用客户端的 Go 代码（`internal/imagecache`、`internal/tiles`）现场下载、缓存、切块；壳模式的地址和客户端一样加 CSP。桥（命令、事件、流）由截图脚本在页面里模拟；修图例外（M17）：`POST /__devshell/invoke` 调客户端的真实现（`internal/shell` 的 `DevBridge`，只在开发构建里），`GET /__devshell/events`（SSE）把客户端发的 `imageedit:batch`、`imageedit:progress` 事件推给页面（连上之前的不补；`rescan:progress` 和上传队列的事件不走这里，仍由脚本模拟），`POST /__devshell/picks` 设置系统对话框选到什么，`POST /__devshell/bridge_reset` 换一个空的数据目录。浏览器的那些截图也可以照常经它跑。
 
 ```sh
 cd web && DOCLITE_SERVER=http://127.0.0.1:9080 npm run dev                 # 网页入口 5173（或 build + preview 4173）
@@ -279,7 +281,7 @@ DOCLITE_BACKGROUND=1 client/bin/Doclite.app/Contents/MacOS/Doclite --smoke
 |---|---|---|---|
 | `admin` | 系统管理员 | 全部 | 初始管理员 |
 | `demo_admin` | 系统管理员 | 全部 | |
-| `demo_manager` | 项目负责人 | DEMO-A、DEMO-B（个人授权） | 分配审核、看板、导出（也有归类菜单） |
+| `demo_manager` | 项目负责人 | DEMO-A、DEMO-B（个人授权） | 分配审核、工作台、导出（也有归类菜单） |
 | `demo_scanner` | 扫描员 | DEMO-A（个人授权） | 上传、重扫、整理文件目录；没有归类菜单（封存的文件夹只能"联系归类员"） |
 | `demo_reviewer` | 审核员 | DEMO-A（个人授权）、DEMO-B（角色授权） | 审核（盒 001 分给了他） |
 | `demo_reviewer2` | 审核员 | DEMO-A（个人授权）、DEMO-B（角色授权） | 改派、停用审核人的演示 |

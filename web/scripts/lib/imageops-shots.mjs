@@ -3,7 +3,6 @@
 // 代码，上传真的发到 server。
 
 import { createHash } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
 
 import { makeScanPage } from './scan-pages.mjs'
 import { makeBwPage, makeSkewedPage } from './skewed-page.mjs'
@@ -24,11 +23,8 @@ function arg(name, fallback) {
   return i > 0 ? process.argv[i + 1] : fallback
 }
 
-export const OUT = (() => {
-  const dir = arg('--out', '../docs/screenshots/m17')
-  mkdirSync(dir, { recursive: true })
-  return dir
-})()
+// 目录由 screenshots.mjs 在开跑前建（它用清单的 out）；这里不建：m2-review 只借用这个文件里的操作，不该多出一个空目录。
+export const OUT = arg('--out', '../docs/screenshots/m17')
 export const BASE = arg('--base', process.env.DOCLITE_WEB ?? 'http://127.0.0.1:5173').replace(/\/$/, '')
 export const ONLY = (() => {
   const v = arg('--only', null)

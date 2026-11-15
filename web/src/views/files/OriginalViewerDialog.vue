@@ -273,7 +273,7 @@ const spec = computed(() => (info.value ? formatSpec(info.value) : ''))
                 type="button"
                 class="viewer-tool"
                 :disabled="!currentId"
-                title="修图：旋转、纠斜、裁剪，保存为这一页的新版本"
+                title="修图：进入编辑器，完成后存成这一页的新版本"
                 data-testid="viewer-edit"
                 @click="currentId && emit('edit', currentId)"
               >

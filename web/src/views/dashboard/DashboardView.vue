@@ -296,7 +296,7 @@ onBeforeUnmount(() => {
       </span>
       <div v-else class="max-w-sm text-center">
         <div class="text-base font-medium text-foreground">没有可进入的项目</div>
-        <p class="mt-1">请联系管理员在「系统管理 › 项目」里给你授权，或在左上角选择一个项目。</p>
+        <p class="mt-1">请联系管理员在「系统管理 › 项目」里给你授权，或在侧栏底部选择一个项目。</p>
       </div>
     </div>
 
@@ -305,7 +305,7 @@ onBeforeUnmount(() => {
         <LoaderCircleIcon class="size-4 animate-spin" />正在统计…
       </span>
       <div v-else class="text-center" data-testid="dashboard-error">
-        <p class="text-destructive">{{ refreshError ?? '取不到看板数据' }}</p>
+        <p class="text-destructive">{{ refreshError ?? '取不到工作台数据' }}</p>
         <Button size="sm" variant="outline" class="mt-3" @click="loadRoot">重试</Button>
       </div>
     </div>
