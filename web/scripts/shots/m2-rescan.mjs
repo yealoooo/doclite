@@ -1,4 +1,4 @@
-// M2-7 的截图清单和断言：待重扫列表（/scan 侧栏）和上传重扫件（/scan、/files 的 RescanDialog）。
+// M2-7 的截图清单和断言：待重扫列表（/scan 的“待重扫”那一格，M17-5b；地址 /scan?tab=rescan）和上传重扫件（/scan、/files 的 RescanDialog）。
 //
 //   INIT_ADMIN_PASSWORD=admin123456 \
 //     npm run screenshots -- --spec scripts/shots/m2-rescan.mjs --base <devshell 的地址>
@@ -11,11 +11,11 @@
 // - demo_scanner（重扫）、demo_manager（分配）、demo_reviewer（驳回）能进 DEMO-A（密码 demo123456，可用 DEMO_PASSWORD 覆盖）。
 //
 // 截图和断言（失败时这一张算失败，脚本退出码 1）：
-// - m2-rescan-list-browser：浏览器里打开 /scan，右侧待重扫列表：角标等于接口的 total；临时文件夹的 2 页在列表里，带
+// - m2-rescan-list-browser：浏览器里打开 /scan?tab=rescan（M17-5b：待重扫是工具栏中间切换的一格）：切换上的数等于接口的 total；临时文件夹的 2 页在列表里，带
 //   原件位置、审核人、驳回原因（中文）和说明，封面都显示出来；提示"重扫件不要扫进热文件夹"。页面之外再驳回一页、重扫
 //   一页，3 秒内列表和角标跟着变（SSE）。
 // - m2-rescan-shell-done（另存 m2-rescan-list-shell.png）：壳模式（壳模式的地址 + Wails 桥的模拟，scripts/lib/wails-mock.mjs；
-//   封面经 devshell 的取图地址，即客户端的本机缓存代码）：/scan 左边是热文件夹和上传队列，右边是同样的待重扫列表。点一页的"上传重扫件"→"选择重扫件…"，
+//   封面经 devshell 的取图地址，即客户端的本机缓存代码）：/scan 先是热文件夹和上传队列，点“待重扫”是同样的列表。点一页的"上传重扫件"→"选择重扫件…"，
 //   页面调 `pick_and_rescan {fileId}`（模拟的命令像壳一样带 sha 和封面发 multipart 到真实 server，返回壳的结果），
 //   对话框写"已重扫：现在是 v2，待审（第 2 轮）""自动分给 演示审核员"，列表里这一页消失；接口核对 v2 快照、封面、
 //   自动再分配和 rescan 日志。
@@ -370,7 +370,7 @@ const shots = [
   {
     name: 'm2-rescan-list-browser',
     user: SCANNER,
-    path: '/scan',
+    path: '/scan?tab=rescan',
     waitUntil: IDLE,
     waitFor: '[data-testid=rescan-list]',
     async prepare(page) {
@@ -381,7 +381,8 @@ const shots = [
       await page.waitForSelector('[data-testid=rescan-list][data-stream=open]', { timeout: 10000 })
       const api = await ctx.scanner('GET', `/api/projects/${ctx.project.id}/rescans?limit=500`)
       await waitTotal(page, api.total)
-      const badge = await page.$eval('[data-testid=rescan-total]', (el) => el.textContent.trim())
+      // M17-5b：总数写在工具栏中间的切换上（“待重扫 n”）。
+      const badge = await page.$eval('[data-testid=scan-tab-rescan]', (el) => el.textContent.replace(/\s+/g, '').replace('待重扫', ''))
       assert(badge === String(api.total), `角标 ${badge}，接口 total ${api.total}`)
       await waitCovers(page, '[data-testid=rescan-list]')
       let items = await listItems(page)
@@ -403,6 +404,7 @@ const shots = [
       const third = listTemp.files[2]
       await ctx.rev('POST', `/api/files/${third.file_id}/review`, { result: 'rejected', reject_reasons: ['dup'], comment: '和上一页重了' })
       await waitTotal(page, api.total + 1)
+      await page.waitForFunction((n) => document.querySelector('[data-testid=scan-tab-rescan]')?.textContent.replace(/\s+/g, '') === `待重扫${n}`, { timeout: 3000 }, api.total + 1)
       await page.waitForSelector(`[data-testid=rescan-item][data-file-id="${third.file_id}"]`, { timeout: 3000 })
       const first = listTemp.files[0]
       await rescanPage(ctx.scanner, first.file_id, 'P_01 重扫.png', pageBytes(listTemp.seed, 101))
@@ -488,6 +490,10 @@ const shots = [
     async prepare(page) {
       const ctx = await context()
       await page.waitForSelector('[data-testid=scan-page][data-mode=shell][data-state=ready]', { timeout: 15000 })
+      // M17-5b：先在“上传”那一格（热文件夹和上传队列），切换上写着待重扫的数；点“待重扫”看列表。
+      await page.waitForSelector('[data-testid=scan-page][data-tab=upload] [data-testid=hotfolder-card]')
+      await page.click('[data-testid=scan-tab-rescan]')
+      await page.waitForSelector('[data-testid=scan-page][data-tab=rescan]')
       await waitList(page)
       const api = await ctx.scanner('GET', `/api/projects/${ctx.project.id}/rescans?limit=500`)
       await waitTotal(page, api.total)
@@ -496,7 +502,7 @@ const shots = [
       const target = shellTemp.files[1]
       assert(items.some((i) => i.file_id === target.file_id && i.cover === 'loaded'), '壳模式的列表里要有临时文件夹的页，封面经 img 协议显示')
       await page.screenshot({ path: `${OUT}/m2-rescan-list-shell.png` })
-      console.log(`  ✓ 壳模式：左边热文件夹和上传队列，右边待重扫 ${api.total} 项（封面走壳的取图地址）`)
+      console.log(`  ✓ 壳模式：先是热文件夹和上传队列，点“待重扫”是 ${api.total} 项（封面走壳的取图地址）`)
 
       await page.click(`[data-testid=rescan-item][data-file-id="${target.file_id}"] [data-testid=rescan-item-upload]`)
       await page.waitForSelector(`[data-testid=rescan-dialog][data-file-id="${target.file_id}"]`, { timeout: 5000 })

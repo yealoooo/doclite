@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 文件目录右侧的详情面板（M1-10）：
+// 文件目录的 ⓘ 详情栏（M1-10；M17-5b 起默认收起，点工具栏的 ⓘ 才出现，收起时不挂载、不取快照和日志）：
 // - 选中一个文件：封面、file_id、位置、路径编码、当前快照（版本号、类型）、存储（名称、key）、
 //   规格（宽高、DPI、颜色模式、大小）、审核状态、文件日志；"查看快照历史"打开对话框。
 //   快照和日志在选中后去抖 150 ms 再取（Shift 区间选择、方向键移动时不连发）。
@@ -254,9 +254,6 @@ const summary = computed(() => {
         :file-id="file.file_id"
         :refresh-token="props.refreshToken + (props.catalogRefreshToken ?? 0)"
       />
-      <p class="-mt-2 text-xs leading-relaxed text-muted-foreground">
-        移动、改名都不会影响归类和审核，它们只认 file_id。
-      </p>
 
       <Button variant="outline" size="sm" data-testid="open-snapshots" @click="emit('snapshots', file)">
         <HistoryIcon />查看快照历史

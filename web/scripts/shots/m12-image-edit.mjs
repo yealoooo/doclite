@@ -549,7 +549,7 @@ const shots = [
       assert(f.review_status === 'pending' && f.review_round === 2 && f.version_no === 2, `修完回去再审：${JSON.stringify(f)}`)
       console.log(`  ✓ /scan 待重扫的"修图"原地进入；操作栏底部「${after}」；完成后回去再审（第 2 轮），离开待重扫列表`)
     },
-    { shot: { path: '/scan' } },
+    { shot: { path: '/scan?tab=rescan' } },
   ),
 
   shell(

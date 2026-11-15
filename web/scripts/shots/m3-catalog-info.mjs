@@ -157,6 +157,8 @@ async function openFiles(page, folderId, fileName) {
   for (const c of cells) {
     if ((await c.evaluate((el) => el.textContent)).includes(fileName)) {
       await c.click()
+      // M17-5b：详情栏默认收起，先点 ⓘ。
+      if (!(await page.$('[data-testid=detail-panel]'))) await page.click('[data-testid=toggle-inspector]')
       await page.waitForFunction((n) => document.querySelector('[data-testid=detail-file-name]')?.textContent?.trim() === n, { timeout: 5000 }, fileName)
       return
     }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 待重扫列表（M2-7，/scan 页的侧栏，壳和浏览器里都显示；参考 plan.html 的 p-upload Mockup 右栏）。
+// 待重扫列表（M2-7；M17-5b 起是 /scan 页"待重扫"那一格的内容，壳和浏览器里都显示。切到"上传"时只是藏起来，
+// 数据和实时刷新照常，`total` 事件把总数报给页面，显示在切换上）。
 //
 // - 数据来自 `GET /api/projects/{pid}/rescans`（当前项目，按文件夹 path_code、sort_no 排序），`total` 做角标；
 //   一页 200 个，"加载更多"跟着 next_cursor 取（按 file_id 去重）。
@@ -11,8 +12,8 @@
 // - 封面只取看得见的行（IntersectionObserver，上下各多取 300 px）。
 // - 实时：订阅当前项目的 SSE，files.changed、folders.changed、resync 和重连后去抖（300 ms，最多等 1 秒；上传期间
 //   连续不断时最多等 5 秒）重新取一次（取回已经加载的那么多，最多 2000 个）。重扫成功后对话框通知这里马上刷新。
-import { LoaderCircleIcon, RefreshCwIcon, ScanLineIcon, SlidersHorizontalIcon, TriangleAlertIcon } from '@lucide/vue'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { LoaderCircleIcon, RefreshCwIcon } from '@lucide/vue'
+import { defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { listRescans, RESCAN_PAGE_SIZE } from '@/api/rescans'
@@ -192,93 +193,78 @@ function openEdit(it: RescanItem) {
   editTarget.value = { file_id: it.file_id, file_name: it.file_name, review_status: 'rejected', review_round: it.review_round }
 }
 
-const badge = computed(() => (total.value === null ? '' : total.value > 999 ? '999+' : String(total.value)))
+const emit = defineEmits<{ total: [n: number | null] }>()
+watch(total, (n) => emit('total', n), { immediate: true })
 </script>
 
 <template>
-  <aside
-    class="flex w-80 shrink-0 flex-col border-l bg-sidebar/40"
+  <section
+    class="flex min-h-0 min-w-0 flex-1 flex-col"
     data-testid="rescan-list"
     :data-state="state"
     :data-total="total ?? ''"
     :data-stream="stream.state.value"
   >
-    <div class="flex h-11 shrink-0 items-center gap-2 border-b px-4">
-      <span class="text-sm font-semibold text-foreground">待重扫</span>
-      <span
-        v-if="badge"
-        class="text-xs font-medium tabular-nums"
-        :class="total ? 'text-destructive' : 'text-muted-foreground'"
-        data-testid="rescan-total"
-      >{{ badge }}</span>
-      <div class="flex-1" />
-      <button
-        type="button"
-        class="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-        title="刷新"
-        data-testid="rescan-refresh"
-        @click="reload"
-      >
-        <RefreshCwIcon class="size-3.5" :class="state === 'loading' ? 'animate-spin' : ''" />
-      </button>
-    </div>
-
-    <div class="flex shrink-0 gap-1.5 border-b bg-warn-soft/60 px-4 py-2 text-xs leading-relaxed text-foreground/85" data-testid="rescan-hint">
-      <TriangleAlertIcon class="mt-0.5 size-3.5 shrink-0 text-warn" />
-      <span><span class="font-medium text-warn">重扫件不要扫进热文件夹</span>（会被当成新的一页）。扫到别的目录，再点"上传重扫件"单独选择。</span>
+    <!-- 警告（重扫件扫进热文件夹会被当成新的一页）和刷新 -->
+    <div class="flex min-h-9 shrink-0 items-center gap-2 border-b px-5 py-1 text-xs">
+      <span class="min-w-0 flex-1 truncate text-warn" data-testid="rescan-hint">重扫件不要扫进热文件夹（会被当成新的一页）</span>
+      <Button variant="ghost" size="icon-sm" title="刷新" aria-label="刷新" data-testid="rescan-refresh" @click="reload">
+        <RefreshCwIcon :class="state === 'loading' ? 'animate-spin' : ''" />
+      </Button>
     </div>
 
     <div ref="scroller" class="min-h-0 flex-1 overflow-y-auto">
-      <div v-if="!project.current" class="p-4 text-sm text-muted-foreground">请先在左上角选择项目</div>
-      <div v-else-if="state === 'loading' || state === 'idle'" class="flex items-center gap-2 p-4 text-sm text-muted-foreground">
+      <div v-if="!project.current" class="p-5 text-muted-foreground">请先选择项目</div>
+      <div v-else-if="state === 'loading' || state === 'idle'" class="flex items-center gap-2 p-5 text-muted-foreground">
         <LoaderCircleIcon class="size-4 animate-spin" />正在读取待重扫的文件…
       </div>
       <ErrorState v-else-if="state === 'error'" class="py-10" :message="error ?? '读取失败'" @retry="reload" />
-      <div v-else-if="items.length === 0" class="p-4 text-sm text-muted-foreground" data-testid="rescan-empty">
-        <div class="font-medium text-foreground">没有待重扫的文件</div>
-        <p class="mt-1 text-xs">审核员驳回的页会出现在这里，带着原件位置和驳回原因。</p>
+      <div v-else-if="items.length === 0" class="flex h-40 items-center justify-center text-muted-foreground" data-testid="rescan-empty">
+        没有待重扫的文件
       </div>
-      <ul v-else class="divide-y">
+      <ul v-else>
         <li
           v-for="it in items"
           :key="it.file_id"
-          class="flex gap-3 px-4 py-3"
+          class="ui-row items-start gap-4 px-5 py-3"
           data-testid="rescan-item"
           :data-file-id="it.file_id"
         >
-          <FileCover :file-id="it.file_id" :info="images.get(it.file_id)" class="w-14 shrink-0 self-start" compact />
-          <div class="min-w-0 flex-1 space-y-0.5 text-xs">
-            <div class="truncate text-sm font-medium text-foreground" :title="`${it.folder_path}/${it.file_name}`" data-testid="rescan-item-name">
-              {{ it.folder_name }} / {{ it.file_name }}
+          <FileCover :file-id="it.file_id" :info="images.get(it.file_id)" class="w-12 shrink-0" compact />
+          <div class="min-w-0 flex-1 space-y-0.5">
+            <div class="flex min-w-0 items-baseline gap-2">
+              <span class="truncate font-medium text-foreground" :title="`${it.folder_path}/${it.file_name}`" data-testid="rescan-item-name">
+                {{ it.folder_name }} / {{ it.file_name }}
+              </span>
+              <span class="shrink-0 text-xs text-faint">第 {{ it.review_round }} 轮 · v{{ it.version_no }}</span>
             </div>
-            <div v-if="withinProject(it.folder_path)" class="truncate text-muted-foreground" :title="it.folder_path">
-              {{ withinProject(it.folder_path) }}
+            <div class="flex min-w-0 gap-2 text-xs text-muted-foreground">
+              <span v-if="withinProject(it.folder_path)" class="min-w-0 shrink truncate" :title="it.folder_path">{{ withinProject(it.folder_path) }}</span>
+              <span class="min-w-0 shrink-0 truncate" :title="it.folder_remark ?? ''" data-testid="rescan-item-remark">
+                原件：<template v-if="it.folder_remark"><span class="text-foreground">{{ it.folder_remark }}</span></template>
+                <template v-else>文件夹没有备注</template>
+                <template v-if="it.last_reject"> · {{ it.last_reject.reviewer_name }}</template>
+              </span>
             </div>
-            <div class="truncate text-foreground/80" :title="it.folder_remark ?? ''" data-testid="rescan-item-remark">
-              <template v-if="it.folder_remark">{{ it.folder_remark }}</template>
-              <span v-else class="text-muted-foreground">文件夹没有备注</span>
-              <template v-if="it.last_reject"> · {{ it.last_reject.reviewer_name }}</template>
-            </div>
-            <div class="text-destructive" data-testid="rescan-item-reasons">
+            <div class="text-xs text-destructive" data-testid="rescan-item-reasons">
               驳回：{{ it.last_reject ? it.last_reject.reasons.map(rejectReasonLabel).join('、') : '（找不到驳回记录）' }}
             </div>
             <div
               v-if="it.last_reject?.comment"
-              class="line-clamp-2 text-muted-foreground"
+              class="line-clamp-2 text-xs text-muted-foreground"
               :title="it.last_reject.comment"
               data-testid="rescan-item-comment"
             >
               说明：{{ it.last_reject.comment }}
             </div>
-            <div class="flex items-center gap-2 pt-1">
-              <Button size="xs" variant="outline" title="能修的问题（倒置、歪斜、黑边）直接修，修完回去再审" data-testid="rescan-item-edit" @click="openEdit(it)">
-                <SlidersHorizontalIcon />修图
-              </Button>
-              <Button size="xs" variant="outline" data-testid="rescan-item-upload" @click="openRescan(it)">
-                <ScanLineIcon />上传重扫件
-              </Button>
-              <span class="text-2xs text-muted-foreground">第 {{ it.review_round }} 轮 · v{{ it.version_no }}</span>
-            </div>
+          </div>
+          <div class="flex shrink-0 items-center gap-2 self-center">
+            <Button variant="outline" title="能修的问题（倒置、歪斜、黑边）直接修，修完回去再审" data-testid="rescan-item-edit" @click="openEdit(it)">
+              修图
+            </Button>
+            <Button variant="outline" data-testid="rescan-item-upload" @click="openRescan(it)">
+              上传重扫件
+            </Button>
           </div>
         </li>
       </ul>
@@ -289,12 +275,8 @@ const badge = computed(() => (total.value === null ? '' : total.value > 999 ? '9
       </div>
     </div>
 
-    <div class="shrink-0 border-t px-4 py-2 text-2xs leading-relaxed text-muted-foreground">
-      重扫件、修好的图都追加到原来的文件（新版本），文件名、位置和归类都不变；之后自动回到驳回它的审核人那里。
-    </div>
-
     <RescanDialog v-model:open="dialogOpen" :target="target" :project-id="project.currentId" @finished="reload" />
     <!-- 修图：修完回去再审，列表刷新后这一页离开 -->
     <ImageEditor v-if="editTarget" :files="[editTarget]" :file-id="editTarget.file_id" @close="editTarget = null" @saved="reload" />
-  </aside>
+  </section>
 </template>

@@ -3,11 +3,13 @@
 //
 // - 当前项目取自项目切换器（stores/project.ts）；当前文件夹在地址栏 `?folder=<id>`（没有就是根文件夹），
 //   前进后退能在文件夹之间切换。打开别的项目里的文件夹链接时，能进那个项目就自动切过去。
-// - 左侧目录树（FolderTree，按需加载）；顶部面包屑（`GET /api/folders/{id}`）；主区图标和列表两种视图
-//   （FileGrid，按行虚拟化）；右侧详情（FileDetailPanel）；快照历史对话框。
-// - 排列（M11-4）：文件夹摘要那一行的下拉框——扫描顺序（默认，children 接口的顺序 sort_no、名称）、文件名、入库时间，
+// - 布局（M17-5b，requirements 5.13）：左边目录树（FolderTree，按需加载），右边图标或列表（FileGrid，按行虚拟化）。
+//   工具栏：后退、前进、当前文件夹名（点开是从根到这里的路径，点一级跳过去）、页数和备注（灰字）、图标 / 列表、搜索、
+//   ⓘ（详情栏 FileDetailPanel，默认收起）、"…"（新建文件夹、转到…、当前文件夹的名称和备注、排列、只看已驳回）、
+//   蓝色"上传"（上传文件 / 上传文件夹）。选了东西底部浮出选择栏；封存、修改中是工具栏下的一条细横条。
+// - 排列（M11-4）："…"菜单里——扫描顺序（默认，children 接口的顺序 sort_no、名称）、文件名、入库时间，
 //   只在本页排，记在 localStorage。
-// - 文件名搜索（M11-4）：顶栏的搜索框（去抖 300 ms）搜当前文件夹和它的子文件夹（FileSearchResults 替换主区），点一个
+// - 文件名搜索（M11-4）：工具栏的搜索框（去抖 300 ms）搜当前文件夹和它的子文件夹（FileSearchResults 替换主区），点一个
 //   结果跳到它的文件夹并选中、滚到它；Esc 或清空回到列表。
 // - 调序（M11-4）：选中文件的"移到第…页"（右键菜单、选择栏；MoveToPositionDialog）。只在按扫描顺序排、没在搜索、
 //   文件夹没封存时可用，否则置灰并写原因。
@@ -15,7 +17,8 @@
 //   文件夹（当前文件夹、它的子文件夹、面包屑上的、树上已加载的）；`resync` 或断线重连后整体刷新。
 //   当前文件夹被删掉时回到上一级。
 // - 整理（M1-12，useFileActions）：新建文件夹、改名、改备注、移动、复制、删除、下载原图；右键菜单包在主区外面，
-//   按单元格的 data-key 定位条目（右键没选中的条目时先单选它）；底部的选择栏放同样的操作；F2、Delete、Ctrl/⌘+C。
+//   按单元格的 data-key 定位条目（右键没选中的条目时先单选它）；浮出的选择栏放常用的（修图、移动、下载、删除，
+//   "…"里是移到第…页、复制）；F2、Delete、Ctrl/⌘+C。
 // - 上传（M1-12）：只在客户端里，调 `pick_and_enqueue_upload`（上传进度在 /scan 页看）；浏览器里提示"请在客户端中使用"。
 // - 查看原图（M2-4，Q11）：文件的右键菜单"查看原图"打开全屏的 OriginalViewerDialog（OpenSeadragon），可以在当前文件夹的
 //   文件之间切换、对比上一版。
@@ -23,7 +26,7 @@
 //   编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、有能力 imageops 时，否则提示"请在客户端中使用 / 请升级客户端"），
 //   工具栏的 ‹ › 在当前文件夹的文件之间换页；完成、取消后回到这里（从看原图进的回到看原图），列表、详情跟着刷新。
 // - 选了多页时选择栏"修图"（有图像处理菜单的人）跳到 /image，地址带当前文件夹，选中的页放在 history.state 里（那边预先选好）。
-// - 重扫件（M2-7）：文件夹摘要那一行的"只看已驳回"筛选（只筛当前文件夹直接放的文件，子文件夹照常显示）；一个已驳回的
+// - 重扫件（M2-7）："…"菜单里的"只看已驳回"筛选（开着时工具栏上有一个可以点掉的标记）（只筛当前文件夹直接放的文件，子文件夹照常显示）；一个已驳回的
 //   文件在右键菜单和选择栏里有"上传重扫件"（RescanDialog：客户端里走 `pick_and_rescan`）。
 // - 封存（M9，requirements 5.5"封存"、5.9"/files 也显示同样的横条和状态"）：打开的文件夹已归档时顶部横条（SealBanner：
 //   紫色已封存、青色修改中）。已封存的文件夹里新建文件夹、上传、复制、改名、移动、删除的按钮和右键菜单置灰并写原因
@@ -32,17 +35,20 @@
 //   行上显示归档状态（FileGrid）；树上修改中的文件夹带青点。任何写操作碰到 409 `folder_archived`（例如把文件移进
 //   封存的文件夹）给 server 的说明和"去归类页查看"（useFileActions）。
 import {
+  ChevronDownIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   CopyIcon,
   DownloadIcon,
+  EllipsisIcon,
   EyeIcon,
-  FilterIcon,
   FolderInputIcon,
   FolderOpenIcon,
   FolderPlusIcon,
   FolderUpIcon,
   HistoryIcon,
   ImageIcon,
+  InfoIcon,
   ListOrderedIcon,
   LoaderCircleIcon,
   NotebookPenIcon,
@@ -70,16 +76,25 @@ import PageHeader from '@/components/app/PageHeader.vue'
 import StreamStatus from '@/components/app/StreamStatus.vue'
 import SealBanner from '@/components/catalog/SealBanner.vue'
 import UnsealDialog from '@/components/catalog/UnsealDialog.vue'
-import { type Entry, fileKey, sortFiles, toEntries, useSortMode, useViewMode } from '@/components/files/entries'
+import { type Entry, fileKey, type SortMode, sortFiles, toEntries, useSortMode, useViewMode } from '@/components/files/entries'
 import FileGrid, { type GridCommand } from '@/components/files/FileGrid.vue'
 import FolderPicker, { type PickedFolder } from '@/components/files/FolderPicker.vue'
+import FolderGlyph from '@/components/files/FolderGlyph.vue'
 import FolderTree from '@/components/files/FolderTree.vue'
 import RescanDialog from '@/components/files/RescanDialog.vue'
 import SnapshotHistoryDialog from '@/components/files/SnapshotHistoryDialog.vue'
 import ViewModeToggle from '@/components/files/ViewModeToggle.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { NativeSelect } from '@/components/ui/native-select'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -124,6 +139,22 @@ const tree = useFolderTree()
 const view = useViewMode('doclite.files.view')
 /** 文件的排列（M11-4，同样记在 localStorage）。 */
 const sortMode = useSortMode('doclite.files.sort')
+const SORT_MODES: { value: SortMode; label: string }[] = [
+  { value: 'scan', label: '按扫描顺序' },
+  { value: 'name', label: '按文件名' },
+  { value: 'created', label: '按入库时间' },
+]
+/** ⓘ 详情栏（默认收起）。 */
+const inspectorOpen = ref(false)
+
+/** 后退、前进：只在文件夹之间走（上一个、下一个地址也是这一页时才能点）。 */
+function historyIsFiles(dir: 'back' | 'forward') {
+  void route.fullPath
+  const to: unknown = window.history.state?.[dir]
+  return typeof to === 'string' && to.split(/[?#]/)[0] === route.path
+}
+const canBack = computed(() => historyIsFiles('back'))
+const canForward = computed(() => historyIsFiles('forward'))
 
 // ---------- 当前文件夹和列表 ----------
 
@@ -651,67 +682,169 @@ function onRescanFinished() {
     :data-list="listState"
   >
     <PageHeader>
-      <template #meta>
-        <nav
-          v-if="crumbs.length"
-          class="flex min-w-0 items-center gap-0.5 border-l pl-3 text-sm"
-          aria-label="当前位置"
-          data-testid="breadcrumb"
-        >
-          <template v-for="(c, i) in crumbs" :key="c.id">
-            <ChevronRightIcon v-if="i > 0" class="size-3.5 shrink-0 text-muted-foreground" />
-            <span
-              v-if="i === crumbs.length - 1"
-              class="truncate font-medium text-foreground"
-              :class="i === 0 ? 'max-w-64' : 'max-w-56'"
-              data-testid="breadcrumb-current"
-            >{{ c.folder_name }}</span>
+      <template v-if="project.current" #lead>
+        <div class="-ml-1.5 flex shrink-0 items-center">
+          <Button variant="ghost" size="icon-sm" title="后退" aria-label="后退" :disabled="!canBack" data-testid="folder-back" @click="router.back()">
+            <ChevronLeftIcon />
+          </Button>
+          <Button variant="ghost" size="icon-sm" title="前进" aria-label="前进" :disabled="!canForward" data-testid="folder-forward" @click="router.forward()">
+            <ChevronRightIcon />
+          </Button>
+        </div>
+      </template>
+      <template #title="{ text }">
+        <!-- 当前文件夹名；点开是从根到这里的路径，点一级跳过去。 -->
+        <DropdownMenu v-if="project.current && crumbs.length">
+          <DropdownMenuTrigger as-child>
             <button
-              v-else
               type="button"
-              class="max-w-40 truncate rounded px-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-              :title="c.folder_name"
-              @click="navigate(c.id)"
+              class="-mx-1.5 flex max-w-72 items-center gap-1 rounded-md px-1.5 py-0.5 outline-none hover:bg-fill focus-visible:bg-fill data-[state=open]:bg-fill"
+              :title="location"
+              aria-label="当前位置"
+              data-testid="breadcrumb-trigger"
             >
-              {{ c.folder_name }}
+              <span class="truncate" data-testid="breadcrumb-current">{{ crumbs[crumbs.length - 1]!.folder_name }}</span>
+              <ChevronDownIcon class="size-3.5 shrink-0 text-muted-foreground" />
             </button>
-          </template>
-        </nav>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" class="max-w-96 min-w-52" data-testid="breadcrumb">
+            <DropdownMenuCheckboxItem
+              v-for="(c, i) in crumbs"
+              :key="c.id"
+              :model-value="i === crumbs.length - 1"
+              :style="{ paddingLeft: `${10 + i * 14}px` }"
+              data-testid="breadcrumb-item"
+              @select="i < crumbs.length - 1 && navigate(c.id)"
+            >
+              <FolderGlyph class="size-4" />
+              <span class="truncate">{{ c.folder_name }}</span>
+            </DropdownMenuCheckboxItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <template v-else>{{ text }}</template>
+      </template>
+      <template #meta>
+        <template v-if="project.current && folder && children">
+          <span class="flex min-w-0 items-center gap-1.5 text-muted-foreground" data-testid="folder-summary">
+            <span class="shrink-0 tabular-nums">
+              <template v-if="counts.files || !counts.folders">{{ counts.files }} 页</template>
+              <template v-if="counts.files && counts.folders"> · </template>
+              <template v-if="counts.folders">{{ counts.folders }} 个文件夹</template>
+            </span>
+            <span v-if="folder.remark" class="truncate" :title="folder.remark" data-testid="folder-remark">· 原件：{{ folder.remark }}</span>
+            <span v-if="sortMode !== 'scan'" class="shrink-0" data-testid="sort-note">· {{ SORT_MODES.find((m) => m.value === sortMode)?.label }}排列</span>
+          </span>
+          <!-- M2-7：只看已驳回开着时的标记，点一下取消。 -->
+          <button
+            v-if="rejectedOnly"
+            type="button"
+            class="flex shrink-0 items-center gap-1 rounded-md bg-fill px-2 py-0.5 text-xs text-foreground hover:bg-fill-strong"
+            title="取消筛选"
+            data-testid="filter-rejected-clear"
+            @click="rejectedOnly = false"
+          >
+            只看已驳回<XIcon class="size-3 text-muted-foreground" />
+          </button>
+        </template>
       </template>
       <template #actions>
         <StreamStatus v-if="project.current" :state="stream.state.value" />
-        <!-- M11-4：在当前文件夹和它的子文件夹里按文件名搜。 -->
-        <div v-if="project.current" class="relative w-56">
-          <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            v-model="searchInput"
-            class="h-8 pr-7 pl-7"
-            placeholder="搜索文件名…"
-            maxlength="100"
-            aria-label="在当前文件夹和子文件夹里搜索文件名"
-            data-testid="file-search"
-            @keydown.esc.prevent="clearSearch()"
-          />
-          <button
-            v-if="searchInput"
-            type="button"
-            class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
-            aria-label="清空搜索"
-            @click="clearSearch()"
+        <template v-if="project.current">
+          <ViewModeToggle v-model="view" />
+          <!-- M11-4：在当前文件夹和它的子文件夹里按文件名搜。 -->
+          <div class="relative w-44">
+            <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              v-model="searchInput"
+              class="pr-7 pl-7"
+              placeholder="搜索文件名…"
+              maxlength="100"
+              aria-label="在当前文件夹和子文件夹里搜索文件名"
+              data-testid="file-search"
+              @keydown.esc.prevent="clearSearch()"
+            />
+            <button
+              v-if="searchInput"
+              type="button"
+              class="absolute top-1/2 right-1.5 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+              aria-label="清空搜索"
+              @click="clearSearch()"
+            >
+              <XIcon class="size-3.5" />
+            </button>
+          </div>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="详情"
+            aria-label="详情"
+            :aria-pressed="inspectorOpen"
+            :class="inspectorOpen ? 'bg-fill text-primary' : ''"
+            data-testid="toggle-inspector"
+            @click="inspectorOpen = !inspectorOpen"
           >
-            <XIcon class="size-3.5" />
-          </button>
-        </div>
-        <Button
-          v-if="project.current"
-          variant="outline"
-          size="sm"
-          data-testid="goto-folder"
-          @click="pickerOpen = true"
-        >
-          <FolderInputIcon />转到…
-        </Button>
-        <ViewModeToggle v-model="view" />
+            <InfoIcon />
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="icon-sm" title="更多" aria-label="更多" data-testid="more-menu"><EllipsisIcon /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="w-56" data-testid="more-menu-content">
+              <DropdownMenuLabel v-if="sealed" class="text-xs leading-relaxed font-normal text-muted-foreground" data-testid="more-sealed-note">
+                {{ SEALED_REASON }}
+              </DropdownMenuLabel>
+              <DropdownMenuItem :disabled="!folder || sealed" data-testid="new-folder" @select="actions.newFolder()">
+                <FolderPlusIcon />新建文件夹
+              </DropdownMenuItem>
+              <DropdownMenuItem data-testid="goto-folder" @select="pickerOpen = true">
+                <FolderInputIcon />转到…
+              </DropdownMenuItem>
+              <DropdownMenuItem :disabled="!folder" data-testid="more-edit-current" @select="actions.editCurrentFolder()">
+                <NotebookPenIcon />{{ folder?.parent_id ? '当前文件夹的名称和备注…' : '当前文件夹的备注…' }}
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <!-- M11-4：排列（只在本页排；归档按扫描顺序）。 -->
+              <DropdownMenuLabel>排列</DropdownMenuLabel>
+              <DropdownMenuCheckboxItem
+                v-for="m in SORT_MODES"
+                :key="m.value"
+                :model-value="sortMode === m.value"
+                :data-testid="`file-sort-${m.value}`"
+                @select="sortMode = m.value"
+              >
+                {{ m.label }}
+              </DropdownMenuCheckboxItem>
+              <DropdownMenuSeparator />
+              <!-- M2-7：只看已驳回（当前文件夹直接放的文件）。 -->
+              <DropdownMenuCheckboxItem
+                :model-value="rejectedOnly"
+                :disabled="!folder || (rejectedCount === 0 && !rejectedOnly)"
+                data-testid="filter-rejected"
+                :data-active="rejectedOnly"
+                :data-count="rejectedCount"
+                @select="rejectedOnly = !rejectedOnly"
+              >
+                <span class="flex-1">只看已驳回</span>
+                <span class="text-xs tabular-nums" :class="rejectedCount ? 'text-destructive' : 'text-muted-foreground'">{{ rejectedCount }}</span>
+              </DropdownMenuCheckboxItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <!-- 上传（M1-12）：传到当前文件夹；封存的文件夹不能传。 -->
+          <GuardedButton v-if="sealReason" :reason="sealReason" data-testid="upload-button">上传</GuardedButton>
+          <DropdownMenu v-else>
+            <DropdownMenuTrigger as-child>
+              <Button :disabled="!folder" data-testid="upload-button">上传</Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="w-40" data-testid="upload-menu">
+              <DropdownMenuItem data-testid="upload-files" @select="actions.startUpload('files')">
+                <UploadIcon />上传文件
+              </DropdownMenuItem>
+              <DropdownMenuItem data-testid="upload-folder" @select="actions.startUpload('folder')">
+                <FolderUpIcon />上传文件夹
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </template>
       </template>
     </PageHeader>
 
@@ -741,61 +874,12 @@ function onRescanFinished() {
       </aside>
 
       <section class="relative flex min-w-0 flex-1 flex-col">
-        <div class="flex h-10 shrink-0 items-center gap-2 border-b px-4 text-xs text-muted-foreground" data-testid="folder-summary">
-          <template v-if="folder && children">
-            <span class="shrink-0">{{ counts.folders }} 个文件夹 · {{ counts.files }} 个文件</span>
-            <template v-if="folder.remark">
-              <span>·</span>
-              <span class="truncate" :title="folder.remark" data-testid="folder-remark">原件：{{ folder.remark }}</span>
-            </template>
-          </template>
-          <!-- M2-7：只看已驳回（当前文件夹直接放的文件）。 -->
-          <button
-            v-if="folder && children && (rejectedCount > 0 || rejectedOnly)"
-            type="button"
-            class="ml-1 flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs transition-colors"
-            :class="rejectedOnly ? 'bg-fill-strong font-medium text-destructive' : 'text-destructive hover:bg-fill'"
-            :aria-pressed="rejectedOnly"
-            :title="rejectedOnly ? '显示全部文件' : '只看这个文件夹里已驳回、等重扫的文件'"
-            data-testid="filter-rejected"
-            :data-active="rejectedOnly"
-            @click="rejectedOnly = !rejectedOnly"
-          >
-            <FilterIcon class="size-3" />已驳回 {{ rejectedCount }}
-          </button>
-          <div class="flex-1" />
-          <!-- 整理和上传（M1-12）：作用于当前文件夹。 -->
-          <div class="flex shrink-0 items-center gap-1.5">
-            <GuardedButton variant="outline" size="xs" :reason="sealReason" :disabled="!folder" data-testid="new-folder" @click="actions.newFolder()">
-              <FolderPlusIcon />新建文件夹
-            </GuardedButton>
-            <GuardedButton variant="outline" size="xs" :reason="sealReason" :disabled="!folder" data-testid="upload-files" @click="actions.startUpload('files')">
-              <UploadIcon />上传文件
-            </GuardedButton>
-            <GuardedButton variant="outline" size="xs" :reason="sealReason" :disabled="!folder" data-testid="upload-folder" @click="actions.startUpload('folder')">
-              <FolderUpIcon />上传文件夹
-            </GuardedButton>
-          </div>
-          <!-- M11-4：排列（只在本页排；归档按扫描顺序）。 -->
-          <NativeSelect
-            v-model="sortMode"
-            size="xs"
-            class="shrink-0"
-            aria-label="文件的排列方式"
-            title="只影响这里的显示；归档按扫描顺序排页"
-            data-testid="file-sort"
-          >
-            <option value="scan">按扫描顺序</option>
-            <option value="name">按文件名</option>
-            <option value="created">按入库时间</option>
-          </NativeSelect>
-        </div>
-
-        <!-- 封存横条（M9） -->
+        <!-- 封存、修改中：工具栏下的一条细横条（M9） -->
         <SealBanner
           v-if="folder?.archive"
           :archive="folder.archive"
           where="files"
+          thin
           :can-catalog="canCatalog"
           @unseal="askUnseal"
           @open-catalog="openCatalog"
@@ -828,7 +912,7 @@ function onRescanFinished() {
                 data-testid="rejected-empty"
               >
                 <span>这个文件夹里没有已驳回的文件</span>
-                <span class="text-xs">子文件夹里的不在这里显示；全部待重扫的文件在「扫描上传」页的待重扫列表里</span>
+                <span class="text-xs text-faint">子文件夹里的不在这里显示</span>
               </div>
               <div
                 v-else-if="entries.length === 0"
@@ -967,77 +1051,83 @@ function onRescanFinished() {
           </ContextMenuContent>
         </ContextMenu>
 
+        <!-- 选了东西才出现的选择栏：常用的在上面，其余在"…"和右键菜单 -->
         <div
           v-if="selection.count.value > 0"
-          class="flex h-9 shrink-0 items-center gap-1 border-t bg-muted/60 px-4 text-xs text-foreground"
+          class="absolute bottom-5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-popover/90 py-1.5 pr-2 pl-4 whitespace-nowrap shadow-overlay backdrop-blur-xl"
           data-testid="selection-bar"
           :data-kind="actions.kind.value"
         >
-          <span class="mr-2">已选 {{ selection.count.value }} 项</span>
+          <span class="mr-1 shrink-0 text-muted-foreground">选中 {{ selection.count.value }} 项</span>
           <template v-if="actions.kind.value === 'file' || actions.kind.value === 'files'">
-            <GuardedButton variant="ghost" size="xs" :reason="sealReason" data-testid="bar-move" @click="actions.moveSelected()">
-              <FolderInputIcon />移动到…
-            </GuardedButton>
-            <GuardedButton variant="ghost" size="xs" :reason="reorderReason" data-testid="bar-position" @click="openPosition()">
-              <ListOrderedIcon />移到第…页
-            </GuardedButton>
-            <GuardedButton variant="ghost" size="xs" :reason="sealReason" data-testid="bar-copy" @click="actions.copySelected()">
-              <CopyIcon />复制
+            <Button v-if="actions.kind.value === 'file' || canBatch" variant="outline" class="rounded-full" data-testid="bar-edit-image" @click="editSelected()">
+              修图
+            </Button>
+            <!-- M2-7 -->
+            <Button v-if="rescanFile" variant="outline" class="rounded-full" data-testid="bar-rescan" @click="openRescan(rescanFile)">
+              上传重扫件
+            </Button>
+            <GuardedButton variant="outline" class="rounded-full" :reason="sealReason" data-testid="bar-move" @click="actions.moveSelected()">
+              移动…
             </GuardedButton>
             <Button
               v-if="actions.kind.value === 'file'"
-              variant="ghost"
-              size="xs"
+              variant="outline"
+              class="rounded-full"
+              title="下载原图"
               data-testid="bar-download"
               @click="actions.downloadOriginal()"
             >
-              <DownloadIcon />下载原图
+              下载
             </Button>
-            <Button v-if="actions.kind.value === 'file' || canBatch" variant="ghost" size="xs" data-testid="bar-edit-image" @click="editSelected()">
-              <SlidersHorizontalIcon />修图
-            </Button>
-            <!-- M2-7 -->
-            <Button v-if="rescanFile" variant="ghost" size="xs" data-testid="bar-rescan" @click="openRescan(rescanFile)">
-              <RescanIcon />上传重扫件
-            </Button>
-            <GuardedButton
-              variant="ghost"
-              size="xs"
-              class="text-destructive hover:text-destructive"
-              :reason="sealReason"
-              data-testid="bar-delete"
-              @click="actions.deleteSelected()"
-            >
-              <Trash2Icon />删除
+            <GuardedButton variant="destructive" class="rounded-full" :reason="sealReason" data-testid="bar-delete" @click="actions.deleteSelected()">
+              删除
             </GuardedButton>
+            <DropdownMenu>
+              <DropdownMenuTrigger as-child>
+                <Button variant="ghost" size="icon-sm" class="rounded-full" title="更多" aria-label="更多" data-testid="bar-more"><EllipsisIcon /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="end" class="w-56" data-testid="bar-more-content">
+                <DropdownMenuLabel
+                  v-if="reorderReason || sealReason"
+                  class="text-xs leading-relaxed font-normal text-muted-foreground"
+                  data-testid="bar-more-note"
+                >{{ sealReason ?? reorderReason }}</DropdownMenuLabel>
+                <DropdownMenuItem :disabled="!!reorderReason" data-testid="bar-position" :data-blocked="reorderReason ?? undefined" @select="openPosition()">
+                  <ListOrderedIcon />移到第…页
+                </DropdownMenuItem>
+                <DropdownMenuItem :disabled="sealed" data-testid="bar-copy" @select="actions.copySelected()">
+                  <CopyIcon />复制
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </template>
           <template v-else-if="actions.kind.value === 'folder'">
-            <GuardedButton variant="ghost" size="xs" :reason="selectedFolderSealed ? FOLDER_SEALED_REASON : null" data-testid="bar-rename" @click="actions.renameSelected()">
-              <PencilIcon />重命名
+            <GuardedButton variant="outline" class="rounded-full" :reason="selectedFolderSealed ? FOLDER_SEALED_REASON : null" data-testid="bar-rename" @click="actions.renameSelected()">
+              重命名
             </GuardedButton>
-            <GuardedButton variant="ghost" size="xs" :reason="selectedFolderSealed ? FOLDER_SEALED_REASON : null" data-testid="bar-move" @click="actions.moveSelected()">
-              <FolderInputIcon />移动到…
+            <GuardedButton variant="outline" class="rounded-full" :reason="selectedFolderSealed ? FOLDER_SEALED_REASON : null" data-testid="bar-move" @click="actions.moveSelected()">
+              移动…
             </GuardedButton>
             <GuardedButton
-              variant="ghost"
-              size="xs"
-              class="text-destructive hover:text-destructive"
+              variant="destructive"
+              class="rounded-full"
               :reason="selectedFolderSealed ? FOLDER_SEALED_REASON : null"
               data-testid="bar-delete"
               @click="actions.deleteSelected()"
             >
-              <Trash2Icon />删除
+              删除
             </GuardedButton>
           </template>
           <span v-else class="text-muted-foreground">{{ actions.kind.value === 'folders' ? '文件夹一次只能操作一个' : '文件夹和文件要分开操作' }}</span>
-          <div class="flex-1" />
-          <button type="button" class="text-muted-foreground hover:text-foreground" @click="selection.clear()">
-            取消选择（Esc）
-          </button>
+          <Button variant="ghost" size="icon-sm" class="rounded-full" title="取消选择（Esc）" aria-label="取消选择" @click="selection.clear()">
+            <XIcon />
+          </Button>
         </div>
       </section>
 
-      <aside class="w-72 shrink-0 overflow-y-auto border-l">
+      <!-- ⓘ 详情栏：选中的文件、文件夹（没选时是当前文件夹）的全部信息 -->
+      <aside v-if="inspectorOpen" class="ui-inspector">
         <FileDetailPanel
           :focus="focusEntry"
           :selected="selectedEntries"

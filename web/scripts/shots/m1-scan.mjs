@@ -417,7 +417,9 @@ export default {
         const remark = await texts(page, '[data-testid=hotfolder-remark]')
         expect(remark[0]?.includes('3 号库 A 架 12 层'), `要显示目标文件夹的备注：${remark}`)
         const headline = await texts(page, '[data-testid=hotfolder-headline]')
-        expect(headline[0]?.includes(TARGET_PATH.join('/')), `标题要写出目标：${headline}`)
+        expect(headline[0]?.includes(WATCH) && headline[0]?.includes(TARGET_PATH.join('/')), `顶上那一条要写出监控目录和目标：${headline}`)
+        const state = await texts(page, '[data-testid=hotfolder-state]')
+        expect(state[0] === '监控中', `状态应是“监控中”：${state}`)
       },
       // 截图之后：点失败行的"重试"，页面调 upload_retry_failed，这一行变成"等待写入完成"，失败数变成 0。
       async after(page) {
@@ -725,7 +727,7 @@ export default {
           // 换到 DEMO-A：还没保存的目标属于 DEMO-B，清掉。
           await switchTo('DEMO-A')
           const cleared = await targetText()
-          expect(!cleared.includes(newFolderCtx.name) && cleared.includes('还没选'), `换项目后没保存的目标应该清掉：${cleared}`)
+          expect(!cleared.includes(newFolderCtx.name) && cleared.includes('选择…'), `换项目后没保存的目标应该清掉：${cleared}`)
 
           // 换回来，重新选这个文件夹，开始监听。
           await switchTo(NEW_FOLDER_PROJECT)

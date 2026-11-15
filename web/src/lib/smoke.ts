@@ -904,7 +904,7 @@ async function checkScanPage() {
   await waitForSelector('[data-testid=scan-page][data-state=ready]')
   await waitForSelector('[data-testid=hotfolder-card]')
   const tiles = Object.fromEntries(
-    [...document.querySelectorAll('[data-testid=queue-stats] button')].map((b) => [
+    [...document.querySelectorAll('[data-testid=queue-stats] button[data-testid^=tile-]')].map((b) => [
       (b.getAttribute('data-testid') ?? '').replace('tile-', ''),
       b.querySelector('[data-testid=tile-count]')?.textContent?.trim() ?? '',
     ]),

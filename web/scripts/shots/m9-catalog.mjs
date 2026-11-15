@@ -327,10 +327,19 @@ export default {
         // 打开封存的文件夹：横条、按钮置灰。
         await openFilesPage(page, ctx.subs[0].id)
         const b = await bannerState(page, '[data-testid=files-page]')
-        assert(b?.state === 'sealed' && b.text.includes('解除封存去修改'), `横条不对：${JSON.stringify(b)}`)
+        assert(b?.state === 'sealed' && b.text.includes('已封存') && b.text.includes('解除封存'), `横条不对：${JSON.stringify(b)}`)
+        // M17-5b：上传是工具栏的一个按钮（上传文件 / 上传文件夹是它的下拉），新建文件夹在"…"菜单里。
         const blocked = await page.$$eval('[data-blocked]', (els) => els.map((e) => e.querySelector('button')?.dataset.testid))
-        assert(['new-folder', 'upload-files', 'upload-folder'].every((t) => blocked.includes(t)), `新建、上传应置灰：${blocked}`)
-        console.log('  /files：紫色横条，新建文件夹、上传文件、上传文件夹置灰')
+        assert(blocked.includes('upload-button'), `上传应置灰：${blocked}`)
+        await page.click('[data-testid=more-menu]')
+        await page.waitForSelector('[role=menu] [data-testid=new-folder]', { visible: true })
+        const menu = await page.$eval('[role=menu]', (el) => ({
+          newFolder: el.querySelector('[data-testid=new-folder]')?.hasAttribute('data-disabled'),
+          note: el.querySelector('[data-testid=more-sealed-note]')?.textContent ?? '',
+        }))
+        assert(menu.newFolder && menu.note.includes('已归档并封存'), `"…"里新建文件夹应置灰并写原因：${JSON.stringify(menu)}`)
+        await page.keyboard.press('Escape')
+        console.log('  /files：细横条"已封存"，上传置灰（悬停有原因），"…"里新建文件夹置灰并写原因')
       },
     },
     {

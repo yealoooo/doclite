@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 热文件夹的设置和开关（M1-13，参考 p-upload Mockup 的"正在监听 … → 上传到 …"）。
+// 热文件夹的设置和开关（M1-13；M17-5b 起是 /scan 顶上的一条："监控这个文件夹 → 存到 · 监控中 · 暂停 / 开始"，
+// 点"监控这个文件夹""存到"那一块就是修改；下面一行灰字是原件位置、扫描参数建议、监控方式）。
 //
 // - 监控目录用系统对话框选（`hotfolder_pick_dir`，壳记住选中的目录，页面不能随便指定本机路径）；
 //   目标文件夹用 FolderPicker 在当前项目里选，底部有"新建文件夹"。显示目标文件夹所在的项目、路径和备注（原件位置）。
@@ -8,7 +9,7 @@
 // - 开始、暂停：`hotfolder_start`、`hotfolder_pause`（暂停 = 停止监控 + 不再开始热文件夹的项，正在传的传完）。
 // - 配置里的服务器和当前服务器不一样（换过服务器）：提示重新选目标文件夹，不能开始。
 // - M11-5：显示当前项目的扫描参数建议（项目设置里的；都没设时不显示），只是提示。
-import { FolderInputIcon, FolderOpenIcon, FolderSyncIcon, LoaderCircleIcon, PauseIcon, PlayIcon, TriangleAlertIcon } from '@lucide/vue'
+import { ChevronRightIcon, LoaderCircleIcon } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
@@ -35,8 +36,6 @@ import NewFolderDialog from './NewFolderDialog.vue'
 const props = defineProps<{
   hotfolder: HotFolderStatus | null
   queue: QueueStatus | null
-  /** 壳的平台（`windows`、`macos`），说明文字里的路径分隔符按它来。 */
-  platform: string
   /**
    * 调热文件夹的命令（useUploadQueue 的 `withHotfolder`）：命令返回的状态由它写回页面；命令执行期间收到过
    * `hotfolder:state` 事件时不用返回值覆盖（事件更新）。
@@ -48,7 +47,6 @@ const project = useProjectStore()
 
 const config = computed(() => props.hotfolder?.config ?? null)
 const running = computed(() => props.hotfolder?.running ?? false)
-const sep = computed(() => (props.platform === 'windows' ? '\\' : '/'))
 /** 配置里的目标属于另一个服务器（换过服务器地址）。 */
 const otherServer = computed(() => {
   const c = config.value
@@ -259,127 +257,89 @@ async function pause() {
 /** 热文件夹的状态还没读到（页面刚打开）。 */
 const loading = computed(() => props.hotfolder === null)
 
-const headline = computed(() => {
-  if (loading.value) return '正在读取热文件夹…'
-  if (!config.value && !pendingDir.value && !pendingTarget.value) return '设置热文件夹'
-  if (running.value) return '正在监听'
-  return config.value ? '热文件夹已暂停' : '设置热文件夹'
+const stateText = computed(() => {
+  if (loading.value) return '正在读取…'
+  if (running.value) return '监控中'
+  return config.value ? '已暂停' : '未设置'
 })
 </script>
 
 <template>
   <section
-    class="rounded-lg shadow-outline"
+    class="shrink-0 border-b"
     data-testid="hotfolder-card"
     :data-running="running ? 'true' : 'false'"
     :data-configured="config ? 'true' : 'false'"
   >
-    <!-- 标题行：状态 + 开始 / 暂停 -->
-    <div class="flex items-start gap-3 border-b px-4 py-3.5">
-      <span
-        class="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg bg-fill"
-        :class="running ? 'text-primary' : 'text-muted-foreground'"
-      >
-        <FolderSyncIcon class="size-4.5" :class="running ? 'animate-pulse' : ''" />
-      </span>
-      <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-semibold text-foreground" data-testid="hotfolder-headline">
-          <span>{{ headline }}</span>
-          <template v-if="running && shownDir && shownTarget">
-            <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-normal">{{ shownDir }}</code>
-            <span class="font-normal text-muted-foreground">→ 上传到</span>
-            <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs font-normal">{{ shownTarget.path }}</code>
-          </template>
-        </div>
-        <p class="mt-1 text-xs leading-relaxed text-muted-foreground">
-          本地子文件夹会在服务器上建成同名文件夹，例如
-          <code class="font-mono">{{ shownDir ?? (sep === '\\' ? 'D:\\Scan\\Out' : '~/Scan/Out') }}{{ sep }}盒 WS-2025-004{{ sep }}</code>
-          对应 <code class="font-mono">{{ (shownTarget?.path ?? '/目标文件夹').replace(/\/$/, '') }}/盒 WS-2025-004/</code>。
-          客户端会等文件写完再上传，同一个子文件夹里按文件名顺序上传；失败自动重试，断网或服务器重启后接着传（整个文件重传）。
-          上传后本地文件留在原处。
-        </p>
-        <p v-if="scanHint" class="mt-1.5 text-xs text-muted-foreground" title="项目设置里的建议，只是提示，不限制上传" data-testid="hotfolder-scan-hint">
-          扫描参数建议：<span class="font-medium text-foreground">{{ scanHint }}</span>
-        </p>
-        <p v-if="running" class="mt-1.5 flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="hotfolder-scan">
-          <span class="size-1.5 rounded-full bg-ok" />
-          <span>{{ props.hotfolder?.watching ? '实时监控目录' : `目录事件不可用，每 ${config?.scan_interval_secs ?? 15} 秒扫描一次` }}</span>
-          <template v-if="props.hotfolder?.last_scan_at">
-            <span>·</span><span>上次全量扫描 {{ formatClock(props.hotfolder.last_scan_at) }}</span>
-          </template>
-        </p>
-      </div>
-      <Button
-        v-if="running"
-        variant="outline"
-        size="sm"
-        :disabled="!!busy"
-        data-testid="hotfolder-pause"
-        @click="pause"
-      >
-        <LoaderCircleIcon v-if="busy === 'pause'" class="animate-spin" /><PauseIcon v-else />暂停
-      </Button>
-      <Button v-else size="sm" :disabled="loading || !canStart || !!busy" data-testid="hotfolder-start" @click="start">
-        <LoaderCircleIcon v-if="busy === 'start'" class="animate-spin" /><PlayIcon v-else />开始监听
-      </Button>
-    </div>
-
-    <!-- 监控目录、目标文件夹、备注 -->
-    <dl class="grid grid-cols-[88px_1fr_auto] items-center gap-x-3 gap-y-2.5 px-4 py-3.5 text-sm">
-      <dt class="text-muted-foreground">监控目录</dt>
-      <dd class="min-w-0">
-        <code v-if="shownDir" class="font-mono text-compact break-all text-foreground" data-testid="hotfolder-dir">{{ shownDir }}</code>
-        <span v-else class="text-muted-foreground">还没选：扫描软件保存文件的文件夹</span>
-        <span v-if="pendingDir" class="ml-2 text-xs text-warn">未保存</span>
-      </dd>
-      <dd class="justify-self-end">
-        <Button variant="outline" size="sm" :disabled="loading || !!busy" data-testid="hotfolder-pick-dir" @click="pickDir">
-          <LoaderCircleIcon v-if="busy === 'dir'" class="animate-spin" /><FolderOpenIcon v-else />{{ shownDir ? '更换…' : '选择…' }}
-        </Button>
-      </dd>
-
-      <dt class="text-muted-foreground">目标文件夹</dt>
-      <dd class="min-w-0" data-testid="hotfolder-target">
-        <template v-if="shownTarget">
-          <span v-if="shownTarget.projectName" class="text-muted-foreground">{{ shownTarget.projectName }} · </span>
-          <span class="font-medium text-foreground">{{ shownTarget.path }}</span>
-          <span v-if="pendingTarget" class="ml-2 text-xs text-warn">未保存</span>
-        </template>
-        <span v-else-if="otherServer" class="text-warn">属于另一个服务器（{{ config?.server_url }}），请重新选择</span>
-        <span v-else-if="target === 'missing'" class="text-destructive">{{ targetError }}</span>
-        <span v-else-if="config && target === null" class="text-muted-foreground">加载中…</span>
-        <span v-else class="text-muted-foreground">还没选：服务器上的文件夹，本地子文件夹建在它下面</span>
-      </dd>
-      <dd class="justify-self-end">
-        <Button
-          variant="outline"
-          size="sm"
+    <!-- 一条：监控这个文件夹 → 存到 · 状态 · 暂停 / 开始。点"监控这个文件夹""存到"那一块就是修改。 -->
+    <div class="flex items-center gap-3 px-5 pt-3 pb-2">
+      <div class="flex min-w-0 items-center gap-2" data-testid="hotfolder-headline">
+        <button
+          type="button"
+          class="-ml-2 min-w-0 rounded-md px-2 py-1 text-left outline-none hover:bg-fill focus-visible:bg-fill disabled:pointer-events-none"
+          :disabled="loading || !!busy"
+          :title="shownDir ? '更换监控目录…' : '选择监控目录…'"
+          data-testid="hotfolder-pick-dir"
+          @click="pickDir"
+        >
+          <span class="block text-2xs text-muted-foreground">监控这个文件夹</span>
+          <span class="flex items-center gap-1.5 text-sm">
+            <LoaderCircleIcon v-if="busy === 'dir'" class="size-3.5 shrink-0 animate-spin text-muted-foreground" />
+            <b v-if="shownDir" class="truncate font-semibold text-foreground" data-testid="hotfolder-dir">{{ shownDir }}</b>
+            <span v-else class="text-primary">选择…</span>
+            <span v-if="pendingDir" class="shrink-0 text-xs text-warn">未保存</span>
+          </span>
+        </button>
+        <ChevronRightIcon class="size-4 shrink-0 text-faint" />
+        <button
+          type="button"
+          class="min-w-0 rounded-md px-2 py-1 text-left outline-none hover:bg-fill focus-visible:bg-fill disabled:pointer-events-none"
           :disabled="loading || !!busy || !project.current"
-          :title="project.current ? undefined : '先在左上角选择一个项目'"
+          :title="!project.current ? '先选择一个项目' : shownTarget ? '更换目标文件夹…' : '选择目标文件夹…'"
           data-testid="hotfolder-pick-target"
           @click="pickerOpen = true"
         >
-          <LoaderCircleIcon v-if="busy === 'target'" class="animate-spin" /><FolderInputIcon v-else />{{ shownTarget ? '更换…' : '选择…' }}
-        </Button>
-      </dd>
+          <span class="block text-2xs text-muted-foreground">存到</span>
+          <span class="flex items-center text-sm" data-testid="hotfolder-target">
+            <LoaderCircleIcon v-if="busy === 'target'" class="mr-1.5 size-3.5 shrink-0 animate-spin text-muted-foreground" />
+            <template v-if="shownTarget">
+              <span v-if="shownTarget.projectName" class="shrink-0 whitespace-pre text-muted-foreground">{{ `${shownTarget.projectName} · ` }}</span>
+              <b class="truncate font-semibold text-foreground">{{ shownTarget.path }}</b>
+              <span v-if="pendingTarget" class="ml-1.5 shrink-0 text-xs text-warn">未保存</span>
+            </template>
+            <span v-else-if="otherServer" class="text-warn">属于另一个服务器（{{ config?.server_url }}），请重新选择</span>
+            <span v-else-if="target === 'missing'" class="text-destructive">{{ targetError }}</span>
+            <span v-else-if="config && target === null" class="text-muted-foreground">加载中…</span>
+            <span v-else class="text-primary">选择…</span>
+          </span>
+        </button>
+      </div>
+      <div class="flex-1" />
+      <span class="flex shrink-0 items-center gap-1.5 text-muted-foreground" data-testid="hotfolder-state">
+        <span v-if="running" class="size-1.5 rounded-full bg-ok" />{{ stateText }}
+      </span>
+      <Button v-if="running" variant="outline" :disabled="!!busy" data-testid="hotfolder-pause" @click="pause">
+        <LoaderCircleIcon v-if="busy === 'pause'" class="animate-spin" />暂停
+      </Button>
+      <Button v-else :disabled="loading || !canStart || !!busy" data-testid="hotfolder-start" @click="start">
+        <LoaderCircleIcon v-if="busy === 'start'" class="animate-spin" />开始
+      </Button>
+    </div>
 
-      <template v-if="shownTarget">
-        <dt class="text-muted-foreground">原件位置</dt>
-        <dd class="col-span-2 min-w-0" data-testid="hotfolder-remark">
-          <span v-if="shownTarget.remark" class="whitespace-pre-line text-foreground">{{ shownTarget.remark }}</span>
-          <span v-else class="text-muted-foreground">（目标文件夹没有备注）</span>
-          <span class="ml-2 text-xs text-muted-foreground">文件夹备注，重扫时用来找原纸</span>
-        </dd>
-      </template>
-    </dl>
+    <!-- 下面一行灰字：原件位置（目标文件夹的备注）、扫描参数建议、监控方式 -->
+    <div v-if="shownTarget || scanHint || running" class="flex flex-wrap gap-x-4 gap-y-0.5 px-5 pb-2.5 text-xs text-muted-foreground">
+      <span v-if="shownTarget" class="min-w-0 truncate" :title="shownTarget.remark ?? ''" data-testid="hotfolder-remark">
+        原件位置：{{ shownTarget.remark || '（目标文件夹没有备注）' }}
+      </span>
+      <span v-if="scanHint" data-testid="hotfolder-scan-hint">扫描参数建议：{{ scanHint }}</span>
+      <span v-if="running" data-testid="hotfolder-scan">
+        {{ props.hotfolder?.watching ? '实时监控目录' : `目录事件不可用，每 ${config?.scan_interval_secs ?? 15} 秒扫描一次` }}
+        <template v-if="props.hotfolder?.last_scan_at"> · 上次全量扫描 {{ formatClock(props.hotfolder.last_scan_at) }}</template>
+      </span>
+    </div>
 
-    <p
-      v-if="props.hotfolder?.error"
-      class="flex items-start gap-2 border-t bg-warn-soft px-4 py-2.5 text-sm text-warn"
-      role="alert"
-      data-testid="hotfolder-error"
-    >
-      <TriangleAlertIcon class="mt-0.5 size-4 shrink-0" />{{ props.hotfolder.error }}
+    <p v-if="props.hotfolder?.error" class="px-5 pb-2.5 text-xs text-warn" role="alert" data-testid="hotfolder-error">
+      {{ props.hotfolder.error }}
     </p>
 
     <FolderPicker
@@ -389,7 +349,7 @@ const headline = computed(() => {
       :root-name="project.current.project_name"
       :initial-folder-id="pickerInitial"
       title="选择目标文件夹"
-      description="热文件夹根目录里的文件传到这个文件夹，本地子文件夹在它下面建成同名文件夹。"
+      description="监控目录里的文件传到这个文件夹，本地子文件夹在它下面建成同名文件夹。"
       confirm-text="传到这里"
       @confirm="onPicked"
     >

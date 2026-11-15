@@ -129,6 +129,21 @@ export async function openFolderId(page, id, view = 'icons') {
   await page.waitForSelector(`[data-testid=file-scroll][data-view=${view}],[data-testid=folder-empty]`, { timeout: 5000 })
 }
 
+/** M17-5b：工具栏上点开一个落下的菜单（"…"、"上传"），再点里面的一项。 */
+export async function toolbarMenu(page, trigger, item) {
+  await page.click(`[data-testid=${trigger}]`)
+  await page.waitForSelector(`[role=menu] [data-testid=${item}]`, { visible: true, timeout: 5000 })
+  await new Promise((r) => setTimeout(r, 150))
+  await page.click(`[role=menu] [data-testid=${item}]`)
+}
+
+/** M17-5b：详情栏默认收起，要看详情先点 ⓘ。 */
+export async function openInspector(page) {
+  if (await page.$('[data-testid=detail-panel]')) return
+  await page.click('[data-testid=toggle-inspector]')
+  await page.waitForSelector('[data-testid=detail-panel]', { timeout: 5000 })
+}
+
 async function waitCovers(page, timeout = 15000) {
   await page.waitForFunction(
     () => [...document.querySelectorAll('[data-testid=file-cover]')].every((c) => !['loading', 'loading-image'].includes(c.dataset.coverState)),
@@ -345,7 +360,7 @@ export default {
         const label = await page.$eval('[data-testid=context-menu]', (el) => el.textContent)
         assert(label.includes('已选 5 个文件'), `多选菜单应显示"已选 5 个文件"：${label}`)
         const bar = await page.$eval('[data-testid=selection-bar]', (el) => el.textContent)
-        assert(bar.includes('已选 5 项') && bar.includes('移动到') && bar.includes('删除'), `选择栏不对：${bar}`)
+        assert(bar.includes('选中 5 项') && bar.includes('移动') && bar.includes('删除'), `选择栏不对：${bar}`)
         console.log('  断言 多选：右键菜单是批量的（已选 5 个文件：移动到…、复制、删除），选择栏有批量操作')
       },
       async after(page) {
@@ -419,7 +434,7 @@ export default {
         // 1. 新建文件夹（界面上）。
         await openFolderId(page, ctx.project.root_folder_id)
         const name = `截图验证 M1-12 整理 ${stamp()}`
-        await page.click('[data-testid=new-folder]')
+        await toolbarMenu(page, 'more-menu', 'new-folder')
         await page.waitForSelector('[data-testid=folder-form-name]', { visible: true })
         await page.type('[data-testid=folder-form-name]', name)
         await page.type('[data-testid=folder-form-remark]', '截图脚本临时建的，做完会删掉')
@@ -552,6 +567,11 @@ export default {
         await openFolderId(page, realtimeTemp.id)
         await page.waitForSelector('[data-testid=files-page][data-stream=open]', { timeout: 15000 })
         await waitCovers(page)
+        // 计时从 server 做完这次写操作（页面 A 收到响应）算起，两次操作之间隔开 2 秒多（M17-5b 查的）：开发库在远程，
+        // 写操作本身就要 1.2 秒左右；页面上一轮刷新完不到 2 秒又来事件时按"连续不断"处理、去抖放宽到 2 秒
+        // （useEventBatch 的 burst，给上传期间用的）。原来从点按钮算起、三个操作连着做，总在 3 秒上下，时过时不过。
+        const settle = () => new Promise((r) => setTimeout(r, 2300))
+        const written = (method, re) => page.waitForResponse((r) => r.request().method() === method && re.test(new URL(r.url()).pathname), { timeout: 15000 })
         const fileNames = (p) =>
           p.$$eval('[data-testid=file-cell] [title]', (els) => els.map((e) => e.getAttribute('title')).filter((t) => t?.startsWith('RT_')))
 
@@ -560,8 +580,10 @@ export default {
         await menu(page, 'menu-delete')
         await page.waitForSelector('[role=alertdialog]', { visible: true })
         const buttons = await page.$$('[role=alertdialog] button')
-        const t0 = Date.now()
+        let done = written('DELETE', /\/api\/folder-files\//)
         await buttons[buttons.length - 1].click()
+        await done
+        const t0 = Date.now()
         await realtimePage.waitForFunction(
           () => ![...document.querySelectorAll('[data-testid=file-cell] [title]')].some((el) => el.getAttribute('title') === 'RT_1.png'),
           { timeout: 3000, polling: 50 },
@@ -570,12 +592,15 @@ export default {
         await page.waitForSelector('[role=alertdialog]', { hidden: true })
 
         // 页面 A 移动 RT_2 到子文件夹（选择栏 → 移动到…），页面 B 3 秒内不再显示它、子文件夹显示 1 个文件。
+        await settle()
         await clickCell(page, 'RT_2.png')
         await page.waitForSelector('[data-testid=selection-bar][data-kind=file]')
         await page.click('[data-testid=bar-move]')
         await pickFolder(page, '移入目标')
-        const t1 = Date.now()
+        done = written('POST', /\/api\/folder-files:move$/)
         await page.click('[data-testid=folder-picker-confirm]')
+        await done
+        const t1 = Date.now()
         await realtimePage.waitForFunction(
           (folderId) => {
             const gone = ![...document.querySelectorAll('[data-testid=file-cell] [title]')].some((el) => el.getAttribute('title') === 'RT_2.png')
@@ -589,12 +614,15 @@ export default {
         await page.waitForSelector('[data-testid=folder-picker]', { hidden: true })
 
         // 页面 A 复制 RT_3（⌘/Ctrl+C，复制到当前文件夹，自动改名为 RT_3 (1).png），页面 B 3 秒内出现副本。
+        await settle()
         await clickCell(page, 'RT_3.png')
         await page.waitForSelector('[data-testid=selection-bar][data-kind=file]')
-        const t2 = Date.now()
+        done = written('POST', /\/api\/folder-files\/[^/]+\/copy$/)
         await page.keyboard.down('Meta')
         await page.keyboard.press('c')
         await page.keyboard.up('Meta')
+        await done
+        const t2 = Date.now()
         await realtimePage.waitForFunction(
           () => [...document.querySelectorAll('[data-testid=file-cell] [title]')].some((el) => el.getAttribute('title') === 'RT_3 (1).png'),
           { timeout: 3000, polling: 50 },
@@ -603,7 +631,7 @@ export default {
         const left = await fileNames(realtimePage)
         assert(left.join('|') === 'RT_3.png|RT_4.png|RT_3 (1).png', `另一个页面应是 RT_3、RT_4、RT_3 (1)：${left}`)
         console.log(
-          `  断言 实时：页面 A 删除后 ${msDelete} ms、移动后 ${msMove} ms、复制（⌘C）后 ${msCopy} ms，页面 B 都已更新（≤ 3000 ms）；` +
+          `  断言 实时：页面 A 删除后 ${msDelete} ms、移动后 ${msMove} ms、复制（⌘C）后 ${msCopy} ms，页面 B 都已更新（从 server 做完算起，≤ 3000 ms）；` +
             `B 现在是 ${left.join('、')}，子文件夹显示 1 个文件`,
         )
         await realtimePage.bringToFront()
@@ -695,6 +723,7 @@ export default {
 
         // 根文件夹：编辑时名称不能改（跟着项目走），只能改备注。
         await openFolderId(page, ctx.project.root_folder_id)
+        await openInspector(page)
         await page.click('[data-testid=edit-current-folder]')
         await page.waitForSelector('[data-testid=folder-form-name]', { visible: true })
         const nameDisabled = await page.$eval('[data-testid=folder-form-name]', (el) => el.disabled)
@@ -727,9 +756,9 @@ export default {
         const folderId = ctx.folders[BOX3].id
         await page.goto(`${shellOrigin(ctx.origin)}/files?folder=${folderId}`, { waitUntil: IDLE })
         await page.waitForSelector('[data-testid=files-page][data-list=ready]', { timeout: 15000 })
-        await page.click('[data-testid=upload-folder]')
+        await toolbarMenu(page, 'upload-button', 'upload-folder')
         await waitToast(page, '已加入上传队列：5 个文件')
-        await page.click('[data-testid=upload-files]')
+        await toolbarMenu(page, 'upload-button', 'upload-files')
         await waitToast(page, '已加入上传队列：3 个文件')
         const calls = await page.evaluate(() => window.__shellCalls.filter((c) => c.cmd === 'pick_and_enqueue_upload').map((c) => c.args))
         assert(calls.length === 2, `应调用 2 次 pick_and_enqueue_upload：${JSON.stringify(calls)}`)

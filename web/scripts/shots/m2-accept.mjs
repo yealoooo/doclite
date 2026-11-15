@@ -996,7 +996,7 @@ export default {
     {
       name: 'm2-accept-rescan-shell',
       user: SCANNER,
-      path: '/scan',
+      path: '/scan?tab=rescan',
       waitFor: '[data-testid=rescan-list]',
       async prepare(page) {
         const ctx = await context(page)
@@ -1101,7 +1101,7 @@ export default {
     {
       name: 'm2-accept-disabled-rescan',
       user: SCANNER,
-      path: '/scan',
+      path: '/scan?tab=rescan',
       waitFor: '[data-testid=rescan-list]',
       async prepare(page) {
         const ctx = await context(page)
