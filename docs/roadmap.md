@@ -955,7 +955,20 @@
   - 没验证：打包客户端、Windows、窄窗口、长路径截断、待重扫"加载更多"、后退前进在打包客户端里的置灰。
   - `doclite_dev` 根下新建了「M2-7 重扫演示」（m2-rescan 要它，原来的不知去向）。
 
-### [ ] M17-6 验收清单和收尾
+### [x] M17-6 验收清单和收尾
 - `docs/acceptance-checklist.md` 按新界面改（审核、图像处理两节重写，其余改文字和位置），加本机来源、保存到其他文件夹、下载到本机的用例。
 - client 全部测试、web build、全部截图脚本；web release、客户端重新编译、`--smoke`。server 没改，不跑完整的 API 测试。
+- **结果**（2026-11-16，8e736d1）：
+  - 验收清单 3568 → 3811 行、219 → 227 条：第 8 节审核、第 13 节修图重写；其余各节逐条对着 `web/src` 核对文字和位置；第 0 节加了"M17 之后界面的几个通用位置"。原有编号都保留；新增 RESCAN-11（详情栏点旧版本对比）、IMG-30…36（本机来源、本机存到项目文件夹、下载到本机、保存到其他文件夹、手画的框只用于当前页、撤销只对原位置、同时修同一页 409）。**全部是读代码写的，没有在客户端里照着点过。**
+  - README：加 m17-export、m2-review 的说明；m12 两个脚本和 devshell 改成"事件经 `/__devshell/events` 推给页面"。
+  - 页面小修（文字）：四页"在左上角选择一个项目"改成"在侧栏底部"；"取不到看板数据"改成"工作台"；`imageops-shots.mjs` 不再在导入时建目录。
+  - client gofmt、vet（含 windows）、`go test ./...`，web build、vue-tsc 全过。截图脚本 23 个都跑了：m0 13/13、m0-storage 3/3、m1-accept 5/5、m1-projects 6/6、m1-shell 14/14、m1-cache 4/4、m1-scan 8/8、m1-organize 9/9、m2-assign 6/6、m2-rescan 2/2、m2-accept 12/12、m2-viewer 8/8（两张要 210 MB 样本没跑）、m3-catalog-info 4/4、m3-catalog-settings 5/5、m3-dashboard 5/5、m7-audit 4/4、m7-license 7/7、m7-storage-migrate 5/5、m9-catalog 13/13、m12-image-edit 13/13、m12-image-batch 8/8；m2-review 15/16（`stale-guards` 整套跑时失败 1 次、单跑 2 次都过，原因没查清）；m17-export 主体 6 张过，两张收尾等"完成"超时（子任务的 server 不执行后台任务，导出由 9080 执行，页面收不到完成事件——推断，没直接验证）。
+  - 客户端 `--smoke`（worktree 里 release、编译，独立数据目录）三次都是 31 步没有失败、退出码 0；scan_page 读到 6 个计数，M17-5b 改的选择器是对的。主流程五步和 rescan 没跑（没给样本）。
+  - 合并后总控在 main 里 `npm run release`、`make build`，`client/bin/Doclite` 是新界面。
+  - 核对时发现的页面问题见 M17-7。
+
+## M17-7 改版后的小问题（M17-6 核对时发现的）
+
+### [ ] M17-7 client + web：十一处小问题、需求文字同步
+- 见任务说明（总控派任务时给）；做完在这里写结果。
 
