@@ -862,7 +862,7 @@
 
 用户："图像处理菜单不好用……更加工具化""审核页面也不好用，太复杂了不简洁，要站在用户角度""整体风格太丑了，不简约，过于复杂，并且 AI 化，可以参考下苹果等软件的 UI 设计风格""核心还是功能菜单的 UI 设计要合理好用，简约"。Mockup `doclite-project/doclite-image-review-redesign.html` v2（用户："我觉得可以"，强调色选蓝）。依据：requirements 5.8 审核台、5.12 编辑器和 /image、5.13。只改 web 和 client；server、表、`edit_ops` 不动。
 
-顺序：M17-1 ∥ M17-2 → M17-3 ∥ M17-5a → M17-4 ∥ M17-5b → M17-6。
+顺序：M17-1 ∥ M17-2 → M17-3 ∥ M17-5a → M17-3b ∥ M17-4 ∥ M17-5b → M17-6。
 
 ### [x] M17-1 web：风格基础和外壳
 - 配色、字体、圆角、分隔线的变量换成 5.13 的（浅色、强调色 `#007aff`、红只用于危险和失败）；公用控件统一：工具栏（PageHeader）、图标按钮、主按钮、分段控件、列表行、浮出菜单、落下的面板、右侧详情栏、确认框、toast。
@@ -889,10 +889,25 @@
   - 遗留：保存成新文件、写到本机时，没有有效操作的页也会重新编码（JPEG 质量 95），不是原样拷贝——等用户定；退出登录时正在处理的一两页会做完才停；选本机文件夹没看 Windows 的隐藏、系统属性；预览缓存期间别人改了这一页，保存时得到 conflict。
   - 给 M17-3：项目页直接 `imageops_preview {source:{fileId}, ops}`，单页保存 `imageops_save {fileId, expectedVersionNo: 预览的 version_no, ops}`；每次发完整的 ops，`ops: []` 是"原图"；最近一次批量和撤销用 `imageedit_batch_status {projectId, inplaceOnly: true}`；folder 批的页 done 时 `output.file_id` 可能为 null；`results[].status` 为 `nothing` 的操作从"本次操作"里去掉并提示。
 
-### [ ] M17-3 web：编辑器和图像处理页
+### [x] M17-3 web：编辑器和图像处理页
 - 编辑器（取代 ImageEditDialog 的弹窗和 EditAdjustPanel 的开关）：原地进入、动作按钮三组、本次操作（撤销、重做、删一行、全部还原）、原图、完成 / 取消、历史版本、保存后果那一句。/files、/scan 待重扫、看原图对话框的入口都改成原地进入。
 - /image：来源栏（项目 / 本机）、大图、一排缩略图、"保存…"面板（范围、保存到）、进度、失败重试、最近一次批量和撤销。去掉 BatchPanel、BatchCard、PageGrid 的旧做法。
 - **完成标志：** build、vue-tsc；m12-image-edit、m12-image-batch 两个截图脚本按新界面重写并全过，加本机来源、其他文件夹、下载到本机三步；web release、客户端重新编译，`--smoke` 通过。
+
+- **结果**（2026-11-16，30a6b83）：
+  - 组件：`components/imageedit/` 的 `useOpsEditor.ts`（一串 Op、撤销重做、预览、框选、键位；原地编辑器和 /image 共用）、`ImageEditor.vue`（原地编辑器，Teleport 到外壳的 `#page-main`）、`OpsPanel.vue`（操作栏、历史版本、保存后果那一句）、`EditCanvas.vue`；`views/image/` 的 `ImageView.vue`（重写）、`FilmStrip.vue`、`SaveSheet.vue`、`useImageBatch.ts`。删掉 ImageEditDialog、EditAdjustPanel、EditNote、useEditDetect、BatchPanel、BatchCard、PageGrid 和旧的 lib 函数、脚本里约 780 行的页面内模拟。
+  - 5.12 的"编辑器""入口""/image"逐条做了。两个截图脚本现在调客户端的真代码（devshell 加了 `/__devshell/invoke`；为此新增 `client/internal/shell/devbridge.go`，`//go:build !production`，正式构建不编进去），上传真发到 server、下载到本机真写文件；系统对话框由脚本事先给路径。样本换成新写的扫歪带黑边的页（`scripts/lib/skewed-page.mjs`）。
+  - build、vue-tsc、client 的 gofmt、vet（含 windows）、`go test ./...` 过；m12-image-edit 13/13、m12-image-batch 8/8、m2-review 14/14、m2-rescan 2/2、m1-organize 8/9（`files-realtime` 失败，换回 main 的代码同样失败，原因没查）。总控看了编辑器、保存面板、本机来源三张截图，和 Mockup 对得上。
+  - 子任务自己定的：/image 换页时操作留着（手画的框、手拖的角度先确认再去掉；自动项在这一页测不出时行上标"这一页没有"）；"完成"总是关编辑器回去，‹ › 只换页不保存；亮度、对比度各记一行；重复点已生效的动作不记行；/image 的"这一页"也走批量；历史版本每行不写参数摘要。
+  - 没验证：完成时的进度文字、太大的提示、锁定件的那一句、2000 页上限、关掉客户端后"继续"、登录失效暂停、撤销时"之后改过没动"的列表、打包的客户端和 Windows。
+  - 遗留（M17-3b 修）：恢复旧版本后壳记着的当前版本不作废（web 用一次版本号对不上的空保存绕过去）；保存成新文件时先传完的排前面，页序不保；批量和保存的事件 devshell 拿不到（脚本里轮询补发）。
+  - 子任务的 server 第一次启动没设 `JOB_CONCURRENCY=0`，在 `doclite_dev` 上跑了一次导出的到期清理（删了 2 个已到期的导出物，本来就该删）。
+
+### [ ] M17-3b client + web：M17-3 的三处遗留
+- `imageops_preview` 加可选的 `fresh: true`（不用缓存、重读当前版本）；web 恢复旧版本后用它，去掉"空保存"的绕法。
+- 保存成新文件（去向 folder）按来源的顺序上传：生成可以并行，上传按顺序一个一个来，文件夹里的页序和来源一致。
+- 事件发送给一个可注入的钩子，devshell 能收到 `imageedit:batch`、`imageedit:progress`，脚本去掉轮询补发。
+- **完成标志：** client 的检查和测试；m12-image-edit、m12-image-batch 全过，"其他文件夹"那一步核对顺序。
 
 ### [ ] M17-4 web：审核台
 - 按 5.8"审核台"：大图、底部驳回 / 通过、一排缩略图、文件夹下拉和进度、驳回浮层、详情栏、批量视图、原地修图。键位、"审的必须是看到的那一版"、实时刷新的规则都不变。
