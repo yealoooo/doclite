@@ -40,7 +40,7 @@ function label(it: ModifyingItem) {
       <DialogHeader>
         <DialogTitle>修改中 {{ props.total }} 件</DialogTitle>
         <DialogDescription>
-          这些件的来源文件夹已解除封存，改完要重新归档，否则不能锁定、导出。<template v-if="props.total > props.items.length">这里列出最近解除的 {{ props.items.length }} 件。</template>
+          来源文件夹已解除封存；重新归档之前不能锁定、导出。<template v-if="props.total > props.items.length">这里列出最近解除的 {{ props.items.length }} 件。</template>
         </DialogDescription>
       </DialogHeader>
       <div class="max-h-[55vh] overflow-y-auto">
@@ -70,10 +70,10 @@ function label(it: ModifyingItem) {
               </td>
               <td class="px-2 py-1.5">
                 <div class="flex flex-wrap justify-end gap-1">
-                  <Button v-if="props.canFiles" size="xs" variant="outline" @click="emit('openFiles', it.source_folder_id)">
+                  <Button v-if="props.canFiles" size="xs" variant="ghost" @click="emit('openFiles', it.source_folder_id)">
                     <ExternalLinkIcon />去修改
                   </Button>
-                  <Button size="xs" variant="modify" data-testid="modifying-reseal" @click="emit('reseal', it)">
+                  <Button size="xs" variant="outline" data-testid="modifying-reseal" @click="emit('reseal', it)">
                     重新归档…
                   </Button>
                 </div>

@@ -2,38 +2,40 @@
 // 归类页的左栏"文件目录"（M9，requirements 5.9"界面 /catalog"，Mockup v3.1 的左栏）：浏览文件目录、选文件夹拖到右边归档。
 // 只读：整理（上传、删除、调顺序）在「文件目录」页做。要 files 或 scan 菜单（页面判断，没有时不挂这个组件）。
 //
-// - 目录树（FolderTree，按需加载）+ 当前文件夹（地址栏 `?folder=`，没有时是根文件夹）。树上修改中的文件夹和含有它的
-//   文件夹（已加载的子文件夹里有修改中的）带青点。
-// - 打开的文件夹已归档时顶部横条（SealBanner：紫色已封存、青色修改中）。
-// - 子文件夹一行一个：名称、"n 个文件 / n 个文件夹"、归档状态（未归档 / 🔒 节点名 件号 / ✎ 修改中；盒子显示
-//   "已归档 n/m"，要它的子文件夹已经加载过）。单击选中、Ctrl/⌘ 加选、Shift 区间、Esc 取消、双击打开；选中的可以拖到
+// M17-5（requirements 5.13）：顶上一行是当前文件夹的路径下拉（PathDropdown，点开是目录树），右边灰字是这一层的归档
+// 进度；下面是一条细横条（封存、修改中）和子文件夹的列表。
+// - 目录树（FolderTree，按需加载，在路径下拉里）+ 当前文件夹（地址栏 `?folder=`，没有时是根文件夹）。树上修改中的文件夹
+//   和含有它的文件夹（已加载的子文件夹里有修改中的）带橙色的笔。
+// - 打开的文件夹已归档时路径下面一条细横条（SealBanner thin：已封存、修改中）。
+// - 子文件夹一行一个：名称，右边灰字——没归档的"n 页"、已归档的"节点名 件号"（已锁定带锁）、修改中的橙字；盒子显示
+//   "n 个文件夹 · 已归档 n/m"（要它的子文件夹已经加载过）。单击选中、Ctrl/⌘ 加选、Shift 区间、Esc 取消、双击打开；选中的可以拖到
 //   右边（drag.ts），也可以点中间的"归档 →"。只能选文件夹。
 // - 文件（当前文件夹直接放的）用 FileGrid 的小格子显示（按顺序、可以双击看原图），不能选去归档、不能拖。
 // - 实时：页面把 folders.changed、files.changed 转给 `onFoldersChanged`、`onFilesChanged`。
 // 截图脚本用的属性：根 data-testid=folder-pane（data-folder-id、data-state）；子文件夹行 pane-folder（data-folder-id、
 // data-selected、data-archive）；文件区 pane-files。
-import { ExternalLinkIcon, LoaderCircleIcon, PencilLineIcon } from '@lucide/vue'
-import { computed, watch } from 'vue'
+import { ExternalLinkIcon, LoaderCircleIcon, LockIcon, PencilLineIcon } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { probeFolder } from '@/api/folders'
 import { isApiError } from '@/api/http'
 import type { FileEntry, FolderArchive, SubfolderEntry } from '@/api/types'
 import ErrorState from '@/components/app/ErrorState.vue'
-import FolderArchiveBadge from '@/components/catalog/FolderArchiveBadge.vue'
-import { StatusBadge } from '@/components/ui/status-badge'
 import SealBanner from '@/components/catalog/SealBanner.vue'
 import FolderGlyph from '@/components/files/FolderGlyph.vue'
 import FolderTree from '@/components/files/FolderTree.vue'
 import { useFolderBrowser } from '@/composables/useFolderBrowser'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useSelection } from '@/composables/useSelection'
-import { ARCHIVE_STATE, treeFolderModifying } from '@/lib/catalog'
+import { Button } from '@/components/ui/button'
+import { itemShortLabel, treeFolderModifying } from '@/lib/catalog'
 import { useImageInfoStore } from '@/stores/image-info'
 import { type Entry, fileKey, folderKey } from '@/components/files/entries'
 import FileGrid from '@/components/files/FileGrid.vue'
 
 import { FOLDERS_MIME, folderDrag, setDragLabel } from './drag'
+import PathDropdown from './PathDropdown.vue'
 
 const props = defineProps<{
   projectId: string
@@ -114,8 +116,18 @@ watch(
 
 watch(currentId, (id) => void browser.open(id), { immediate: true })
 
+/** 顶上的路径下拉（里面是目录树）。 */
+const treeOpen = ref(false)
+
 function go(id: string | null) {
+  treeOpen.value = false
   emit('update:folderId', id && id !== props.rootFolderId ? id : null)
+}
+
+function archiveTitle(a: FolderArchive): string {
+  const where = [...a.category_names, a.archive_no ?? `第 ${a.item_no} 件`].join(' / ')
+  if (a.source_status === 'modifying') return `修改中：将重新归档到 ${where}${a.title ? `「${a.title}」` : ''}`
+  return `已归档为 ${where}${a.title ? `「${a.title}」` : ''}（${a.locked ? '已锁定' : '未锁定'}），已封存`
 }
 
 // ---------- 归档状态 ----------
@@ -214,123 +226,114 @@ const folderKeyOf = folderKey
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="folder-pane" :data-folder-id="folder?.id" :data-state="state">
-    <div class="flex h-10 shrink-0 items-center gap-2 border-b bg-muted/30 px-3">
-      <span class="shrink-0 text-compact font-semibold text-foreground">文件目录</span>
-      <nav class="flex min-w-0 items-center gap-0.5 truncate text-xs text-muted-foreground" data-testid="pane-crumb">
-        <template v-for="(c, i) in crumbs" :key="c.id">
-          <span v-if="i > 0" class="px-0.5">/</span>
-          <b v-if="i === crumbs.length - 1" class="truncate font-medium text-foreground">{{ c.folder_name }}</b>
-          <button v-else type="button" class="max-w-28 truncate text-info hover:underline" :title="c.folder_name" @click="go(c.id)">{{ c.folder_name }}</button>
+    <div class="flex h-11 shrink-0 items-center gap-2 border-b px-4">
+      <PathDropdown v-model:open="treeOpen" name="pane">
+        <template #label>
+          <span data-testid="pane-crumb">{{ crumbs.map((c) => c.folder_name).join(' / ') || props.projectName }}</span>
         </template>
-      </nav>
-    </div>
-    <div class="flex min-h-0 flex-1">
-      <aside class="w-44 shrink-0 overflow-y-auto border-r bg-sidebar/60 px-1.5 py-2 xl:w-52">
-        <FolderTree :tree="tree" :selected-id="folder?.id ?? currentId" @select="go">
-          <template #suffix="{ folder: f }">
-            <span v-if="treeFolderModifying(f, tree.childrenOf(f))" class="flex shrink-0 text-modifying" title="里面有修改中的文件夹（改完要重新归档）" data-testid="tree-modifying-dot"><PencilLineIcon class="size-3" aria-hidden="true" /><span class="sr-only">修改中</span></span>
-          </template>
-        </FolderTree>
-      </aside>
-      <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-        <SealBanner
-          v-if="folder?.archive"
-          :archive="folder.archive"
-          where="catalog"
-          can-catalog
-          :can-files="props.canFiles"
-          :item-no-width="props.itemNoWidth"
-          @unseal="folder?.archive && emit('unseal', folder.archive)"
-          @reseal="folder?.archive && emit('reseal', folder.archive)"
-          @open-files="folder && emit('openFiles', folder.id)"
-        />
-        <div class="flex h-8 shrink-0 items-center gap-2 border-b px-3 text-2xs text-muted-foreground">
-          <template v-if="subfolders.length">
-            <StatusBadge
-              v-if="currentSummary"
-              :status="currentSummary.done === currentSummary.total ? ARCHIVE_STATE.archived : ARCHIVE_STATE.none"
-              data-testid="pane-summary"
-            >已归档 {{ currentSummary.done }}/{{ currentSummary.total }}</StatusBadge>
-            <StatusBadge v-if="currentSummary?.modifying" :status="ARCHIVE_STATE.modifying">修改中 {{ currentSummary.modifying }}</StatusBadge>
-            <span class="flex-1" />
-          </template>
-          <template v-else-if="folder">
-            <span class="min-w-0 truncate">{{ files.length }} 个文件（按顺序）<template v-if="folder.archive?.source_status === 'sealed'"> · 已封存，只能重扫</template></span>
-            <span class="flex-1" />
-          </template>
-          <button
-            v-if="props.canFiles && folder"
-            type="button"
-            class="flex shrink-0 items-center gap-0.5 text-info hover:underline"
-            title="在「文件目录」页打开这个文件夹（上传、整理在那里做）"
-            data-testid="pane-open-files"
-            @click="emit('openFiles', folder.id)"
-          ><ExternalLinkIcon class="size-3" />文件目录</button>
+        <div class="min-h-0 flex-1 overflow-y-auto">
+          <FolderTree :tree="tree" :selected-id="folder?.id ?? currentId" @select="go">
+            <template #suffix="{ folder: f }">
+              <span v-if="treeFolderModifying(f, tree.childrenOf(f))" class="flex shrink-0 text-warn" title="里面有修改中的文件夹（改完要重新归档）" data-testid="tree-modifying-dot"><PencilLineIcon class="size-3" aria-hidden="true" /><span class="sr-only">修改中</span></span>
+            </template>
+          </FolderTree>
         </div>
+      </PathDropdown>
+      <span class="flex-1" />
+      <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <template v-if="subfolders.length">
+          <span v-if="currentSummary" data-testid="pane-summary">已归档 {{ currentSummary.done }}/{{ currentSummary.total }}</span>
+          <span v-if="currentSummary?.modifying" class="text-warn">修改中 {{ currentSummary.modifying }}</span>
+        </template>
+        <span v-else-if="folder && children">{{ files.length }} 页</span>
+      </span>
+      <Button
+        v-if="props.canFiles && folder"
+        variant="ghost"
+        size="icon-sm"
+        title="在「文件目录」页打开这个文件夹"
+        aria-label="在文件目录页打开"
+        data-testid="pane-open-files"
+        @click="emit('openFiles', folder.id)"
+      ><ExternalLinkIcon /></Button>
+    </div>
+    <SealBanner
+      v-if="folder?.archive"
+      thin
+      :archive="folder.archive"
+      where="catalog"
+      can-catalog
+      :can-files="props.canFiles"
+      :item-no-width="props.itemNoWidth"
+      @unseal="folder?.archive && emit('unseal', folder.archive)"
+      @reseal="folder?.archive && emit('reseal', folder.archive)"
+      @open-files="folder && emit('openFiles', folder.id)"
+    />
 
-        <ErrorState v-if="state === 'error' && !children" class="flex-1" :message="loadError" @retry="browser.open(currentId)" />
-        <div v-else-if="!children" class="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
-          <LoaderCircleIcon class="size-3.5 animate-spin" />正在加载…
-        </div>
-        <div v-else-if="!subfolders.length && !files.length" class="flex flex-1 items-center justify-center text-xs text-muted-foreground" data-testid="pane-empty">
-          文件夹是空的
-        </div>
-        <template v-else>
-          <div
-            v-if="subfolders.length"
-            class="min-h-0 overflow-y-auto outline-none focus-visible:ring-2 focus-visible:ring-ring/30 focus-visible:ring-inset"
-            :class="files.length ? 'max-h-[45%] shrink-0 border-b' : 'flex-1'"
-            tabindex="0"
-            data-testid="pane-folders"
-            @keydown="onKeydown"
-            @click.self="selection.clear()"
-          >
-            <div
-              v-for="f in subfolders"
-              :key="f.id"
-              class="grid cursor-default grid-cols-[18px_minmax(0,1fr)_auto] items-center gap-2 border-b border-border/50 px-3 py-1.5 select-none"
-              :class="selection.isSelected(f.id) ? 'bg-info-soft' : 'hover:bg-muted/60'"
-              draggable="true"
-              data-testid="pane-folder"
-              :data-key="folderKeyOf(f.id)"
-              :data-folder-id="f.id"
-              :data-selected="selection.isSelected(f.id) ? 'true' : undefined"
-              :data-archive="f.archive ? f.archive.source_status : f.folder_count ? 'box' : 'none'"
-              @click="onRowClick(f, $event)"
-              @dblclick="go(f.id)"
-              @dragstart="onDragStart(f, $event)"
-              @dragend="onDragEnd"
-            >
-              <FolderGlyph class="size-4" />
-              <span class="flex min-w-0 items-baseline gap-1.5">
-                <span class="truncate text-compact text-foreground" :title="f.remark ? `${f.folder_name}（${f.remark}）` : f.folder_name">{{ f.folder_name }}</span>
-                <span class="shrink-0 text-2xs text-muted-foreground">
-                  {{ f.folder_count ? `${f.folder_count} 个文件夹` : `${f.file_count} 个文件` }}
-                </span>
-              </span>
-              <span class="flex min-w-0 items-center justify-end gap-1">
-                <template v-if="f.folder_count && !f.archive">
-                  <template v-for="s in [boxSummary(f.id)]" :key="s ? 'sum' : 'none'">
-                    <StatusBadge v-if="s" :status="s.done === s.total ? ARCHIVE_STATE.archived : ARCHIVE_STATE.none">已归档 {{ s.done }}/{{ s.total }}</StatusBadge>
-                    <StatusBadge v-if="s?.modifying" :status="ARCHIVE_STATE.modifying">修改中 {{ s.modifying }}</StatusBadge>
-                  </template>
-                </template>
-                <FolderArchiveBadge v-else :archive="f.archive" :item-no-width="props.itemNoWidth" show-none />
-              </span>
-            </div>
-          </div>
-          <div v-if="files.length" class="flex min-h-0 flex-1 flex-col" data-testid="pane-files">
-            <FileGrid
-              :entries="fileEntries"
-              view="icons"
-              dense
-              :selection="fileSelection"
-              visible-owner="catalog-pane"
-              @open="onFileOpen"
-            />
-          </div>
-        </template>
-      </div>
+    <ErrorState v-if="state === 'error' && !children" class="flex-1" :message="loadError" @retry="browser.open(currentId)" />
+    <div v-else-if="!children" class="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+      <LoaderCircleIcon class="size-3.5 animate-spin" />正在加载…
     </div>
+    <div v-else-if="!subfolders.length && !files.length" class="flex flex-1 items-center justify-center text-xs text-muted-foreground" data-testid="pane-empty">
+      文件夹是空的
+    </div>
+    <template v-else>
+      <div
+        v-if="subfolders.length"
+        class="min-h-0 overflow-y-auto outline-none"
+        :class="files.length ? 'max-h-[55%] shrink-0' : 'flex-1'"
+        tabindex="0"
+        data-testid="pane-folders"
+        @keydown="onKeydown"
+        @click.self="selection.clear()"
+      >
+        <div
+          v-for="f in subfolders"
+          :key="f.id"
+          class="ui-row cursor-default px-4 select-none"
+          :class="selection.isSelected(f.id) ? 'pick **:text-white!' : 'hover:bg-muted'"
+          draggable="true"
+          data-testid="pane-folder"
+          :data-key="folderKeyOf(f.id)"
+          :data-folder-id="f.id"
+          :data-selected="selection.isSelected(f.id) ? 'true' : undefined"
+          :data-archive="f.archive ? f.archive.source_status : f.folder_count ? 'box' : 'none'"
+          @click="onRowClick(f, $event)"
+          @dblclick="go(f.id)"
+          @dragstart="onDragStart(f, $event)"
+          @dragend="onDragEnd"
+        >
+          <FolderGlyph class="size-4 shrink-0" />
+          <span class="min-w-0 flex-1 truncate font-medium text-foreground" :title="f.remark ? `${f.folder_name}（${f.remark}）` : f.folder_name">{{ f.folder_name }}</span>
+          <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <template v-if="f.archive">
+              <span v-if="f.archive.source_status === 'modifying'" class="text-warn" :title="archiveTitle(f.archive)">修改中 · {{ itemShortLabel(f.archive, props.itemNoWidth) }}</span>
+              <template v-else>
+                <span :title="archiveTitle(f.archive)">{{ itemShortLabel(f.archive, props.itemNoWidth) }}</span>
+                <LockIcon v-if="f.archive.locked" class="size-3.5" aria-label="已锁定" />
+              </template>
+            </template>
+            <template v-else-if="f.folder_count">
+              <span>{{ f.folder_count }} 个文件夹</span>
+              <template v-for="s in [boxSummary(f.id)]" :key="s ? 'sum' : 'none'">
+                <span v-if="s">· 已归档 {{ s.done }}/{{ s.total }}</span>
+                <span v-if="s?.modifying" class="text-warn">修改中 {{ s.modifying }}</span>
+              </template>
+            </template>
+            <span v-else>{{ f.file_count }} 页</span>
+          </span>
+        </div>
+      </div>
+      <div v-if="files.length" class="flex min-h-0 flex-1 flex-col" data-testid="pane-files">
+        <FileGrid
+          :entries="fileEntries"
+          view="icons"
+          dense
+          :selection="fileSelection"
+          visible-owner="catalog-pane"
+          @open="onFileOpen"
+        />
+      </div>
+    </template>
   </div>
 </template>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 归档预览和确认（M9，requirements 5.9"归档"，Mockup v3.1 的 askArchive）：左栏选好的文件夹放到右边的节点上时打开。
-// - 打开时先 `dry_run` 取预览：每件的件号、题名（默认文件夹名，可改）、页数、来源路径；跳过的和原因（已归档、含下级
+// - 打开时先 `dry_run` 取预览：每件的件号、题名、页数、来源路径；跳过的和原因（已归档、含下级
 //   文件夹、空文件夹、超过 2000 页）。一件都建不出时只显示跳过的，确认按钮置灰。
 // - 被当成上级的文件夹（盒子）自己直接放的文件不会归档（`loose_files`），写成提示。
 // - "归档并封存"：同一个请求去掉 dry_run，带改过的题名（`titles {folder_id: 题名}`，没改的不带）。
@@ -164,7 +164,7 @@ const totalPages = computed(() => plan.value?.items.reduce((n, it) => n + it.pag
           归档到「{{ props.categoryLabel }}」<template v-if="plan?.items.length">，新建 {{ plan.items.length }} 件</template>
         </DialogTitle>
         <DialogDescription>
-          每个子文件夹一件，文件和顺序就是页；题名默认是文件夹名，可以改。归档后这些文件夹会<b>封存</b>，要改需要先解除封存。
+          每个子文件夹一件。归档后这些文件夹会<b>封存</b>，要改需要先解除封存。
         </DialogDescription>
       </DialogHeader>
 
@@ -177,8 +177,8 @@ const totalPages = computed(() => plan.value?.items.reduce((n, it) => n + it.pag
           <thead>
             <tr class="bg-muted/60 text-left text-xs text-muted-foreground">
               <th class="w-16 px-2 py-1.5 font-medium">件号</th>
-              <th class="px-2 py-1.5 font-medium">题名（默认文件夹名，可改）</th>
-              <th class="w-14 px-2 py-1.5 text-right font-medium">页数</th>
+              <th class="px-2 py-1.5 font-medium">题名</th>
+              <th class="w-14 px-2 py-1.5 text-right font-medium whitespace-nowrap">页数</th>
             </tr>
           </thead>
           <tbody>

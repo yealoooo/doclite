@@ -10,8 +10,9 @@
 // - 归类树：全宗 Z<时间> / 门类 WS / 年度 2025 / 保管期限 Y / 机构 BGS「办公室」。
 //
 // 流程和断言（失败时这一张算失败，脚本退出码 1）：
-// 1. m9-catalog-select：/catalog 左栏打开演示文件夹（盒子一行"未归档"），右边选中「办公室」，选中盒子 → "归档 →"可点。
-// 2. m9-archive-dialog：把盒子拖到右边树上的「办公室」（合成 HTML5 拖放事件）→ 预览：4 件、跳过 1 个（含下级文件夹），
+// 1. m9-catalog-select：/catalog 左栏打开演示文件夹，右边选中「办公室」，选中盒子 → "归档"可点；点开右栏顶上的路径下拉
+//    （归类树，另存 m9-catalog-tree.png）和"…"菜单（节点操作齐全，另存 m9-catalog-more.png）。
+// 2. m9-archive-dialog：把盒子拖到右边的路径下拉上（归类树自动落下）、放到「办公室」（合成 HTML5 拖放事件）→ 预览：4 件、跳过 1 个（含下级文件夹），
 //    改一件的题名；截图后"归档并封存"→ 右边列表 4 件、都是"未锁定"，件号 1–4。
 // 3. m9-catalog-sealed：左栏打开第 1 个子文件夹 → 紫色横条"已归档为 办公室 0001…已封存"。
 // 4. m9-files-sealed：/files 打开同一个文件夹 → 紫色横条、"上传文件"等按钮置灰；把盒子里直接放的那页移进这个文件夹
@@ -24,7 +25,7 @@
 // 9. m9-reseal-dialog：右边双击打开这一件 → 青色横条；"重新归档…"→ 原来 3 页 → 现在 3 页，新增 1、去掉 1；确认 →
 //    封存（紫色横条），页 = 文件夹现在的样子。
 // 10. m9-item-locked：新传的那页通过后"锁定"→ 已锁定；左栏横条写"已锁定"。
-// 11. m9-batch-lock：回到列表，勾选另外 3 件批量锁定 → 4 件都已锁定。
+// 11. m9-batch-lock：回到列表，勾选另外 3 件 → 底部的选择栏（另存 m9-batch-select.png）→ 批量锁定 → 4 件都已锁定。
 // 12. m9-catalog-1366、m9-catalog-1920：两种宽度下打开一件看布局（截图人工看）。
 
 import { mkdirSync } from 'node:fs'
@@ -154,23 +155,30 @@ async function clickText(page, selector, text) {
 /** 合成 HTML5 拖放：从 from 拖到 to（浏览器原生拖放在无头 Chrome 里不好驱动，事件和真实的一样走页面的处理函数）。 */
 async function dragTo(page, fromSel, toSel) {
   const ok = await page.evaluate(
-    (a, b) => {
+    async (a, b) => {
       const from = document.querySelector(a)
       const to = document.querySelector(b)
       if (!from || !to) return false
       const dt = new DataTransfer()
       const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }))
       fire(from, 'dragstart')
+      // M17-5：归类树在路径下拉里，拖着经过下拉按钮时自动落下。
+      const opener = to.closest('[data-testid$=-path-panel]')?.parentElement?.querySelector('[data-testid$=-path]')
+      if (opener) {
+        fire(opener, 'dragenter')
+        await new Promise((r) => setTimeout(r, 100))
+      }
       fire(to, 'dragenter')
       fire(to, 'dragover')
+      const shown = !opener || opener.dataset.open === 'true'
       fire(to, 'drop')
       fire(from, 'dragend')
-      return true
+      return shown
     },
     fromSel,
     toSel,
   )
-  assert(ok, `拖放的起点或终点不在页面上：${fromSel} → ${toSel}`)
+  assert(ok, `拖放的起点或终点不在页面上，或者拖到路径下拉上时归类树没有落下：${fromSel} → ${toSel}`)
 }
 
 async function itemRows(page) {
@@ -210,6 +218,22 @@ export default {
         const tip = await page.$eval('[data-testid=archive-tip]', (e) => e.textContent)
         assert(tip.includes('办公室'), `中间的提示应写"放到「办公室」"：${tip}`)
         console.log(`  选中盒子，中间：${tip}`)
+        // M17-5：归类树在右栏顶上的路径下拉里；节点操作在"…"菜单里。各补截一张。
+        await page.click('[data-testid=category-path]')
+        await page.waitForSelector(`[data-testid=category-path-panel] [data-testid=tree-category][data-category-id="${ctx.bgs.id}"]`, { visible: true })
+        await sleep(200)
+        await extraShot(page, 'm9-catalog-tree')
+        await page.keyboard.press('Escape')
+        await page.waitForSelector('[data-testid=category-path-panel]', { hidden: true })
+        await page.click('[data-testid=category-more]')
+        await page.waitForSelector('[data-testid=category-more-menu]', { visible: true })
+        const menu = await page.$$eval('[data-testid=category-more-menu] [role=menuitem]', (els) => els.map((e) => e.dataset.testid))
+        for (const t of ['category-new-child', 'category-new-top', 'category-edit', 'category-move', 'category-renumber', 'category-export', 'category-delete', 'renumber-project'])
+          assert(menu.includes(t), `"…"菜单里应有 ${t}：${menu}`)
+        await sleep(200)
+        await extraShot(page, 'm9-catalog-more')
+        await page.keyboard.press('Escape')
+        await page.waitForSelector('[data-testid=category-more-menu]', { hidden: true })
       },
     },
     {
@@ -435,6 +459,9 @@ export default {
         const boxes = await page.$$('[data-testid=item-row][data-status=draft] [data-testid=item-check]')
         assert(boxes.length === 3, `应有 3 件未锁定：${boxes.length}`)
         for (const b of boxes) await b.click()
+        // M17-5：勾选后底部浮出选择栏，批量锁定在里面。
+        await page.waitForSelector('[data-testid=item-selection-bar]', { visible: true })
+        await extraShot(page, 'm9-batch-select')
         await page.click('[data-testid=batch-lock]')
         await clickText(page, '[role=alertdialog] button', '锁定')
         await waitFor(page, () => [...document.querySelectorAll('[data-testid=item-row]')].every((e) => e.dataset.status === 'locked'), undefined, 15000)

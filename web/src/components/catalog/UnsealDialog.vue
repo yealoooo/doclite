@@ -179,7 +179,7 @@ async function unlock() {
         </Button>
         <Button
           v-if="state === 'ready'"
-          variant="modify"
+          
           :disabled="busy !== ''"
           data-testid="unseal-confirm"
           @click="unseal"

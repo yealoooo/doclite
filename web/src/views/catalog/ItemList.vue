@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 归类页的条目列表（M3-5）：当前归类节点里直接放的条目，按件号排，@tanstack/vue-virtual 虚拟滚动（每行 50 px）。
-// - 每行：勾选框、件号（按模板补零）、题名（没填时"（未填题名）"）、页数、"n 待审"、档号为空、锁定后有新版本；右边
-//   封存状态（🔒 已封存 / ✎ 修改中，M9）和锁定状态（未锁定 / 已锁定）；
+// 归类页的条目列表（M3-5；M17-5 改成一行）：当前归类节点里直接放的条目，按件号排，@tanstack/vue-virtual 虚拟滚动（每行 42 px）。
+// - 每行：件号（按模板补零）、题名（没填时"（未填题名）"）、要留意的（橙字：修改中、n 待审、档号为空、锁定后有新版本；
+//   红字：n 驳回）、页数、锁（已锁定才有）；勾选框平时不显示，鼠标移上去或已经勾了别的行时才出现；
 //   列表只显示档号是否为空，原因在详情里（M3-2 须知）；
 // - 点一行：只勾选它；双击打开这个条目（页面的"当前条目"，Mockup v3.1：件列表双击打开）；Ctrl/⌘ 点、点勾选框：
 //   加选或取消；Shift 点：选区间（给批量锁定用）；
@@ -15,9 +15,8 @@ import { computed, ref, watch } from 'vue'
 
 import type { ArchiveItemSummary } from '@/api/types'
 import { Checkbox } from '@/components/ui/checkbox'
-import { StatusBadge } from '@/components/ui/status-badge'
 import type { Selection } from '@/composables/useSelection'
-import { ARCHIVE_STATE, formatItemNo, itemStatusOf } from '@/lib/catalog'
+import { formatItemNo } from '@/lib/catalog'
 
 const props = defineProps<{
   items: ArchiveItemSummary[]
@@ -38,7 +37,7 @@ const emit = defineEmits<{
   retryMore: []
 }>()
 
-const ROW_H = 50
+const ROW_H = 42
 const LOAD_MORE_ROWS = 20
 
 const scrollEl = ref<HTMLElement | null>(null)
@@ -114,13 +113,9 @@ defineExpose({ scrollToItem })
         :style="{ height: `${v.size}px`, transform: `translateY(${v.start}px)` }"
       >
         <div
-          class="relative flex h-full cursor-default items-center gap-2 border-b border-border/60 pr-2.5 pl-2"
+          class="group ui-row h-full cursor-default gap-2.5 pr-4 pl-3"
           :class="[
-            item.id === props.currentId
-              ? 'bg-info-soft'
-              : props.selection.isSelected(item.id)
-                ? 'bg-muted'
-                : 'hover:bg-muted/60',
+            props.selection.isSelected(item.id) ? 'bg-fill' : 'hover:bg-muted',
             props.blockedIds.has(item.id) && 'bg-destructive-soft/60',
           ]"
           data-testid="item-row"
@@ -138,8 +133,11 @@ defineExpose({ scrollToItem })
           @click="onRowClick(item, $event)"
           @dblclick="emit('activate', item.id)"
         >
-          <span v-if="item.id === props.currentId" class="absolute inset-y-0 left-0 w-0.5 bg-info" />
-          <span class="flex shrink-0 items-center" @click="onCheck(item, $event)">
+          <span
+            class="flex shrink-0 items-center"
+            :class="props.selection.count.value ? '' : 'opacity-0 group-hover:opacity-100'"
+            @click="onCheck(item, $event)"
+          >
             <Checkbox
               :model-value="props.selection.isSelected(item.id)"
               :aria-label="`选择第 ${item.item_no} 件`"
@@ -149,46 +147,35 @@ defineExpose({ scrollToItem })
             />
           </span>
           <span
-            class="w-11 shrink-0 font-mono text-xs font-semibold text-foreground tabular-nums"
+            class="w-10 shrink-0 text-muted-foreground tabular-nums"
             :title="item.archive_no ?? '档号为空（原因见详情）'"
           >{{ formatItemNo(item.item_no, props.itemNoWidth) }}</span>
-          <div class="min-w-0 flex-1">
-            <div
-              class="truncate text-compact"
-              :class="item.title ? 'text-foreground' : 'text-muted-foreground'"
-              :title="item.title || undefined"
-            >{{ item.title || '（未填题名）' }}</div>
-            <div class="mt-0.5 flex items-center gap-1.5 overflow-hidden text-2xs whitespace-nowrap text-muted-foreground">
-              <span class="tabular-nums">{{ item.page_count }} 页</span>
-              <span
-                v-if="item.page_counts.pending > 0"
-                class="leading-4 text-warn"
-                data-testid="item-row-pending"
-              >{{ item.page_counts.pending }} 待审</span>
-              <span
-                v-if="item.page_counts.rejected > 0"
-                class="leading-4 text-destructive"
-              >{{ item.page_counts.rejected }} 驳回</span>
-              <span
-                v-if="!item.archive_no"
-                class="leading-4 text-warn"
-                data-testid="item-row-no-archive-no"
-              >档号为空</span>
-              <span
-                v-if="item.new_version_after_lock"
-                class="leading-4 text-muted-foreground"
-                title="锁定之后有页出了新版本（重扫）"
-              >锁定后有新版本</span>
-            </div>
-          </div>
-          <StatusBadge
-            v-if="item.source_status === 'modifying'"
-            :status="ARCHIVE_STATE.modifying"
-            :title="`来源文件夹修改中：${item.unsealed_by_name ?? ''} 解除封存${item.unseal_reason ? `，${item.unseal_reason}` : ''}`"
-            data-testid="item-row-modifying"
-          />
-          <span v-else-if="item.status !== 'locked'" class="flex shrink-0 text-sealed" :title="`已封存（来源：${item.source_folder_path}）`"><LockIcon class="size-3.5" aria-hidden="true" /><span class="sr-only">已封存</span></span>
-          <StatusBadge :status="itemStatusOf(item.status)" data-testid="item-row-status" />
+          <span
+            class="min-w-0 flex-1 truncate font-medium"
+            :class="item.title ? 'text-foreground' : 'text-muted-foreground'"
+            :title="item.title || undefined"
+          >{{ item.title || '（未填题名）' }}</span>
+          <span class="flex shrink-0 items-center gap-2 text-xs whitespace-nowrap">
+            <span
+              v-if="item.source_status === 'modifying'"
+              class="text-warn"
+              :title="`来源文件夹修改中：${item.unsealed_by_name ?? ''} 解除封存${item.unseal_reason ? `，${item.unseal_reason}` : ''}`"
+              data-testid="item-row-modifying"
+            >修改中</span>
+            <span v-if="item.page_counts.pending > 0" class="text-warn" data-testid="item-row-pending">{{ item.page_counts.pending }} 待审</span>
+            <span v-if="item.page_counts.rejected > 0" class="text-destructive">{{ item.page_counts.rejected }} 驳回</span>
+            <span v-if="!item.archive_no" class="text-warn" data-testid="item-row-no-archive-no">档号为空</span>
+            <span v-if="item.new_version_after_lock" class="text-warn" title="锁定之后有页出了新版本（重扫）">锁定后有新版本</span>
+            <span class="text-muted-foreground tabular-nums" :title="`来源：${item.source_folder_path}`">{{ item.page_count }} 页</span>
+          </span>
+          <span
+            class="flex w-4 shrink-0 justify-center text-muted-foreground"
+            :title="item.status === 'locked' ? '已锁定' : '未锁定'"
+            data-testid="item-row-status"
+          >
+            <LockIcon v-if="item.status === 'locked'" class="size-3.5" aria-hidden="true" />
+            <span class="sr-only">{{ item.status === 'locked' ? '已锁定' : '未锁定' }}</span>
+          </span>
         </div>
       </div>
     </div>

@@ -15,6 +15,10 @@
 // - demo_manager、demo_reviewer、demo_reviewer2 能进 DEMO-A（密码 demo123456，可用 DEMO_PASSWORD 覆盖）。
 //   改派、重扫那几张会临时停用 demo_reviewer2 造"不能再审的人"，after 里一定重新启用。
 //
+// M17-5 改版后的界面：没有常驻的"分给谁"名单——工具栏的"分配给…"、选择栏的"改派给…"点开名单，点一个人就执行；
+// "改派…"对话框在"…"菜单里，目标在对话框里选；选中文件的分配记录和日志在 ⓘ 详情栏（脚本先打开）；状态筛选在"…"菜单里，
+// 各状态的个数同时写在 file-area 的 data-count-* 上。下面断言里说的"右栏"现在是名单、选择栏和详情栏。
+//
 // 断言（失败时这一张算失败，脚本退出码 1）：
 // - m2-assign-folder-done：选子文件夹 A（含子文件夹 A1）→ 选 demo_reviewer → 分配 → 确认框写明
 //   "含子文件夹，共 10 个待分配"（另存 m2-assign-folder.png）→ 确认。另一个窗口（同一文件夹）3 秒内树上的
@@ -276,7 +280,10 @@ async function openAssign(page, folderId) {
   const { origin } = await context(page)
   await page.goto(`${origin}/review-assign?folder=${folderId}`, { waitUntil: IDLE })
   await page.waitForSelector('[data-testid=review-assign-page][data-list=ready][data-stream=open]', { timeout: 15000 })
-  await page.waitForSelector('[data-testid=reviewer-row]', { timeout: 10000 })
+  await page.waitForSelector('[data-testid=assign-button]:not([disabled])', { timeout: 10000 })
+  // M17-5：详情栏默认收起，脚本要看选中文件的分配记录和日志，先打开。
+  if (!(await page.$('[data-testid=assign-panel]'))) await page.click('[data-testid=toggle-inspector]')
+  await page.waitForSelector('[data-testid=assign-panel]', { timeout: 3000 })
   await waitCovers(page)
 }
 
@@ -287,25 +294,82 @@ async function waitCovers(page, timeout = 15000) {
   )
 }
 
+/**
+ * M17-5：没有常驻的"分给谁"名单了——点"分配给…"（工具栏）或"改派给…"（选择栏）落下名单，点一个人就执行。
+ * pickReviewer 只记下要点谁（改派对话框里是选它的"改派给"下拉）；assignPicked、reassignPicked 打开名单点他。
+ */
+const pickedOf = new WeakMap()
 async function pickReviewer(page, username) {
-  await page.click(`[data-testid=reviewer-row][data-username="${username}"]`)
-  await page.waitForSelector(`[data-testid=reviewer-row][data-username="${username}"][aria-checked=true]`, { timeout: 3000 })
+  pickedOf.set(page, username)
 }
 
-/** 页面上的几个计数（树上某些文件夹的待分配数、页头、筛选）。 */
-function readCounts(page, folderIds = []) {
-  return page.evaluate((ids) => {
+/** 打开名单（button：assign-button 或 bulk-reassign-button），返回上面那行范围说明和每个人的状态。 */
+async function openPicker(page, button) {
+  const pop = button === 'assign-button' ? 'assign-popover' : 'reassign-popover'
+  if (!(await page.$(`[data-testid=${pop}]`))) await page.click(`[data-testid=${button}]`)
+  await page.waitForSelector(`[data-testid=${pop}] [data-testid=reviewer-row]`, { timeout: 5000 })
+  return page.$eval(`[data-testid=${pop}]`, (el) => ({
+    scope: el.querySelector('[data-testid=assign-scope],[data-testid=bulk-reassign-note]')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    skipNote: el.querySelector('[data-testid=assign-skip-note]')?.textContent?.trim() ?? null,
+    rows: Object.fromEntries(
+      [...el.querySelectorAll('[data-testid=reviewer-row]')].map((r) => [
+        r.dataset.username,
+        { open: Number(r.dataset.open), disabled: r.disabled, text: r.querySelector('[data-testid=reviewer-open]')?.textContent?.trim() ?? '' },
+      ]),
+    ),
+    problems: [...el.querySelectorAll('[data-testid=reviewer-problem]')].map((r) => ({ username: r.dataset.username, text: r.textContent?.replace(/\s+/g, ' ').trim() })),
+  }))
+}
+
+async function closePicker(page, button) {
+  const pop = button === 'assign-button' ? 'assign-popover' : 'reassign-popover'
+  await page.keyboard.press('Escape')
+  await page.waitForSelector(`[data-testid=${pop}]`, { hidden: true, timeout: 3000 })
+}
+
+async function clickPicked(page, button) {
+  const pop = button === 'assign-button' ? 'assign-popover' : 'reassign-popover'
+  const info = await openPicker(page, button)
+  await page.click(`[data-testid=${pop}] [data-testid=reviewer-row][data-username="${pickedOf.get(page)}"]`)
+  return info
+}
+const assignPicked = (page) => clickPicked(page, 'assign-button')
+const reassignPicked = (page) => clickPicked(page, 'bulk-reassign-button')
+
+/** 改派对话框里选"改派给"。 */
+async function pickDialogTarget(page, ctx) {
+  await page.select('[data-testid=reassign-target]', ctx.id(pickedOf.get(page)))
+}
+
+/** "…"菜单里的"改派…"。 */
+async function openReassignDialog(page) {
+  await page.click('[data-testid=more-menu]')
+  await page.waitForSelector('[data-testid=open-reassign]', { visible: true, timeout: 3000 })
+  await page.click('[data-testid=open-reassign]')
+}
+
+/** 名单里每个人的待办数（打开"分配给…"看一眼再关上）。 */
+async function readReviewers(page) {
+  const info = await openPicker(page, 'assign-button')
+  await closePicker(page, 'assign-button')
+  return Object.fromEntries(Object.entries(info.rows).map(([u, r]) => [u, r.open]))
+}
+
+/** 页面上的几个计数（树上某些文件夹的待分配数、页头、筛选——"…"菜单里的筛选计数同时写在 file-area 的 data-count-* 上）。 */
+async function readCounts(page, folderIds = [], { reviewers = false } = {}) {
+  const c = await page.evaluate((ids) => {
     const num = (el) => (el && el.dataset.count !== '' ? Number(el.dataset.count) : null)
     const tree = {}
     for (const id of ids) tree[id] = num(document.querySelector(`[data-testid=tree-folder][data-folder-id="${id}"] [data-testid=tree-unassigned]`))
     const head = {}
     for (const s of ['unassigned', 'pending', 'approved', 'rejected']) head[s] = num(document.querySelector(`[data-testid=count-${s}]`))
     const filter = {}
-    for (const s of ['all', 'unassigned', 'pending', 'approved', 'rejected']) filter[s] = num(document.querySelector(`[data-testid=status-filter-${s}]`))
-    const reviewers = {}
-    for (const el of document.querySelectorAll('[data-testid=reviewer-row]')) reviewers[el.dataset.username] = Number(el.dataset.open)
-    return { tree, head, filter, reviewers, folderUnassigned: num(document.querySelector('[data-testid=folder-unassigned]')) }
+    const area = document.querySelector('[data-testid=file-area]')
+    for (const s of ['all', 'unassigned', 'pending', 'approved', 'rejected']) filter[s] = area?.hasAttribute(`data-count-${s}`) ? Number(area.getAttribute(`data-count-${s}`)) : null
+    return { tree, head, filter, folderUnassigned: num(document.querySelector('[data-testid=folder-unassigned]')) }
   }, folderIds)
+  if (reviewers) c.reviewers = await readReviewers(page)
+  return c
 }
 
 /**
@@ -323,7 +387,8 @@ async function waitCounts(page, want, timeout = 5000) {
         for (const [id, n] of Object.entries(w.tree ?? {}))
           if (num(`[data-testid=tree-folder][data-folder-id="${id}"] [data-testid=tree-unassigned]`) !== n) return false
         for (const [s, n] of Object.entries(w.head ?? {})) if (num(`[data-testid=count-${s}]`) !== n) return false
-        for (const [s, n] of Object.entries(w.filter ?? {})) if (num(`[data-testid=status-filter-${s}]`) !== n) return false
+        for (const [s, n] of Object.entries(w.filter ?? {}))
+          if (Number(document.querySelector('[data-testid=file-area]')?.getAttribute(`data-count-${s}`) ?? NaN) !== n) return false
         if (w.folder !== undefined && num('[data-testid=folder-unassigned]') !== w.folder) return false
         return true
       },
@@ -367,9 +432,9 @@ async function waitNoToast(page, timeout = 10000) {
   await page.waitForFunction(() => !document.querySelector('[data-sonner-toast]'), { timeout })
 }
 
-/** 右栏滚到选中文件那一段（分配记录和日志）。 */
+/** 详情栏滚到选中文件那一段（分配记录和日志）。 */
 async function scrollPanelToFile(page) {
-  await page.$eval('[data-testid=single-file]', (el) => el.scrollIntoView({ block: 'start' }))
+  await page.$eval('[data-testid=single-file],[data-testid=assign-panel]', (el) => el.scrollIntoView({ block: 'start' }))
   await new Promise((r) => setTimeout(r, 200))
 }
 
@@ -437,11 +502,15 @@ export default {
           await openAssign(page, t.folders.A)
           await waitCounts(page, { tree: { [t.folders.A]: 10, [t.id]: 19 }, filter: { unassigned: 6 }, folder: 10 })
           await waitCounts(other, { tree: { [t.folders.A]: 10, [t.id]: 19 } })
-          const before = await readCounts(page)
+          const before = await readCounts(page, [], { reviewers: true })
           await pickReviewer(page, REV1)
-          const label = await page.$eval('[data-testid=assign-button]', (el) => `${el.dataset.mode} ${el.textContent?.trim()}`)
-          assert(label === `folder 分给${ctx.displayName(REV1)}（10 个）`, `分配按钮是「${label}」`)
-          await page.click('[data-testid=assign-button]')
+          const label = await page.$eval('[data-testid=assign-button]', (el) => `${el.dataset.mode} ${el.dataset.count} ${el.textContent?.trim()}`)
+          assert(label === 'folder 10 分配给…', `分配按钮是「${label}」`)
+          const picker = await openPicker(page, 'assign-button')
+          assert(picker.scope.includes('（含子文件夹）：10 个待分配'), `名单上面的范围是「${picker.scope}」`)
+          await new Promise((r) => setTimeout(r, 250))
+          await page.screenshot({ path: `${OUT}/m2-assign-picker.png` })
+          await assignPicked(page)
           const text = await alertText(page)
           assert(text.includes('含子文件夹，共 10 个待分配'), `确认框没写"含子文件夹，共 10 个待分配"：${text}`)
           await page.screenshot({ path: `${OUT}/m2-assign-folder.png` })
@@ -459,7 +528,7 @@ export default {
               return (
                 num(`[data-testid=tree-folder][data-folder-id="${a}"] [data-testid=tree-unassigned]`) === 0 &&
                 num(`[data-testid=tree-folder][data-folder-id="${top}"] [data-testid=tree-unassigned]`) === 9 &&
-                num('[data-testid=status-filter-pending]') === 6 &&
+                Number(document.querySelector('[data-testid=file-area]')?.getAttribute('data-count-pending')) === 6 &&
                 num('[data-testid=count-unassigned]') === beforeUnassigned - 10
               )
             },
@@ -479,12 +548,9 @@ export default {
             head: { unassigned: before.head.unassigned - 10, pending: before.head.pending + 10 },
             folder: 0,
           })
-          await page.waitForFunction(
-            (n, want) => Number(document.querySelector(`[data-testid=reviewer-row][data-username="${n}"]`)?.dataset.open) === want,
-            { timeout: 3000 },
-            REV1,
-            before.reviewers[REV1] + 10,
-          )
+          await waitNoToast(page)
+          const afterOpen = (await readReviewers(page))[REV1]
+          assert(afterOpen === before.reviewers[REV1] + 10, `${REV1} 的待办是 ${afterOpen}，应为 ${before.reviewers[REV1] + 10}`)
           console.log(`  ✓ 本窗口：树 A 0、上一级 9；页头待分配 ${before.head.unassigned} → ${before.head.unassigned - 10}；${REV1} 待办 +10`)
 
           // 接口核对：A、A1 的 10 个文件各有一行 open（demo_reviewer，分配人 demo_manager），最新日志 assign_review。
@@ -538,12 +604,11 @@ export default {
         await pickReviewer(page, REV2)
         await selectAll(page, files[0].file_name)
         await page.waitForSelector('[data-testid=assign-button][data-mode=files]', { timeout: 3000 })
-        const label = await page.$eval('[data-testid=assign-button]', (el) => el.textContent?.trim())
-        assert(label === `分给${ctx.displayName(REV2)}（8 个）`, `分配按钮是「${label}」`)
-        await page.click('[data-testid=assign-button]')
+        const picker = await assignPicked(page)
+        assert(picker.scope.startsWith('选中 8 个：待分配 6、待审 2') && picker.skipNote === '其中 2 个不是待分配的，会跳过', `名单上面写的是「${picker.scope}」「${picker.skipNote}」`)
         await waitToast(page, `已分配 6 个给 ${ctx.displayName(REV2)}，跳过了 2 个`)
         const result = await page.$eval('[data-testid=last-result]', (el) => el.textContent?.trim())
-        assert(result.includes('已分配 6 个') && result.includes('跳过了 2 个'), `右栏的结果是「${result}」`)
+        assert(result.includes('已分配 6 个') && result.includes('跳过了 2 个'), `列表下面的结果是「${result}」`)
         await waitCounts(page, { filter: { pending: 8, unassigned: 0 }, folder: 0 })
         console.log(`  ✓ 选中 8 个分配：提示"已分配 6 个，跳过了 2 个"，筛选计数待审 8`)
         for (const f of pre) {
@@ -585,11 +650,17 @@ export default {
         await page.waitForSelector('[data-testid=problem-reviewers]', { timeout: 5000 })
         const warn = await page.$eval('[data-testid=problem-reviewers]', (el) => el.textContent ?? '')
         assert(warn.includes(ctx.displayName(REV2)) && warn.includes('已停用') && warn.includes('5 个'), `右栏提醒是「${warn}」`)
-        const rows = await page.$$eval('[data-testid=reviewer-row]', (els) => els.map((e) => e.dataset.username))
-        assert(!rows.includes(REV2), `停用的 ${REV2} 不该出现在"分给谁"里`)
+        const picker = await openPicker(page, 'assign-button')
+        assert(!(REV2 in picker.rows), `停用的 ${REV2} 不该出现在能点的名单里`)
+        const red = picker.problems.find((x) => x.username === REV2)
+        assert(red && red.text.includes('已停用') && red.text.includes('待审 5'), `名单里 ${REV2} 应标红写"已停用"：${JSON.stringify(picker.problems)}`)
+        await new Promise((r) => setTimeout(r, 250))
+        await page.screenshot({ path: `${OUT}/m2-assign-picker-problem.png` })
+        await closePicker(page, 'assign-button')
         await pickReviewer(page, REV1)
-        await page.click('[data-testid=open-reassign]')
+        await openReassignDialog(page)
         await page.waitForSelector('[data-testid=reassign-dialog][data-state=ready] [data-testid=assignment-row]', { timeout: 8000 })
+        await pickDialogTarget(page, ctx)
         await new Promise((r) => setTimeout(r, 300))
         const dialog = await page.evaluate(() => ({
           rows: [...document.querySelectorAll('[data-testid=assignment-row]')].map((el) => ({
@@ -653,10 +724,12 @@ export default {
         await page.waitForSelector('[data-testid=problem-reviewers]', { hidden: true, timeout: 5000 })
         await pickReviewer(page, REV2)
         await selectAll(page, top[0].file_name)
-        await page.waitForSelector('[data-testid=bulk-reassign-button]', { timeout: 3000 })
-        const bl = await page.$eval('[data-testid=bulk-reassign-button]', (el) => el.textContent?.trim())
-        assert(bl === `改派给${ctx.displayName(REV2)}（3 个待审）`, `批量改派按钮是「${bl}」`)
-        await page.click('[data-testid=bulk-reassign-button]')
+        await page.waitForSelector('[data-testid=bulk-reassign-button][data-count="3"]:not([disabled])', { timeout: 3000 })
+        const rp = await openPicker(page, 'bulk-reassign-button')
+        assert(rp.scope === '选中的里有 3 个待审' && !rp.rows[REV2].disabled && rp.rows[REV1].disabled && rp.rows[REV1].text === '已在审', `改派名单：${JSON.stringify(rp)}`)
+        await new Promise((r) => setTimeout(r, 250))
+        await page.screenshot({ path: `${OUT}/m2-reassign-picker.png` })
+        await reassignPicked(page)
         await waitToast(page, `已改派 3 个给 ${ctx.displayName(REV2)}`)
         for (const f of top) {
           const r = await expectOpen(ctx, f.file_id, REV2)
@@ -665,50 +738,35 @@ export default {
           assert(l.action === 'reassign_review' && l.detail.from_id === ctx.id(REV1) && l.detail.to_id === ctx.id(REV2), `${f.file_name} 批量改派的日志不对`)
         }
         console.log(`  ✓ 网格里批量改派 3 个给 ${REV2}：旧行 cancelled、新行 open，日志 reassign_review`)
-        // M2-8 验收：选中的都已经是 demo_reviewer2 在审、右栏又选了他时，"改派给他"的个数是 0、按钮禁用、写明原因；
-        // 换成 demo_reviewer 时 3 个都能改派。单个文件也一样。
-        const bulkState = () =>
-          page.evaluate(() => {
-            const b = document.querySelector('[data-testid=bulk-reassign-button]')
-            return {
-              count: b?.dataset.count ?? null,
-              disabled: b ? b.disabled : null,
-              text: b?.textContent?.trim() ?? null,
-              note: document.querySelector('[data-testid=bulk-reassign-note]')?.textContent?.trim() ?? null,
-            }
-          })
-        const waitBulk = async (count, disabled) => {
-          try {
-            await page.waitForFunction(
-              (c, d) => {
-                const b = document.querySelector('[data-testid=bulk-reassign-button]')
-                return b && b.dataset.count === String(c) && b.disabled === d
-              },
-              { timeout: 5000 },
-              count,
-              disabled,
-            )
-          } catch {
-            throw new Error(`批量改派按钮应是 ${count} 个、${disabled ? '禁用' : '可点'}：${JSON.stringify(await bulkState())}`)
+        // M2-8 验收：选中的都已经是 demo_reviewer2 在审时，"改派给…"的名单里他那一行不能点、写"已在审"；demo_reviewer 能点。
+        // 单个文件也一样。
+        const waitRows = async () => {
+          let info
+          for (let i = 0; i < 25; i++) {
+            info = await openPicker(page, 'bulk-reassign-button')
+            if (info.rows[REV2]?.disabled && !info.rows[REV1]?.disabled) break
+            await closePicker(page, 'bulk-reassign-button')
+            await new Promise((r) => setTimeout(r, 200))
           }
-          return bulkState()
+          await closePicker(page, 'bulk-reassign-button')
+          return info
         }
         await selectAll(page, top[0].file_name)
-        let bs = await waitBulk(0, true)
-        assert(bs.text === `改派给${ctx.displayName(REV2)}（0 个待审）` && bs.note === `选中的都已经是${ctx.displayName(REV2)}在审`, `都已经是他在审时：${JSON.stringify(bs)}`)
-        await pickReviewer(page, REV1)
-        bs = await waitBulk(3, false)
-        assert(bs.text === `改派给${ctx.displayName(REV1)}（3 个待审）` && bs.note === null, `换成 ${REV1} 时：${JSON.stringify(bs)}`)
-        await pickReviewer(page, REV2)
-        await waitBulk(0, true)
-        console.log(`  ✓ 选中的 3 个都已经是 ${REV2} 在审：按钮"（0 个待审）"禁用、写"选中的都已经是…在审"；换成 ${REV1} 时 3 个可改派`)
+        let bs = await waitRows()
+        assert(bs.rows[REV2].disabled && bs.rows[REV2].text === '已在审' && !bs.rows[REV1].disabled, `都已经是他在审时：${JSON.stringify(bs)}`)
+        console.log(`  ✓ 选中的 3 个都已经是 ${REV2} 在审：名单里他不能点、写"已在审"；${REV1} 能点`)
         await (await fileCell(page, top[0].file_name)).click()
         await page.waitForSelector(`[data-testid=single-file][data-file-id="${top[0].file_id}"] [data-testid=review-row][data-status=cancelled]`, { timeout: 5000 })
-        bs = await waitBulk(0, true)
-        assert(bs.note === `选中的都已经是${ctx.displayName(REV2)}在审`, `单个文件时：${JSON.stringify(bs)}`)
-        assert(await page.$eval('[data-testid=single-reassign-button]', (el) => el.disabled), '单个文件时右栏的"改派给他"也应禁用')
-        console.log(`  ✓ 只选 1 个（已经是 ${REV2} 在审）时也一样，右栏单个改派按钮也禁用`)
-        await panelLogs(page, top[0].file_id, 3, 'reassign_review')
+        bs = await waitRows()
+        assert(bs.rows[REV2].disabled && bs.rows[REV2].text === '已在审' && !bs.rows[REV1].disabled, `单个文件时：${JSON.stringify(bs)}`)
+        console.log(`  ✓ 只选 1 个（已经是 ${REV2} 在审）时也一样`)
+        // 单个改派（走 review-assignments/{id}/reassign）：只选这 1 个改派给 demo_reviewer。
+        await pickReviewer(page, REV1)
+        await reassignPicked(page)
+        await waitToast(page, `已把「${top[0].file_name}」改派给 ${ctx.displayName(REV1)}`)
+        await expectOpen(ctx, top[0].file_id, REV1)
+        console.log(`  ✓ 只选 1 个时"改派给…"走单个改派：已改派给 ${REV1}`)
+        await panelLogs(page, top[0].file_id, 4, 'reassign_review')
         await waitCovers(page)
         await waitNoToast(page)
       },
@@ -839,7 +897,7 @@ export default {
         // 1) 按文件夹分配的确认框开着时，当前文件夹 S 被别人删掉（页面回到上一级）：确认框关掉，上一级不被分配。
         await openAssign(page, t.folders.S)
         await pickReviewer(page, REV1)
-        await page.click('[data-testid=assign-button]')
+        await assignPicked(page)
         assert((await alertText(page)).includes('把「S」分给'), '确认框不是 S 的')
         await ctx.admin('DELETE', `/api/folders/${t.folders.S}`)
         await page.waitForFunction((id) => location.search.includes(id), { timeout: 8000 }, t.id)
@@ -856,7 +914,7 @@ export default {
         await page.waitForSelector('[data-testid=review-assign-page][data-list=ready]')
         await waitCounts(page, { folder: 2 })
         await pickReviewer(page, REV1)
-        await page.click('[data-testid=assign-button]')
+        await assignPicked(page)
         assert((await alertText(page)).includes('把「S2」分给'), '确认框不是 S2 的')
         await page.goBack()
         await page.waitForSelector('[role=alertdialog]', { hidden: true, timeout: 5000 })
@@ -869,8 +927,9 @@ export default {
         await ctx.mgr('POST', `/api/projects/${pid}/review-assignments`, { reviewer_id: ctx.id(REV1), folder_id: t.folders.S3 })
         await openAssign(page, t.folders.S3)
         await pickReviewer(page, REV2)
-        await page.click('[data-testid=open-reassign]')
+        await openReassignDialog(page)
         await page.waitForSelector('[data-testid=reassign-dialog][data-state=ready] [data-testid=assignment-row]', { timeout: 8000 })
+        await pickDialogTarget(page, ctx)
         await page.click(`[data-testid=assignment-reviewer][data-reviewer-id="${ctx.id(REV1)}"]`)
         await page.waitForSelector('[data-testid=reassign-all-of]', { timeout: 5000 })
         await ctx.admin('DELETE', `/api/folders/${t.folders.S3}`)
@@ -963,7 +1022,7 @@ export default {
           const state = await nos.$eval('[data-testid=review-assign-page]', (el) => el.dataset.stream)
           assert(state !== 'open', `实时连接应该是断开的（${state}）`)
           await pickReviewer(nos, REV2)
-          await nos.click('[data-testid=assign-button]')
+          await assignPicked(nos)
           await alertText(nos)
           await confirmAlert(nos)
           await waitCounts(nos, { tree: { [t.id]: 0, [t.folders.D]: 0, [D1]: 0, [D2]: 0 } }, 3000)

@@ -4,7 +4,7 @@
 //
 // - **档号只读**，按模板自动生成；为空时显示原因（`archive_no_reason`）：缺级、撞号（可以跳到占用的条目）、未生成
 //   （"按新模板重新生成"）、模板不对。件号未锁定时可以改（撞号、被占用 409 `conflict`，提示换一个号）。
-// - **封存横条**（M9）：已封存（紫色）写来源文件夹、"页来自文件夹，这里不能改页"和"解除封存去修改…"；修改中（青色）写
+// - **细横条**（M9；M17-5 改成一行）：已封存写来源文件夹和"解除封存…"；修改中（橙字）写
 //   谁、何时、原因，"去文件目录"（左栏打开来源文件夹）和"重新归档…"。解除封存、重新归档的对话框在页面里
 //   （`unseal`、`reseal` 事件）。
 // - **著录表单**按 catalog-settings 的 item_fields 动态生成：text（长的用多行框）、date、enum（下拉）。旧值（Q1）：库里
@@ -47,10 +47,8 @@ import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import GuardedButton from '@/components/app/GuardedButton.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { StatusBadge } from '@/components/ui/status-badge'
 import { useSelection } from '@/composables/useSelection'
 import {
-  ARCHIVE_STATE,
   archiveNoReasonShort,
   checkFieldValue,
   checkTitle,
@@ -750,27 +748,32 @@ defineExpose({
     </div>
 
     <template v-else-if="item">
-      <!-- 封存横条（M9；外框和 SealBanner 共用 StateBanner） -->
-      <StateBanner v-if="modifying" tone="modifying" data-testid="item-banner" data-state="modifying">
-        <b class="text-compact text-modifying">修改中</b>：来源文件夹已解除封存（{{ item.unsealed_by_name ?? '有人' }}
-        {{ formatDateTime(item.unsealed_at) }}{{ item.unseal_reason ? `，${item.unseal_reason}` : '' }}）。改完后重新归档；在此之前不能锁定、不能导出。
-        <span v-if="item.source_folder_deleted" class="block text-destructive">来源文件夹已被删除：不能重新归档，不要这一件了请"撤销归档"。</span>
+      <!-- 封存、修改中：一条细横条（M9；M17-5 改细；外框和 SealBanner 共用 StateBanner） -->
+      <StateBanner v-if="modifying" thin tone="modifying" data-testid="item-banner" data-state="modifying">
+        <span class="shrink-0 font-medium text-warn">修改中</span>
+        <span
+          class="min-w-0 truncate text-muted-foreground"
+          :title="`来源文件夹已解除封存（${item.unsealed_by_name ?? '有人'} ${formatDateTime(item.unsealed_at)}${item.unseal_reason ? `，${item.unseal_reason}` : ''}）。重新归档之前不能锁定、不能导出。`"
+        >
+          {{ item.unsealed_by_name ?? '有人' }} {{ formatDateTime(item.unsealed_at) }} 解除封存{{ item.unseal_reason ? `，${item.unseal_reason}` : '' }} · 不能锁定、导出
+        </span>
+        <span v-if="item.source_folder_deleted" class="shrink-0 text-destructive">来源文件夹已被删除，不能重新归档</span>
         <template #actions>
-          <Button v-if="!item.source_folder_deleted" size="xs" variant="outline" data-testid="item-open-folder" @click="emit('openFolder', item.source_folder_id)">
+          <Button v-if="!item.source_folder_deleted" size="xs" variant="ghost" data-testid="item-open-folder" @click="emit('openFolder', item.source_folder_id)">
             去文件目录
           </Button>
-          <Button size="xs" variant="modify" :disabled="busy !== ''" data-testid="item-reseal" @click="emit('reseal', item, shortLabel)">
+          <Button size="xs" variant="outline" :disabled="busy !== ''" data-testid="item-reseal" @click="emit('reseal', item, shortLabel)">
             重新归档…
           </Button>
         </template>
       </StateBanner>
-      <StateBanner v-else tone="sealed" data-testid="item-banner" data-state="sealed">
-        <b class="text-compact text-sealed">来源：</b>
-        <button type="button" class="text-left text-sealed hover:underline" :title="`在左边打开 ${item.source_folder_path}`" data-testid="item-source" @click="emit('openFolder', item.source_folder_id)">{{ item.source_folder_path }}</button>（已封存）
-        <span class="block text-muted-foreground">页来自文件夹，这里不能改页。要改页 →</span>
+      <StateBanner v-else thin tone="sealed" data-testid="item-banner" data-state="sealed">
+        <span class="shrink-0 text-muted-foreground">来源</span>
+        <button type="button" class="min-w-0 truncate text-left hover:underline" :title="`在左边打开 ${item.source_folder_path}`" data-testid="item-source" @click="emit('openFolder', item.source_folder_id)">{{ item.source_folder_path }}</button>
+        <span class="shrink-0 text-muted-foreground">已封存</span>
         <template #actions>
           <Button size="xs" variant="outline" :disabled="busy !== ''" data-testid="item-unseal" @click="emit('unseal', item, shortLabel)">
-            解除封存去修改…
+            解除封存…
           </Button>
         </template>
       </StateBanner>
@@ -797,8 +800,9 @@ defineExpose({
               <CircleAlertIcon class="size-4" />档号为空 · {{ archiveNoReasonShort(reason) }}
             </div>
           </div>
-          <StatusBadge v-if="modifying" :status="ARCHIVE_STATE.modifying" size="md" class="mt-0.5" />
-          <StatusBadge :status="statusInfo" size="md" class="mt-0.5" data-testid="item-status" />
+          <span class="mt-1 flex shrink-0 items-center gap-1 text-xs text-muted-foreground" data-testid="item-status">
+            <LockIcon v-if="locked" class="size-3.5" />{{ statusInfo.label }}
+          </span>
         </div>
 
         <div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
@@ -837,21 +841,21 @@ defineExpose({
           <span>第 {{ item.row_version }} 版 · {{ formatDateTime(item.updated_at) }}</span>
           <span v-if="item.locked_at">锁定于 {{ formatDateTime(item.locked_at) }}</span>
         </div>
-        <p v-if="itemNoError" class="mt-1.5 rounded-md bg-destructive-soft px-2.5 py-1.5 text-xs text-destructive" data-testid="item-no-error">
+        <p v-if="itemNoError" class="mt-1.5 text-xs text-destructive" data-testid="item-no-error">
           {{ itemNoError }}
         </p>
 
         <!-- 档号为空的原因 -->
         <div
           v-if="!item.archive_no && reason"
-          class="mt-2 flex items-start gap-2 rounded-md bg-warn-soft px-3 py-2 text-xs text-warn"
+          class="mt-2 flex items-start gap-2 text-xs text-warn"
           data-testid="archive-no-reason"
           :data-code="reason.code"
         >
           <div class="min-w-0 flex-1">
             <p>{{ reason.message }}</p>
-            <p v-if="reason.code === 'incomplete'" class="mt-0.5 text-warn">在归类树里补上这几级节点，或者把这一件移到层级完整的节点下；档号为空的件可以著录，不能锁定。</p>
-            <p v-else-if="reason.code === 'template_invalid'" class="mt-0.5 text-warn">请到「系统管理 › 项目」里修改档号模板。</p>
+            <p v-if="reason.code === 'incomplete'" class="mt-0.5 text-muted-foreground">档号为空的件可以著录，不能锁定。</p>
+            <p v-else-if="reason.code === 'template_invalid'" class="mt-0.5 text-muted-foreground">请到「系统管理 › 项目」里修改档号模板。</p>
           </div>
           <Button
             v-if="reason.code === 'conflict' && reason.conflict_item_id && reason.conflict_category_id"
@@ -875,22 +879,15 @@ defineExpose({
           </Button>
         </div>
 
-        <div
-          v-if="locked"
-          class="mt-2 flex items-center gap-2 rounded-md bg-sealed-soft/50 px-3 py-2 text-xs text-sealed"
-          data-testid="item-locked-note"
-        >
-          <LockIcon class="size-3.5 shrink-0" />
-          <span class="min-w-0 flex-1">
-            已锁定：著录、档号都已冻结，不能移动、改件号、撤销归档、解除封存。要修改先解锁。
-            <span v-if="item.new_version_after_lock" class="ml-1 font-medium text-info" data-testid="item-new-version-after-lock">
-              锁定之后有页重扫出了新版本（下面标出）。
-            </span>
+        <div v-if="locked" class="mt-2 text-xs text-muted-foreground" data-testid="item-locked-note">
+          已锁定：著录、档号已冻结，不能移动、改件号、撤销归档、解除封存。
+          <span v-if="item.new_version_after_lock" class="ml-1 text-warn" data-testid="item-new-version-after-lock">
+            锁定之后有页重扫出了新版本（下面标出）。
           </span>
         </div>
         <div
           v-if="remoteChanged"
-          class="mt-2 flex items-center gap-2 rounded-md bg-info-soft px-3 py-2 text-xs text-info"
+          class="mt-2 flex items-center gap-2 text-xs text-warn"
           data-testid="item-remote-changed"
         >
           <span class="min-w-0 flex-1">别人刚修改了这一件（现在是第 {{ item.row_version }} 版）。保存时会提示冲突，你的修改不会丢。</span>
@@ -898,7 +895,7 @@ defineExpose({
         </div>
         <div
           v-if="mergeNote"
-          class="mt-2 rounded-md bg-warn-soft px-3 py-2 text-xs text-warn"
+          class="mt-2 text-xs text-warn"
           role="alert"
           data-testid="item-merge-note"
         >{{ mergeNote }}</div>
@@ -926,14 +923,14 @@ defineExpose({
       <!-- 页（只读，来自来源文件夹） -->
       <div class="flex min-h-0 flex-1 flex-col" data-testid="item-pages" :data-count="item.pages.length">
         <div class="flex h-8 shrink-0 items-center gap-2 border-b px-4 text-xs text-muted-foreground">
-          <span class="font-medium text-foreground">页（{{ item.page_count }}，只读，来自文件夹）</span>
+          <span class="font-medium text-foreground">{{ item.page_count }} 页</span>
           <span v-if="item.page_counts.approved">通过 {{ item.page_counts.approved }}</span>
           <span v-if="item.page_counts.pending" class="text-warn">待审 {{ item.page_counts.pending }}</span>
           <span v-if="item.page_counts.rejected" class="text-destructive">驳回 {{ item.page_counts.rejected }}</span>
           <span v-if="item.page_counts.unassigned">待分配 {{ item.page_counts.unassigned }}</span>
-          <span v-if="newAfterLock.size" class="text-info">锁定后有新版本 {{ newAfterLock.size }}</span>
+          <span v-if="newAfterLock.size" class="text-warn">锁定后有新版本 {{ newAfterLock.size }}</span>
           <span class="flex-1" />
-          <span v-if="modifying" class="text-modifying">修改中：这里还是上次归档时的页</span>
+          <span v-if="modifying" class="text-warn">还是上次归档时的页</span>
         </div>
         <div v-if="!item.pages.length" class="flex flex-1 items-center justify-center text-xs text-muted-foreground">没有页</div>
         <div v-else class="flex min-h-0 flex-1 flex-col" :class="modifying && 'opacity-60'">
@@ -953,7 +950,7 @@ defineExpose({
         <Button
           v-if="!locked"
           size="sm"
-          :variant="dirty ? 'default' : 'outline'"
+          variant="outline"
           :disabled="!dirty || busy !== ''"
           data-testid="item-save"
           @click="save"
@@ -963,6 +960,7 @@ defineExpose({
         <GuardedButton
           v-if="!locked"
           size="sm"
+          variant="outline"
           :reason="lockBlockers.length ? lockBlockers.join('；') : null"
           :disabled="busy !== ''"
           data-testid="item-lock"
@@ -976,7 +974,7 @@ defineExpose({
         <Button v-if="!locked" size="sm" variant="ghost" :disabled="busy !== ''" data-testid="item-move" @click="pickerOpen = true">
           <ArrowRightLeftIcon />移到别的节点…
         </Button>
-        <Button v-if="props.canExport" size="sm" variant="ghost" title="带着这一件跳到导出页的新建导出（先预检）" data-testid="item-export" @click="emit('export', item.id)">
+        <Button v-if="props.canExport" size="sm" variant="ghost" data-testid="item-export" @click="emit('export', item.id)">
           <FileOutputIcon />导出这件…
         </Button>
         <span class="flex-1" />
@@ -986,13 +984,12 @@ defineExpose({
           variant="ghost"
           class="text-destructive hover:text-destructive"
           :disabled="busy !== ''"
-          title="删除这一件，文件夹回到未归档（只在真的不要这一件时用）"
           data-testid="item-revoke"
           @click="askDelete"
         >
           <Undo2Icon />撤销归档…
         </Button>
-        <span v-if="dirty" class="w-full text-2xs text-muted-foreground">有未保存的修改</span>
+        <span v-if="dirty" class="w-full text-2xs text-warn">有未保存的修改</span>
       </div>
 
       <ConfirmDialog

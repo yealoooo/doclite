@@ -1,18 +1,20 @@
 <script setup lang="ts">
-// 归类页 /catalog（M3-5；M9-2 按 requirements 5.9"界面 /catalog"和 Mockup v3.1 重写；菜单码 catalog）：左右两个资源
-// 管理器，中间"归档 →"。只能整个文件夹归档：没有待归类池、页序条、按页挂接、新建空条目、标记完成 / 退回草稿。
+// 归类页 /catalog（M3-5；M9-2 按 requirements 5.9"界面 /catalog"重写；M17-5 按 5.13 重新布局；菜单码 catalog）：左边
+// 文件目录、右边归档目录，中间一个"归档"按钮（这一页唯一的蓝色按钮）。只能整个文件夹归档。
 //
-// - **左：文件目录**（FolderPane，要 files 或 scan 菜单，没有时给说明）：目录树 + 当前文件夹（地址栏 `?folder=`）；
-//   子文件夹显示归档状态；打开已归档的文件夹时顶部紫色（已封存）/ 青色（修改中）横条。选中的文件夹拖到右边树上的节点、
-//   件列表，或者点中间的"归档 →"（放到右边选中的节点），打开归档预览（ArchiveDialog）。
-// - **右：归档目录**：归类树（CategoryTree；工具栏和右键：新建、改名称编码类型、移动、删除、重新生成档号、导出）+
-//   选中节点的件列表（ItemList：件号、题名、页数、封存和锁定状态；勾选后批量锁定）；双击打开一件（ItemDetail，替换列表，
-//   "‹ 返回"回到列表）。根下直接放的件单列一行。
+// - **左：文件目录**（FolderPane，要 files 或 scan 菜单，没有时写原因）：顶上是当前文件夹的路径下拉（里面是目录树，地址栏
+//   `?folder=`）；子文件夹一行一个、右边灰字是归档状态；打开已归档的文件夹时路径下面一条细横条（已封存 / 修改中）。选中的
+//   文件夹拖到右边的路径下拉上（自动落下归类树，放到节点上）、件列表，或者点中间的"归档"（放到右边当前的节点），打开
+//   归档预览（ArchiveDialog）。
+// - **右：归档目录**：顶上是当前节点的路径下拉（PathDropdown，里面是归类树 CategoryTree，选一个节点就切过去；树上右键和
+//   右边的"…"菜单：新建、改名称编码类型、移动、删除、重新生成档号、导出）+ 当前节点的件列表（ItemList：件号、题名、页数、
+//   锁；勾选后底部浮出选择栏，批量锁定）；双击打开一件（ItemDetail，替换列表，"‹ 返回"回到列表）。根下直接放的件在
+//   归类树浮层里单列一行。
 // - **解除封存**（components/catalog/UnsealDialog）、**重新归档**（ResealDialog，先给对比）从左栏横条、件详情、
 //   "修改中 n 件"清单打开。
-// - **不让人忘**：顶部常驻"✎ 修改中 n 件"（modifying.ts，`GET archive-items:modifying`），
-//   点开列出件、文件夹、谁、原因（ModifyingDialog）。
-// - 导出入口（M4-5）：节点（工具栏、右键、节点的空白页）和件详情上的"导出"，带着范围跳到 /export；只有 export 菜单的人看得到。
+// - **不让人忘**：工具栏右边"修改中 n 件"（橙字；`GET archive-items:modifying`），点开列出件、文件夹、谁、原因
+//   （ModifyingDialog）。
+// - 导出入口（M4-5）：节点（"…"菜单、右键）和件详情上的"导出"，带着范围跳到 /export；只有 export 菜单的人看得到。
 // - **地址栏**：`?folder=<左栏的文件夹>&category=<节点>&item=<件>`。
 // - 著录表单有未保存的修改时，换件、换节点、离开页面、在切换器里换项目都先确认。著录设置改了不发事件：进入页面、切换
 //   节点、写操作失败（4xx）时重取 catalog-settings。
@@ -26,12 +28,11 @@
 import {
   ArrowRightIcon,
   ArrowRightLeftIcon,
+  EllipsisIcon,
   FileOutputIcon,
   FolderPlusIcon,
   LoaderCircleIcon,
-  LockIcon,
   PencilIcon,
-  PencilLineIcon,
   PlusIcon,
   RefreshCwIcon,
   Trash2Icon,
@@ -72,8 +73,6 @@ import CategoryPicker, { type PickedCategory } from '@/components/catalog/Catego
 import CategoryTree from '@/components/catalog/CategoryTree.vue'
 import UnsealDialog from '@/components/catalog/UnsealDialog.vue'
 import { Button } from '@/components/ui/button'
-import { StatusBadge } from '@/components/ui/status-badge'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -81,14 +80,19 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import PageHeader from '@/components/app/PageHeader.vue'
 import StreamStatus from '@/components/app/StreamStatus.vue'
 import { useCategoryTree } from '@/composables/useCategoryTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { useSelection } from '@/composables/useSelection'
 import {
-  ARCHIVE_STATE,
   SAMPLE_CODES,
   describeArchiveNoTemplate,
   formatItemNo,
@@ -110,6 +114,7 @@ import ItemDetail from './ItemDetail.vue'
 import ItemList from './ItemList.vue'
 import { useCategoryOps } from './useCategoryOps'
 import ModifyingDialog from './ModifyingDialog.vue'
+import PathDropdown from './PathDropdown.vue'
 import ResealDialog from './ResealDialog.vue'
 
 const OriginalViewerDialog = defineAsyncComponent(() => import('@/views/files/OriginalViewerDialog.vue'))
@@ -239,7 +244,11 @@ function go(categoryId: string | null, itemId: string | null = null, replace = f
   return setQuery({ category: categoryId, item: itemId }, replace)
 }
 
+/** 右栏顶上的路径下拉（里面是归类树）。 */
+const treeOpen = ref(false)
+
 function selectCategory(id: string) {
+  treeOpen.value = false
   if (id === categoryQuery.value && !itemQuery.value) return
   void go(id)
 }
@@ -476,8 +485,8 @@ function setPaneFolder(id: string | null) {
 }
 
 const midTip = computed(() => {
-  if (!leftSelected.value.length) return '左边选文件夹（只能整个文件夹）'
-  if (!opNode.value) return '右边先选一个节点'
+  if (!leftSelected.value.length) return '左边没选文件夹'
+  if (!opNode.value) return '右边没选节点'
   return `放到「${opNode.value.category_name}」`
 })
 
@@ -683,9 +692,6 @@ useEventListener(window, 'beforeunload', (e: BeforeUnloadEvent) => {
 // ---------- 批量锁定 ----------
 
 const selectedIds = computed(() => [...selection.selected.value])
-const allChecked = computed(() =>
-  items.value.length > 0 && selection.count.value === items.value.length ? true : selection.count.value > 0 ? 'indeterminate' : false,
-)
 function toggleAll() {
   if (selection.count.value === items.value.length) selection.clear()
   else selection.selectAll()
@@ -1048,35 +1054,30 @@ const templateHint = computed(() => {
       <template #meta>
         <span
           v-if="settings"
-          class="hidden min-w-0 truncate border-l pl-3 text-xs text-muted-foreground xl:inline"
+          class="hidden min-w-0 truncate text-xs text-muted-foreground xl:inline"
           :title="templateHint"
           data-testid="catalog-template"
         >档号：{{ templateLabel }}</span>
-        <button
-          v-if="modifyingTotal"
-          type="button"
-          class="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-warn hover:bg-fill"
-          title="点开看是哪几件"
-          data-testid="modifying-chip"
-          :data-count="modifyingTotal"
-          @click="modifyingOpen = true"
-        >
-          <PencilLineIcon class="size-3.5" />修改中 {{ modifyingTotal }} 件，改完记得重新归档 ›
-        </button>
       </template>
       <template #actions>
         <StreamStatus v-if="project.current" :state="stream.state.value" />
-        <Button
-          v-if="project.current && treeState === 'ready'"
-          variant="outline"
-          size="sm"
-          data-testid="renumber-project"
-          @click="askRenumber(null)"
-        >
-          <RefreshCwIcon />按新模板重新生成档号…
-        </Button>
+        <button
+          v-if="modifyingTotal"
+          type="button"
+          class="shrink-0 rounded-md px-1.5 py-1 text-compact text-warn hover:bg-fill"
+          data-testid="modifying-chip"
+          :data-count="modifyingTotal"
+          @click="modifyingOpen = true"
+        >修改中 {{ modifyingTotal }} 件</button>
       </template>
     </PageHeader>
+    <div
+      v-if="templateError"
+      class="flex min-h-9 shrink-0 items-center border-b px-4 py-1 text-xs text-destructive"
+      data-testid="template-error"
+    >
+      项目的档号模板解析不了：{{ templateError }}。归档、移动、改件号都会失败，请到「系统管理 › 项目」里修改。
+    </div>
 
     <div v-if="!project.current" class="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
       <span v-if="project.state === 'loading' || project.state === 'idle'" class="flex items-center gap-2">
@@ -1084,7 +1085,7 @@ const templateHint = computed(() => {
       </span>
       <div v-else class="max-w-sm text-center" data-testid="catalog-no-project">
         <div class="text-base font-medium text-foreground">没有可进入的项目</div>
-        <p class="mt-1">请联系管理员在「系统管理 › 项目」里给你授权，或在左上角选择一个项目。</p>
+        <p class="mt-1">请联系管理员在「系统管理 › 项目」里给你授权。</p>
       </div>
     </div>
 
@@ -1111,103 +1112,39 @@ const templateHint = computed(() => {
         class="flex min-w-0 flex-1 items-center justify-center px-8 text-center text-xs text-muted-foreground"
         data-testid="catalog-pane-forbidden"
       >
-        归档要从文件目录里选文件夹（文件目录或扫描上传菜单）；你的账号没有这个菜单，请联系管理员。右边的归档目录照常可以用。
+        没有「文件目录」或「扫描上传」菜单，不能选文件夹归档
       </div>
 
-      <!-- 中间：归档 → -->
-      <div class="flex w-24 shrink-0 flex-col items-center justify-center gap-2.5 border-x bg-muted/30 px-2" data-testid="catalog-mid">
+      <!-- 中间：归档 -->
+      <div class="flex w-[92px] shrink-0 flex-col items-center justify-center gap-2 border-x px-2" data-testid="catalog-mid">
         <Button
-          size="sm"
-          class="w-full"
           :disabled="!leftSelected.length || !opNode"
+          :title="midTip"
           data-testid="archive-button"
           @click="archiveSelected"
         >
           归档<ArrowRightIcon />
         </Button>
-        <p class="text-center text-2xs leading-snug text-muted-foreground" data-testid="archive-tip">{{ midTip }}</p>
-        <p v-if="leftSelected.length" class="text-center text-2xs text-info">已选 {{ leftSelected.length }} 个</p>
+        <p class="text-center text-2xs leading-snug text-muted-foreground" data-testid="archive-tip">
+          <template v-if="leftSelected.length && opNode">{{ leftSelected.length }} 个文件夹<br></template>{{ midTip }}
+        </p>
       </div>
 
       <!-- 右：归档目录 -->
       <section class="flex min-w-0 flex-[1.15] flex-col">
-        <div class="flex h-10 shrink-0 items-center gap-2 border-b bg-muted/30 px-3">
-          <span class="shrink-0 text-compact font-semibold text-foreground">归档目录</span>
-          <span class="min-w-0 truncate text-xs text-muted-foreground" data-testid="catalog-crumb">
-            <template v-if="atRoot">直接放在顶层的件</template>
-            <template v-else-if="category">
-              <button v-if="itemQuery" type="button" class="text-info hover:underline" @click="go(categoryQuery)">{{ tree.pathText(category.id) }}</button>
-              <b v-else class="font-medium text-foreground">{{ tree.pathText(category.id) }}</b>
-              <template v-if="itemQuery && detailItem"> / <b class="font-mono font-medium text-foreground">{{ formatItemNo(detailItem.item_no, itemNoWidth) }}</b></template>
+        <div class="flex h-11 shrink-0 items-center gap-2 border-b px-4">
+          <PathDropdown v-model:open="treeOpen" name="category" open-on-drag>
+            <template #label>
+              <span data-testid="catalog-crumb">
+                <template v-if="atRoot">直接放在顶层的件</template>
+                <template v-else-if="category">{{ tree.pathText(category.id) || category.category_name }}</template>
+                <template v-else>选择节点</template>
+              </span>
             </template>
-          </span>
-        </div>
-        <div
-          v-if="templateError"
-          class="shrink-0 border-b bg-destructive-soft px-4 py-2 text-xs text-destructive"
-          data-testid="template-error"
-        >
-          项目的档号模板解析不了：{{ templateError }}。归档、移动、改件号都会失败，请到「系统管理 › 项目」里修改。
-        </div>
-        <div class="flex min-h-0 flex-1">
-          <!-- 归类树 -->
-          <aside class="flex w-48 shrink-0 flex-col border-r bg-sidebar/60 xl:w-56">
-            <div class="flex h-8 shrink-0 items-center gap-0.5 px-2">
-              <span class="text-xs font-medium text-muted-foreground">归类树</span>
-              <span class="flex-1" />
-              <Tooltip>
-                <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon-xs" aria-label="新建顶层节点" data-testid="category-new-top" @click="askCreate(null)">
-                    <FolderPlusIcon />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>新建顶层节点（例如全宗）</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon-xs" aria-label="新建下级节点" :disabled="!opNode" data-testid="category-new-child" @click="askCreate(opNode)">
-                    <PlusIcon />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>在选中的节点下新建</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon-xs" aria-label="修改节点" :disabled="!opNode" data-testid="category-edit" @click="askEdit(opNode)">
-                    <PencilIcon />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>改名称、编码、类型</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon-xs" aria-label="移动节点" :disabled="!opNode" data-testid="category-move" @click="askMove(opNode)">
-                    <ArrowRightLeftIcon />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>移动到…</TooltipContent>
-              </Tooltip>
-              <Tooltip>
-                <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon-xs" aria-label="删除节点" :disabled="!opNode" data-testid="category-delete" @click="askDelete(opNode)">
-                    <Trash2Icon />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>删除（含下级节点；有件时不能删）</TooltipContent>
-              </Tooltip>
-              <Tooltip v-if="canExport">
-                <TooltipTrigger as-child>
-                  <Button variant="ghost" size="icon-xs" aria-label="导出节点" :disabled="!opNode" data-testid="category-export" @click="opNode && goExport('category', opNode.id)">
-                    <FileOutputIcon />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>导出这个节点（含下级）…</TooltipContent>
-              </Tooltip>
-            </div>
             <ContextMenu :modal="false">
               <ContextMenuTrigger as-child>
                 <div
-                  class="min-h-0 flex-1 overflow-y-auto px-1.5 pb-2"
+                  class="min-h-24 flex-1 overflow-y-auto"
                   data-testid="category-tree-area"
                   @contextmenu.capture="onTreeContextMenu"
                   @dragover="onTreeDragOver"
@@ -1225,9 +1162,9 @@ const templateHint = computed(() => {
                     <button
                       v-if="tree.rootDirectCount.value > 0"
                       type="button"
-                      class="mb-px flex w-full items-center gap-1.5 rounded-md py-1 pr-2 pl-[26px] text-left text-compact hover:bg-muted"
-                      :class="atRoot ? 'bg-info-soft font-medium text-info hover:bg-info-soft' : 'text-sidebar-foreground'"
-                      title="直接放在顶层（没有归到任何节点下）的件，建议移到合适的节点"
+                      class="mb-px flex w-full items-center gap-1.5 rounded-md py-[5px] pr-2 pl-[26px] text-left text-compact"
+                      :class="atRoot ? 'bg-primary text-white **:text-white!' : 'text-sidebar-foreground hover:bg-fill'"
+                      title="直接放在顶层（没有归到任何节点下）的件"
                       data-testid="tree-root-items"
                       :data-items="tree.rootDirectCount.value"
                       @click="tree.rootId.value && selectCategory(tree.rootId.value)"
@@ -1269,109 +1206,154 @@ const templateHint = computed(() => {
                 </ContextMenuItem>
               </ContextMenuContent>
             </ContextMenu>
-          </aside>
-
-          <!-- 件详情 / 件列表 -->
-          <div class="relative flex min-w-0 flex-1 flex-col">
-            <ItemDetail
-              v-if="itemQuery && project.currentId"
-              :key="itemQuery"
-              ref="detailRef"
-              :item-id="itemQuery"
-              :project-id="project.currentId"
-              :settings="settings"
-              :can-export="canExport"
-              :item-no-width="itemNoWidth"
-              :refresh-token="detailRefresh"
-              :category-label="detailCategoryLabel"
-              @loaded="onDetailChanged"
-              @changed="onDetailChanged"
-              @moved="onDetailMoved"
-              @gone="onDetailGone"
-              @open-item="(c, i) => go(c, i)"
-              @renumber="askRenumber"
-              @settings-stale="loadSettings"
-              @dirty="(d) => (detailDirty = d)"
-              @deleted="onDetailDeleted"
-              @open-viewer="openViewer"
-              @export="(id) => goExport('item', id)"
-              @back="go(categoryQuery)"
-              @unseal="(it, label) => askUnseal(it.id, label)"
-              @reseal="(it, label) => askReseal(it.id, label)"
-              @open-folder="setPaneFolder"
-            />
-            <div
-              v-else-if="category"
-              class="flex min-h-0 flex-1 flex-col"
-              :class="dropOnList && 'bg-info-soft/40 outline-2 -outline-offset-4 outline-info outline-dashed'"
-              data-testid="item-list-area"
-              @dragover="onListDragOver"
-              @dragleave.self="dropOnList = false"
-              @drop="onListDrop"
+            <button
+              type="button"
+              class="mt-1 flex shrink-0 items-center gap-2 rounded-md border-t px-2.5 py-1.5 text-left text-compact text-foreground hover:bg-fill"
+              data-testid="tree-new-top"
+              @click="askCreate(null)"
             >
-              <div class="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-1.5 text-xs">
-                <span class="flex shrink-0 items-center pr-1" title="全选已加载的件" @click="toggleAll">
-                  <Checkbox
-                    :model-value="allChecked"
-                    aria-label="全选已加载的件"
-                    class="pointer-events-none"
-                    :disabled="!items.length"
-                    data-testid="item-check-all"
-                  />
-                </span>
-                <span class="shrink-0 text-muted-foreground" data-testid="item-total" :data-count="listTotal">{{ listTotal.toLocaleString() }} 件</span>
-                <StatusBadge :status="ARCHIVE_STATE.draft" class="tabular-nums" data-testid="item-count-draft" :data-count="listCounts.draft">未锁定 {{ listCounts.draft }}</StatusBadge>
-                <StatusBadge :status="ARCHIVE_STATE.locked" class="tabular-nums" data-testid="item-count-locked" :data-count="listCounts.locked">已锁定 {{ listCounts.locked }}</StatusBadge>
-                <StatusBadge v-if="listCounts.modifying" :status="ARCHIVE_STATE.modifying" class="tabular-nums" data-testid="item-count-modifying" :data-count="listCounts.modifying">修改中 {{ listCounts.modifying }}</StatusBadge>
-                <span class="flex-1" />
-                <Button
-                  size="xs"
-                  variant="outline"
-                  :disabled="!selection.count.value || selection.count.value > MAX_LOCK_ITEMS"
-                  :title="selection.count.value > MAX_LOCK_ITEMS ? `一次最多锁定 ${MAX_LOCK_ITEMS} 件` : '把勾选的件一起锁定'"
-                  data-testid="batch-lock"
-                  @click="askBatchLock"
-                >
-                  <LockIcon />锁定{{ selection.count.value ? `（${selection.count.value}）` : '' }}
-                </Button>
-                <Button v-if="canExport && opNode" size="xs" variant="ghost" title="导出这个节点（含下级）…" data-testid="category-export-main" @click="goExport('category', opNode.id)">
-                  <FileOutputIcon /><span class="hidden 2xl:inline">导出…</span>
-                </Button>
-              </div>
-              <div v-if="listState === 'loading' && !items.length" class="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
-                <LoaderCircleIcon class="size-3.5 animate-spin" />正在加载…
-              </div>
-              <ErrorState v-else-if="listState === 'error' && !items.length" class="flex-1" :message="listError" @retry="loadList" />
-              <div
-                v-else-if="listState === 'ready' && !items.length"
-                class="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground"
-                data-testid="item-list-empty"
-              >
-                <template v-if="atRoot">顶层没有直接放的件</template>
-                <template v-else-if="category.child_count && category.item_count">
-                  「{{ category.category_name }}」下面是节点，含下级共 {{ category.item_count }} 件
-                </template>
-                <template v-else>「{{ category.category_name }}」里还没有件</template>
-              </div>
-              <ItemList
-                v-else
-                ref="itemListRef"
-                :items="items"
-                :current-id="itemQuery"
-                :selection="selection"
-                :item-no-width="itemNoWidth"
-                :has-more="!!nextCursor"
-                :loading-more="loadingMore"
-                :load-more-error="loadMoreError"
-                :blocked-ids="blockedIds"
-                @activate="openItem"
-                @load-more="loadMore"
-                @retry-more="loadMore"
-              />
+              <FolderPlusIcon class="size-4 text-muted-foreground" />新建顶层节点…
+            </button>
+          </PathDropdown>
+          <span class="flex-1" />
+          <span v-if="category && !itemQuery" class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+            <span data-testid="item-total" :data-count="listTotal">{{ listTotal.toLocaleString() }} 件</span>
+            <span class="sr-only" data-testid="item-count-draft" :data-count="listCounts.draft">未锁定 {{ listCounts.draft }}</span>
+            <span :class="listCounts.locked ? '' : 'sr-only'" data-testid="item-count-locked" :data-count="listCounts.locked">· 已锁定 {{ listCounts.locked }}</span>
+            <span v-if="listCounts.modifying" class="text-warn" data-testid="item-count-modifying" :data-count="listCounts.modifying">修改中 {{ listCounts.modifying }}</span>
+          </span>
+          <DropdownMenu v-if="treeState === 'ready'">
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="icon-sm" aria-label="节点操作" data-testid="category-more"><EllipsisIcon /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent class="w-60" data-testid="category-more-menu">
+              <DropdownMenuItem :disabled="!opNode" data-testid="category-new-child" @select="askCreate(opNode)">
+                <PlusIcon />新建下级节点…
+              </DropdownMenuItem>
+              <DropdownMenuItem data-testid="category-new-top" @select="askCreate(null)">
+                <FolderPlusIcon />新建顶层节点…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem :disabled="!opNode" data-testid="category-edit" @select="askEdit(opNode)">
+                <PencilIcon />改名称、编码、类型…
+              </DropdownMenuItem>
+              <DropdownMenuItem :disabled="!opNode" data-testid="category-move" @select="askMove(opNode)">
+                <ArrowRightLeftIcon />移动到…
+              </DropdownMenuItem>
+              <DropdownMenuItem :disabled="!opNode" data-testid="category-renumber" @select="opNode && askRenumber(opNode.id)">
+                <RefreshCwIcon />重新生成这个节点的档号…
+              </DropdownMenuItem>
+              <DropdownMenuItem v-if="canExport" :disabled="!opNode" data-testid="category-export" @select="opNode && goExport('category', opNode.id)">
+                <FileOutputIcon />导出这个节点…
+              </DropdownMenuItem>
+              <DropdownMenuItem variant="destructive" :disabled="!opNode" data-testid="category-delete" @select="askDelete(opNode)">
+                <Trash2Icon />删除节点…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem data-testid="renumber-project" @select="askRenumber(null)">
+                <RefreshCwIcon />重新生成整个项目的档号…
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
+
+        <!-- 件详情 / 件列表 -->
+        <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <ItemDetail
+            v-if="itemQuery && project.currentId"
+            :key="itemQuery"
+            ref="detailRef"
+            :item-id="itemQuery"
+            :project-id="project.currentId"
+            :settings="settings"
+            :can-export="canExport"
+            :item-no-width="itemNoWidth"
+            :refresh-token="detailRefresh"
+            :category-label="detailCategoryLabel"
+            @loaded="onDetailChanged"
+            @changed="onDetailChanged"
+            @moved="onDetailMoved"
+            @gone="onDetailGone"
+            @open-item="(c, i) => go(c, i)"
+            @renumber="askRenumber"
+            @settings-stale="loadSettings"
+            @dirty="(d) => (detailDirty = d)"
+            @deleted="onDetailDeleted"
+            @open-viewer="openViewer"
+            @export="(id) => goExport('item', id)"
+            @back="go(categoryQuery)"
+            @unseal="(it, label) => askUnseal(it.id, label)"
+            @reseal="(it, label) => askReseal(it.id, label)"
+            @open-folder="setPaneFolder"
+          />
+          <div
+            v-else-if="category"
+            class="flex min-h-0 flex-1 flex-col"
+            :class="dropOnList && 'bg-info-soft/40 outline-2 -outline-offset-4 outline-info outline-dashed'"
+            data-testid="item-list-area"
+            @dragover="onListDragOver"
+            @dragleave.self="dropOnList = false"
+            @drop="onListDrop"
+          >
+            <div v-if="listState === 'loading' && !items.length" class="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+              <LoaderCircleIcon class="size-3.5 animate-spin" />正在加载…
             </div>
-            <div v-else class="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground" data-testid="catalog-empty">
-              在归类树里选一个节点，看它里面的件。
+            <ErrorState v-else-if="listState === 'error' && !items.length" class="flex-1" :message="listError" @retry="loadList" />
+            <div
+              v-else-if="listState === 'ready' && !items.length"
+              class="flex flex-1 items-center justify-center px-6 text-center text-xs text-muted-foreground"
+              data-testid="item-list-empty"
+            >
+              <template v-if="atRoot">顶层没有直接放的件</template>
+              <template v-else-if="category.child_count && category.item_count">
+                「{{ category.category_name }}」下面是节点，含下级共 {{ category.item_count }} 件
+              </template>
+              <template v-else>「{{ category.category_name }}」里还没有件</template>
             </div>
+            <ItemList
+              v-else
+              ref="itemListRef"
+              :items="items"
+              :current-id="itemQuery"
+              :selection="selection"
+              :item-no-width="itemNoWidth"
+              :has-more="!!nextCursor"
+              :loading-more="loadingMore"
+              :load-more-error="loadMoreError"
+              :blocked-ids="blockedIds"
+              @activate="openItem"
+              @load-more="loadMore"
+              @retry-more="loadMore"
+            />
+            <!-- 选择栏：勾选了件才出现 -->
+            <div
+              v-if="selection.count.value > 0"
+              class="absolute bottom-4 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-popover/90 py-1.5 pr-2 pl-4 text-compact whitespace-nowrap shadow-overlay backdrop-blur-xl"
+              data-testid="item-selection-bar"
+            >
+              <span class="mr-1 text-muted-foreground">选中 {{ selection.count.value }} 件</span>
+              <span v-if="selection.count.value > MAX_LOCK_ITEMS" class="text-xs text-warn">一次最多锁定 {{ MAX_LOCK_ITEMS }} 件</span>
+              <Button
+                size="sm"
+                variant="outline"
+                class="rounded-full"
+                :disabled="selection.count.value > MAX_LOCK_ITEMS"
+                data-testid="batch-lock"
+                @click="askBatchLock"
+              >锁定</Button>
+              <Button
+                size="sm"
+                variant="ghost"
+                class="rounded-full"
+                :title="selection.count.value === items.length ? '取消全选' : '全选已加载的件'"
+                data-testid="item-check-all"
+                @click="toggleAll"
+              >{{ selection.count.value === items.length ? '取消全选' : '全选' }}</Button>
+              <Button size="sm" variant="ghost" class="rounded-full" data-testid="item-selection-clear" @click="selection.clear()">取消</Button>
+            </div>
+          </div>
+          <div v-else class="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground" data-testid="catalog-empty">
+            还没有选节点
           </div>
         </div>
       </section>

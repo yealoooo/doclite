@@ -1,13 +1,14 @@
 <script setup lang="ts">
 // 审核分配页 /review-assign（M2-5，参考 plan.html 的 p-assign Mockup；菜单码 review_assign）。
 //
-// - 三栏：左边目录树（FolderTree，按需加载）带每个文件夹整棵子树的待分配数（review-summary：每加载一层树
-//   调一次）；中间当前文件夹里直接放的文件（FileGrid，图标和列表两种视图），按审核状态筛选、多选；右边是
-//   审核人和各自的待办数、分配和改派按钮、选中文件的分配记录和操作日志（AssignPanel）。
-// - 页头：整个项目的"待分配 n、待审 n、通过 n、驳回 n"（不带 folder_id 的 review-summary）和"改派…"。
+// - M17-5 改版（requirements 5.13）：和文件目录同一个布局——左边目录树（FolderTree，按需加载）带每个文件夹整棵子树的
+//   待分配数（review-summary：每加载一层树调一次），右边当前文件夹里直接放的文件（FileGrid，图标和列表两种视图）。
+//   工具栏：当前文件夹和它的待分配数、整个项目的四个计数（一行灰字）、视图切换、ⓘ 详情栏（默认收起：选中文件的
+//   分配记录和操作日志，AssignPanel）、"…"菜单（改派…、按状态筛选）、蓝色的"分配给…"（点开是可分配的人和各自
+//   待办数，不能再审的人标红写原因；点一个人就分配）。选了文件底部浮出选择栏：改派给…、撤回通过。
 // - 分配（M2-1，Q5）：没选文件时把整个文件夹（含子文件夹）分给一个人，先确认"含子文件夹，共 n 个待分配"；
 //   选了文件时按选中的分配，不是待分配的由 server 跳过，提示"跳过了 n 个"。选中的超过 500 个时分批发。
-// - 改派（Q5）：右栏可以把选中的待审文件批量改派（已经是目标审核人在审的不算，M2-8）、把单个文件改派；"改派…"对话框（ReassignDialog）列出子树里
+// - 改派（Q5）：选择栏的"改派给…"把选中的待审文件改派给点的那个人（已经是他在审的不算，M2-8；只选了一个时走单个改派）；"改派…"对话框（ReassignDialog）列出子树里
 //   全部 open 分配，已不能再审的人（停用、没有审核菜单、失去项目授权）的行高亮并写明原因。不做取消分配。
 // - 撤回通过（Q8）：选中一个已通过的文件，负责人可以撤回；回到待审、重新分给通过它的人（他不能再审时改为待分配）。
 // - 当前文件夹在地址栏 `?folder=<id>`（没有就是根文件夹）；链接里的文件夹不在当前项目里时回到根文件夹。
@@ -18,7 +19,7 @@
 //   停用、启用用户和项目授权不发项目事件："分给谁"在 files.changed 和窗口重新拿到焦点时刷新。
 // - 所有图片都经 image-info store（batch）和 FileCover。
 // - 浏览目录树和文件要 files 或 scan 菜单（children 接口），看日志要 files 菜单；内置的项目负责人都有。
-import { LoaderCircleIcon, RotateCcwIcon } from '@lucide/vue'
+import { EllipsisIcon, InfoIcon, LoaderCircleIcon, RotateCcwIcon, XIcon } from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
@@ -51,7 +52,16 @@ import type {
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import FolderTree from '@/components/files/FolderTree.vue'
 import { Button } from '@/components/ui/button'
-import { StatusBadge } from '@/components/ui/status-badge'
+import {
+  DropdownMenu,
+  DropdownMenuCheckboxItem,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import PageHeader from '@/components/app/PageHeader.vue'
 import StreamStatus from '@/components/app/StreamStatus.vue'
 import { useFolderBrowser } from '@/composables/useFolderBrowser'
@@ -60,6 +70,7 @@ import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { useSelection } from '@/composables/useSelection'
 import { REVIEW_STATUS } from '@/lib/files'
 import { formatCount } from '@/lib/format'
+import { reviewerProblemsText } from '@/lib/reviews'
 import { useImageInfoStore } from '@/stores/image-info'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
@@ -70,6 +81,7 @@ import { chunk } from '@/lib/utils'
 import { useFolderSummaries } from '@/composables/useFolderSummaries'
 
 import AssignPanel from './AssignPanel.vue'
+import ReviewerPicker from './ReviewerPicker.vue'
 import ReassignDialog from './ReassignDialog.vue'
 import { reviewOpErrorText } from './review-errors'
 
@@ -165,16 +177,26 @@ const selectedFiles = computed(() =>
   entries.value.flatMap((e) => (e.kind === 'file' && selection.isSelected(e.key) ? [e.file] : [])),
 )
 /**
- * 当前文件夹里直接放的文件各自 open 分配的审核人（file_id → reviewer_id，loadOpenReviewers）；null：还没取到或取失败。
- * 给"改派给 X"去掉已经是 X 在审的（M2-8 验收：原来这些也算进按钮的个数，点了 server 只是跳过）。
+ * 当前文件夹里直接放的文件各自的 open 分配（file_id → 审核人和分配行，loadOpenReviewers）；null：还没取到或取失败。
+ * 给"改派给 X"去掉已经是 X 在审的（M2-8 验收：原来这些也算进个数，点了 server 只是跳过），单个改派用分配行的 id。
  */
-const openReviewers = ref<Map<string, string> | null>(null)
+const openReviewers = ref<Map<string, { reviewerId: string; assignmentId: string }> | null>(null)
 let openReviewersSeq = 0
-/** 选中的里能改派给右栏选中的人的：待审、而且现在不是他在审（不知道审核人的照样算，server 会跳过已经分给他的）。 */
-const reassignableFiles = computed(() => {
-  const to = target.value
+/** 选中的各状态个数。 */
+const selectedBy = computed(() => {
+  const c = { unassigned: 0, pending: 0, approved: 0, rejected: 0 }
+  for (const f of selectedFiles.value) c[f.review_status]++
+  return c
+})
+/** 选中的里能改派给这个人的：待审、而且现在不是他在审（不知道审核人的照样算，server 会跳过已经分给他的）。 */
+function reassignableFor(reviewerId: string): FileEntry[] {
   const map = openReviewers.value
-  return selectedFiles.value.filter((f) => f.review_status === 'pending' && !(to && map?.get(f.file_id) === to))
+  return selectedFiles.value.filter((f) => f.review_status === 'pending' && map?.get(f.file_id)?.reviewerId !== reviewerId)
+}
+/** 只选了一个已通过的文件：可以撤回通过。 */
+const reopenable = computed(() => {
+  const f = selectedFiles.value.length === 1 ? selectedFiles.value[0]! : null
+  return f?.review_status === 'approved' ? f : null
 })
 
 const rootId = computed(() => project.current?.root_folder_id ?? null)
@@ -187,20 +209,22 @@ const folderName = computed(() => {
 const rootCounts = computed(() => counts.get(rootId.value))
 const folderCounts = computed(() => counts.get(folder.value?.id))
 
-/** 右栏的分配记录、日志重新取的信号。 */
+/** 详情栏（默认收起）。 */
+const inspectorOpen = ref(false)
+/** 详情栏的分配记录、日志重新取的信号。 */
 const detailRefresh = ref(0)
 /** 改派对话框重新加载的信号。 */
 const reassignRefresh = ref(0)
 
-/** 可以分给的人（null：还在加载）和右栏选中的那个（分配、改派的目标）。 */
+/** 可以分给的人（null：还在加载）；target 是改派对话框里选的目标。 */
 const reviewers = ref<ProjectReviewer[] | null>(null)
 const target = ref<string | null>(null)
 let reviewersSeq = 0
-/** 当前文件夹子树里有待审、但已不能再审的人（右栏提醒）。 */
+/** 当前文件夹子树里有待审、但已不能再审的人（工具栏下的细横条和名单里标红）。 */
 const problemReviewers = ref<AssignmentReviewer[]>([])
 let problemsSeq = 0
 const busy = ref(false)
-/** 最近一次分配、改派的结果（右栏显示，含"跳过了 n 个"）。 */
+/** 最近一次分配、改派的结果（列表下面一行灰字，含"跳过了 n 个"）。 */
 const lastResult = ref<string | null>(null)
 
 function resetForProject(p: MyProject) {
@@ -249,7 +273,7 @@ async function loadOpenReviewers(id: string) {
   if (!pid) return
   const my = ++openReviewersSeq
   try {
-    const map = new Map<string, string>()
+    const map = new Map<string, { reviewerId: string; assignmentId: string }>()
     let cursor: string | null = null
     for (;;) {
       const res = await listOpenAssignments(pid, { folder_id: id, limit: 2000, cursor }, HANDLE_ALL)
@@ -260,7 +284,7 @@ async function loadOpenReviewers(id: string) {
           passed = true
           break
         }
-        map.set(it.file_id, it.reviewer_id)
+        map.set(it.file_id, { reviewerId: it.reviewer_id, assignmentId: it.assignment_id })
       }
       if (passed || !res.next_cursor) break
       cursor = res.next_cursor
@@ -317,7 +341,6 @@ async function loadReviewers() {
   }
 }
 
-const targetReviewer = computed(() => reviewers.value?.find((r) => r.id === target.value) ?? null)
 
 /** 取当前文件夹子树里 open 分配的审核人汇总（只要 reviewers，items 只取 1 条）。 */
 async function loadProblems() {
@@ -364,9 +387,8 @@ const confirmFolder = reactive({
   reviewer: '',
 })
 
-function askAssignFolder() {
-  const to = targetReviewer.value
-  if (!to || !folder.value) return
+function askAssignFolder(to: ProjectReviewer) {
+  if (!folder.value) return
   confirmFolder.count = folderCounts.value?.unassigned ?? 0
   confirmFolder.name = folderName.value ?? ''
   confirmFolder.folderId = folder.value.id
@@ -411,12 +433,11 @@ async function inChunks<T>(ids: string[], call: (chunk: string[]) => Promise<T>,
   for (const part of chunk(ids, MAX_REVIEW_FILE_IDS)) onDone(await call(part), part.length)
 }
 
-async function assignSelected() {
-  const to = targetReviewer.value
+async function assignSelected(to: ProjectReviewer) {
   const pid = project.currentId
   const cur = folder.value
   const ids = selectedFiles.value.map((f) => f.file_id)
-  if (!to || !pid || !cur || !ids.length || busy.value) return
+  if (!pid || !cur || !ids.length || busy.value) return
   busy.value = true
   let assigned = 0
   let skipped = 0
@@ -449,12 +470,11 @@ async function assignSelected() {
   }
 }
 
-async function reassignSelected() {
-  const to = targetReviewer.value
+async function reassignSelected(to: ProjectReviewer) {
   const pid = project.currentId
   const cur = folder.value
-  const ids = reassignableFiles.value.map((f) => f.file_id)
-  if (!to || !pid || !cur || !ids.length || busy.value) return
+  const ids = reassignableFor(to.id).map((f) => f.file_id)
+  if (!pid || !cur || !ids.length || busy.value) return
   busy.value = true
   let reassigned = 0
   let skipped = 0
@@ -483,10 +503,9 @@ async function reassignSelected() {
   }
 }
 
-async function reassignSingle(assignmentId: string, file: FileEntry) {
-  const to = targetReviewer.value
+async function reassignSingle(assignmentId: string, file: FileEntry, to: ProjectReviewer) {
   const cur = folder.value
-  if (!to || !cur || busy.value) return
+  if (!cur || busy.value) return
   busy.value = true
   try {
     const res = await reassignOne(assignmentId, to.id, HANDLE_ALL)
@@ -522,7 +541,7 @@ async function doReopen() {
     const res = await reopenFile(file.file_id, HANDLE_ALL)
     confirmReopen.open = false
     if (res.reviewer_id) {
-      // 审核人的名字：右栏的列表可能是旧的（他刚被重新启用、授权），取不到时查这个文件的分配记录。
+      // 审核人的名字：名单可能是旧的（他刚被重新启用、授权），取不到时查这个文件的分配记录。
       let name = reviewers.value?.find((r) => r.id === res.reviewer_id)?.display_name
       if (!name) {
         try {
@@ -563,6 +582,43 @@ watch(
 )
 
 const reassignOpen = ref(false)
+
+// ---------- "分配给…"和"改派给…"的浮层 ----------
+
+const assignPop = ref(false)
+const reassignPop = ref(false)
+const assignMode = computed(() => (selectedFiles.value.length ? 'files' : 'folder'))
+/** 这次分配的个数：选了文件按选中的，没选是整个文件夹（含子文件夹）的待分配。 */
+const assignCount = computed(() =>
+  assignMode.value === 'files' ? selectedFiles.value.length : (folderCounts.value?.unassigned ?? 0),
+)
+const folderTooMany = computed(
+  () => assignMode.value === 'folder' && (folderCounts.value?.unassigned ?? 0) > MAX_REVIEW_FOLDER_FILES,
+)
+
+function pickAssign(to: ProjectReviewer) {
+  assignPop.value = false
+  if (assignMode.value === 'folder') askAssignFolder(to)
+  else void assignSelected(to)
+}
+
+function reassignDisabledReason(r: ProjectReviewer): string | null {
+  return reassignableFor(r.id).length === 0 ? '已在审' : null
+}
+
+function pickReassign(to: ProjectReviewer) {
+  reassignPop.value = false
+  const list = reassignableFor(to.id)
+  const only = selectedFiles.value.length === 1 ? list[0] : undefined
+  const assignmentId = only ? openReviewers.value?.get(only.file_id)?.assignmentId : undefined
+  if (only && assignmentId) void reassignSingle(assignmentId, only, to)
+  else void reassignSelected(to)
+}
+
+const FILTERS: StatusFilter[] = ['all', ...STATUS_ORDER]
+function filterLabel(s: StatusFilter): string {
+  return s === 'all' ? '全部' : REVIEW_STATUS[s].label
+}
 
 // ---------- 实时事件 ----------
 
@@ -625,7 +681,7 @@ async function applyEvents() {
   if (treeFolders.size) void tree.refresh(treeFolders, listAffected ? cur?.id : null)
   if (!cur) return
   if (listAffected) void browser.reload()
-  // 右栏：事件带了 file_ids 时看有没有选中的那个文件；超过 500 个时只带 folder_ids，看当前文件夹。
+  // 详情栏：事件带了 file_ids 时看有没有选中的那个文件；超过 500 个时只带 folder_ids，看当前文件夹。
   const single = selectedFiles.value.length === 1 ? selectedFiles.value[0]! : null
   if (single && (fileIds.has(single.file_id) || (fileIds.size === 0 && folders.has(cur.id)))) detailRefresh.value++
 }
@@ -689,31 +745,109 @@ useEventListener(window, 'focus', () => {
   >
     <PageHeader>
       <template #meta>
-        <div v-if="project.current" class="flex min-w-0 items-center gap-1.5 border-l pl-3" data-testid="project-counts">
-          <StatusBadge
-            v-for="s in STATUS_ORDER"
-            :key="s"
-            :status="REVIEW_STATUS[s]"
-            size="md"
-            dot
-            :data-testid="`count-${s}`"
-            :data-count="rootCounts?.[s] ?? ''"
-          >{{ REVIEW_STATUS[s].label }} {{ formatCount(rootCounts?.[s]) }}</StatusBadge>
-        </div>
+        <template v-if="project.current && canBrowse">
+          <span class="max-w-56 min-w-0 truncate text-muted-foreground" :title="folderName ?? ''" data-testid="folder-summary">
+            {{ folderName ?? '…' }}
+          </span>
+          <span
+            v-if="folderCounts"
+            class="shrink-0 text-muted-foreground tabular-nums"
+            title="含子文件夹"
+            data-testid="folder-unassigned"
+            :data-count="folderCounts.unassigned"
+          >· 待分配 {{ formatCount(folderCounts.unassigned) }} 页</span>
+          <button
+            v-if="statusFilter !== 'all'"
+            type="button"
+            class="flex shrink-0 items-center gap-1 rounded-md bg-fill px-2 py-0.5 text-xs text-foreground hover:bg-fill-strong"
+            title="取消筛选"
+            data-testid="status-filter-clear"
+            @click="statusFilter = 'all'"
+          >
+            只看{{ filterLabel(statusFilter) }}<XIcon class="size-3 text-muted-foreground" />
+          </button>
+        </template>
       </template>
       <template #actions>
+        <div v-if="project.current" class="flex min-w-0 shrink items-center gap-1 truncate text-xs text-faint tabular-nums" data-testid="project-counts">
+          <span class="shrink-0">全项目</span>
+          <template v-for="(s, i) in STATUS_ORDER" :key="s">
+            <span v-if="i" class="shrink-0">·</span>
+            <span class="shrink-0" :data-testid="`count-${s}`" :data-count="rootCounts?.[s] ?? ''">
+              {{ REVIEW_STATUS[s].label }} {{ formatCount(rootCounts?.[s]) }}
+            </span>
+          </template>
+        </div>
         <StreamStatus v-if="project.current" :state="stream.state.value" />
-        <Button
-          v-if="project.current && canBrowse"
-          variant="outline"
-          size="sm"
-          :disabled="!folder"
-          data-testid="open-reassign"
-          @click="reassignOpen = true"
-        >
-          <RotateCcwIcon />改派…
-        </Button>
-        <ViewModeToggle v-if="canBrowse" v-model="view" />
+        <template v-if="project.current && canBrowse">
+          <ViewModeToggle v-model="view" />
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            title="详情"
+            aria-label="详情"
+            :aria-pressed="inspectorOpen"
+            :class="inspectorOpen ? 'bg-fill text-primary' : ''"
+            data-testid="toggle-inspector"
+            @click="inspectorOpen = !inspectorOpen"
+          >
+            <InfoIcon />
+          </Button>
+          <DropdownMenu>
+            <DropdownMenuTrigger as-child>
+              <Button variant="ghost" size="icon-sm" title="更多" aria-label="更多" data-testid="more-menu"><EllipsisIcon /></Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent class="w-48" data-testid="more-menu-content">
+              <DropdownMenuItem :disabled="!folder" data-testid="open-reassign" @select="reassignOpen = true">
+                <RotateCcwIcon />改派…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>只看</DropdownMenuLabel>
+              <DropdownMenuCheckboxItem
+                v-for="s in FILTERS"
+                :key="s"
+                :model-value="statusFilter === s"
+                :data-testid="`status-filter-${s}`"
+                :data-count="statusCounts[s]"
+                @select="statusFilter = s"
+              >
+                <span class="flex-1">{{ filterLabel(s) }}</span>
+                <span class="text-xs text-muted-foreground tabular-nums">{{ statusCounts[s] }}</span>
+              </DropdownMenuCheckboxItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <Popover v-model:open="assignPop">
+            <PopoverTrigger as-child>
+              <Button :disabled="!folder || busy" data-testid="assign-button" :data-mode="assignMode" :data-count="assignCount">
+                <LoaderCircleIcon v-if="busy" class="animate-spin" />分配给…
+              </Button>
+            </PopoverTrigger>
+            <PopoverContent align="end" class="w-64 gap-0 p-1.5" data-testid="assign-popover">
+              <ReviewerPicker
+                :reviewers="reviewers"
+                :problem-reviewers="problemReviewers"
+                :blocked="assignCount === 0 || folderTooMany"
+                @pick="pickAssign"
+              >
+                <div data-testid="assign-scope">
+                  <template v-if="assignMode === 'folder'">
+                    整个文件夹「{{ folderName ?? '…' }}」（含子文件夹）：{{ folderCounts ? formatCount(folderCounts.unassigned) : '…' }} 个待分配
+                  </template>
+                  <template v-else>
+                    选中 {{ selectedFiles.length }} 个：待分配 {{ selectedBy.unassigned }}、待审 {{ selectedBy.pending }}、通过
+                    {{ selectedBy.approved }}、驳回 {{ selectedBy.rejected }}
+                  </template>
+                </div>
+                <div v-if="folderTooMany" class="text-warn" data-testid="assign-too-many">
+                  一次最多按文件夹分配 {{ MAX_REVIEW_FOLDER_FILES.toLocaleString() }} 页，请选子文件夹分配
+                </div>
+                <div v-else-if="assignMode === 'files' && selectedBy.unassigned < selectedFiles.length" data-testid="assign-skip-note">
+                  其中 {{ selectedFiles.length - selectedBy.unassigned }} 个不是待分配的，会跳过
+                </div>
+              </ReviewerPicker>
+            </PopoverContent>
+          </Popover>
+        </template>
       </template>
     </PageHeader>
 
@@ -732,15 +866,28 @@ useEventListener(window, 'focus', () => {
       </span>
       <div v-else class="max-w-sm text-center">
         <div class="text-base font-medium text-foreground">没有可进入的项目</div>
-        <p class="mt-1">请联系管理员在「系统管理 › 项目」里给你授权，或在左上角选择一个项目。</p>
+        <p class="mt-1">请联系管理员在「系统管理 › 项目」里给你授权。</p>
       </div>
     </div>
 
-    <div v-else class="flex min-h-0 flex-1">
-      <!-- 左：目录树和每个文件夹（含子文件夹）的待分配数 -->
-      <aside class="flex w-60 shrink-0 flex-col border-r bg-sidebar/60">
-        <div class="px-3 pt-2.5 pb-1 text-xs font-medium text-muted-foreground">按文件夹看待分配</div>
-        <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2.5">
+    <template v-else>
+      <!-- 有待审的文件分给了已不能再审的人：工具栏下的一条细横条 -->
+      <div
+        v-if="problemReviewers.length"
+        class="flex min-h-8 shrink-0 items-center gap-2 border-b px-4 py-1 text-xs text-destructive"
+        data-testid="problem-reviewers"
+      >
+        <span class="min-w-0 flex-1 truncate">
+          有待审的文件分给了已不能再审的人：{{
+            problemReviewers.map((p) => `${p.display_name} ${p.open} 个（${reviewerProblemsText(p.problems)}）`).join('；')
+          }}
+        </span>
+        <Button variant="outline" size="xs" data-testid="problem-reassign" @click="reassignOpen = true">改派…</Button>
+      </div>
+
+      <div class="flex min-h-0 flex-1">
+        <!-- 左：目录树和每个文件夹（含子文件夹）的待分配数 -->
+        <aside class="w-56 shrink-0 overflow-y-auto border-r bg-sidebar/60 px-2 py-2.5">
           <FolderTree
             :tree="tree"
             :selected-id="folder?.id ?? folderQuery ?? project.current.root_folder_id"
@@ -749,102 +896,110 @@ useEventListener(window, 'focus', () => {
             <template #suffix="{ folder: f }">
               <span
                 v-if="counts.get(f.id)"
-                class="shrink-0 font-mono text-2xs tabular-nums"
-                :class="counts.get(f.id)!.unassigned > 0 ? 'font-medium text-foreground' : 'text-muted-foreground'"
+                class="shrink-0 text-xs tabular-nums"
+                :class="counts.get(f.id)!.unassigned > 0 ? 'text-muted-foreground' : 'text-faint'"
                 :title="`含子文件夹：待分配 ${counts.get(f.id)!.unassigned}、待审 ${counts.get(f.id)!.pending}、通过 ${counts.get(f.id)!.approved}、驳回 ${counts.get(f.id)!.rejected}`"
                 data-testid="tree-unassigned"
                 :data-count="counts.get(f.id)!.unassigned"
               >{{ counts.get(f.id)!.unassigned.toLocaleString() }}</span>
             </template>
           </FolderTree>
-        </div>
-      </aside>
+        </aside>
 
-      <!-- 中：当前文件夹里的文件 -->
-      <section class="relative flex min-w-0 flex-1 flex-col">
-        <div class="flex h-10 shrink-0 items-center gap-2 border-b px-4 text-xs text-muted-foreground" data-testid="folder-summary">
-          <span class="max-w-64 truncate font-medium text-foreground" :title="folderName ?? ''">{{ folderName ?? '…' }}</span>
-          <span v-if="folderCounts" class="shrink-0" data-testid="folder-unassigned" :data-count="folderCounts.unassigned">
-            · 含子文件夹 {{ folderCounts.unassigned.toLocaleString() }} 个待分配
-          </span>
-          <div class="flex-1" />
-          <div class="ui-seg sm" role="radiogroup" aria-label="按状态筛选">
-            <button
-              v-for="s in (['all', ...STATUS_ORDER] as StatusFilter[])"
-              :key="s"
-              type="button"
-              role="radio"
-              :aria-checked="statusFilter === s"
-              :data-testid="`status-filter-${s}`"
-              :data-count="statusCounts[s]"
-              @click="statusFilter = s"
+        <!-- 右：当前文件夹里的文件 -->
+        <section class="relative flex min-w-0 flex-1 flex-col">
+          <div
+            class="flex min-h-0 flex-1 flex-col"
+            data-testid="file-area"
+            :data-filter="statusFilter"
+            v-bind="Object.fromEntries(FILTERS.map((s) => [`data-count-${s}`, statusCounts[s]]))"
+          >
+            <div v-if="listState === 'error' && !files" class="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
+              <p class="text-destructive">{{ listError ?? '加载失败' }}</p>
+              <Button variant="outline" size="sm" @click="browser.open(folderQuery ?? project.current.root_folder_id)">重试</Button>
+            </div>
+            <div v-else-if="!files" class="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+              <LoaderCircleIcon class="size-4 animate-spin" />正在加载…
+            </div>
+            <div
+              v-else-if="entries.length === 0"
+              class="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center text-muted-foreground"
+              data-testid="folder-empty"
             >
-              {{ s === 'all' ? '全部' : REVIEW_STATUS[s].label }} {{ statusCounts[s] }}
+              <template v-if="presentFiles.length === 0">
+                <span>这个文件夹里没有直接放的文件</span>
+                <span v-if="folderCounts && folderCounts.total > 0" class="text-xs text-faint">
+                  子文件夹里共 {{ folderCounts.total.toLocaleString() }} 个文件（{{ folderCounts.unassigned.toLocaleString() }} 个待分配）
+                </span>
+              </template>
+              <span v-else>没有「{{ filterLabel(statusFilter) }}」的文件</span>
+            </div>
+            <FileGrid v-else :entries="entries" :view="view" :selection="selection" />
+          </div>
+
+          <!-- 最近一次分配、改派的结果 -->
+          <div
+            v-if="lastResult"
+            class="flex min-h-8 shrink-0 items-center gap-2 border-t px-4 py-1 text-xs text-muted-foreground"
+          >
+            <span class="min-w-0 flex-1 truncate" :title="lastResult" data-testid="last-result">{{ lastResult }}</span>
+            <button type="button" class="shrink-0 text-faint hover:text-foreground" aria-label="关闭" @click="lastResult = null">
+              <XIcon class="size-3.5" />
             </button>
           </div>
-        </div>
 
-        <div class="flex min-h-0 flex-1 flex-col" data-testid="file-area">
-          <div v-if="listState === 'error' && !files" class="flex flex-1 flex-col items-center justify-center gap-3 text-sm">
-            <p class="text-destructive">{{ listError ?? '加载失败' }}</p>
-            <Button variant="outline" size="sm" @click="browser.open(folderQuery ?? project.current.root_folder_id)">重试</Button>
-          </div>
-          <div v-else-if="!files" class="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
-            <LoaderCircleIcon class="size-4 animate-spin" />正在加载…
-          </div>
+          <!-- 选了文件才出现的选择栏 -->
           <div
-            v-else-if="entries.length === 0"
-            class="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center text-sm text-muted-foreground"
-            data-testid="folder-empty"
+            v-if="selection.count.value > 0"
+            class="absolute bottom-5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-popover/90 py-1.5 pr-2 pl-4 shadow-overlay backdrop-blur-xl"
+            :class="lastResult ? 'bottom-12' : ''"
+            data-testid="selection-bar"
           >
-            <template v-if="presentFiles.length === 0">
-              <span>这个文件夹里没有直接放的文件</span>
-              <span v-if="folderCounts && folderCounts.total > 0" class="text-xs">
-                子文件夹里共 {{ folderCounts.total.toLocaleString() }} 个文件（{{ folderCounts.unassigned.toLocaleString() }} 个待分配）
-              </span>
-            </template>
-            <span v-else>没有「{{ statusFilter === 'all' ? '全部' : REVIEW_STATUS[statusFilter].label }}」的文件</span>
+            <span class="mr-1 shrink-0 text-muted-foreground">选中 {{ selection.count.value }} 页</span>
+            <Popover v-model:open="reassignPop">
+              <PopoverTrigger as-child>
+                <Button
+                  variant="outline"
+                  class="rounded-full"
+                  :disabled="busy || selectedBy.pending === 0"
+                  :title="selectedBy.pending === 0 ? '选中的里没有待审的' : undefined"
+                  data-testid="bulk-reassign-button"
+                  :data-count="selectedBy.pending"
+                >
+                  改派给…
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent side="top" align="center" class="w-64 gap-0 p-1.5" data-testid="reassign-popover">
+                <ReviewerPicker :reviewers="reviewers" :disabled-reason="reassignDisabledReason" @pick="pickReassign">
+                  <div data-testid="bulk-reassign-note">选中的里有 {{ selectedBy.pending }} 个待审</div>
+                </ReviewerPicker>
+              </PopoverContent>
+            </Popover>
+            <Button
+              v-if="reopenable"
+              variant="outline"
+              class="rounded-full"
+              :disabled="busy"
+              data-testid="reopen-button"
+              @click="askReopen(reopenable)"
+            >
+              撤回通过
+            </Button>
+            <Button variant="ghost" size="icon-sm" class="rounded-full" title="取消选择（Esc）" aria-label="取消选择" @click="selection.clear()">
+              <XIcon />
+            </Button>
           </div>
-          <FileGrid v-else :entries="entries" :view="view" :selection="selection" />
-        </div>
+        </section>
 
-        <div
-          v-if="selection.count.value > 0"
-          class="flex h-9 shrink-0 items-center gap-2 border-t bg-muted/60 px-4 text-xs text-foreground"
-          data-testid="selection-bar"
-        >
-          <span>已选 {{ selection.count.value }} 个文件</span>
-          <div class="flex-1" />
-          <button type="button" class="text-muted-foreground hover:text-foreground" @click="selection.clear()">
-            取消选择（Esc）
-          </button>
-        </div>
-      </section>
-
-      <!-- 右：分给谁、操作、选中文件的分配记录和日志 -->
-      <aside class="w-80 shrink-0 overflow-y-auto border-l">
+        <!-- ⓘ 详情栏：选中文件的分配记录和操作日志 -->
         <AssignPanel
-          v-model:target="target"
-          :reviewers="reviewers"
-          :folder-name="folderName"
-          :folder-unassigned="folderCounts?.unassigned ?? null"
-          :folder-limit="MAX_REVIEW_FOLDER_FILES"
+          v-if="inspectorOpen"
           :selected-files="selectedFiles"
-          :reassignable-count="reassignableFiles.length"
-          :problem-reviewers="problemReviewers"
-          :busy="busy"
-          :last-result="lastResult"
           :refresh-token="detailRefresh"
           :can-see-logs="canSeeLogs"
-          @assign-folder="askAssignFolder"
-          @assign-selected="assignSelected"
-          @reassign-selected="reassignSelected"
-          @reassign-one="reassignSingle"
-          @reopen="askReopen"
-          @open-reassign="reassignOpen = true"
         />
-      </aside>
-    </div>
+      </div>
+    </template>
 
     <ConfirmDialog
       v-model:open="confirmFolder.open"

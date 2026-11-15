@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 导出页 /export（M4-5，参考 plan.html 的 p-export Mockup；菜单码 export，内置只有负责人和 admin）。
 //
-// - **任务列表**（左，ExportTaskRow）：范围、格式、件数和页数、状态和进度、下载、明细、交付后变更 n、取消、按原来的
-//   范围重新导出。最新的在前，滚到底加载更多。
-// - **新建导出**（右栏，NewExportPanel）：选范围 → 选格式和选项 → 预检 → 建任务。地址栏带着范围进来（/catalog 的入口）：
+// M17-5（requirements 5.13）：整页就是任务列表，工具栏右边一个蓝色"新建导出"，点开是从工具栏落下的面板。
+// - **任务列表**（ExportTaskRow）：一行是范围和一行灰字（格式、件数页数、时间），右边进度或"下载"、"交付后有 n 件变更"；
+//   点一行看明细，取消、按原来的范围重新导出在行尾的"…"菜单。最新的在前，滚到底加载更多。
+// - **新建导出**（落下的面板，NewExportPanel）：选范围 → 选格式和选项 → 预检 → 建任务。地址栏带着范围进来（/catalog 的入口）：
 //   `?new=category&ids=…`、`?new=item&ids=…`、`?resubmit=<任务>`（见 lib/export.ts），读完就从地址栏去掉。
 // - **明细**（TaskFilesDialog，按件、按页）、**交付后变更**（TaskChangesDialog，"只补交有变更的 n 件"用 `resubmit_of`）。
 // - **下载**：先 `GET /download` 拿预签名地址（409 时提示 message），再打开它，直接从 S3 下载（lib/download.ts）：
@@ -16,7 +17,7 @@
 //   - `files.changed`、`catalog.changed`：交付后变更标成"可能过时"（对话框开着的那个去抖后重取，列表行至少隔 20 秒），
 //     新建导出的预检静默重跑（至少隔 20 秒）；标签页在后台时都暂停，回到前台补取一次（审查第 1 轮）；
 //   - `resync`、断线重连：整页重新加载。
-import { LoaderCircleIcon, PlusIcon } from '@lucide/vue'
+import { LoaderCircleIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -94,7 +95,7 @@ function syncWants() {
 // 任务状态变了（例如变成 done）、列表重新加载之后，按可视区重新登记。
 watch(() => tasks.value.map((t) => `${t.id}:${t.status}`).join(','), syncWants)
 
-// ---------- 新建导出（右栏） ----------
+// ---------- 新建导出（落下的面板） ----------
 
 const panel = ref<{ key: number; draft: NewExportDraft; labels?: Record<string, string> } | null>(null)
 let panelKey = 0
@@ -163,7 +164,7 @@ function onCreated(task: ExportTask) {
     if (highlightId.value === task.id) highlightId.value = null
   }, 6000)
   toast.success(`已建导出任务：${task.item_count.toLocaleString()} 件 · ${task.page_count.toLocaleString()} 页`, {
-    description: task.skipped_item_count ? `跳过了 ${task.skipped_item_count} 件不就绪的。` : '排队等执行，进度在列表里实时更新。',
+    description: task.skipped_item_count ? `跳过了 ${task.skipped_item_count} 件不就绪的。` : undefined,
   })
 }
 
@@ -297,7 +298,7 @@ watch(
     visibleIds.clear()
     list.reset()
     if (changedProject) {
-      // 右栏、对话框里的范围和任务属于原来的项目。
+      // 面板、对话框里的范围和任务属于原来的项目。
       panel.value = null
       filesDialog.open = false
       changesDialog.open = false
@@ -376,15 +377,13 @@ const counts = computed(() => {
     :data-rows="tasks.length"
     :data-changes-requests="changes.requests.value"
   >
-    <PageHeader title="导出交付">
-      <template #meta>
-        <span class="shrink-0 rounded-full bg-muted px-2 text-2xs leading-5 text-muted-foreground">只导出已归档的文件</span>
-      </template>
+    <PageHeader>
       <template #actions>
+        <span v-if="counts.running || counts.queued" class="shrink-0 text-xs text-muted-foreground" data-testid="export-counts">
+          生成中 {{ counts.running }} · 排队 {{ counts.queued }}
+        </span>
         <StreamStatus v-if="project.current" :state="stream.state.value" />
-        <Button v-if="project.current" size="sm" data-testid="export-new-button" @click="openBlank">
-          <PlusIcon />新建导出
-        </Button>
+        <Button v-if="project.current" size="sm" data-testid="export-new-button" @click="openBlank">新建导出</Button>
       </template>
     </PageHeader>
 
@@ -401,27 +400,14 @@ const counts = computed(() => {
     <div v-else class="flex min-h-0 flex-1">
       <!-- 任务列表 -->
       <section class="flex min-w-0 flex-1 flex-col">
-        <div class="flex h-10 shrink-0 items-center gap-3 border-b px-5 text-xs">
-          <span class="shrink-0 font-medium text-foreground">导出任务</span>
-          <span v-if="counts.running || counts.queued" class="shrink-0 text-muted-foreground" data-testid="export-counts">
-            生成中 {{ counts.running }} · 排队 {{ counts.queued }}
-          </span>
-          <span class="flex-1" />
-          <span class="hidden min-w-0 truncate text-muted-foreground xl:inline">
-            导出入口在归类这一侧；建任务时冻结每页的版本，之后的重扫、撤回、改页序会出现在"交付后变更"里，只补交那几件。
-          </span>
-        </div>
-        <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_64px_104px_minmax(150px,210px)] gap-x-4 border-b bg-muted/40 px-5 py-1.5 text-2xs font-medium text-muted-foreground">
-          <span>范围（归类树）</span><span>格式</span><span>件数 · 页数</span><span>状态</span>
-        </div>
         <div ref="listEl" class="min-h-0 flex-1 overflow-y-auto" data-testid="export-task-list" @scroll.passive="onListScroll">
-          <div v-if="list.state.value === 'loading'" class="flex items-center gap-2 p-5 text-xs text-muted-foreground">
+          <div v-if="list.state.value === 'loading'" class="flex items-center gap-2 px-7 py-5 text-xs text-muted-foreground">
             <LoaderCircleIcon class="size-3.5 animate-spin" />正在加载导出任务…
           </div>
           <ErrorState v-else-if="list.state.value === 'error'" class="py-16" :message="`导出任务加载失败：${list.error.value}`" @retry="list.load()" />
           <div
             v-else-if="list.state.value === 'ready' && !tasks.length"
-            class="px-6 py-16 text-center text-base font-medium text-foreground"
+            class="px-6 py-16 text-center text-sm text-muted-foreground"
             data-testid="export-empty"
           >
             还没有导出任务

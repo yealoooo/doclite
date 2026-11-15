@@ -14,9 +14,11 @@
 //   不再跟踪，再展开时重新取），所以一批事件最多取"根 + 展开着的"这么多次；一轮刷新还在跑时新到的事件等它跑完
 //   再补一轮，不叠加（审查第 1 轮）。展开的文件夹被删掉（404）、移到收起的地方后自动收起。
 // - 人员统计、"今天 / 本周"不做（Q6）。
+// M17-5（requirements 5.13）：一行五个数（大数字、灰小字，不带进度条）；下面按文件夹的表，审核一列用细进度条。
+// "全部收起""刷新"是页头右边的图标按钮；讲解的文字去掉了。
 // 截图脚本用的属性：data-testid=dashboard-page（data-stream、data-state：idle、loading、ready、error，
 // data-updates：根文件夹的结果更新了几次）；flow-step、folder-row 见各组件。
-import { LoaderCircleIcon, RefreshCwIcon } from '@lucide/vue'
+import { ChevronsDownUpIcon, LoaderCircleIcon, RefreshCwIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
@@ -268,20 +270,21 @@ onBeforeUnmount(() => {
   >
     <PageHeader>
       <template #meta>
-        <span v-if="project.current" class="min-w-0 truncate border-l pl-3 text-sm text-muted-foreground">
-          {{ project.current.project_name }}
-        </span>
+        <span v-if="project.current" class="min-w-0 truncate text-muted-foreground">{{ project.current.project_name }}</span>
       </template>
       <template #actions>
         <span v-if="refreshError && rootState === 'ready'" class="truncate text-xs text-destructive" :title="refreshError">
           刷新失败：{{ refreshError }}
         </span>
-        <span v-if="updatedAt" class="shrink-0 text-xs text-muted-foreground tabular-nums" data-testid="dashboard-updated">
+        <span v-if="updatedAt" class="shrink-0 text-xs text-faint tabular-nums" data-testid="dashboard-updated">
           更新于 {{ formatClock(updatedAt) }}
         </span>
         <StreamStatus v-if="project.current" :state="stream.state.value" />
-        <Button v-if="project.current" variant="outline" size="sm" data-testid="dashboard-refresh" @click="refreshNow">
-          <RefreshCwIcon />刷新
+        <Button v-if="expanded.size" variant="ghost" size="icon-sm" title="全部收起" aria-label="全部收起" data-testid="collapse-all" @click="collapseAll">
+          <ChevronsDownUpIcon />
+        </Button>
+        <Button v-if="project.current" variant="ghost" size="icon-sm" title="刷新" aria-label="刷新" data-testid="dashboard-refresh" @click="refreshNow">
+          <RefreshCwIcon />
         </Button>
       </template>
     </PageHeader>
@@ -307,26 +310,9 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <section v-else class="flex min-h-0 flex-1 flex-col gap-6 overflow-y-auto px-6 py-5">
-      <div>
-        <div class="mb-2.5 flex items-baseline gap-2.5">
-          <h2 class="text-sm font-semibold text-foreground">总数</h2>
-          <span class="text-xs text-muted-foreground">整个项目，按流程从左到右</span>
-        </div>
-        <FlowSteps :counts="counts" :require-locked="requireLocked" />
-        <p class="mt-2 text-xs text-muted-foreground">
-          审核按页数，归档、锁定、导出按件数（一个文件夹归档成一件）。审核和归档可以同时进行，不分先后。
-        </p>
-      </div>
-
-      <div>
-        <div class="mb-2.5 flex items-baseline gap-2.5">
-          <h2 class="text-sm font-semibold text-foreground">按文件夹</h2>
-          <div class="flex-1" />
-          <Button v-if="expanded.size" variant="ghost" size="xs" data-testid="collapse-all" @click="collapseAll">全部收起</Button>
-        </div>
-        <FolderProgressTable class="overflow-hidden rounded-lg shadow-outline" :rows="rows" @toggle="toggle" />
-      </div>
+    <section v-else class="min-h-0 flex-1 overflow-y-auto">
+      <FlowSteps :counts="counts" :require-locked="requireLocked" />
+      <FolderProgressTable :rows="rows" @toggle="toggle" />
     </section>
   </div>
 </template>

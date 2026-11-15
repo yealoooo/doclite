@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 按文件夹的表（M3-7，用户决定 Q6"按文件夹逐层展开"；2026-10-19 简化，Mockup v2）：每行一个文件夹整棵子树——页数、
-// 审核通过（单色条 + x/y 页）、已归档、已锁定。行由页面按 catalog-summary 的 children 拼好传进来；点箭头展开下一层
+// 审核（细进度条 + x/y）、归档、锁定（M17-5：列表行 `.ui-row`，状态是灰字，修改中是橙色文字）。行由页面按 catalog-summary 的 children 拼好传进来；点箭头展开下一层
 // （页面去取那个文件夹的 catalog-summary）。有子文件夹、又直接放了文件的文件夹，展开后多一行"直接放在这里的文件"，
 // 各行加起来才等于上一层。
 // - 已归档、已锁定：文件夹自己归档成了一件（children 的 archive）→ 档号（为空时"第 n 件"，修改中加标记）、"已锁定"或"—"；
@@ -10,10 +10,9 @@
 // data-archive-no（档号或"第 n 件"）、data-archive-locked、data-archive-modifying）；folder-toggle。
 import { ChevronRightIcon, FileIcon, LoaderCircleIcon, LockIcon } from '@lucide/vue'
 import FolderGlyph from '@/components/files/FolderGlyph.vue'
-import { StatusBadge } from '@/components/ui/status-badge'
 
 import type { CatalogCounts, FolderArchive } from '@/api/types'
-import { ARCHIVE_STATE, placementNo } from '@/lib/catalog'
+import { placementNo } from '@/lib/catalog'
 
 import { formatCount } from '@/lib/format'
 
@@ -51,23 +50,21 @@ function archiveTitle(a: FolderArchive): string {
   return `${where}${placementNo(a)} ${a.title}${mod}`
 }
 
-const COLS = 'grid-cols-[minmax(220px,2.2fr)_64px_minmax(150px,1.4fr)_minmax(120px,1fr)_96px]'
 </script>
 
 <template>
   <div class="min-w-0" data-testid="folder-progress" :data-rows="props.rows.length">
-    <div class="grid items-center gap-3.5 border-b bg-muted/50 px-3.5 py-2 text-xs font-medium text-muted-foreground" :class="COLS">
-      <span>文件夹</span>
-      <span class="text-right">页数</span>
-      <span>审核通过</span>
-      <span>已归档</span>
-      <span>已锁定</span>
+    <div class="ui-row head px-7">
+      <span class="min-w-0 flex-1">文件夹</span>
+      <span class="w-16 shrink-0 text-right">页数</span>
+      <span class="w-48 shrink-0">审核</span>
+      <span class="w-44 shrink-0">归档</span>
+      <span class="w-20 shrink-0">锁定</span>
     </div>
     <div
       v-for="r in props.rows"
       :key="r.key"
-      class="grid items-center gap-3.5 border-b px-3.5 py-2 text-compact last:border-b-0 hover:bg-muted/30"
-      :class="COLS"
+      class="ui-row px-7 hover:bg-muted/60"
       data-testid="folder-row"
       :data-folder-id="r.folderId"
       :data-kind="r.kind"
@@ -82,12 +79,12 @@ const COLS = 'grid-cols-[minmax(220px,2.2fr)_64px_minmax(150px,1.4fr)_minmax(120
       :data-archive-locked="r.archive ? String(r.archive.locked) : undefined"
       :data-archive-modifying="r.archive ? String(r.archive.source_status === 'modifying') : undefined"
     >
-      <div class="flex min-w-0 items-center gap-1" :style="{ paddingLeft: `${r.depth * 18}px` }">
+      <div class="flex min-w-0 flex-1 items-center gap-1.5" :style="{ paddingLeft: `${r.depth * 18}px` }">
         <template v-if="r.kind === 'folder'">
           <button
             v-if="r.hasChildren"
             type="button"
-            class="flex size-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+            class="-ml-5 flex size-5 shrink-0 items-center justify-center rounded text-faint hover:bg-fill hover:text-foreground"
             :aria-label="r.expanded ? '收起' : '展开'"
             :aria-expanded="r.expanded"
             data-testid="folder-toggle"
@@ -96,39 +93,37 @@ const COLS = 'grid-cols-[minmax(220px,2.2fr)_64px_minmax(150px,1.4fr)_minmax(120
             <LoaderCircleIcon v-if="r.loading" class="size-3.5 animate-spin" />
             <ChevronRightIcon v-else class="size-3.5 transition-transform" :class="r.expanded ? 'rotate-90' : ''" />
           </button>
-          <span v-else class="size-5 shrink-0" />
+          <span v-else class="-ml-5 size-5 shrink-0" />
           <FolderGlyph :open="r.expanded" class="size-4" />
-          <span class="min-w-0 truncate text-foreground" :class="r.hasChildren ? 'font-semibold' : ''" :title="r.name">{{ r.name }}</span>
+          <span class="min-w-0 truncate font-medium text-foreground" :title="r.name">{{ r.name }}</span>
         </template>
         <template v-else>
-          <span class="size-5 shrink-0" />
-          <FileIcon class="size-4 shrink-0 text-muted-foreground" :stroke-width="1.5" />
+          <span class="-ml-5 size-5 shrink-0" />
+          <FileIcon class="size-4 shrink-0 text-faint" :stroke-width="1.5" />
           <span class="min-w-0 truncate text-muted-foreground">直接放在这里的文件</span>
         </template>
       </div>
-      <span class="text-right tabular-nums text-foreground">{{ formatCount(r.counts.total) }}</span>
-      <div class="flex min-w-0 items-center gap-2">
-        <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-          <div class="h-full rounded-full bg-primary" :style="{ width: barWidth(r.counts.review.approved, r.counts.total) }" />
-        </div>
-        <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ formatCount(r.counts.review.approved) }}/{{ formatCount(r.counts.total) }}</span>
+      <span class="w-16 shrink-0 text-right text-muted-foreground tabular-nums">{{ formatCount(r.counts.total) }}</span>
+      <div class="flex w-48 shrink-0 items-center gap-2.5">
+        <div class="ui-bar w-[110px] shrink-0"><i :style="{ width: barWidth(r.counts.review.approved, r.counts.total) }" /></div>
+        <span class="truncate text-xs text-muted-foreground tabular-nums">{{ formatCount(r.counts.review.approved) }}/{{ formatCount(r.counts.total) }}</span>
       </div>
-      <!-- 已归档 -->
-      <span v-if="r.archive" class="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground" :title="archiveTitle(r.archive)">
-        <span class="truncate font-mono text-2xs text-foreground">{{ placementNo(r.archive) }}</span>
-        <StatusBadge v-if="r.archive.source_status === 'modifying'" :status="ARCHIVE_STATE.modifying" data-testid="archive-modifying" />
+      <!-- 归档 -->
+      <span v-if="r.archive" class="flex w-44 shrink-0 items-center gap-1.5 text-muted-foreground" :title="archiveTitle(r.archive)">
+        <span class="truncate tabular-nums">{{ placementNo(r.archive) }}</span>
+        <span v-if="r.archive.source_status === 'modifying'" class="shrink-0 text-xs text-warn" data-testid="archive-modifying">修改中</span>
       </span>
-      <span v-else-if="showTotals(r)" class="truncate text-xs text-muted-foreground tabular-nums">
+      <span v-else-if="showTotals(r)" class="w-44 shrink-0 truncate text-muted-foreground tabular-nums">
         {{ formatCount(r.counts.items.total) }} 件 · {{ formatCount(r.counts.catalog.cataloged) }} 页
       </span>
-      <span v-else class="text-xs text-muted-foreground">—</span>
-      <!-- 已锁定 -->
-      <span v-if="r.archive?.locked" class="flex items-center gap-1 text-xs text-muted-foreground">
-        <LockIcon class="size-3.5 text-sealed" />已锁定
+      <span v-else class="w-44 shrink-0 text-faint">—</span>
+      <!-- 锁定 -->
+      <span v-if="r.archive?.locked" class="flex w-20 shrink-0 items-center gap-1 text-muted-foreground">
+        <LockIcon class="size-3.5" />已锁定
       </span>
-      <span v-else-if="showTotals(r)" class="truncate text-xs text-muted-foreground tabular-nums">{{ formatCount(r.counts.items.locked) }} 件</span>
-      <span v-else class="text-xs text-muted-foreground">—</span>
+      <span v-else-if="showTotals(r)" class="w-20 shrink-0 truncate text-muted-foreground tabular-nums">{{ formatCount(r.counts.items.locked) }} 件</span>
+      <span v-else class="w-20 shrink-0 text-faint">—</span>
     </div>
-    <div v-if="props.rows.length === 0" class="px-3 py-8 text-center text-sm text-muted-foreground">项目里还没有文件夹</div>
+    <div v-if="props.rows.length === 0" class="px-7 py-10 text-center text-muted-foreground">项目里还没有文件夹</div>
   </div>
 </template>
