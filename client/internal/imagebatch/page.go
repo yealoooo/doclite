@@ -14,6 +14,7 @@ import (
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/imageedit"
 	"doclite/client/internal/imagehdr"
+	"doclite/client/internal/imageops"
 	"doclite/client/internal/upload"
 )
 
@@ -139,6 +140,13 @@ type pageJob struct {
 	before, after                      *Version
 	// verify：撤销时这一页派出去过、记录却不是 done，先查 server 上有没有这一批的 edit。
 	verify bool
+	// M17（imageops 开的批）：opList 不为 nil 时按操作列表合成（manual：带【手动】的操作对这一页生效）；dest 是去向；
+	// 来源是本机图片时 fileID 为空，localID、localPath 是它的编号和路径；name 是这一页的文件名。
+	opList             []imageops.Op
+	manual             bool
+	dest               Dest
+	localID, localPath string
+	name               string
 	// beforeUpload 在发 edit 之前调用：把"派出去过"写进记录（之后客户端被杀，撤销时也知道要查这一页）。
 	beforeUpload func()
 }
@@ -152,6 +160,7 @@ type outcome struct {
 	before       *Version
 	after        *Version
 	settings     *imageedit.Settings
+	output       *Output
 	undo         string
 	pause        string
 	recovered    *outcome
@@ -203,6 +212,9 @@ func (e *Executor) requestFailed(err error) outcome {
 
 // processPage 处理一页：取当前版本 → 合并参数、自动测 → 生成 → 上传。
 func (e *Executor) processPage(j pageJob) outcome {
+	if j.localPath != "" {
+		return e.generateAndDeliver(j, nil, imageedit.Settings{}, j.localPath)
+	}
 	snaps, err := e.Snapshots(e.ctx, j.server, j.fileID)
 	if err != nil {
 		return e.requestFailed(err)
@@ -212,7 +224,7 @@ func (e *Executor) processPage(j pageJob) outcome {
 		return failed("invalid_response", "这一页没有版本")
 	}
 	// 这一批的 edit 已经在 server 上了（上次传上去了、记录却没记成 done：客户端退出、响应丢了……）：直接算做完，不再处理。
-	if edit, parent := snaps.ownEdit(j.batchID); edit != nil {
+	if edit, parent := snaps.ownEdit(j.batchID); edit != nil && j.dest.Type == DestInplace {
 		return ownDone(edit, parent, j.before)
 	}
 	if snaps.ProjectID != j.projectID {
@@ -225,14 +237,22 @@ func (e *Executor) processPage(j pageJob) outcome {
 		out.before = before
 		return out
 	}
-	out := e.generateAndUpload(j, snaps, cur, cur0)
+	orig, fail := e.fetchOriginal(j, snaps, cur)
+	if fail != nil {
+		fail.before = before
+		return *fail
+	}
+	out := e.generateAndDeliver(j, cur, cur0, orig.Path)
+	orig.Release()
 	if out.before == nil {
 		out.before = before
 	}
 	return out
 }
 
-func (e *Executor) generateAndUpload(j pageJob, snaps *Snapshots, cur *Snapshot, cur0 imageedit.Settings) outcome {
+// fetchOriginal 取这一页的原图（当前版本的 base）；取不到时返回结果。
+func (e *Executor) fetchOriginal(j pageJob, snaps *Snapshots, cur *Snapshot) (*imagecache.Original, *outcome) {
+	ret := func(o outcome) (*imagecache.Original, *outcome) { return nil, &o }
 	orig, ok, err := e.cfg.Images.FetchOriginal(e.ctx, j.fileID, cur.Base())
 	if !ok {
 		// 不在来源记录里：原图本身没有地址（存储停用等）才算取不到；取 snapshots 之后换了服务器、退出或重新登录（记录清空了）
@@ -240,48 +260,75 @@ func (e *Executor) generateAndUpload(j pageJob, snaps *Snapshots, cur *Snapshot,
 		base := snaps.byID(cur.Base())
 		switch {
 		case base == nil || base.OriginalURL == nil || *base.OriginalURL == "":
-			return skipped(ReasonSourceUnavailable)
+			return ret(skipped(ReasonSourceUnavailable))
 		case e.ctx.Err() != nil:
-			return outcome{pause: PauseClosed}
+			return ret(outcome{pause: PauseClosed})
 		case e.cfg.Server() != j.server:
-			return outcome{pause: PauseServerChanged}
+			return ret(outcome{pause: PauseServerChanged})
 		case !e.cfg.API.HasSession():
-			return outcome{pause: PauseAuthRequired}
+			return ret(outcome{pause: PauseAuthRequired})
 		}
-		return failed("source_lost", "处理期间图片的来源记录被清空了（重新登录了），请重试")
+		return ret(failed("source_lost", "处理期间图片的来源记录被清空了（重新登录了），请重试"))
 	}
 	if err != nil {
 		var oe *imagecache.OriginalError
 		switch {
 		case e.ctx.Err() != nil:
-			return outcome{pause: PauseClosed}
+			return ret(outcome{pause: PauseClosed})
 		case errors.As(err, &oe) && oe.Code == "too_large":
-			return skipped(ReasonTooLarge)
+			return ret(skipped(ReasonTooLarge))
 		case errors.As(err, &oe) && (oe.Status == http.StatusBadGateway || oe.Status == http.StatusServiceUnavailable):
-			return skipped(ReasonSourceUnavailable)
+			return ret(skipped(ReasonSourceUnavailable))
 		}
-		return failed("io", "取原图时本机读写出错")
+		return ret(failed("io", "取原图时本机读写出错"))
+	}
+	return orig, nil
+}
+
+// generateAndDeliver 从 path 的原图生成（合并或合成参数、自动测），按去向交出去：edit 新版本、新文件、本机文件。cur 是
+// 这一页的当前版本（来源是本机图片时为 nil），cur0 是它现在的参数。
+func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.Settings, path string) outcome {
+	initial := imageedit.WithCleanup(cur0, j.ops, imagehdr.ColorColor)
+	prepare := func(pv *imageedit.Preview) (imageedit.Settings, error) {
+		st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv.Detector())
+		if imageedit.Same(st, cur0) {
+			return st, errUnchanged
+		}
+		return st, nil
+	}
+	if j.opList != nil {
+		// M17：按操作列表合成（internal/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
+		key := "local/" + j.localID
+		if cur != nil {
+			key = j.fileID + "/" + cur.Base()
+		}
+		initial = imageops.Prelim(cur0, j.opList)
+		prepare = func(pv *imageedit.Preview) (imageedit.Settings, error) {
+			st, _, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
+				e.cfg.Detect.Detector(key, pv.Detector()))
+			if err == nil && j.dest.Type == DestInplace && imageedit.Same(st, cur0) {
+				err = errUnchanged
+			}
+			return st, err
+		}
 	}
 	var cover []byte
 	ctx, cancel := context.WithTimeout(e.ctx, generateTimeout)
 	// 去噪点、背景白化、亮度对比度、灰度、锐化、二值化先合进初始参数（输出格式、内存预算按它定；还不知道原图的颜色，
 	// 几项都写上）。合并的结果里这几项一样，只是对原图没有效果的不写：灰度只写给彩色的原图，背景白化、锐化（和书脊阴影）
 	// 不写给 1 位黑白的原图——输出一样，不写才判得出"参数没有变化"，不出像素不变的新版本。
-	p, err := imageedit.Generate(ctx, orig.Path, imageedit.WithCleanup(cur0, j.ops, imagehdr.ColorColor), imageedit.GenerateOptions{
-		Prepare: func(pv *imageedit.Preview) (imageedit.Settings, error) {
-			st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv.Detector())
-			if imageedit.Same(st, cur0) {
-				return st, errUnchanged
-			}
-			return st, nil
-		},
-		Cover: func(img image.Image) { cover, _ = upload.EncodeCover(img, 1) },
-	})
+	opt := imageedit.GenerateOptions{Prepare: prepare}
+	if j.dest.Type != DestLocal {
+		opt.Cover = func(img image.Image) { cover, _ = upload.EncodeCover(img, 1) }
+	}
+	p, err := imageedit.Generate(ctx, path, initial, opt)
 	cancel()
-	orig.Release()
 	if err != nil {
 		var ie *imageedit.Error
+		var oe *imageops.Error
 		switch {
+		case errors.As(err, &oe):
+			return failed(imageops.CodeInvalidOps, oe.Msg)
 		case errors.Is(err, errUnchanged):
 			return skipped(ReasonUnchanged)
 		case e.ctx.Err() != nil:
@@ -294,8 +341,16 @@ func (e *Executor) generateAndUpload(j pageJob, snaps *Snapshots, cur *Snapshot,
 			return skipped(ReasonUnsupported)
 		case ie.Code == imageedit.CodeCanceled:
 			return failed("canceled", "处理超时")
+		case ie.Code == "io" && cur == nil:
+			return failed("io", "读不了这张本机图片（可能被移走或改动了）")
 		}
 		return failed(ie.Code, ie.Msg)
+	}
+	switch j.dest.Type {
+	case DestFolder:
+		return e.deliverFolder(j, p, cover)
+	case DestLocal:
+		return e.deliverLocal(j, p)
 	}
 	ops, err := imageedit.EditOps(p.Settings, j.batchID)
 	if err != nil {

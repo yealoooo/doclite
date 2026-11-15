@@ -68,6 +68,8 @@ type Shell struct {
 	images *imagecache.Service
 	// edit 是修图的预览和保存（M12-2，imageedit.go）。
 	edit *editState
+	// ops 是图像处理的操作：这一组本机图片、输出文件夹、检测结果的缓存（M17-2，imageops.go）。
+	ops *opsState
 
 	// navGuard：导航保护装上了（macOS）。navBlocked：这个平台必须有导航保护却没装上，界面不开（assets.go）。
 	navGuard   bool
@@ -80,6 +82,8 @@ type Shell struct {
 	pickUpload    func(mode string) ([]string, error)                      // 上传按钮选文件或文件夹（upload.go）
 	pickHotDir    func() (string, error)                                   // 选热文件夹的监控目录（hotfolder.go）
 	pickRescan    func() (string, error)                                   // 选重扫件（rescan.go）
+	pickLocal     func(mode string) ([]string, error)                      // 图像处理选本机图片（imageops.go）
+	pickOutputDir func() (string, error)                                   // 图像处理选本机的输出文件夹（imageops.go）
 	// onServerChanged、closeCheck 只在自检时有：换了服务器地址的通知、模拟关窗的结果（tray_status 的 close_check）。
 	onServerChanged func(server string)
 	closeCheck      func() *CloseCheck
@@ -108,6 +112,7 @@ func Run(cfg Config) (int, error) {
 	}
 	s.confirmServer, s.openDir, s.openURL = s.confirmServerDialog, s.openDirInFileManager, s.openURLInBrowser
 	s.pickUpload, s.pickHotDir, s.pickRescan = s.pickForUpload, s.pickHotDirDialog, s.pickRescanDialog
+	s.pickLocal, s.pickOutputDir = s.pickLocalDialog, s.pickOutputDirDialog
 	if cfg.Smoke != nil {
 		s.smoke = newSmokeRun(s, cfg.Smoke)
 		s.smoke.install()

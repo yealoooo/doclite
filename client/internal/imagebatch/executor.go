@@ -19,6 +19,7 @@ import (
 	"doclite/client/internal/appdata"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/imageedit"
+	"doclite/client/internal/imageops"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
 )
@@ -41,6 +42,7 @@ const (
 	CodeBusy         = "busy"
 	CodeNotFound     = "not_found"
 	CodeInvalidState = "invalid_state"
+	CodeInvalidDest  = "invalid_dest" // 来源和去向对不上（M17）
 )
 
 // Config 是执行器的依赖。
@@ -56,6 +58,8 @@ type Config struct {
 	Server func() string
 	// Emit 发 imageedit:batch 事件（可为 nil）。在单独的协程里按顺序调用。
 	Emit func(Event)
+	// Detect 是自动检测结果的缓存（M17 的操作列表用，和单页预览共用；可为 nil）。
+	Detect *imageops.Cache
 }
 
 // Executor 是批量修图的执行器。
@@ -72,6 +76,9 @@ type Executor struct {
 	closed  bool
 	// saveErrAt：上次记"记录写不了"的时间（写不了时每 0.5 秒重试，日志一分钟最多记一次）。
 	saveErrAt time.Time
+
+	// localMu：写本机文件夹时找没被占用的名字、改名，一次一个（两页同名时不互相覆盖）。
+	localMu sync.Mutex
 
 	events    *emitter
 	stopSaver chan struct{}
@@ -117,6 +124,9 @@ func New(cfg Config) (*Executor, error) {
 		if err != nil || b.BatchID == "" || filepath.Base(f) != b.BatchID+".json" {
 			cfg.Log.Warn("批量修图的记录读不了，跳过", "file", filepath.Base(f), "err", err)
 			continue
+		}
+		if b.Dest.Type == "" {
+			b.Dest.Type = DestInplace // M17 之前的记录
 		}
 		fixed := false
 		switch b.State {
@@ -171,6 +181,9 @@ func (e *Executor) saveDirtyLocked() {
 // saveLocked 立即写一批的记录（写临时文件再改名）。写不了时记录在内存里照常用，标回 dirty（每 0.5 秒重试），返回错误。
 func (e *Executor) saveLocked(b *Batch) error {
 	delete(e.dirty, b)
+	if b.volatile() {
+		return nil
+	}
 	data, err := json.Marshal(b)
 	if err == nil {
 		err = appdata.WriteFileAtomic(filepath.Join(e.cfg.Dir, b.BatchID+".json"), data, 0o600)
@@ -257,6 +270,11 @@ func (e *Executor) Start(projectID, label string, fileIDs []string, rawOps json.
 		pages = append(pages, &Page{FileID: fid, State: PagePending, UpdatedAt: now})
 	}
 
+	return e.startBatch(&Batch{ProjectID: pid, Label: label, Ops: ops, Dest: Dest{Type: DestInplace}, Pages: pages})
+}
+
+// startBatch 记下一批、开始在后台处理（b 的 id、服务器、状态、开始时间由它填）。
+func (e *Executor) startBatch(b *Batch) (*Status, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	server := e.cfg.Server()
@@ -273,8 +291,7 @@ func (e *Executor) Start(projectID, label string, fileIDs []string, rawOps json.
 	if err != nil {
 		return nil, proxy.InternalDetail("生成批次 id 失败", err)
 	}
-	b := &Batch{BatchID: id.String(), ProjectID: pid, ServerURL: server, Label: label, Ops: ops, State: StateRunning,
-		CreatedAt: now, Pages: pages}
+	b.BatchID, b.ServerURL, b.State, b.CreatedAt = id.String(), server, StateRunning, nowMS()
 	// 记录写不了就不开始（不然退出后这一批的记录、撤销都没了）。
 	if err := e.saveLocked(b); err != nil {
 		delete(e.dirty, b)
@@ -283,16 +300,18 @@ func (e *Executor) Start(projectID, label string, fileIDs []string, rawOps json.
 	e.batches = append(e.batches, b)
 	e.startRunLocked(b, false)
 	e.pruneLocked()
-	e.cfg.Log.Info("批量修图：开始", "batch_id", b.BatchID, "pages", len(pages), "ops", ops)
+	e.cfg.Log.Info("批量修图：开始", "batch_id", b.BatchID, "pages", len(b.Pages), "dest", b.Dest.Type, "ops", b.Ops,
+		"op_list", len(b.OpList))
 	e.batchChangedLocked(b)
 	st := b.status(false)
 	return &st, nil
 }
 
-// Status 是这个服务器上 projectID 这个项目最近开始的一批（没有为 nil）。
+// Status 是这个服务器上 projectID 这个项目最近开始的一批（没有为 nil）。projectID 为空时是不属于项目的批（M17：本机图片
+// 写到本机、开始时没给项目的）。
 func (e *Executor) Status(projectID string, pages bool) (*Status, error) {
 	pid := strings.ToLower(projectID)
-	if _, err := uuid.Parse(pid); err != nil {
+	if _, err := uuid.Parse(pid); err != nil && pid != "" {
 		return nil, proxy.InvalidRequest("projectId 不是项目 id")
 	}
 	e.mu.Lock()
@@ -402,6 +421,8 @@ func (e *Executor) Undo(id string) (*Status, error) {
 	}
 	r := e.run
 	switch {
+	case b.volatile():
+		return nil, bridgeErr(CodeInvalidState, "存成新文件、写到本机的批次不能撤销")
 	case b.State == StateRunning || b.State == StateUndoing:
 		return nil, bridgeErr(CodeInvalidState, "这一批还在处理或撤销，先暂停")
 	case r != nil && r.b == b && !r.undo:
@@ -545,7 +566,14 @@ func (e *Executor) work(r *run, p *Page) {
 	e.mu.Lock()
 	b := r.b
 	job := pageJob{batchID: b.BatchID, projectID: b.ProjectID, server: b.ServerURL, ops: b.Ops, fileID: p.FileID,
-		verify: r.undo && p.State != PageDone}
+		verify: r.undo && p.State != PageDone, opList: b.OpList, dest: b.Dest, localPath: p.localPath}
+	job.manual = b.Current != nil && *b.Current < len(b.Pages) && b.Pages[*b.Current] == p
+	if p.LocalID != nil {
+		job.localID = *p.LocalID
+	}
+	if p.Name != nil {
+		job.name = *p.Name
+	}
 	job.beforeUpload = func() {
 		e.mu.Lock()
 		if !p.attemptedSaved {
@@ -605,7 +633,7 @@ func (e *Executor) work(r *run, p *Page) {
 		if out.before != nil {
 			p.Before = out.before
 		}
-		p.After = out.after
+		p.After, p.Output = out.after, out.output
 	}
 	p.UpdatedAt = now
 	if out.pause == "" {

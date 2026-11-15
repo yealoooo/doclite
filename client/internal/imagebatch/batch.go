@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 
 	"doclite/client/internal/imageedit"
+	"doclite/client/internal/imageops"
 )
 
 // 批次的状态。
@@ -57,7 +58,29 @@ const (
 	ReasonTooLarge          = "too_large"          // 图太大，不能在本机修
 	ReasonUnsupported       = "unsupported"        // 原图解不了
 	ReasonSourceUnavailable = "source_unavailable" // 原图取不到
+	ReasonDuplicate         = "duplicate"          // 存成新文件：server 说内容重复（M17）
 )
+
+// 去向（M17，BRIDGE.md 的 Dest）。
+const (
+	DestInplace = "inplace" // 原位置：每页一个 edit 新版本
+	DestFolder  = "folder"  // 当新文件传到一个文件夹
+	DestLocal   = "local"   // 写到本机文件夹
+)
+
+// Dest 是一批的去向。给页面的写法：inplace `{type}`，folder `{type, folderId}`，local `{type, path}`。
+type Dest struct {
+	Type     string `json:"type"`
+	FolderID string `json:"folderId,omitempty"`
+	// Path 是本机的输出文件夹（local）。
+	Path string `json:"path,omitempty"`
+}
+
+// Output 是一页存成的新文件（M17）：folder 是新文件的 id，local 是写出的路径。
+type Output struct {
+	FileID *string `json:"file_id"`
+	Path   *string `json:"path"`
+}
 
 // 撤销的结果。
 const (
@@ -80,8 +103,11 @@ type PageError struct {
 
 // Page 是一批里的一页（BRIDGE.md 的 BatchPage），也是记录里的写法。
 type Page struct {
-	FileID string `json:"file_id"`
-	State  string `json:"state"`
+	// FileID：来源是本机图片时为空，LocalID 是它的编号（M17）。Name 是这一页的文件名（imageops 开的批才有）。
+	FileID  string  `json:"file_id"`
+	LocalID *string `json:"local_id"`
+	Name    *string `json:"name"`
+	State   string  `json:"state"`
 	// Before 是开始处理这一页时的当前版本；After 是这一批生成的版本（done）。
 	Before *Version `json:"before"`
 	After  *Version `json:"after"`
@@ -89,23 +115,32 @@ type Page struct {
 	Settings *imageedit.Settings `json:"settings"`
 	Reason   *string             `json:"reason"`
 	// Error：failed 时是处理的错误；Undo 是 failed 时是撤销的错误。
-	Error     *PageError `json:"error"`
-	Undo      *string    `json:"undo"`
-	UpdatedAt int64      `json:"updated_at"`
+	Error *PageError `json:"error"`
+	Undo  *string    `json:"undo"`
+	// Output 是存成的新文件（去向是 folder、local 的 done）。
+	Output    *Output `json:"output"`
+	UpdatedAt int64   `json:"updated_at"`
 	// Attempted 只在记录里（给页面的 BatchPage 不带）：这一页派出去处理过。撤销时这样的页即使记录不是 done 也要查一次
 	// server 上有没有这一批的 edit（edit 传上去了、记录没记成 done：退出、被杀、响应丢了）。在发 edit 之前写盘
 	// （attemptedSaved：写盘的记录里已经有它）。
 	Attempted      bool `json:"attempted,omitempty"`
 	attemptedSaved bool
+	// localPath 是本机图片的路径（只在内存里：来源是本机的批次不存盘）。
+	localPath string
 }
 
 // Batch 是一批的记录（存在 Config.Dir/<batch_id>.json）。
 type Batch struct {
-	BatchID      string        `json:"batch_id"`
-	ProjectID    string        `json:"project_id"`
-	ServerURL    string        `json:"server_url"`
-	Label        string        `json:"label"`
-	Ops          imageedit.Ops `json:"ops"`
+	BatchID   string        `json:"batch_id"`
+	ProjectID string        `json:"project_id"`
+	ServerURL string        `json:"server_url"`
+	Label     string        `json:"label"`
+	Ops       imageedit.Ops `json:"ops"`
+	// Dest 是去向（M17；之前的记录没有，读出来当 inplace）。OpList 是 imageops 开的批的操作列表（这时 Ops 是空的），
+	// Current 是带【手动】的操作生效的那一页在 Pages 里的下标（没有为 nil）。
+	Dest         Dest          `json:"dest"`
+	OpList       []imageops.Op `json:"op_list"`
+	Current      *int          `json:"current,omitempty"`
 	State        string        `json:"state"`
 	PausedReason *string       `json:"paused_reason"`
 	CreatedAt    int64         `json:"created_at"`
@@ -113,6 +148,9 @@ type Batch struct {
 	UndoneAt     *int64        `json:"undone_at"`
 	Pages        []*Page       `json:"pages"`
 }
+
+// volatile：去向是 folder、local 的批次不存盘、不能撤销（BRIDGE.md）。
+func (b *Batch) volatile() bool { return b.Dest.Type != DestInplace }
 
 // Counts 是各状态的页数。
 type Counts struct {
@@ -134,6 +172,8 @@ type Status struct {
 	ServerURL    string        `json:"server_url"`
 	Label        string        `json:"label"`
 	Ops          imageedit.Ops `json:"ops"`
+	Dest         Dest          `json:"dest"`
+	OpList       []imageops.Op `json:"op_list"`
 	State        string        `json:"state"`
 	PausedReason *string       `json:"paused_reason"`
 	Counts       Counts        `json:"counts"`
@@ -182,6 +222,7 @@ func (b *Batch) counts() Counts {
 // status 是批次的快照（调用方持有 Executor.mu）。
 func (b *Batch) status(pages bool) Status {
 	st := Status{BatchID: b.BatchID, ProjectID: b.ProjectID, ServerURL: b.ServerURL, Label: b.Label, Ops: b.Ops,
+		Dest: b.Dest, OpList: b.OpList,
 		State: b.State, PausedReason: copyStr(b.PausedReason), Counts: b.counts(), CreatedAt: b.CreatedAt,
 		FinishedAt: copyInt(b.FinishedAt), UndoneAt: copyInt(b.UndoneAt)}
 	if pages {
@@ -211,7 +252,8 @@ func (p *Page) clone() Page {
 		c.Settings = &st
 	}
 	c.Reason, c.Undo = copyStr(p.Reason), copyStr(p.Undo)
-	c.Attempted, c.attemptedSaved = false, false
+	c.Attempted, c.attemptedSaved, c.localPath = false, false, ""
+	c.LocalID, c.Name = copyStr(p.LocalID), copyStr(p.Name)
 	if p.Error != nil {
 		e := *p.Error
 		c.Error = &e

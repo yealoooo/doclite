@@ -48,8 +48,13 @@ var errCoverCanceled = errors.New("已取消，没有生成封面")
 // 不报错：封面可以缺，不能因封面丢页。整张解码的内存按 tiles.DecodeEstimate 估，和切块共用 tiles.MemoryBudget：
 // 单张超过预算的不生成，预算不够时等别的解码做完。
 func MakeCover(ctx context.Context, path string) Cover {
+	return MakeThumb(ctx, path, CoverLongEdge)
+}
+
+// MakeThumb 同 [MakeCover]，长边是 longEdge（M17：本机图片的缩略图，长边 360）。
+func MakeThumb(ctx context.Context, path string, longEdge int) Cover {
 	started := time.Now()
-	data, err := makeCover(ctx, path)
+	data, err := makeCover(ctx, path, longEdge)
 	ms := time.Since(started).Milliseconds()
 	if err != nil {
 		return Cover{Reason: err.Error(), MS: ms}
@@ -57,7 +62,7 @@ func MakeCover(ctx context.Context, path string) Cover {
 	return Cover{Data: data, MS: ms}
 }
 
-func makeCover(ctx context.Context, path string) (data []byte, err error) {
+func makeCover(ctx context.Context, path string, longEdge int) (data []byte, err error) {
 	defer func() {
 		// 编码器碰到意外时不应该把壳带崩（解码的 panic 由 imgdecode 兜住）。
 		if r := recover(); r != nil {
@@ -88,7 +93,7 @@ func makeCover(ctx context.Context, path string) (data []byte, err error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err = EncodeCover(img, src.Info.Orientation)
+	data, err = encodeThumb(img, src.Info.Orientation, longEdge)
 	if need > 64<<20 {
 		// 整张解码占的内存尽快还给系统（壳是常驻的；img 之后不再用）。
 		debug.FreeOSMemory()
@@ -98,9 +103,11 @@ func makeCover(ctx context.Context, path string) (data []byte, err error) {
 
 // CoverSize 是转正后 w×h 的原图对应的封面尺寸：长边 min(400, 原图长边)，短边按比例四舍五入（至少 1）。
 // 和 server 的校验一致（长宽比：短边和 round(原图短边 × 封面长边 ÷ 原图长边) 相差不超过 1）。
-func CoverSize(w, h int) (int, int) {
+func CoverSize(w, h int) (int, int) { return thumbSize(w, h, CoverLongEdge) }
+
+func thumbSize(w, h, longEdge int) (int, int) {
 	long, short := max(w, h), min(w, h)
-	cl := min(CoverLongEdge, long)
+	cl := min(longEdge, long)
 	cs := max(1, int((int64(short)*int64(cl)*2+int64(long))/(2*int64(long))))
 	if w >= h {
 		return cl, cs
@@ -112,11 +119,16 @@ func CoverSize(w, h int) (int, int) {
 // 编成 JPEG。先按 2ⁿ 取平均缩到封面的 2–4 倍并转正（tiles.Shrink，和切块同一套读像素、转正的代码），再用 CatmullRom
 // 缩到封面尺寸。
 func EncodeCover(src image.Image, orientation int) ([]byte, error) {
+	return encodeThumb(src, orientation, CoverLongEdge)
+}
+
+func encodeThumb(src image.Image, orientation, longEdge int) ([]byte, error) {
 	b := src.Bounds()
 	if b.Dx() <= 0 || b.Dy() <= 0 {
 		return nil, errors.New("图片是空的")
 	}
-	cw, ch := CoverSize(imgdecode.OrientedSize(orientation, b.Dx(), b.Dy()))
+	ow, oh := imgdecode.OrientedSize(orientation, b.Dx(), b.Dy())
+	cw, ch := thumbSize(ow, oh, longEdge)
 	small, err := tiles.Shrink(context.Background(), src, orientation, 2*cw, 2*ch)
 	if err != nil {
 		return nil, err

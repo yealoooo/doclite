@@ -1,0 +1,116 @@
+package shell
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"image/jpeg"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"doclite/client/internal/imagecache"
+	"doclite/client/internal/proxy"
+	"doclite/client/internal/upload"
+)
+
+// 本机图片：选一个文件夹（只取直接放在里面的，按文件名排序，读不了的写原因）→ 缩略图（长边 360）→ 按操作预览（不连 server）→
+// 清掉以后编号不再有效。
+func TestImageOpsLocal(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), ""), log)
+	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
+	s.uploads = &uploadState{api: upload.NewClient(sess)}
+	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server})
+	defer s.images.Close()
+	samples, err := filepath.Abs("../../testdata/samples")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.pickLocal = func(mode string) ([]string, error) { return []string{samples}, nil }
+	s.registerImageEditCommands()
+	defer s.stopImageBatch()
+	b := &Bridge{s: s}
+	invoke := func(cmd, args string) (any, error) { return b.Invoke(context.Background(), cmd, json.RawMessage(args)) }
+
+	res, err := invoke("imageops_pick_local", `{"mode":"folder"}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pick := res.(LocalPick)
+	reasons := map[string]string{}
+	for _, sk := range pick.Skipped {
+		reasons[sk.Name] = sk.Reason
+	}
+	if pick.Cancelled || pick.Truncated != nil || len(pick.Items) < 10 || reasons["README.md"] != "not_image" ||
+		reasons["tiff-multipage-2p.tif"] != "unsupported" || reasons["gif-multipage-2f.gif"] != "unsupported" {
+		t.Fatalf("选本机文件夹：%d 张，没要的 %v", len(pick.Items), reasons)
+	}
+	var rgb LocalItem
+	for i, it := range pick.Items {
+		if i > 0 && pick.Items[i-1].Name > it.Name {
+			t.Errorf("没按文件名排序：%s 在 %s 前", pick.Items[i-1].Name, it.Name)
+		}
+		if it.Name == "jpeg-rgb.jpg" {
+			rgb = it
+		}
+	}
+	if rgb.LocalID == "" || rgb.Width <= 0 || rgb.ColorMode != "color" || rgb.MimeType != "image/jpeg" {
+		t.Fatalf("jpeg-rgb.jpg：%+v", rgb)
+	}
+
+	rec := httptest.NewRecorder()
+	s.serveLocalThumb(rec, httptest.NewRequest(http.MethodGet, localThumbPrefix+rgb.LocalID+".jpg", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("缩略图：%d %s", rec.Code, rec.Body)
+	}
+	if cfg, err := jpeg.DecodeConfig(bytes.NewReader(rec.Body.Bytes())); err != nil || max(cfg.Width, cfg.Height) > localThumbEdge {
+		t.Fatalf("缩略图的尺寸：%+v %v", cfg, err)
+	}
+
+	// 预览：右转 + 灰度 + 裁掉（坐标在转过之后的图上）。没配置服务器也能做。
+	res, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[{"type":"rotate","by":90},
+		{"type":"grayscale"},{"type":"crop","x":1,"y":2,"w":10,"h":12,"mode":"cut"},{"type":"binarize","threshold":0}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pv := res.(*OpsPreview)
+	if pv.VersionNo != nil || pv.SnapshotID != nil || !pv.Changed || string(pv.SettingsBefore) != "{}" ||
+		pv.SettingsAfter.Rotate != 90 || !pv.SettingsAfter.Grayscale || pv.SettingsAfter.Crop.X != 1 || len(pv.Results) != 4 ||
+		pv.Preview.OutputWidth != 10 || pv.Preview.OutputHeight != 12 || pv.Preview.FullWidth != rgb.Height ||
+		pv.Results[3].Value == nil || pv.Preview.ColorMode != "bw" {
+		t.Fatalf("预览：%+v，预览图 %+v", pv, pv.Preview)
+	}
+	if res, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[]}`); err != nil ||
+		res.(*OpsPreview).Changed || !res.(*OpsPreview).Preview.Cached {
+		t.Fatalf("ops 为空是打开时的样子：%+v %v", res, err)
+	}
+	codeOf := func(err error) string {
+		var pe *proxy.Error
+		if errors.As(err, &pe) {
+			return pe.Code
+		}
+		return ""
+	}
+	if _, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[{"type":"crop","x":0,"y":0,"w":99999,"h":1,"mode":"cut"}]}`); codeOf(err) != "invalid_ops" {
+		t.Fatalf("框出了图应 invalid_ops：%v", err)
+	}
+	// 输出文件夹：取消、选了一个；不认识的编号 not_found。
+	s.pickOutputDir = func() (string, error) { return "", nil }
+	if res, _ = invoke("imageops_pick_output_dir", `{}`); res.(map[string]any)["cancelled"] != true {
+		t.Fatalf("取消：%+v", res)
+	}
+	if _, err = invoke("imageops_batch_start", `{"projectId":null,"label":"x","sources":[{"localId":"`+rgb.LocalID+`"}],"ops":[],
+		"current":null,"dest":{"type":"local","dirToken":"nope"}}`); codeOf(err) != "not_found" {
+		t.Fatalf("不认识的 dirToken 应 not_found：%v", err)
+	}
+	if _, err = invoke("imageops_local_clear", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[]}`); codeOf(err) != "not_found" {
+		t.Fatalf("清掉以后应 not_found：%v", err)
+	}
+}

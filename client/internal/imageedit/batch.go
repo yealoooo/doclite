@@ -206,31 +206,52 @@ func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector)
 			}
 		}
 	}
+	var mode0 string
+	if ops.Crop != nil {
+		mode0 = ops.Crop.Mode
+	}
+	st = settle(cur, st, ops.Dewarp, mode0, ops.Holes, d)
+	if ops.Spine && mode != imagehdr.ColorBW {
+		st.Spine = true
+	}
+	return WithCleanup(st, ops, mode)
+}
+
+// Resettle：st 是在 prev 上改了方向、纠斜角度之后的参数（M17 的操作列表，internal/imageops），按 [Merge] 的同一套规则把跟着
+// 要重测的重测：原来的网格对不上了（[DewarpStale]）重测网格；纠斜的角度或网格变了，原来自动测出的裁剪框、装订孔框按新的图
+// 重测（找不到、没找到不变），手画的框不动。不改 prev、st 指向的值以外的东西：返回的是 st（调用方给的是自己的副本）。
+func Resettle(prev, st Settings, d Detector) Settings {
+	return settle(prev, st, false, "", false, d)
+}
+
+// settle 是 [Merge] 里旋转、纠斜之后的几步：弯曲矫正（dewarp 为 true，或原来的网格对不上了）→ 去黑边（cropMode 不为空，或
+// 角度、网格变了而原来的框是自动的）→ 去装订孔（holes 为 true，或角度、网格变了而原来有自动的框）。cur 是这一页原来的参数。
+func settle(cur, st Settings, dewarp bool, cropMode string, holes bool, d Detector) Settings {
 	angle := deskewAngle(st.Deskew)
-	if ops.Dewarp || DewarpStale(cur, st.Rotate, angle) {
+	if dewarp || DewarpStale(cur, st.Rotate, angle) {
 		st.Dewarp = d.DetectDewarp(st.Rotate, angle)
 	}
 	moved := angle != deskewAngle(cur.Deskew) || !st.Dewarp.same(cur.Dewarp)
-	if c := st.Crop; ops.Crop != nil || (moved && c != nil && c.Auto) {
+	if c := st.Crop; cropMode != "" || (moved && c != nil && c.Auto) {
 		if found := d.DetectCrop(st.Rotate, angle, st.Dewarp); found != nil {
 			found.Auto = true
-			if ops.Crop != nil {
-				found.Mode = ops.Crop.Mode
+			if cropMode != "" {
+				found.Mode = cropMode
 			} else {
 				found.Mode = c.Mode
 			}
 			st.Crop = found
 		}
 	}
-	if ops.Holes || (moved && slices.ContainsFunc(st.Erase, func(e EraseBox) bool { return e.Auto })) {
-		if holes := d.DetectHoles(st.Rotate, angle, st.Dewarp); len(holes) > 0 {
+	if holes || (moved && slices.ContainsFunc(st.Erase, func(e EraseBox) bool { return e.Auto })) {
+		if found := d.DetectHoles(st.Rotate, angle, st.Dewarp); len(found) > 0 {
 			var erase []EraseBox
 			for _, e := range st.Erase {
 				if !e.Auto {
 					erase = append(erase, e)
 				}
 			}
-			for _, e := range holes {
+			for _, e := range found {
 				if len(erase) >= MaxErase {
 					break
 				}
@@ -240,11 +261,14 @@ func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector)
 			st.Erase = erase
 		}
 	}
-	if ops.Spine && mode != imagehdr.ColorBW {
-		st.Spine = true
-	}
-	return WithCleanup(st, ops, mode)
+	return st
 }
+
+// Clone 复制一份参数（指针、切片指向的值也复制）。
+func (st Settings) Clone() Settings { return st.clone() }
+
+// Equal：两个网格一样（都是 nil 也算）。
+func (d *Dewarp) Equal(o *Dewarp) bool { return d.same(o) }
 
 // WithCleanup 把批量参数里开着的去噪点、背景白化、亮度对比度、灰度、锐化、二值化写进 st（其他项不动）。mode 是原图的颜色：
 // 对它没有效果的项不写——灰度只写给彩色的原图，背景白化、锐化不写给 1 位黑白的原图（不写才和原来的参数一样、[Same] 判为

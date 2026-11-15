@@ -205,6 +205,9 @@ func (r *smokeRun) install() {
 		return nil
 	}
 	s.confirmServer = func(context.Context, string, string) (bool, error) { return true, nil }
+	// 图像处理的两个系统对话框（M17-2）自检里不弹：当作用户取消了。
+	s.pickLocal = func(string) ([]string, error) { return nil, nil }
+	s.pickOutputDir = func() (string, error) { return "", nil }
 	s.onServerChanged = r.serverChanged
 	s.closeCheck = r.closeCheckResult
 }

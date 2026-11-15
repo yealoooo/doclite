@@ -267,6 +267,39 @@ func (c *Client) Upload(ctx context.Context, expect, path string, in UploadInput
 	return &ing, nil
 }
 
+// UploadData 把内存里的一张图当新文件传进文件夹 folderID（`POST /api/folders/{id}/files`，字段同 [Client.Upload]）。M17 的
+// "存成新文件"用（批量处理的结果，不进上传队列）。server 不收封面（400 invalid_cover）时去掉封面再传一次；连不上时先问一次
+// GET /api/me：会话失效（401）、要升级（426）、许可证挡住（403）就返回那个 *APIError。其余错误同 [Client.GetJSON]。
+func (c *Client) UploadData(ctx context.Context, expect, folderID, fileName, sha string, cover, data []byte) (*Ingested, error) {
+	for {
+		body, err := NewBody(fileName, sha, cover, int64(len(data)))
+		if err != nil {
+			return nil, err
+		}
+		out, err := c.send(ctx, expect, "/api/folders/"+folderID+"/files", bytes.NewReader(data), body.Reader, body.Length,
+			body.ContentType, nil)
+		var ae *APIError
+		var ne *NetError
+		switch {
+		case err == nil:
+			var ing Ingested
+			if err := json.Unmarshal(out, &ing); err != nil {
+				return nil, fmt.Errorf("服务器的响应格式不对：%w", err)
+			}
+			ing.Raw = out
+			return &ing, nil
+		case cover != nil && errors.As(err, &ae) && ae.Code == "invalid_cover":
+			cover = nil
+			continue
+		case errors.As(err, &ne) && ctx.Err() == nil:
+			if me := c.probeSession(ctx, expect); me != nil {
+				return nil, me
+			}
+		}
+		return nil, err
+	}
+}
+
 // send 发一个 multipart 的 POST：content 是图片的内容（progress 数的就是它，可为 nil 的 progress），assemble 把它
 // 拼成完整的请求体（长度 length）。发送图片时 60 秒没有进展就断开（errStalled）。返回 2xx 的响应体。
 func (c *Client) send(ctx context.Context, expect, path string, content io.Reader, assemble func(io.Reader) io.Reader,

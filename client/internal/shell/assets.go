@@ -6,7 +6,8 @@ package shell
 //
 //	/wails/       Wails 自己的运行时、桥（命令调用）、流、事件（Wails 在我们的处理器之前处理；没处理的回 404）。
 //	              桥的入口 /wails/runtime 先过白名单（runtimeguard.go）
-//	/shell/img/   取图、本机图片缓存、切块（internal/imagecache）；其中 /shell/img/edit/ 是修图的预览图（imageedit.go）
+//	/shell/img/   取图、本机图片缓存、切块（internal/imagecache）；其中 /shell/img/edit/ 是修图的预览图（imageedit.go），
+//	              /shell/img/local/ 是本机图片的缩略图（imageops.go）
 //	/shell/       客户端自带的页面（internal/shellpages：连接服务器、连不上、需要升级）
 //	/api/         回 404：页面的接口请求一律走桥（api_fetch、api_stream），由会话代理带上 Cookie 和客户端头
 //	其余          嵌入的 web 产物（没有扩展名的路径回退到 index.html）
@@ -69,6 +70,10 @@ func (s *Shell) assetHandler() http.Handler {
 		p := r.URL.Path
 		if strings.HasPrefix(p, editPreviewPrefix) {
 			s.servePreview(w, r)
+			return
+		}
+		if strings.HasPrefix(p, localThumbPrefix) {
+			s.serveLocalThumb(w, r)
 			return
 		}
 		if strings.HasPrefix(p, imagecache.Prefix) {

@@ -28,6 +28,7 @@ import (
 	"doclite/client/internal/imagebatch"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/imageedit"
+	"doclite/client/internal/imageops"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
 )
@@ -55,8 +56,8 @@ type editState struct {
 	batchErr error
 
 	mu sync.Mutex
-	// preview、batchPreview 是最新的预览、批量预览请求（各自只保证最后一个）。
-	preview, batchPreview latestSlot
+	// preview、batchPreview、opsPreview 是最新的预览、批量预览、操作列表的预览请求（各自只保证最后一个）。
+	preview, batchPreview, opsPreview latestSlot
 	// works 是最近解码的缩小图（新的在前），flights 是正在解码的。
 	works   []editWork
 	flights map[string]*editFlight
@@ -65,9 +66,10 @@ type editState struct {
 	seq      uint64
 }
 
+// editWork 是一张原图的缩小图。key 是来源：项目里的页是"文件 id/原图快照 id"，本机图片（M17）是"local/编号"。
 type editWork struct {
-	fileID, snapshotID string
-	pv                 *imageedit.Preview
+	key string
+	pv  *imageedit.Preview
 }
 
 type editFlight struct {
@@ -195,7 +197,10 @@ func dpiPtr(dpi int) *int {
 
 func (s *Shell) registerImageEditCommands() {
 	s.edit = &editState{flights: map[string]*editFlight{}}
+	s.ops = &opsState{detect: imageops.NewCache(detectSources), local: map[string]*localImage{}, dirs: map[string]string{}}
 	s.registerImageBatchCommands()
+	// M17-2：操作列表、本机图片、存成新文件、写到本机（imageops.go）。
+	s.registerImageOpsCommands()
 
 	handle(s, "imageedit_preview", func(ctx context.Context, a struct {
 		FileID     string          `json:"fileId"`
@@ -359,24 +364,38 @@ func (e *editState) renderPreview(pv *imageedit.Preview, st imageedit.Settings, 
 	return res, nil
 }
 
-// editWork 取一张原图的缩小图：内存里有就用，没有就取原图、解码（同一张同时只解一次）。ctx 先取消时返回它的原因，
-// 解码照常做完、留在内存里。
+// editWork 取一张原图（来源记录里的快照）的缩小图：内存里有就用，没有就取原图、解码（同一张同时只解一次）。ctx 先取消时
+// 返回它的原因，解码照常做完、留在内存里。
 func (s *Shell) editWork(ctx context.Context, fid, sid string) (*imageedit.Preview, bool, error) {
+	return s.editWorkFrom(ctx, fid+"/"+sid, func() (string, func(), error) {
+		orig, ok, err := s.images.FetchOriginal(context.Background(), fid, sid)
+		if !ok {
+			return "", nil, errEditNotFound
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		return orig.Path, orig.Release, nil
+	})
+}
+
+// editWorkFrom 是 editWork 的通用部分：open 给出原图的本机路径（和用完后的清理，可为 nil）。
+func (s *Shell) editWorkFrom(ctx context.Context, key string, open func() (string, func(), error)) (*imageedit.Preview, bool, error) {
 	e := s.edit
 	e.mu.Lock()
 	for i, w := range e.works {
-		if w.snapshotID == sid && w.fileID == fid {
+		if w.key == key {
 			copy(e.works[1:i+1], e.works[:i])
 			e.works[0] = w
 			e.mu.Unlock()
 			return w.pv, true, nil
 		}
 	}
-	f := e.flights[sid]
+	f := e.flights[key]
 	if f == nil {
 		f = &editFlight{done: make(chan struct{})}
-		e.flights[sid] = f
-		go s.loadEditWork(fid, sid, f)
+		e.flights[key] = f
+		go s.loadEditWork(key, open, f)
 	}
 	e.mu.Unlock()
 	select {
@@ -387,17 +406,17 @@ func (s *Shell) editWork(ctx context.Context, fid, sid string) (*imageedit.Previ
 	}
 }
 
-func (s *Shell) loadEditWork(fid, sid string, f *editFlight) {
+func (s *Shell) loadEditWork(key string, open func() (string, func(), error), f *editFlight) {
 	e := s.edit
 	defer func() {
 		if r := recover(); r != nil {
-			s.log.Error("修图解码时出错", "snapshot_id", sid, "panic", r)
+			s.log.Error("修图解码时出错", "source", key, "panic", r)
 			f.pv, f.err = nil, proxy.Internal("修图解码时出错（详情见客户端日志）")
 		}
 		e.mu.Lock()
-		delete(e.flights, sid)
+		delete(e.flights, key)
 		if f.err == nil {
-			e.works = append([]editWork{{fileID: fid, snapshotID: sid, pv: f.pv}}, e.works...)
+			e.works = append([]editWork{{key: key, pv: f.pv}}, e.works...)
 			if len(e.works) > keepWorks {
 				e.works = e.works[:keepWorks]
 			}
@@ -405,21 +424,19 @@ func (s *Shell) loadEditWork(fid, sid string, f *editFlight) {
 		e.mu.Unlock()
 		close(f.done)
 	}()
-	orig, ok, err := s.images.FetchOriginal(context.Background(), fid, sid)
-	if !ok {
-		f.err = errEditNotFound
-		return
-	}
+	path, release, err := open()
 	if err != nil {
 		f.err = err
 		return
 	}
-	defer orig.Release()
+	if release != nil {
+		defer release()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
 	defer cancel()
-	f.pv, f.err = imageedit.LoadPreview(ctx, orig.Path, imageedit.PreviewLongEdge)
+	f.pv, f.err = imageedit.LoadPreview(ctx, path, imageedit.PreviewLongEdge)
 	if f.err == nil {
-		s.log.Debug("修图预览：解码原图", "snapshot_id", sid, "size", strconv.Itoa(f.pv.Img.W)+"×"+strconv.Itoa(f.pv.Img.H),
+		s.log.Debug("修图预览：解码原图", "source", key, "size", strconv.Itoa(f.pv.Img.W)+"×"+strconv.Itoa(f.pv.Img.H),
 			"ms", f.pv.LoadMS)
 	}
 }

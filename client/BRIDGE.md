@@ -930,6 +930,59 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
 **错误**（kind `invalid_request`）：`invalid_ops`（操作不对、太多、框出了图、交集为空）、`not_found`（`localId`、`dirToken` 不认识）、
 `invalid_dest`（来源和去向对不上）、`busy`，其余同 `imageedit`。
 
+**实现说明**（M17-2，客户端；不改上面的约定）：
+
+- **合成**（`internal/imageops`：`Parse`、`Compose`、`Prelim`、`Cache`）：
+  - 操作的校验：每种操作的字段不多不少，不认识的操作、键是 `invalid_ops`。`deskew_by.angle` −30～30，`adjust` 每次加的量各 −200～200，
+    `erase.boxes` 1–30 个，框的 x、y ≥ 0、w、h > 0；框在不在"看到的图"里合成时才查。`ops: []` 可以（批量里也可以：存成新文件、写到
+    本机时等于按现在的参数重新生成一份）；
+  - "看到的图"：这一页现在有 `cut` 的裁剪框时是那个框，否则是旋转、纠斜之后的整张；`crop`、`erase` 的框出了它是 `invalid_ops`。
+    `crop_auto`、`holes` 测出的框本来就在 settings 的坐标系里，不用换算；
+  - `orient`：测不出、测出的方向和现在一样都是 `nothing`（后一种 `value` 是测出的角度）；`deskew`：测不出是 `nothing`，
+    |角度| < 0.3 也是 `nothing`（`value` 是测出的角度，这一页原来的纠斜**不变**——注意和 `BatchOps.deskew` 不同，那边是写成不纠斜）；
+    `deskew_by` 加完按 0.1 取整，正好是 0 时不写 `deskew`，不带 `auto`；
+  - `rotate`、`orient`、`deskew`、`deskew_by`、`dewarp` 之后跟着做批量合并的同一段（`imageedit.Resettle`，从 `Merge` 里抽出来的）：
+    原来的网格对不上了重测，角度或网格变了原来 `auto` 的裁剪框、装订孔框重测（找不到不变）；
+  - 裁剪框的 `auto`：`crop_auto` 的结果在原来没有框、或原来的框也是 `auto` 时带 `auto`；`crop`（手画）的不带。`holes` 找到的加上手动的超过
+    30 个是 `invalid_ops`（角度变了之后自动重测的那一次同批量：多出的 auto 框不要）；
+  - `grayscale` 只写给彩色的原图（灰度、1 位黑白的是 `not_applicable`，同 `BatchOps.grayscale`：写了只会出一个像素不变的新版本）；
+    `spine`、`whiten`、`sharpen` 对 1 位黑白的原图是 `not_applicable`；`adjust` 加回两项都是 0 时不写；
+  - `results`：`binarize` 的 `value` 是这次预览实际用的阈值（有几个 `binarize` 都填同一个）；批量里跳过的【手动】操作记
+    `not_applicable`（只在壳里，批量不给 `results`）；
+  - 检测结果的缓存：按来源（项目里的页是 文件 id + 原图快照 id，本机图片是 `local_id`）+ 检测种类 + 测之前的方向、角度、网格记，
+    留最近 64 个来源的，单页预览、保存、批量共用。检测本身是确定的（同一张缩小图、同样的参数结果一样），缓存只是不重测。
+- **预览、保存**：`imageops_preview` 每次都重读这一页的当前版本（一次 `GET snapshots`），缩小图和 `imageedit_preview` 共用（最近两张）；
+  本机图片不连 server（没配置服务器地址也能预览）。`imageops_save` 和 `imageedit_save` 共用"同时只做一个"（`busy`）；版本号对不上、
+  没有变化时结果里 `format`、`sha256` 等是空的，`cover.status` 是 `not_generated`，`edit_ops` 是 `{}`（没有变化时是合成后的）。
+- **本机图片**：
+  - 选文件夹时只列直接放在里面的普通文件，隐藏、系统、临时文件（`.` 开头、`~$` 开头、`.tmp`、Thumbs.db、desktop.ini）和符号链接
+    不看；扩展名不是图片的进 `skipped`（`not_image`）；
+  - `skipped.reason`：`not_image`（扩展名、文件头不是支持的格式）、`unsupported`（多页 TIFF、动图、上传不收的编码、壳解不了的写法）、
+    `too_large`（像素超过上限，或整张处理要的内存超过预算）、`corrupt`（读不了、文件头读不出、文件尾不完整）；
+  - 超过 2000 张时按文件名自然排序留前 2000 张再逐个检查，所以 `items` + `skipped` 最多 2000；
+  - `local_id` 是 32 位十六进制的随机数，每次选都是新的；缩略图做好的留在内存里（这一组一共最多 96 MB，多了每次现做），
+    失败时同取图地址：404 `not_found`、422 `unsupported`；
+  - 批量开始时把这一批用到的路径记下，之后再换掉、清掉这一组不影响正在跑的批（暂停后继续也可以）。
+- **输出文件夹**：`dir_token` 留最近 16 个，重启客户端后失效（`not_found`）。
+- **批量**：
+  - 参数：`dest.type` 是 `local` 时 `projectId` 可以是 null，其余要是项目 id；`name` 1–255 字，`inplace` 时可以不给；来源重复是
+    `invalid_request`；仍要求配置了服务器地址（`not_configured`）。`projectId` 为 null 的批用 `imageedit_batch_status {projectId: null}` 查
+    （原来 null 是 `invalid_request`，现在是"不属于项目的最近一批"）；
+  - `BatchStatus.dest`：`{type: 'inplace'}`、`{type: 'folder', folderId}`、`{type: 'local', path}`（照约定的 `Dest` 写，`folderId` 是
+    camelCase）；`imageedit_batch_start` 开的批是 `{type: 'inplace'}`、`op_list: null`；
+  - 每页先按 `Prelim`（这一页现在的参数加上不用看图的几项，按彩色写上）定输出格式和内存预算，解码后在缩小图上 `Compose`；
+    合成出错（框出了图、交集为空、擦除框太多）这一页是 `failed`、code `invalid_ops`；
+  - `folder`：文件名是 `name` 去掉最后一个扩展名加输出格式的（`jpg`、`png`、`tif`），不改写不合规的名字（同上传队列，server 拒绝就是
+    `failed`）。先发预检 `files:check`：`duplicate` 或 `already_uploaded`（同名同内容已经在这个文件夹里）都是 `skipped`（`duplicate`），
+    不上传；上传时 409 `duplicate_content` 同样；server 不收封面时去掉封面重传一次；401 暂停（`auth_required`）；目标文件夹不在了（404）
+    是 `failed`。来源是项目里的页时仍核对它在这一批的项目里（`project_mismatch`），`before` 是处理时读到的当前版本，`after` 为 null；
+  - `local`：同名的判断是"输出文件夹里已经有这个名字"（文件、文件夹都算），同一批里两页重名时后做完的那页带 `(1)`；临时文件叫
+    `.doclite-<随机>.tmp`，写在输出文件夹里，改名前出错会删掉；写不了是 `failed`、code `io`（不带路径）；本机图片读不了也是 `io`；
+  - `folder`、`local` 的批留在内存里（和存盘的一起最多 20 批），关掉客户端就没了；`inplace` 的记录里多了 `dest`、`op_list`、`current`，
+    旧记录读出来当 `inplace`。
+- **shell 侧**：系统对话框经 `Shell.pickLocal`、`Shell.pickOutputDir`（`--smoke` 时不弹，当作取消）；退出登录（`POST /api/auth/logout`）、
+  换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test ./internal/shell/ -run IntegrationImageOps -v`。
+
 ### 设置页（能力 `settings`）
 
 客户端的设置页（web 的 `/settings`，只在客户端里出现）用：
@@ -987,6 +1040,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
 | `/shell/img/tile/<file_id>/<snapshot_id>/<级>/<x>_<y>.<jpg\|png>` | 一块（512×512、重叠 1） |
 | `/shell/img/test/probe.png` | 自检的测试图（64×64） |
 | `/shell/img/edit/<n>.jpg` | 修图的预览图（能力 `imageedit`，地址由 `imageedit_preview` 给出，壳只留最近 4 张，不在了 404 `not_found`） |
+| `/shell/img/local/<local_id>.jpg` | 本机图片的缩略图（能力 `imageops`，JPEG、长边 360；不认来源记录，只认 `imageops_pick_local` 给的编号，不在了 404 `not_found`，做不了 422 `unsupported`） |
 
 响应带 `Cache-Control: no-store`；封面、原图、分块描述带 `X-Doclite-Cache: hit|miss`。失败时是 JSON `{code, message}` 并带 `X-Doclite-Error: <code>`：404 `bad_path`、`not_found`（不在来源记录里）、`no_url`、`out_of_range`；422 切不了（`too_large`、`timeout`、`unsupported_format`、`unsupported`、`corrupt`），页面只显示封面；502 下载失败（`upstream`、`integrity`）；503 `unavailable`（可以重试）；500 `io`。
 
