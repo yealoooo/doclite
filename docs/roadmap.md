@@ -903,11 +903,18 @@
   - 遗留（M17-3b 修）：恢复旧版本后壳记着的当前版本不作废（web 用一次版本号对不上的空保存绕过去）；保存成新文件时先传完的排前面，页序不保；批量和保存的事件 devshell 拿不到（脚本里轮询补发）。
   - 子任务的 server 第一次启动没设 `JOB_CONCURRENCY=0`，在 `doclite_dev` 上跑了一次导出的到期清理（删了 2 个已到期的导出物，本来就该删）。
 
-### [ ] M17-3b client + web：M17-3 的三处遗留
+### [x] M17-3b client + web：M17-3 的三处遗留
 - `imageops_preview` 加可选的 `fresh: true`（不用缓存、重读当前版本）；web 恢复旧版本后用它，去掉"空保存"的绕法。
 - 保存成新文件（去向 folder）按来源的顺序上传：生成可以并行，上传按顺序一个一个来，文件夹里的页序和来源一致。
 - 事件发送给一个可注入的钩子，devshell 能收到 `imageedit:batch`、`imageedit:progress`，脚本去掉轮询补发。
 - **完成标志：** client 的检查和测试；m12-image-edit、m12-image-batch 全过，"其他文件夹"那一步核对顺序。
+
+- **结果**（2026-11-16，bdf6da1）：
+  - `imageops_preview` 带 `fresh: true` 时重读当前版本并更新缓存；web 恢复旧版本后（成功和 conflict 两处）带上，"空保存"的绕法删了。
+  - 去向 `folder`：一页生成好之后，等排在它前面的页都有了结果才预检和上传；生成、编码仍同时 2 页。失败的页不挡后面的，重试的页晚到；前面的页因暂停或重试回到 pending 时，后面已生成还没传的页也回到 pending 重新生成（不乱序、不死锁）。单元测试 `TestOpsFolderOrder`。
+  - `Shell` 加 `emitHook`，`imageedit:batch`、`imageedit:progress` 走它（没有钩子时照旧发 Wails 的事件）；devshell 加 `GET /__devshell/events`（SSE），脚本去掉轮询补发。`rescan:progress` 和上传队列的事件没走钩子。
+  - client gofmt、vet（含 windows）、`go test ./...`，web build、vue-tsc 过；m12-image-edit 13/13、m12-image-batch 8/8（加了恢复后预览、文件夹顺序、事件的断言）。
+  - 遗留：README 里 m12 脚本和 devshell 的说明还写着"事件由页面补发"，M17-6 改并补上 `/__devshell/events`。
 
 ### [ ] M17-4 web：审核台
 - 按 5.8"审核台"：大图、底部驳回 / 通过、一排缩略图、文件夹下拉和进度、驳回浮层、详情栏、批量视图、原地修图。键位、"审的必须是看到的那一版"、实时刷新的规则都不变。
