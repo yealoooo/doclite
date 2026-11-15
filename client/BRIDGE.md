@@ -103,6 +103,7 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `rescan` | `pick_and_rescan` | `rescan:progress` |
 | `images` | `cache_stats`、`cache_clear`、`cache_set_limit`、`prepare_tiles` | 取图地址 `/shell/img/…` |
 | `settings` | `local_dirs`、`open_local_dir` | `tray:open-settings` |
+| `imageops` | `imageops_*`（M17：操作列表、本机图片、存成新文件、写到本机） | 沿用 `imageedit` 的两个事件，缩略图地址 `/shell/img/local/` |
 | `imageedit` | `imageedit_preview`、`imageedit_save`、`imageedit_detect`、`imageedit_batch_*` | `imageedit:progress`、`imageedit:batch`，预览图地址 `/shell/img/edit/<n>.jpg` |
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
@@ -809,6 +810,126 @@ BatchPage = {
   行距正常），以表格为主、竖排、手写、字少的页测不出；没有字的地方（页边、两页之间）按拟合平着延续，不一定贴合纸的真实形状；
   两页摊开时书脊正中最暗的一两毫米（阴影的尖）提不满，留一条细的灰线（M14-4a 起两半各自不跨中间平滑，细了一些）；阴影只处理一条，整页另有渐暗、几条边都暗的页不做。
 
+### 图像处理的操作（能力 `imageops`，M17）
+
+requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不再给一整组 settings，只给**一串操作**（用户在这张图上依次点的动作），
+壳把它们叠到这一页当前的参数上、自动的自己测、仍然从原图生成。单页预览、单页保存、批量用**同一份合成代码**（`internal/imageops`）。
+来源除了项目里的页，还可以是用户选的本机图片；结果除了存成原位置的新版本，还可以当新文件传到一个文件夹、或写到本机文件夹。
+`imageedit` 的命令都留着（旧界面用的），新界面只用到其中的 `imageedit_batch_status / pause / resume / undo` 和两个事件。
+
+| 命令 | 参数 | 结果 |
+|---|---|---|
+| `imageops_pick_local` | `{mode: 'files' \| 'folder'}` | `LocalPick` |
+| `imageops_local_clear` | 无 | `null` |
+| `imageops_preview` | `{source: Source, ops: Op[]}` | `OpsPreview` |
+| `imageops_save` | `{fileId, expectedVersionNo, ops}` | `EditSaveOutcome`（同 `imageedit_save`，另带 `changed: boolean`） |
+| `imageops_pick_output_dir` | 无 | `{cancelled: boolean, dir_token: string \| null, path: string \| null}` |
+| `imageops_batch_start` | `{projectId, label, sources: BatchSource[], ops, current: number \| null, dest: Dest}` | `BatchStatus` |
+
+```ts
+Source      = { fileId: string } | { localId: string }
+BatchSource = { fileId: string, name: string } | { localId: string }   // name：这一页的文件名（存成新文件时用；界面自己知道）
+Dest        = { type: 'inplace' }                       // 原位置：每页一个 edit 新版本（来源必须全是 fileId）
+            | { type: 'folder', folderId: string }      // 当新文件传到这个文件夹（走普通上传）
+            | { type: 'local', dirToken: string }       // 写到本机文件夹（来源必须全是 localId；dirToken 来自 imageops_pick_output_dir）
+```
+
+**本机图片** `imageops_pick_local`：壳自己弹系统对话框（选多个文件，或选一个文件夹——只取直接放在里面的），页面给不了路径。
+选出来的是"这一组本机图片"，同一时间只有一组：再选一次换掉上一组，`imageops_local_clear`、换服务器地址、退出登录时清掉。
+格式和读不读得了按上传的规则（文件头 + 壳解码的内存预算）；按文件名自然排序；最多 2000 张，多的不要并在 `truncated` 里写总数。
+
+```ts
+LocalPick = {
+  cancelled: boolean
+  items: { local_id: string, name: string, size: number, width: number, height: number, dpi: number | null,
+           color_mode: 'bw' | 'gray' | 'color', mime_type: string }[]
+  skipped: { name: string, reason: 'unsupported' | 'corrupt' | 'too_large' | 'not_image' }[]
+  truncated: number | null          // 选中的超过 2000 张时是总数
+}
+```
+
+`local_id` 是壳给的不透明编号，只在这一组里有效。缩略图 `/shell/img/local/<local_id>.jpg`（按封面的规则现做，长边 360）。
+
+**操作** `Op`（最多 50 个，按用户做的先后排）。框的坐标都是**做这个操作时用户看到的那张图**（前面的操作都做完之后的全尺寸输出）上的整数像素：
+
+```ts
+Op =
+  | { type: 'rotate', by: 90 | 270 }                    // 右转 = 90，左转 = 270
+  | { type: 'orient' }                                  // 自动摆正
+  | { type: 'deskew' }                                  // 自动纠斜
+  | { type: 'deskew_by', angle: number }                // 角度滑杆：在原来的角度上再加，0.1 一档          【手动】
+  | { type: 'crop_auto', mode: 'cut' | 'fill' }         // 去黑边
+  | { type: 'crop', x, y, w, h: number, mode: 'cut' | 'fill' }   // 裁剪框                                【手动】
+  | { type: 'dewarp' }                                  // 展平书页
+  | { type: 'spine' }                                   // 去书脊阴影
+  | { type: 'holes' }                                   // 去装订孔
+  | { type: 'erase', boxes: { x, y, w, h: number }[] }  // 擦除框                                          【手动】
+  | { type: 'despeckle' | 'whiten' | 'sharpen', level: 'small' | 'medium' | 'large' }
+  | { type: 'grayscale' }
+  | { type: 'binarize', threshold: number }             // 0 = 自动，1–255
+  | { type: 'adjust', brightness: number, contrast: number }     // 在原来的值上再加
+```
+
+**合成**（一页）：起点是这一页当前版本的 `edit_ops.settings`（没有就是空；本机图片总是空），原图是当前版本的 `base_snapshot_id`
+（为空就是它自己；本机图片就是那个文件）。依次叠每个操作，结果是一组普通的 settings（写法、校验、固定的生效顺序都同 `imageedit`）：
+
+- `rotate`、`orient`：同 `BatchOps.rotate` / `orient`（转角叠加或写成测出的角度，已有的裁剪框、擦除框跟着转；网格重测）；
+- `deskew`：测出的角度写进 `deskew`，|角度| < 0.3 → 不变；`deskew_by`：原来的角度（没有当 0）加上它，限制在 −15～15；
+- `crop_auto`、`crop`：换算到 settings 的坐标系（已有 `cut` 的裁剪框时加上它的左上角），再和已有的框**取交集**（`mode` 用这次的）；
+  交集为空是 `invalid_ops`；
+- `erase`、`holes`：换算坐标后加进 `erase`（`holes` 的带 `auto: true`，换掉原来 auto 的；合起来最多 30 个，多了是 `invalid_ops`）；
+- `dewarp`：重测网格；`spine`、`grayscale`：置为开；
+- `despeckle`、`whiten`、`sharpen`：原来的档和这次的档取大的；`binarize`：写成这次的；
+- `adjust`：两项各自相加，限制在 −100～100；
+- 纠斜角度、弯曲网格变了之后原来 `auto` 的裁剪框、装订孔框重测（同批量的合并，M14-4a）；1 位黑白的原图不写 `whiten`、`spine`、`sharpen`。
+- 同一个来源、同样的前几个操作，自动测的结果要稳定：壳缓存检测结果（按来源 + 测之前的几何参数），界面每次都发完整的 `ops`，不自己记测出来的值。
+
+**预览** `imageops_preview`：合成 + 画预览（同 `imageedit_preview`：缩小图、最近 4 张、连续请求只保证最后一个，旧的 `superseded`）。
+`ops: []` 就是"打开时的样子"（界面的"原图"按钮）。
+
+```ts
+OpsPreview = {
+  version_no: number | null         // 读到的当前版本号（本机图片为 null）
+  snapshot_id: string | null
+  changed: boolean                  // 合成的参数和原来的不一样
+  settings_before: object, settings_after: object
+  results: { status: 'applied' | 'nothing' | 'not_applicable', value: number | null }[]
+                                    // 和 ops 一一对应。nothing：自动的没测出东西（已经是正的、没有黑边、没有装订孔、没有成行的字）；
+                                    // not_applicable：对这张图没有意义（1 位黑白的去底色等）；value：测出的角度（orient、deskew）、
+                                    // 实际用的阈值（binarize），其余 null
+  preview: EditPreview
+  elapsed_ms: number
+}
+```
+
+**保存一页** `imageops_save`：合成（重读当前版本；版本号不是 `expectedVersionNo` 时不合成，返回 `error` 409 `conflict` 的样子，同 server 的）
+→ 同 `imageedit_save`。`changed: false` 时什么都不传，`result`、`error` 都是 null。进度事件同 `imageedit:progress`。
+
+**批量** `imageops_batch_start`：`sources` 1–2000 个；`current` 是 `sources` 里的下标——**带【手动】的操作只对它生效**，其他页跳过这些操作
+（`current` 为 null 时所有页都跳过）。同一时间只跑一批（和 `imageedit_batch_start` 共用一个执行器、同一个 `busy`），同时最多 2 页。
+
+- `inplace`：同 `imageedit_batch_start` 的做法（合成换成上面的），记录存盘、能继续、能撤销；
+- `folder`：每页合成 → 生成、编码、封面 → 走上传的接口传进 `folderId`（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
+  server 说内容重复 → `skipped`（`duplicate`）；其他拒绝（409 `folder_archived`、文件名不合规等）→ `failed`，带 server 的 code、message。
+  `fileId` 的来源没有变化（`changed: false`）也照样传（等于复制当前这一版的图）；
+- `local`：写进选好的文件夹，文件名同上；已有同名文件时写成 `名字 (1).ext`、`名字 (2).ext`……，不覆盖任何已有文件；不连 server
+  （`projectId` 可以是 null）。先写临时文件再改名；
+- `folder`、`local` 的批次不存盘：关掉客户端就没了，不能 `resume` 之外地"继续"（没关客户端时暂停、继续、重试失败的照常），不能撤销
+  （`imageedit_batch_undo` 是 `invalid_state`）。
+
+状态、暂停、继续、撤销、事件都用 `imageedit_batch_status / pause / resume / undo` 和 `imageedit:batch`。`BatchStatus`、`BatchPage` 加字段：
+
+```ts
+BatchStatus += { dest: Dest（local 的写成 {type:'local', path}）, op_list: Op[] | null }   // 用 imageops 开的批 ops 为 {}、op_list 不为 null
+BatchPage   += { local_id: string | null,          // file_id 在本机来源时为 ''
+                 name: string | null,
+                 output: { file_id: string | null, path: string | null } | null }   // folder：新文件的 id；local：写出的路径
+// reason 另有 'duplicate'
+```
+
+**错误**（kind `invalid_request`）：`invalid_ops`（操作不对、太多、框出了图、交集为空）、`not_found`（`localId`、`dirToken` 不认识）、
+`invalid_dest`（来源和去向对不上）、`busy`，其余同 `imageedit`。
+
 ### 设置页（能力 `settings`）
 
 客户端的设置页（web 的 `/settings`，只在客户端里出现）用：
@@ -910,6 +1031,7 @@ BatchPage = {
 | `tray` | 读托盘状态 | |
 | `settings` | 读数据、日志、图片缓存三个目录的路径和大小；用系统的文件管理器打开其中一个 | 只认 `data`、`logs`、`cache` 三个名字，路径由壳算，页面给不了路径 |
 | `imageedit` | 按参数修一张图、预览，把修好的图作为新版本传到已配置的服务器；批量修、撤销一批（恢复到批量之前的版本） | 只认来源记录里的原图；上传的是壳自己生成的图，页面给不了本机文件和图片内容；批量只接受 file id，壳自己取当前版本；server 照常查权限和版本号 |
+| `imageops` | 同 `imageedit`，另外：读用户选的本机图片、把处理结果当新文件传到已配置服务器的某个文件夹、把处理结果写到用户选的本机文件夹 | 本机图片和输出文件夹只能由用户在系统对话框里选，页面只拿到不透明的编号（和用来显示的文件名、路径）；写本机不覆盖已有文件 |
 | `smoke` | 自检用的命令 | 只在 `--smoke` 进程里登记，正常启动时调了是 `unsupported` |
 
 **会把本机路径告诉页面的**（都是为了显示）：`shell_info.data_dir`、`local_dirs` 的三个 `path`（设置页）；`cache_stats.dir`，缓存不可用时 `cache_stats.error` 也可能带路径（设置页的"本机图片缓存"）；`hotfolder_pick_dir` 的结果、`hotfolder_status.config.watch_dir`、`upload_recent` 的 `local_path`、`pick_and_enqueue_upload` 的 `skipped[].path`、`pick_and_rescan` 的 `local_name`（扫描上传页、上传结果）；`upload_status`、热文件夹的 `error` 和上传失败的 `error_message` 可能带用户选的目录。`internal` 错误不带：原始错误只写进客户端日志。
