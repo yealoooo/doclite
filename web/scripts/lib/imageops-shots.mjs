@@ -1,0 +1,250 @@
+// 修图两个截图脚本（m12-image-edit、m12-image-batch）共用的东西：页面之外调接口、传样本、壳模式的页面、页面上的操作。
+// 修图的桥命令走 devshell 的真实现（wails-mock.mjs 的 installImageOpsBridge）：合成、检测、预览、保存、批量都是客户端的 Go
+// 代码，上传真的发到 server。
+
+import { createHash } from 'node:crypto'
+import { mkdirSync } from 'node:fs'
+
+import { makeScanPage } from './scan-pages.mjs'
+import { makeBwPage, makeSkewedPage } from './skewed-page.mjs'
+import { ALL_CAPABILITIES, installImageOpsBridge, installWailsMock, useShellSession } from './wails-mock.mjs'
+
+export const admin = process.env.INIT_ADMIN_USERNAME ?? 'admin'
+export const adminPassword = process.env.INIT_ADMIN_PASSWORD ?? 'change-me-now'
+export const demoPassword = process.env.DEMO_PASSWORD ?? 'demo123456'
+export const PROJECT = 'DEMO-A'
+export const SCANNER = 'demo_scanner'
+export const MANAGER = 'demo_manager'
+export const REV = 'demo_reviewer'
+export const IDLE = 'networkidle2'
+const SERVER = 'http://127.0.0.1:9080'
+
+function arg(name, fallback) {
+  const i = process.argv.indexOf(name)
+  return i > 0 ? process.argv[i + 1] : fallback
+}
+
+export const OUT = (() => {
+  const dir = arg('--out', '../docs/screenshots/m17')
+  mkdirSync(dir, { recursive: true })
+  return dir
+})()
+export const BASE = arg('--base', process.env.DOCLITE_WEB ?? 'http://127.0.0.1:5173').replace(/\/$/, '')
+export const ONLY = (() => {
+  const v = arg('--only', null)
+  return v ? new Set(v.split(',')) : null
+})()
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+export function assert(cond, message) {
+  if (!cond) throw new Error(`断言失败：${message}`)
+}
+
+export function stamp() {
+  return new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14)
+}
+
+// ---------- 页面之外调接口 ----------
+
+export async function login(username, password) {
+  let cookie = ''
+  const call = async (method, path, body, { allow = [] } = {}) => {
+    const res = await fetch(BASE + path, {
+      method,
+      headers: {
+        Accept: 'application/json',
+        ...(body !== undefined && !(body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}),
+        ...(cookie ? { Cookie: cookie } : {}),
+      },
+      body: body === undefined ? undefined : body instanceof FormData ? body : JSON.stringify(body),
+    })
+    const sc = res.headers.get('set-cookie')
+    if (sc) cookie = sc.split(';')[0]
+    const text = await res.text()
+    const data = text ? JSON.parse(text) : undefined
+    if (!res.ok && !allow.includes(res.status)) throw new Error(`${username}: ${method} ${path} → ${res.status} ${data?.code}: ${data?.message}`)
+    return data
+  }
+  await call('POST', '/api/auth/login', { username, password })
+  call.cookie = () => cookie
+  return call
+}
+
+/** 一张扫歪了、带黑边的彩色页（JPEG）：自动纠斜、去黑边测得出东西。 */
+export function skewedBytes(seed, angle = -3) {
+  const p = makeSkewedPage({ seed, angle })
+  return { data: p.jpeg, cover: p.cover, type: 'image/jpeg', ext: 'jpg' }
+}
+
+/** 一张端正、没有黑边的页（PNG）：自动的按钮在它上面没有可做的。 */
+export function cleanBytes(seed, pageNo) {
+  const p = makeScanPage({ seed, pageNo })
+  return { data: Buffer.from(p.png), cover: Buffer.from(p.cover), type: 'image/png', ext: 'png' }
+}
+
+/** 一张 1 位黑白的页（PNG，没有封面）。 */
+export function bwBytes(seed) {
+  return { data: makeBwPage({ seed }).png, cover: null, type: 'image/png', ext: 'png' }
+}
+
+export async function uploadPage(call, folderId, name, bytes) {
+  const form = new FormData()
+  form.append('file_name', name)
+  if (bytes.cover) form.append('cover', new Blob([bytes.cover], { type: 'image/jpeg' }), 'cover.jpg')
+  form.append('file', new Blob([bytes.data], { type: bytes.type }), `page.${bytes.ext}`)
+  return call('POST', `/api/folders/${folderId}/files`, form)
+}
+
+/** 页面之外修一页（像另一台客户端）：发一张图当修好的结果。 */
+export async function editPage(call, fileId, expected, settings, bytes) {
+  const form = new FormData()
+  form.append('expected_version_no', String(expected))
+  form.append('edit_ops', JSON.stringify({ engine: 'doclite-client/1', settings }))
+  form.append('content_sha256', createHash('sha256').update(bytes.data).digest('hex'))
+  if (bytes.cover) form.append('cover', new Blob([bytes.cover], { type: 'image/jpeg' }), 'cover.jpg')
+  form.append('file', new Blob([bytes.data], { type: bytes.type }), `v.${bytes.ext}`)
+  return call('POST', `/api/files/${fileId}/edit`, form)
+}
+
+/** 登录几个账号、找到 DEMO-A 和可分配的审核人。 */
+export async function baseContext() {
+  const adminApi = await login(admin, adminPassword)
+  const projects = await adminApi('GET', '/api/projects')
+  const project = projects.find((p) => p.project_code === PROJECT)
+  if (!project) throw new Error(`找不到项目 ${PROJECT}，先跑 npm run seed`)
+  const scanner = await login(SCANNER, demoPassword)
+  const mgr = await login(MANAGER, demoPassword)
+  const rev = await login(REV, demoPassword)
+  const reviewers = await mgr('GET', `/api/projects/${project.id}/reviewers`)
+  const r = reviewers.reviewers.find((x) => x.username === REV)
+  if (!r) throw new Error(`${REV} 不在 ${PROJECT} 的可分配审核人里`)
+  return { project, admin: adminApi, [SCANNER]: scanner, [MANAGER]: mgr, [REV]: rev, scanner, mgr, rev, reviewer: r }
+}
+
+export async function snapshotsOf(ctx, fileId) {
+  return (await ctx.admin('GET', `/api/files/${fileId}/snapshots`)).snapshots
+}
+
+export async function childrenOf(ctx, folderId) {
+  return ctx.admin('GET', `/api/folders/${folderId}/children`)
+}
+
+// ---------- 壳模式的页面 ----------
+
+/** 壳模式的页面：用 user 的会话，装上桥的模拟，修图的命令转给 devshell 的真实现。capabilities 可以去掉 imageops（旧客户端）。 */
+export async function shellInit(page, ctx, user, { capabilities = ALL_CAPABILITIES } = {}) {
+  await useShellSession(page, BASE, ctx[user].cookie())
+  await installWailsMock(page, { serverUrl: SERVER, capabilities })
+  await installImageOpsBridge(page)
+}
+
+export async function click(page, sel) {
+  await page.waitForSelector(sel, { visible: true, timeout: 10000 })
+  await page.click(sel)
+}
+
+export function text(page, sel) {
+  return page.evaluate((s) => document.querySelector(s)?.textContent.replace(/\s+/g, ' ').trim() ?? null, sel)
+}
+
+/** 最近的 toast 的字。 */
+export function toasts(page) {
+  return page.evaluate(() => [...document.querySelectorAll('[data-sonner-toast]')].map((el) => el.textContent.replace(/\s+/g, ' ').trim()))
+}
+
+export async function waitToast(page, part, timeout = 8000) {
+  await page.waitForFunction((p) => [...document.querySelectorAll('[data-sonner-toast]')].some((el) => el.textContent.includes(p)), { timeout, polling: 50 }, part)
+}
+
+export async function confirmAlert(page, label) {
+  await page.waitForSelector('[role=alertdialog]', { visible: true, timeout: 5000 })
+  const ok = await page.evaluateHandle((t) => [...document.querySelectorAll('[role=alertdialog] button')].find((b) => b.textContent.trim() === t), label)
+  assert(ok.asElement(), `确认框里没有按钮「${label}」`)
+  await ok.asElement().click()
+  await page.waitForFunction(() => !document.querySelector('[role=alertdialog]') && document.body.style.pointerEvents !== 'none', { timeout: 10000 })
+  await sleep(150)
+}
+
+export async function alertText(page) {
+  await page.waitForSelector('[role=alertdialog]', { visible: true, timeout: 5000 })
+  await sleep(250)
+  return page.$eval('[role=alertdialog]', (el) => el.textContent.replace(/\s+/g, ' ').trim())
+}
+
+/** 等画布上的预览是最新的（没有在算的）。 */
+export async function waitCanvas(page, timeout = 20000) {
+  await page.waitForFunction(
+    () => {
+      const el = document.querySelector('[data-testid=edit-canvas]')
+      const panel = document.querySelector('[data-testid=ops-panel]')
+      return el && el.dataset.state === 'ready' && el.dataset.preview === 'ready' && panel?.dataset.busy !== 'true' && !!el.querySelector('[data-testid=edit-preview-img]')
+    },
+    { timeout, polling: 50 },
+  )
+  await sleep(200)
+}
+
+/** 点一个动作按钮，等预览算完。 */
+export async function act(page, op) {
+  await click(page, `[data-testid=op-btn][data-op=${op}]`)
+  await sleep(80)
+  await waitCanvas(page)
+}
+
+/** "本次操作"的各行：{type, text, status}。 */
+export function opRows(page) {
+  return page.evaluate(() =>
+    [...document.querySelectorAll('[data-testid=op-row]')].map((el) => ({
+      type: el.dataset.type,
+      status: el.dataset.status ?? null,
+      label: el.firstElementChild.textContent.trim(),
+      value: el.querySelector('[data-testid=op-value]')?.textContent.trim() ?? null,
+      on: [...el.querySelectorAll('.ui-seg button.on')].map((b) => b.textContent.trim()),
+    })),
+  )
+}
+
+/** 画布现在的状态。 */
+export function canvasData(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('[data-testid=edit-canvas]')
+    const img = el?.querySelector('[data-testid=edit-preview-img]')
+    return { ...(el?.dataset ?? {}), src: img?.getAttribute('src') ?? null, w: img?.naturalWidth ?? 0, h: img?.naturalHeight ?? 0 }
+  })
+}
+
+/** 拖滑杆到某个值（设值并发 input、change，同真的拖一次）。 */
+export async function setSlider(page, kind, value) {
+  await page.evaluate(
+    (k, v) => {
+      const el = document.querySelector(`[data-testid=op-slider][data-kind=${k}]`)
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, String(v))
+      el.dispatchEvent(new Event('input', { bubbles: true }))
+      el.dispatchEvent(new Event('change', { bubbles: true }))
+    },
+    kind,
+    value,
+  )
+  await sleep(350)
+  await waitCanvas(page)
+}
+
+/** 在大图上从 (fx0, fy0) 拖到 (fx1, fy1)（按图的宽高的比例）。 */
+export async function dragOnImage(page, fx0, fy0, fx1, fy1) {
+  const r = await page.$eval('[data-testid=edit-preview-img]', (el) => {
+    const b = el.getBoundingClientRect()
+    return { x: b.left, y: b.top, w: b.width, h: b.height }
+  })
+  await page.mouse.move(r.x + r.w * fx0, r.y + r.h * fy0)
+  await page.mouse.down()
+  await page.mouse.move(r.x + r.w * (fx0 + fx1) / 2, r.y + r.h * (fy0 + fy1) / 2, { steps: 4 })
+  await page.mouse.move(r.x + r.w * fx1, r.y + r.h * fy1, { steps: 4 })
+  await page.mouse.up()
+  await sleep(150)
+}
+
+/** 页面里调过的修图命令（devshell 的真实现）：{cmd, args, result | error}。 */
+export function opsCalls(page, cmd) {
+  return page.evaluate((c) => (window.__shell?.opsCalls ?? []).filter((x) => x.cmd === c).map((x) => ({ args: x.args, result: x.result ?? null, error: x.error ?? null })), cmd)
+}

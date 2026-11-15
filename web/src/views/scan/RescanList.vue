@@ -4,9 +4,9 @@
 // - 数据来自 `GET /api/projects/{pid}/rescans`（当前项目，按文件夹 path_code、sort_no 排序），`total` 做角标；
 //   一页 200 个，"加载更多"跟着 next_cursor 取（按 file_id 去重）。
 // - 每一项：封面（当前版本，经 image-info store 的 batch 取）、文件夹 / 文件名、项目里的位置、文件夹备注（原件位置）、
-//   审核人、驳回原因和说明、第几轮和版本号，"上传重扫件"打开 RescanDialog；旁边并排"修图"（M12-3，requirements 5.12：
-//   问题能修——倒置、歪斜、黑边——就修，修完回去再审、离开这个列表），打开修图窗口（只在客户端里、有能力 imageedit 时，
-//   否则提示），可以在列表的页之间上一页、下一页。
+//   审核人、驳回原因和说明、第几轮和版本号，"上传重扫件"打开 RescanDialog；旁边并排"修图"（requirements 5.12"入口"：
+//   问题能修——倒置、歪斜、黑边——就修，修完回去再审、离开这个列表），原地进入编辑器（ImageEditor；只在客户端里、有能力
+//   imageops 时，否则提示）。
 // - 提示"重扫件不要扫进热文件夹"（热文件夹会把它当成新的一页）。
 // - 封面只取看得见的行（IntersectionObserver，上下各多取 300 px）。
 // - 实时：订阅当前项目的 SSE，files.changed、folders.changed、resync 和重连后去抖（300 ms，最多等 1 秒；上传期间
@@ -177,29 +177,19 @@ function openRescan(it: RescanItem) {
   dialogOpen.value = true
 }
 
-// ---------- 修图（M12-3） ----------
+// ---------- 修图（requirements 5.12"入口"） ----------
 
-// 修图窗口第一次打开时才加载，开着时才渲染。
-const ImageEditDialog = defineAsyncComponent(() => import('@/components/imageedit/ImageEditDialog.vue'))
-const editOpen = ref(false)
-const editFileId = ref<string | null>(null)
-const editFiles = computed<EditTarget[]>(() =>
-  items.value.map((it) => ({
-    file_id: it.file_id,
-    file_name: it.file_name,
-    review_status: 'rejected',
-    review_round: it.review_round,
-    page_no: it.sort_no,
-  })),
-)
+// 编辑器第一次打开时才加载，开着时才渲染。
+const ImageEditor = defineAsyncComponent(() => import('@/components/imageedit/ImageEditor.vue'))
+/** 正在编辑器里修的那一页。 */
+const editTarget = ref<EditTarget | null>(null)
 
 function openEdit(it: RescanItem) {
   if (!imageEditAvailable()) {
     toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
     return
   }
-  editFileId.value = it.file_id
-  editOpen.value = true
+  editTarget.value = { file_id: it.file_id, file_name: it.file_name, review_status: 'rejected', review_round: it.review_round }
 }
 
 const badge = computed(() => (total.value === null ? '' : total.value > 999 ? '999+' : String(total.value)))
@@ -304,7 +294,7 @@ const badge = computed(() => (total.value === null ? '' : total.value > 999 ? '9
     </div>
 
     <RescanDialog v-model:open="dialogOpen" :target="target" :project-id="project.currentId" @finished="reload" />
-    <!-- 修图（M12-3）：修完回去再审，列表刷新后这一页离开 -->
-    <ImageEditDialog v-if="editOpen" v-model:open="editOpen" :files="editFiles" :file-id="editFileId" @saved="reload" />
+    <!-- 修图：修完回去再审，列表刷新后这一页离开 -->
+    <ImageEditor v-if="editTarget" :files="[editTarget]" :file-id="editTarget.file_id" @close="editTarget = null" @saved="reload" />
   </aside>
 </template>

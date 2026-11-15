@@ -21,15 +21,12 @@
 //      probe_server、set_server、api_fetch（同源 fetch，响应头按壳的白名单）、open_external（只记下）、tray_status、
 //      上传队列和热文件夹的空状态；prepare_tiles、cache_stats、cache_clear 转给 devshell 的真实实现；设置页的
 //      local_dirs（数据目录下的 logs、image-cache，大小是假的）、open_local_dir（和壳一样只认 data、logs、cache，
-//      记在 `window.__shell.openedDirs`，不打开任何东西）。修图的两条命令（imageedit_preview、imageedit_save）没有默认的，
-//      由脚本自己给（scripts/shots/m12-image-edit.mjs）；抛出的错误带 code 时一起交给页面（和壳的 cause.code 一样）。
-//      自动检测和批量（M12-4，imageedit_detect、imageedit_batch_*、事件 imageedit:batch）另外装：`installImageBatchMock(page, cfg)`
-//      （在 installWailsMock 之后；见文件末尾，scripts/shots/m12-image-batch.mjs 用）。三个清理项（M12-5）的粗略模拟
-//      `installImageCleanupMock(page)`：`window.__mockCleanup(canvas, settings)` 在 canvas 上按 despeckle、whiten、adjust、grayscale、
-//      binarize 改像素（亮度对比度、灰度是 M13 加的，用 canvas 的 filter），返回二值化用的阈值（installImageBatchMock 自己装；
-//      m12-image-edit.mjs 的修图模拟也用它）。擦除框（M13）由两边的 render 在纠斜之后、裁剪之前涂成浅色（`window.__mockErase`）。
-//      M14：弯曲矫正由两边的 render 在纠斜之后、擦除之前按网格把竖条上下挪（`window.__mockDewarp`），书脊阴影在 __mockCleanup 里
-//      最先做（左边一条提亮），锐化不模拟（像素不变）；开了二值化（或黑白原图）时预览的 format 是 tiff（黑白存 TIFF G4）。
+//      记在 `window.__shell.openedDirs`，不打开任何东西）。抛出的错误带 code 时一起交给页面（和壳的 cause.code 一样）。
+//    - 修图（M17，能力 imageedit、imageops）不在页面里模拟：`installImageOpsBridge(page)`（在 installWailsMock 之后）把
+//      imageedit_*、imageops_* 全部转给 devshell 的真实现（`POST /__devshell/invoke`，client/internal/shell 的 DevBridge：
+//      合成、检测、预览、保存、批量都是客户端的 Go 代码，上传真的发到 server）。系统对话框用 `setDevshellPicks(base, …)` 事先
+//      给路径；事件 imageedit:batch 壳发不出来（没有 Wails 的应用），这里在有批次在跑时轮询批次状态、按变化补发；
+//      imageedit:progress 不补。见文件末尾。
 // 3. 写法：
 //      import { installWailsMock, shellOrigin } from '../lib/wails-mock.mjs'
 //      init: (page) => installWailsMock(page, { serverUrl: 'http://192.168.1.10:9080' }, (scenario) => {
@@ -41,7 +38,7 @@
 // 以后 Windows 上（M8）照样能用：只要本机有 Chrome、node 和 devshell。
 
 /** 当前客户端的能力，见 client/BRIDGE.md（settings 是 M7-11 加的，imageedit 是 M12-2 加的）。 */
-export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit']
+export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops']
 
 /** 壳模式的地址：把 base 的主机换成 wails.localhost（端口不变）。 */
 export function shellOrigin(base) {
@@ -84,6 +81,7 @@ function wailsBridgeMock(options) {
   })()
   const serverUrl = saved ?? (options.serverUrl === undefined ? 'http://127.0.0.1:9080' : options.serverUrl)
   const rawFetch = window.fetch.bind(window)
+  window.__shellRawFetch = rawFetch
 
   const probe = (url, reachable = true) => ({
     server_url: url,
@@ -326,787 +324,117 @@ function wailsBridgeMock(options) {
   window._wails.streamFactory = (name) => new MockSocket(name)
 }
 
-// ---------- 修图的清理三项（M12-5）：截图用的粗略模拟 ----------
+// ---------- 修图（M17）：转给 devshell 的真实现 ----------
 
-/** 装上 window.__mockCleanup（见文件开头）。 */
-export async function installImageCleanupMock(page) {
-  await page.evaluateOnNewDocument(imageCleanupMock)
+/** 页面之外调 devshell 的地址（设置"系统对话框"选到什么、换一个空的数据目录）。 */
+async function devshellPost(base, path, body) {
+  const res = await fetch(`${base}/__devshell/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) })
+  if (!res.ok) throw new Error(`devshell ${path} → ${res.status} ${await res.text()}`)
 }
 
 /**
- * 在页面里执行（会被序列化，不能引用外部变量）。不是客户端的算法，只要截图里看得出效果：按 书脊阴影 → 去噪点 → 背景白化 → 亮度对比度
- * → 灰度 →（锐化）→ 二值化 的顺序（同 BRIDGE.md）改 canvas 的像素。
- * - 弯曲矫正（M14）：`window.__mockDewarp(canvas, grid)` 把旋转、纠斜之后的整张图切成竖条，每条按网格在这一列上的平均位移上下挪
- *   （正数往上挪，同壳的方向），挪出去的地方补白。
- * - 擦除（M13）：`window.__mockErase(g, erase)` 在已经按全尺寸坐标缩放好的 g 上把每个框涂成浅色（不是纸色，截图里看得出来）。
- * - 书脊阴影（M14）：左边 18% 宽的一条从左往右渐弱地提亮（screen 白色）。锐化（M14）不模拟。
- * - 亮度对比度、灰度（M13）：canvas 的 filter（brightness(1 + b/100) contrast(1 + c/100) grayscale(1)）。
- * - 去噪点：比 128 暗的像素，周围 r 圈以内的深色连成一小块、外面一圈没有深色（孤立的小点）就涂白；r 小 1、中 2、大 3。
- * - 背景白化：不怎么带颜色、偏亮的像素往白里推（小 35%、中 60%、大 85%）；有颜色的（红章）、深色的（字）不动。
- * - 二值化：亮度低于阈值的涂黑，其余涂白；threshold 0 时用大津法算阈值。返回用的阈值（没开二值化为 null）。
+ * 设置"系统对话框"下一次选到什么：local 是选本机图片时的路径（几个文件，或一个文件夹；[] 是取消），outputDir 是输出文件夹
+ * （'' 是取消）。不给的那一项不变。
  */
-function imageCleanupMock() {
-  const LEVEL = { small: 0, medium: 1, large: 2 }
-  const lumAt = (d, i) => 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]
-  function otsu(hist, total) {
-    let sum = 0
-    for (let t = 0; t < 256; t++) sum += t * hist[t]
-    let sumB = 0
-    let wB = 0
-    let best = 0
-    let at = 128
-    for (let t = 0; t < 256; t++) {
-      wB += hist[t]
-      if (!wB) continue
-      const wF = total - wB
-      if (!wF) break
-      sumB += t * hist[t]
-      const mB = sumB / wB
-      const mF = (sum - sumB) / wF
-      const between = wB * wF * (mB - mF) * (mB - mF)
-      if (between > best) {
-        best = between
-        at = t + 1
-      }
-    }
-    return Math.max(1, Math.min(255, at))
-  }
-  window.__mockDewarp = (canvas, grid) => {
-    if (!grid || !Array.isArray(grid.dy) || grid.cols < 2 || grid.rows < 2) return
-    const w = canvas.width
-    const h = canvas.height
-    const tmp = document.createElement('canvas')
-    tmp.width = w
-    tmp.height = h
-    tmp.getContext('2d').drawImage(canvas, 0, 0)
-    const g = canvas.getContext('2d')
-    g.fillStyle = '#fff'
-    g.fillRect(0, 0, w, h)
-    // 每一列网格点上下挪的平均值（图高的万分之一），列之间线性插值。
-    const colAvg = []
-    for (let c = 0; c < grid.cols; c++) {
-      let sum = 0
-      for (let r = 0; r < grid.rows; r++) sum += grid.dy[r * grid.cols + c]
-      colAvg.push(sum / grid.rows)
-    }
-    const strip = Math.max(1, Math.round(w / 96))
-    for (let x = 0; x < w; x += strip) {
-      const f = ((x + strip / 2) / w) * (grid.cols - 1)
-      const i = Math.min(grid.cols - 2, Math.floor(f))
-      const d = colAvg[i] + (colAvg[i + 1] - colAvg[i]) * (f - i)
-      const shift = Math.round((d * h) / 10000)
-      const sw = Math.min(strip, w - x)
-      g.drawImage(tmp, x, 0, sw, h, x, -shift, sw, h)
-    }
-  }
-  window.__mockErase = (g, erase) => {
-    if (!Array.isArray(erase)) return
-    g.save()
-    g.fillStyle = '#f6eedd'
-    for (const e of erase) g.fillRect(e.x, e.y, e.w, e.h)
-    g.restore()
-  }
-  window.__mockCleanup = (canvas, s) => {
-    const spine = s?.spine === true
-    const des = s?.despeckle
-    const wh = s?.whiten
-    const bin = s?.binarize
-    const adj = s?.adjust
-    const gray = s?.grayscale
-    if (!spine && !des && !wh && !bin && !adj && !gray) return null
-    const w = canvas.width
-    const h = canvas.height
-    const g = canvas.getContext('2d', { willReadFrequently: true })
-    // 书脊阴影（M14）：裁剪之后、去噪点之前；左边一条提亮。
-    if (spine) {
-      const band = Math.max(1, Math.round(w * 0.18))
-      const grad = g.createLinearGradient(0, 0, band, 0)
-      grad.addColorStop(0, 'rgba(255, 255, 255, 0.6)')
-      grad.addColorStop(1, 'rgba(255, 255, 255, 0)')
-      g.save()
-      g.globalCompositeOperation = 'screen'
-      g.fillStyle = grad
-      g.fillRect(0, 0, band, h)
-      g.restore()
-    }
-    if (!des && !wh) {
-      filter()
-      return binarize()
-    }
-    const img = g.getImageData(0, 0, w, h)
-    const d = img.data
-    if (des) {
-      const r = [1, 2, 3][LEVEL[des] ?? 1]
-      // 深色像素的积分图：数一个方框里有几个深色像素。
-      const W = w + 1
-      const S = new Uint32Array(W * (h + 1))
-      for (let y = 0; y < h; y++) {
-        let row = 0
-        for (let x = 0; x < w; x++) {
-          row += lumAt(d, (y * w + x) * 4) < 128 ? 1 : 0
-          S[(y + 1) * W + x + 1] = S[y * W + x + 1] + row
-        }
-      }
-      const box = (x0, y0, x1, y1) => {
-        x0 = Math.max(0, x0)
-        y0 = Math.max(0, y0)
-        x1 = Math.min(w - 1, x1)
-        y1 = Math.min(h - 1, y1)
-        return S[(y1 + 1) * W + x1 + 1] - S[y0 * W + x1 + 1] - S[(y1 + 1) * W + x0] + S[y0 * W + x0]
-      }
-      for (let y = 0; y < h; y++) {
-        for (let x = 0; x < w; x++) {
-          const i = (y * w + x) * 4
-          if (lumAt(d, i) >= 128) continue
-          const inner = box(x - r, y - r, x + r, y + r)
-          if (inner <= (r + 1) * (r + 1) && box(x - r - 1, y - r - 1, x + r + 1, y + r + 1) === inner) d[i] = d[i + 1] = d[i + 2] = 255
-        }
-      }
-    }
-    if (wh) {
-      const f = [0.35, 0.6, 0.85][LEVEL[wh] ?? 1]
-      for (let i = 0; i < d.length; i += 4) {
-        const mx = Math.max(d[i], d[i + 1], d[i + 2])
-        const mn = Math.min(d[i], d[i + 1], d[i + 2])
-        if (mx - mn > 50 || mx < 150) continue
-        for (let k = 0; k < 3; k++) d[i + k] += (255 - d[i + k]) * f
-      }
-    }
-    g.putImageData(img, 0, 0)
-    filter()
-    return binarize()
-
-    /** 亮度对比度、灰度：canvas 的 filter，画回自己。 */
-    function filter() {
-      const f = []
-      if (adj?.brightness) f.push(`brightness(${Math.max(0, 1 + adj.brightness / 100)})`)
-      if (adj?.contrast) f.push(`contrast(${Math.max(0, 1 + adj.contrast / 100)})`)
-      if (gray) f.push('grayscale(1)')
-      if (!f.length) return
-      const tmp = document.createElement('canvas')
-      tmp.width = w
-      tmp.height = h
-      tmp.getContext('2d').drawImage(canvas, 0, 0)
-      g.save()
-      g.filter = f.join(' ')
-      g.drawImage(tmp, 0, 0)
-      g.restore()
-    }
-    function binarize() {
-      if (!bin) return null
-      const img2 = g.getImageData(0, 0, w, h)
-      const d2 = img2.data
-      let t
-      if (bin.threshold > 0) t = bin.threshold
-      else {
-        const hist = new Uint32Array(256)
-        for (let i = 0; i < d2.length; i += 4) hist[Math.round(lumAt(d2, i))]++
-        t = otsu(hist, w * h)
-      }
-      for (let i = 0; i < d2.length; i += 4) d2[i] = d2[i + 1] = d2[i + 2] = lumAt(d2, i) < t ? 0 : 255
-      g.putImageData(img2, 0, 0)
-      return t
-    }
-  }
+export function setDevshellPicks(base, picks) {
+  return devshellPost(base, 'picks', picks)
 }
 
-// ---------- 修图的自动检测、批量处理（M12-4，client/BRIDGE.md"自动检测、批量处理"） ----------
+/** 修图桥换一个空的数据目录（批次记录清空）：每个脚本开头调一次，不受上一次跑剩下的批次影响。 */
+export function resetDevshellBridge(base) {
+  return devshellPost(base, 'bridge_reset')
+}
 
 /**
- * 在 installWailsMock 之后装上：imageedit_detect、imageedit_batch_*、事件 imageedit:batch，以及没有时的 imageedit_preview。
- * cfg（都可选）：
- * - stepMs：每页"处理"多久（毫秒，定时器推进），默认 400；同时最多 2 页（同壳）。
- * - deskew：检测出的角度（默认 −2.4）；angles：{file_id: 角度 | null}（null = 测不出），按页覆盖。
- * - cropInset：黑边的框 = 旋转、纠斜之后的全尺寸四周各缩这么多（比例，默认 0.04）；noCrop：[file_id]（没找到黑边）。
- * - 方向（M13）：orient 是测出的 rotate（默认 0）；orients：{file_id: 0 | 90 | 180 | 270 | null}（null = 测不出），按页覆盖。
- * - 装订孔（M13）：默认每页 holeCount（默认 2）个，在旋转、纠斜之后的全尺寸左边一排；holes：{file_id: [{x, y, w, h}]}（[] = 没找到）
- *   按页覆盖。这几项运行中可以改：`window.__mockBatch.cfg.orients = {...}`。
- * - outcomes：{file_id: 'unchanged' | 'changed' | 'deleted' | 'too_large' | 'unsupported' | 'source_unavailable' | 'fail' | 'fail_once'}，
- *   按页指定结果（跳过的原因、失败；fail_once 第一次失败、重试成功）；不写的按真实情况：合并参数，和原来一样就 unchanged，否则
- *   用 canvas 按参数从原图生成（devshell 的 /shell/img/original/…）、带封面，真的发到 server 的 POST /api/files/{fid}/edit
- *   （edit_ops 带 batch_id；409 conflict → 跳过 changed，404 → 跳过 deleted，其他拒绝 → 失败）。
- * - 撤销真的调 server 的 POST /api/files/{fid}/restore（201 → done，409、404 → skipped，其他 → failed）；undoOutcomes：
- *   {file_id: 'fail' | 'fail_once'} 让撤销失败（fail_once 再撤销一次就成功）。
- * - 清理三项（M12-5）：合并时 ops 的 despeckle、whiten、binarize 直接写进每页的参数；预览、生成用 window.__mockCleanup 粗略模拟，
- *   预览给 binarize_threshold，开了二值化时 format png、color_mode bw。
- * - M13：ops 的 orient（每页 rotate 换成测出的，框跟着转；测不出不变）、holes（找到的换掉 auto 的擦除框，手动的保留，最多 30；
- *   没找到不变）、adjust（照写）、grayscale（彩色原图的页才写）；彩色原图开了灰度时预览的 color_mode 是 gray。noCleanup: true 像 M12-4 的客户端：参数、ops 里有这三项时
- *   预览、批量预览、开始处理都报 code not_supported_yet。
- * - M14：弯曲矫正的检测（detect 的 dewarp、ops 的 dewarp）默认每页给一张 17 × 9 的网格（靠左边弯得多，按测的方向、纠斜略有不同）；
- *   dewarps：{file_id: 网格 | null}（null = 测不出、行本来就直）按页覆盖，运行中可以改。ops 的 dewarp 每页写成测出的（测不出写 null），
- *   没开 dewarp 而这一页原来有网格、方向或纠斜变了的重测一次（同壳）；spine、sharpen 照写，但 1 位黑白原图的页不写 spine、whiten、
- *   sharpen（开不开一样，同壳）。开了二值化（或黑白原图）时预览的 format 是 tiff。detectMs：imageedit_detect 要多久（默认 250，
- *   运行中可以改：`window.__mockBatch.cfg.detectMs = 1500`，测重测时面板不锁用）。
- * 批次记录存在 sessionStorage（同一个标签页里换页、刷新都还在）：页面重新加载时，处理中的一批变成 paused（closed）、处理中的页回到
- * pending，像关掉客户端再打开。window.__mockBatch：{cfg, batches, pause(reason)（把最近一批停下，原因可以是 auth_required、
- * server_changed）, reset()}。
+ * 修图的命令（imageedit_*、imageops_*）转给 devshell 的真实现；有批次在处理、撤销时轮询状态补发 imageedit:batch。
+ * `window.__shell.opsCalls` 记下每次调用的 {cmd, args, result | error}（断言用）。
  */
-export async function installImageBatchMock(page, cfg = {}) {
-  await installImageCleanupMock(page)
-  await page.evaluateOnNewDocument(imageBatchMock, cfg)
-}
-
-/** 在页面里执行（会被序列化，不能引用外部变量）。 */
-function imageBatchMock(cfg) {
-  const shell = window.__shell
-  const STORE = '__doclite_mock_imagebatch'
-  const STEP = cfg.stepMs ?? 400
-  const wait = (ms) => new Promise((r) => setTimeout(r, ms))
-  const err = (kind, code, message) => ({ kind, code, message: `${message}（截图模拟）` })
-  const CLEAN = ['despeckle', 'whiten', 'binarize']
-  /** 像 M12-4 的客户端：参数、ops 里有清理三项时报 not_supported_yet。 */
-  const checkCleanup = (o) => {
-    if (cfg.noCleanup && o && CLEAN.some((k) => o[k] != null)) throw err('invalid_request', 'not_supported_yet', '去噪点、背景白化、二值化：这个版本的客户端还没有')
-  }
-
-  let batches = []
-  try {
-    batches = JSON.parse(sessionStorage.getItem(STORE) ?? '[]')
-  } catch {
-    batches = []
-  }
-  // 重新打开（页面重新加载）：处理中的停下，像关掉客户端。
-  for (const b of batches) {
-    if (b.state === 'running' || b.state === 'undoing') {
-      b.state = b.state === 'running' ? 'paused' : 'undo_paused'
-      b.paused_reason = 'closed'
-      for (const p of b.pages) if (p.state === 'processing') p.state = 'pending'
+export async function installImageOpsBridge(page) {
+  await page.evaluateOnNewDocument(() => {
+    const shell = window.__shell
+    const post = async (path, body) => {
+      const res = await window.__shellRawFetch(`/__devshell/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) throw data ?? { kind: 'internal', message: `devshell ${path} → ${res.status}` }
+      return data
     }
-  }
-  const save = () => {
-    try {
-      sessionStorage.setItem(STORE, JSON.stringify(batches))
-    } catch {
-      // 存不下就算了。
-    }
-  }
-  save()
-  const mock = {
-    cfg,
-    get batches() {
-      return batches
-    },
-    pause(reason) {
-      const b = batches.at(-1)
-      if (!b) return
-      if (b.state === 'running') b.state = 'paused'
-      else if (b.state === 'undoing') b.state = 'undo_paused'
-      b.paused_reason = reason
-      emit(b, null)
-    },
-    reset() {
-      batches = []
-      save()
-    },
-    attempts: {},
-    undoAttempts: {},
-  }
-  window.__mockBatch = mock
-
-  function counts(b) {
-    const c = { total: b.pages.length, pending: 0, processing: 0, done: 0, skipped: 0, failed: 0, undo_done: 0, undo_skipped: 0, undo_failed: 0 }
-    for (const p of b.pages) {
-      c[p.state]++
-      if (p.undo) c[`undo_${p.undo}`]++
-    }
-    return c
-  }
-  function view(b, withPages) {
-    const { pages, ...rest } = b
-    const out = { ...JSON.parse(JSON.stringify(rest)), counts: counts(b) }
-    if (withPages) out.pages = JSON.parse(JSON.stringify(pages))
-    return out
-  }
-  function emit(b, page) {
-    save()
-    shell.emit('imageedit:batch', { batch: view(b, false), page: page ? JSON.parse(JSON.stringify(page)) : null })
-  }
-  function find(batchId) {
-    const b = batches.find((x) => x.batch_id === batchId && x.server_url === shell.serverUrl)
-    if (!b) throw err('invalid_request', 'not_found', '本机没有这一批的记录')
-    return b
-  }
-
-  // ---- 参数和图 ----
-
-  const snapsCache = new Map()
-  async function snapshots(fileId) {
-    const res = await fetch(`/api/files/${fileId}/snapshots`, { cache: 'no-store' })
-    if (res.status === 404) return null
-    if (!res.ok) throw err('network', 'download_failed', `取不到这一页的版本（${res.status}）`)
-    const list = (await res.json()).snapshots
-    for (const s of list) snapsCache.set(s.snapshot_id, s)
-    return list
-  }
-  function baseOf(list) {
-    const cur = list.at(-1)
-    const sid = cur.base_snapshot_id ?? cur.snapshot_id
-    return { cur, base: list.find((s) => s.snapshot_id === sid) ?? cur }
-  }
-  const settingsOf = (snap) => {
-    const s = snap.edit_ops && typeof snap.edit_ops.settings === 'object' ? snap.edit_ops.settings : null
-    return s ? JSON.parse(JSON.stringify(s)) : {}
-  }
-  const rotSize = (w, h, rot) => (rot === 90 || rot === 270 ? { w: h, h: w } : { w, h })
-  function rotateCrop(c, w, h, d) {
-    if (d === 90) return { ...c, x: h - (c.y + c.h), y: c.x, w: c.h, h: c.w }
-    if (d === 180) return { ...c, x: w - (c.x + c.w), y: h - (c.y + c.h) }
-    if (d === 270) return { ...c, x: c.y, y: w - (c.x + c.w), w: c.h, h: c.w }
-    return { ...c }
-  }
-  /** 转 delta 度：裁剪框、擦除框跟着转（w × h 是转之前的全尺寸）。 */
-  function turn(s, base, delta) {
-    const d = ((delta % 360) + 360) % 360
-    if (!d) return
-    const old = s.rotate || 0
-    const { w, h } = rotSize(base.width_px, base.height_px, old)
-    if (s.crop) s.crop = rotateCrop(s.crop, w, h, d)
-    if (Array.isArray(s.erase)) s.erase = s.erase.map((b) => rotateCrop(b, w, h, d))
-    const next = (old + d) % 360
-    if (next) s.rotate = next
-    else delete s.rotate
-  }
-  const angleFor = (fileId) => (cfg.angles && fileId in cfg.angles ? cfg.angles[fileId] : (cfg.deskew ?? -2.4))
-  const orientFor = (fileId) => (cfg.orients && fileId in cfg.orients ? cfg.orients[fileId] : (cfg.orient ?? 0))
-  /** 装订孔：左边一排（旋转、纠斜之后的全尺寸）。 */
-  function holesFor(fileId, base, rot) {
-    if (cfg.holes && fileId in cfg.holes) return JSON.parse(JSON.stringify(cfg.holes[fileId]))
-    const { w, h } = rotSize(base.width_px, base.height_px, rot)
-    const n = cfg.holeCount ?? 2
-    const size = Math.round(Math.min(w, h) * 0.045)
-    const x = Math.round(w * 0.025)
-    return Array.from({ length: n }, (_, i) => ({ x, y: Math.round((h * (i + 1)) / (n + 1) - size / 2), w: size, h: size }))
-  }
-  function cropFor(fileId, base, rot) {
-    if ((cfg.noCrop ?? []).includes(fileId)) return null
-    const { w, h } = rotSize(base.width_px, base.height_px, rot)
-    const k = cfg.cropInset ?? 0.04
-    const x = Math.round(w * k)
-    const y = Math.round(h * k)
-    return { x, y, w: w - 2 * x, h: h - 2 * y }
-  }
-  /** 弯曲矫正的网格（M14）：默认 17 × 9，靠左边（书脊）弯得多；按方向、纠斜略有不同（重测后看得出换了网格）。 */
-  function dewarpFor(fileId, rot, angle) {
-    if (cfg.dewarps && fileId in cfg.dewarps) return cfg.dewarps[fileId] === null ? null : JSON.parse(JSON.stringify(cfg.dewarps[fileId]))
-    const cols = 17
-    const rows = 9
-    const amp = 150 + (rot || 0) / 9 + Math.round((angle || 0) * 2)
-    const dy = []
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) dy.push(Math.round(amp * (1 - c / (cols - 1)) ** 2 * (0.7 + (0.3 * r) / (rows - 1))))
-    }
-    return { cols, rows, dy }
-  }
-  const strip = (v) => JSON.stringify(v, (k, x) => (k === 'auto' ? undefined : x))
-  function clean(s) {
-    const out = {}
-    if (s.rotate) out.rotate = s.rotate
-    if (s.deskew && s.deskew.angle) out.deskew = s.deskew
-    if (s.dewarp && Array.isArray(s.dewarp.dy) && s.dewarp.dy.some((x) => x)) out.dewarp = s.dewarp
-    if (Array.isArray(s.erase) && s.erase.length) out.erase = s.erase
-    if (s.crop) out.crop = s.crop
-    if (s.spine) out.spine = true
-    if (s.adjust && (s.adjust.brightness || s.adjust.contrast)) out.adjust = s.adjust
-    if (s.grayscale) out.grayscale = true
-    for (const [k, v] of Object.entries(s)) if (!['rotate', 'deskew', 'dewarp', 'erase', 'crop', 'spine', 'adjust', 'grayscale'].includes(k) && v != null) out[k] = v
-    return out
-  }
-  /**
-   * 合并一页（同壳）：旋转加上去或自动转正（框跟着转）→ 自动纠斜 → 弯曲矫正（开了就测；没开而原来有网格、方向或纠斜变了就重测）
-   * → 去装订孔 → 自动去黑边 → 书脊阴影、清理、颜色、锐化照写（1 位黑白原图不写书脊阴影、背景白化、锐化，彩色原图才写灰度）。
-   */
-  function merge(fileId, base, before, ops) {
-    const s = JSON.parse(JSON.stringify(before))
-    const geom = (x) => JSON.stringify([x.rotate || 0, x.deskew?.angle || 0])
-    if (ops.rotate) turn(s, base, ops.rotate)
-    if (ops.orient) {
-      const want = orientFor(fileId)
-      if (want !== null) turn(s, base, want - (s.rotate || 0))
-    }
-    if (ops.deskew) {
-      const a = angleFor(fileId)
-      if (a !== null) s.deskew = Math.abs(a) < 0.3 ? null : { angle: a, auto: true }
-    }
-    if (ops.dewarp || (s.dewarp && geom(s) !== geom(before))) {
-      const grid = dewarpFor(fileId, s.rotate || 0, s.deskew?.angle || 0)
-      if (grid) s.dewarp = grid
-      else delete s.dewarp
-    }
-    if (ops.holes) {
-      const found = holesFor(fileId, base, s.rotate || 0)
-      if (found.length) {
-        const manual = (s.erase ?? []).filter((b) => !b.auto)
-        s.erase = [...manual, ...found.slice(0, Math.max(0, 30 - manual.length)).map((b) => ({ ...b, auto: true }))]
+    shell.opsCalls = []
+    const real = async (cmd, args) => {
+      const rec = { cmd, args }
+      shell.opsCalls.push(rec)
+      try {
+        rec.result = await post('invoke', { cmd, args })
+        return rec.result
+      } catch (e) {
+        rec.error = e
+        throw e
       }
     }
-    if (ops.crop) {
-      const box = cropFor(fileId, base, s.rotate || 0)
-      if (box) s.crop = { ...box, mode: ops.crop.mode, auto: true }
-    }
-    const bw = base.color_mode === 'bw'
-    if (ops.spine && !bw) s.spine = true
-    for (const k of CLEAN) if (ops[k] && !(bw && k === 'whiten')) s[k] = JSON.parse(JSON.stringify(ops[k]))
-    if (ops.adjust) s.adjust = { ...ops.adjust }
-    if (ops.grayscale && base.color_mode === 'color') s.grayscale = true
-    if (ops.sharpen && !bw) s.sharpen = ops.sharpen
-    const after = clean(s)
-    return { after, changed: strip(clean(before)) !== strip(after) }
-  }
 
-  const imgs = new Map()
-  function loadImage(fileId, sid) {
-    if (!imgs.has(sid)) {
-      imgs.set(
-        sid,
-        new Promise((resolve, reject) => {
-          const im = new Image()
-          im.onload = () => resolve(im)
-          im.onerror = () => {
-            imgs.delete(sid)
-            reject(err('network', 'download_failed', '取不到原图'))
-          }
-          im.src = `/shell/img/original/${fileId}/${sid}`
-        }),
-      )
-    }
-    return imgs.get(sid)
-  }
-  /**
-   * 按参数画：旋转 → 纠斜（绕中心，补白）→ 弯曲矫正（M14）→ 擦除 → 裁掉 / 涂白，缩放到 scaleFor(输出宽, 高)。先画旋转、纠斜之后的
-   * 整张（缩放后），弯曲矫正、擦除在它上面做，再裁。
-   */
-  function render(im, s, scaleFor) {
-    const W0 = im.naturalWidth
-    const H0 = im.naturalHeight
-    const rot = s.rotate || 0
-    const { w: FW, h: FH } = rotSize(W0, H0, rot)
-    const angle = s.deskew ? s.deskew.angle : 0
-    const crop = s.crop
-    const cut = crop && crop.mode === 'cut'
-    const outW = cut ? crop.w : FW
-    const outH = cut ? crop.h : FH
-    const k = scaleFor(outW, outH)
-    const full = document.createElement('canvas')
-    full.width = Math.max(1, Math.round(FW * k))
-    full.height = Math.max(1, Math.round(FH * k))
-    const g = full.getContext('2d')
-    g.fillStyle = '#fff'
-    g.fillRect(0, 0, full.width, full.height)
-    g.save()
-    g.scale(k, k)
-    g.translate(FW / 2, FH / 2)
-    g.rotate(((rot + angle) * Math.PI) / 180)
-    g.drawImage(im, -W0 / 2, -H0 / 2)
-    g.restore()
-    if (s.dewarp) window.__mockDewarp(full, s.dewarp)
-    g.save()
-    g.scale(k, k)
-    window.__mockErase(g, s.erase)
-    g.restore()
-    if (!cut) {
-      if (crop && crop.mode === 'fill') {
-        g.fillStyle = '#fff'
-        const [x, y, w, h] = [crop.x * k, crop.y * k, crop.w * k, crop.h * k]
-        g.fillRect(0, 0, full.width, y)
-        g.fillRect(0, y + h, full.width, full.height - y - h)
-        g.fillRect(0, y, x, h)
-        g.fillRect(x + w, y, full.width - x - w, h)
-      }
-      return { canvas: full, FW, FH, outW, outH }
-    }
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(outW * k))
-    canvas.height = Math.max(1, Math.round(outH * k))
-    const c = canvas.getContext('2d')
-    c.fillStyle = '#fff'
-    c.fillRect(0, 0, canvas.width, canvas.height)
-    c.drawImage(full, crop.x * k, crop.y * k, crop.w * k, crop.h * k, 0, 0, canvas.width, canvas.height)
-    return { canvas, FW, FH, outW, outH }
-  }
-  async function previewOf(fileId, base, s, beforeCrop = false) {
-    const im = await loadImage(fileId, base.snapshot_id)
-    const r = render(im, s, (w, h) => Math.min(1, 900 / Math.max(w, h)))
-    const t = beforeCrop ? null : window.__mockCleanup(r.canvas, s)
-    const bw = !!s.binarize || base.color_mode === 'bw'
-    const gray = !!s.grayscale && base.color_mode === 'color'
-    return {
-      url: r.canvas.toDataURL('image/jpeg', 0.8),
-      width: r.canvas.width,
-      height: r.canvas.height,
-      full_width: r.FW,
-      full_height: r.FH,
-      output_width: r.outW,
-      output_height: r.outH,
-      // 黑白的结果存 TIFF G4（M14）。
-      format: bw ? 'tiff' : base.mime_type === 'image/jpeg' ? 'jpeg' : base.mime_type === 'image/tiff' ? 'tiff' : 'png',
-      color_mode: bw ? 'bw' : gray ? 'gray' : (base.color_mode ?? 'color'),
-      dpi: base.dpi,
-      binarize_threshold: s.binarize ? t : null,
-      cached: true,
-      load_ms: 0,
-      render_ms: 20,
-      encode_ms: 5,
-      elapsed_ms: 25,
-    }
-  }
-  const toBlob = (canvas, type, q) => new Promise((r) => canvas.toBlob(r, type, q))
-  const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('')
-
-  /** 生成、上传 edit：返回 server 的 {status, body}。 */
-  async function upload(fileId, base, cur, s, batchId) {
-    const im = await loadImage(fileId, base.snapshot_id)
-    const r = render(im, s, () => 1)
-    window.__mockCleanup(r.canvas, s)
-    const png = new Uint8Array(await (await toBlob(r.canvas, 'image/png')).arrayBuffer())
-    const cover = document.createElement('canvas')
-    const ck = Math.min(1, 400 / Math.max(r.canvas.width, r.canvas.height))
-    cover.width = Math.max(1, Math.round(r.canvas.width * ck))
-    cover.height = Math.max(1, Math.round(r.canvas.height * ck))
-    cover.getContext('2d').drawImage(r.canvas, 0, 0, cover.width, cover.height)
-    const coverBlob = await toBlob(cover, 'image/jpeg', 0.75)
-    const form = new FormData()
-    form.append('expected_version_no', String(cur.version_no))
-    form.append('edit_ops', JSON.stringify({ engine: 'doclite-client/1', settings: s, batch_id: batchId }))
-    form.append('content_sha256', hex(await crypto.subtle.digest('SHA-256', png)))
-    form.append('cover', coverBlob, 'cover.jpg')
-    form.append('file', new Blob([png], { type: 'application/octet-stream' }), 'v.png')
-    const res = await fetch(`/api/files/${fileId}/edit`, { method: 'POST', body: form })
-    return { status: res.status, body: await res.json().catch(() => ({})) }
-  }
-
-  // ---- 执行和撤销（定时器推进，同时最多 2 页） ----
-
-  const active = new Set()
-  function pump(b) {
-    if (b !== batches.at(-1)) return
-    if (b.state === 'running') {
-      while (active.size < 2) {
-        const p = b.pages.find((x) => x.state === 'pending')
-        if (!p) break
-        active.add(p.file_id)
-        p.state = 'processing'
-        p.updated_at = Date.now()
-        emit(b, p)
-        void processPage(b, p)
-      }
-      if (!active.size && !b.pages.some((x) => x.state === 'pending')) {
-        b.state = 'finished'
-        b.finished_at = Date.now()
-        emit(b, null)
-      }
-    } else if (b.state === 'undoing') {
-      while (active.size < 2) {
-        const p = b.pages.find((x) => x.state === 'done' && (x.undo === null || x.undo === 'failed') && !x._undoTried)
-        if (!p) break
-        active.add(p.file_id)
-        p._undoTried = true
-        void undoPage(b, p)
-      }
-      if (!active.size && !b.pages.some((x) => x.state === 'done' && (x.undo === null || (x.undo === 'failed' && !x._undoTried)))) {
-        b.state = 'undone'
-        b.undone_at = Date.now()
-        for (const x of b.pages) delete x._undoTried
-        emit(b, null)
-      }
-    }
-  }
-
-  async function processPage(b, p) {
-    await wait(STEP)
-    try {
-      const outcome = (cfg.outcomes ?? {})[p.file_id]
-      mock.attempts[p.file_id] = (mock.attempts[p.file_id] ?? 0) + 1
-      const list = await snapshots(p.file_id)
-      if (!list) Object.assign(p, { state: 'skipped', reason: 'deleted' })
-      else {
-        const { cur, base } = baseOf(list)
-        p.before = { snapshot_id: cur.snapshot_id, version_no: cur.version_no }
-        const failNow = outcome === 'fail' || (outcome === 'fail_once' && mock.attempts[p.file_id] === 1)
-        if (failNow) Object.assign(p, { state: 'failed', error: { code: 'network', message: '无法连接服务器（截图模拟）' } })
-        else if (outcome && outcome !== 'fail_once') Object.assign(p, { state: 'skipped', reason: outcome })
-        else {
-          const m = merge(p.file_id, base, settingsOf(cur), b.ops)
-          if (!m.changed) Object.assign(p, { state: 'skipped', reason: 'unchanged' })
-          else {
-            const res = await upload(p.file_id, base, cur, m.after, b.batch_id)
-            if (res.status === 201) Object.assign(p, { state: 'done', after: { snapshot_id: res.body.snapshot_id, version_no: res.body.version_no }, settings: m.after, error: null })
-            else if (res.status === 409 && res.body.code === 'conflict') Object.assign(p, { state: 'skipped', reason: 'changed' })
-            else if (res.status === 404) Object.assign(p, { state: 'skipped', reason: 'deleted' })
-            else Object.assign(p, { state: 'failed', error: { code: res.body.code ?? 'internal', message: res.body.message ?? `HTTP ${res.status}` } })
-          }
+    // ---- 事件：按批次状态的变化补发 ----
+    let projectId = null
+    let polling = false
+    const seen = new Map() // batch_id → { head, pages: Map(key → updated_at/state) }
+    const headOf = (b) => JSON.stringify([b.state, b.paused_reason, b.counts])
+    function diff(b) {
+      if (!b) return false
+      const { pages, ...batch } = b
+      let s = seen.get(b.batch_id)
+      const fresh = !s
+      if (!s) seen.set(b.batch_id, (s = { head: '', pages: new Map() }))
+      for (const p of pages ?? []) {
+        const key = p.file_id || p.local_id
+        const tag = `${p.updated_at}|${p.state}|${p.undo}`
+        if (s.pages.get(key) !== tag) {
+          s.pages.set(key, tag)
+          if (!fresh) shell.emit('imageedit:batch', { batch, page: p })
         }
       }
-    } catch (e) {
-      Object.assign(p, { state: 'failed', error: { code: e?.code ?? 'internal', message: String(e?.message ?? e) } })
+      const head = headOf(b)
+      if (head !== s.head) {
+        s.head = head
+        if (!fresh) shell.emit('imageedit:batch', { batch, page: null })
+      }
+      return b.state === 'running' || b.state === 'undoing'
     }
-    p.updated_at = Date.now()
-    active.delete(p.file_id)
-    emit(b, p)
-    pump(b)
-  }
-
-  async function undoPage(b, p) {
-    await wait(STEP / 2)
-    try {
-      const outcome = (cfg.undoOutcomes ?? {})[p.file_id]
-      mock.undoAttempts[p.file_id] = (mock.undoAttempts[p.file_id] ?? 0) + 1
-      if (outcome === 'fail' || (outcome === 'fail_once' && mock.undoAttempts[p.file_id] === 1)) p.undo = 'failed'
-      else {
-        const res = await fetch(`/api/files/${p.file_id}/restore`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ snapshot_id: p.before.snapshot_id, expected_version_no: p.after.version_no }),
-        })
-        const body = await res.json().catch(() => ({}))
-        if (res.status === 201) Object.assign(p, { undo: 'done', error: null })
-        else if (res.status === 404 || (res.status === 409 && body.code === 'conflict')) p.undo = 'skipped'
-        else Object.assign(p, { undo: 'failed', error: { code: body.code ?? 'internal', message: body.message ?? `HTTP ${res.status}` } })
-      }
-      if (p.undo === 'failed' && !p.error) p.error = { code: 'network', message: '无法连接服务器（截图模拟）' }
-    } catch (e) {
-      Object.assign(p, { undo: 'failed', error: { code: 'internal', message: String(e?.message ?? e) } })
-    }
-    p.updated_at = Date.now()
-    active.delete(p.file_id)
-    emit(b, p)
-    pump(b)
-  }
-
-  let previewSeq = 0
-  const commands = {
-    async imageedit_detect(args) {
-      if (!Array.isArray(args.detect) || !args.detect.length) throw err('invalid_request', 'invalid_settings', 'detect 至少一项')
-      const list = await snapshots(args.fileId)
-      const snap = list && snapsCache.get(args.snapshotId)
-      if (!snap) throw err('invalid_request', 'not_found', '这一版不在客户端的来源记录里')
-      await wait(cfg.detectMs ?? 250)
-      // 测出方向时别的项按测出的方向测（同壳）。
-      const orient = args.detect.includes('orient') ? { rotate: orientFor(args.fileId) } : null
-      const rot = orient?.rotate ?? (args.settings?.rotate || 0)
-      const { w, h } = rotSize(snap.width_px, snap.height_px, rot)
-      const angle = args.detect.includes('deskew') ? angleFor(args.fileId) : null
-      // 弯曲按测出的（或 settings 里的）方向、纠斜测（同壳；|角度| < 0.3 当 0）。
-      const useAngle = angle !== null && Math.abs(angle) >= 0.3 ? angle : args.detect.includes('deskew') ? 0 : (args.settings?.deskew?.angle ?? 0)
-      return {
-        orient,
-        deskew: args.detect.includes('deskew') ? { angle } : null,
-        dewarp: args.detect.includes('dewarp') ? { grid: dewarpFor(args.fileId, rot, useAngle) } : null,
-        crop: args.detect.includes('crop') ? cropFor(args.fileId, snap, rot) : null,
-        holes: args.detect.includes('holes') ? holesFor(args.fileId, snap, rot) : null,
-        full_width: w,
-        full_height: h,
-        elapsed_ms: 250,
-      }
-    },
-    async imageedit_batch_preview(args) {
-      const my = ++previewSeq
-      const ops = args.ops ?? {}
-      if (!Object.keys(ops).length) throw err('invalid_request', 'invalid_settings', '至少开一项')
-      checkCleanup(ops)
-      const list = await snapshots(args.fileId)
-      if (!list) throw err('invalid_request', 'not_found', '这一页已不存在')
-      const { cur, base } = baseOf(list)
-      const before = settingsOf(cur)
-      const m = merge(args.fileId, base, before, ops)
-      await wait(200)
-      const [pb, pa] = [await previewOf(args.fileId, base, before), await previewOf(args.fileId, base, m.after)]
-      if (my !== previewSeq) throw err('invalid_request', 'superseded', '有更新的预览请求')
-      return { file_id: args.fileId, version_no: cur.version_no, changed: m.changed, settings_before: before, settings_after: m.after, before: pb, after: pa, elapsed_ms: 200 }
-    },
-    imageedit_batch_start(args) {
-      const ops = args.ops ?? {}
-      if (!Object.keys(ops).length) throw err('invalid_request', 'invalid_settings', '至少开一项')
-      checkCleanup(ops)
-      const ids = args.fileIds ?? []
-      if (!ids.length || ids.length > 2000 || new Set(ids).size !== ids.length) throw err('invalid_request', undefined, 'fileIds 要 1–2000 个、不重复')
-      if (batches.some((b) => b.state === 'running' || b.state === 'undoing')) throw err('invalid_request', 'busy', '已经有一批在处理')
-      const now = Date.now()
-      const b = {
-        batch_id: crypto.randomUUID(),
-        project_id: args.projectId,
-        server_url: shell.serverUrl,
-        label: args.label,
-        ops,
-        state: 'running',
-        paused_reason: null,
-        created_at: now,
-        finished_at: null,
-        undone_at: null,
-        pages: ids.map((id) => ({ file_id: id, state: 'pending', before: null, after: null, settings: null, reason: null, error: null, undo: null, updated_at: now })),
-      }
-      batches.push(b)
-      if (batches.length > 20) batches.shift()
-      save()
-      setTimeout(() => {
-        emit(b, null)
-        pump(b)
-      }, 0)
-      return view(b, false)
-    },
-    imageedit_batch_status(args) {
-      const list = batches.filter((b) => b.project_id === args.projectId && b.server_url === shell.serverUrl)
-      const b = list.at(-1)
-      return b ? view(b, !!args.pages) : null
-    },
-    imageedit_batch_pause(args) {
-      const b = find(args.batchId)
-      if (b.state === 'running') b.state = 'paused'
-      else if (b.state === 'undoing') b.state = 'undo_paused'
-      else throw err('invalid_request', 'invalid_state', '这一批没在处理')
-      b.paused_reason = 'user'
-      emit(b, null)
-      return view(b, false)
-    },
-    imageedit_batch_resume(args) {
-      const b = find(args.batchId)
-      if (b.state === 'undo_paused' || b.state === 'undoing' || b.state === 'undone') throw err('invalid_request', 'invalid_state', '撤销以后不能继续处理')
-      if (b.state === 'running') return view(b, false)
-      if (b.state === 'finished' && !args.retryFailed) throw err('invalid_request', 'invalid_state', '这一批已经做完了')
-      if (args.retryFailed) {
-        for (const p of b.pages) {
-          if (p.state === 'failed') {
-            Object.assign(p, { state: 'pending', error: null, updated_at: Date.now() })
-            emit(b, p)
-          }
+    async function poll() {
+      if (polling || !projectId) return
+      polling = true
+      try {
+        let idle = 0
+        while (idle < 3) {
+          await new Promise((r) => setTimeout(r, 120))
+          const [a, b] = await Promise.all([
+            post('invoke', { cmd: 'imageedit_batch_status', args: { projectId, pages: true } }),
+            post('invoke', { cmd: 'imageedit_batch_status', args: { projectId, pages: true, inplaceOnly: true } }),
+          ])
+          const active = [diff(a), b && b.batch_id !== a?.batch_id ? diff(b) : false].some(Boolean)
+          idle = active ? 0 : idle + 1
         }
+      } catch {
+        // 页面要走了。
+      } finally {
+        polling = false
       }
-      b.state = 'running'
-      b.paused_reason = null
-      b.finished_at = null
-      setTimeout(() => {
-        emit(b, null)
-        pump(b)
-      }, 0)
-      return view(b, false)
-    },
-    imageedit_batch_undo(args) {
-      const b = find(args.batchId)
-      if (!['paused', 'finished', 'undo_paused', 'undone'].includes(b.state)) throw err('invalid_request', 'invalid_state', '这一批正在处理，先暂停再撤销')
-      if (b.state === 'undone' && !b.pages.some((p) => p.undo === 'failed')) throw err('invalid_request', 'invalid_state', '已经撤销过了')
-      b.state = 'undoing'
-      b.paused_reason = null
-      setTimeout(() => {
-        emit(b, null)
-        pump(b)
-      }, 0)
-      return view(b, false)
-    },
-  }
-  // 修图窗口的预览：脚本没给时用这里的（canvas 按参数画）。
-  commands.imageedit_preview = async (args) => {
-    const list = await snapshots(args.fileId)
-    const snap = list && snapsCache.get(args.snapshotId)
-    if (!snap) throw err('invalid_request', 'not_found', '这一版不在客户端的来源记录里')
-    const s = { ...(args.settings ?? {}) }
-    checkCleanup(s)
-    if (args.beforeCrop) {
-      delete s.crop
-      delete s.erase
     }
-    return previewOf(args.fileId, snap, s, !!args.beforeCrop)
-  }
-  for (const [name, fn] of Object.entries(commands)) {
-    if (name === 'imageedit_preview' && shell.commands[name]) continue
-    shell.commands[name] = fn
-  }
+    /** 命令返回的状态先记下（之后的变化才补发），再开始轮询。 */
+    const tracked = (cmd) => async (args) => {
+      if (args?.projectId) projectId = args.projectId
+      const res = await real(cmd, args)
+      if (res?.batch_id) {
+        if (res.project_id) projectId = res.project_id
+        if (!seen.has(res.batch_id)) seen.set(res.batch_id, { head: headOf(res), pages: new Map((res.pages ?? []).map((p) => [p.file_id || p.local_id, `${p.updated_at}|${p.state}|${p.undo}`])) })
+        if (cmd !== 'imageedit_batch_status') void poll()
+        else if (res.state === 'running' || res.state === 'undoing') void poll()
+      }
+      return res
+    }
+
+    for (const cmd of ['imageedit_preview', 'imageedit_save', 'imageedit_detect', 'imageops_pick_local', 'imageops_local_clear', 'imageops_preview', 'imageops_save', 'imageops_pick_output_dir']) {
+      shell.commands[cmd] = (args) => real(cmd, args)
+    }
+    for (const cmd of ['imageops_batch_start', 'imageedit_batch_status', 'imageedit_batch_pause', 'imageedit_batch_resume', 'imageedit_batch_undo']) {
+      shell.commands[cmd] = tracked(cmd)
+    }
+  })
 }

@@ -1,22 +1,15 @@
 <script setup lang="ts">
-// 修图窗口左边的预览（M12-3，requirements 5.12）：显示壳给的预览图（<img>，同源地址），适合窗口、放大缩小（按钮、滚轮），
-// 放大后拖动平移；框选裁剪时在图上拖出框（拖角调整、拖框移动）。框选擦除（M13）时画出所有擦除框，在空白处拖出新框（可以
-// 连续拖多个），拖框移动、拖角调整，框角上的 × 删掉；拖的时候只在这里画，松手才交给修图窗口（一次拖动改一次参数）。
-// 选中的擦除框（M14，框线加粗；修图窗口按 Delete / Backspace 删它）由修图窗口管（selected）：点在框上发 select（下标），点空白处
-// 发 select(null)；刚拖出来的、删了、整个换框时选谁由修图窗口定。
-// 坐标都是预览图的像素，换算成全尺寸像素由修图窗口做。
+// 编辑器中间的大图（requirements 5.12"编辑器"）：显示壳给的预览图（<img>，同源地址），适合窗口、放大缩小（按钮、滚轮），
+// 放大后拖动平移。框选裁剪时在图上拖出一个框（拖角调整、拖框移动）；框选擦除时在空白处拖出新框（可以连续拖多个），拖框移动、
+// 拖角调整，框角上的 × 删掉，点一下选中（Delete / Backspace 删它，由编辑器管）。拖的时候只在这里画，松手才交出去。
+// 坐标都是预览图的像素，换算成全尺寸像素由 useOpsEditor 做。
 // 截图脚本用的属性：data-testid=edit-stage（data-cropping、data-erasing、data-scale）；edit-preview-img；crop-box（data-x/y/w/h，
-// 预览像素）；erase-box（data-index、data-auto、data-selected、data-x/y/w/h，预览像素；正在拖出的新框 data-index="new"）、
+// 预览像素）；erase-box（data-index、data-selected、data-x/y/w/h，预览像素；正在拖出的新框 data-index="new"）、
 // erase-remove（data-index）。
 import { useResizeObserver } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 
-export interface StageRect {
-  x: number
-  y: number
-  w: number
-  h: number
-}
+import type { StageRect } from './useOpsEditor'
 
 const props = defineProps<{
   src: string | null
@@ -29,8 +22,8 @@ const props = defineProps<{
   crop: StageRect | null
   /** 正在框选擦除（M13，和框选裁剪互斥）。 */
   erasing?: boolean
-  /** 擦除框（预览图的像素）；erasing 时才显示。auto 的是找装订孔找到的。 */
-  boxes?: (StageRect & { auto?: boolean })[]
+  /** 擦除框（预览图的像素）；erasing 时才显示。 */
+  boxes?: StageRect[]
   /** 选中的擦除框（boxes 的下标）。 */
   selected?: number | null
 }>()
@@ -173,7 +166,7 @@ function onDown(e: PointerEvent) {
     if (hit >= 0 && handle) drag = { kind: 'box-resize', index: hit, corner: handle, rect: { ...list[hit]! } }
     else if (hit >= 0) drag = { kind: 'box-move', index: hit, ox: p.x, oy: p.y, rect: { ...list[hit]! } }
     else drag = { kind: 'box-new', ox: p.x, oy: p.y }
-    // 点在框上就选中它；点空白处不再选中（拖出新框后修图窗口选中新框）。
+    // 点在框上就选中它；点空白处不再选中（拖出新框后编辑器选中新框）。
     emit('select', hit >= 0 ? hit : null)
     draft.value = null
   } else if (props.cropping && props.width && props.height) {
@@ -243,28 +236,22 @@ function onUp(e: PointerEvent) {
 const shownBoxes = computed(() => {
   if (!props.erasing) return []
   const d = draft.value
-  const list: { key: string; rect: StageRect; auto: boolean; index: number | null }[] = (props.boxes ?? []).map((b, i) => ({
+  const list: { key: string; rect: StageRect; index: number | null }[] = (props.boxes ?? []).map((b, i) => ({
     key: String(i),
     rect: d && d.index === i ? d.rect : b,
-    auto: !!b.auto && !(d && d.index === i),
     index: i,
   }))
-  if (d && d.index === null) list.push({ key: 'new', rect: d.rect, auto: false, index: null })
+  if (d && d.index === null) list.push({ key: 'new', rect: d.rect, index: null })
   return list
 })
 
-function boxStyle(r: StageRect, auto: boolean, sel: boolean) {
+function boxStyle(r: StageRect, sel: boolean) {
   return {
     left: `${r.x}px`,
     top: `${r.y}px`,
     width: `${r.w}px`,
     height: `${r.h}px`,
     borderWidth: `${sel ? line.value * 2 : line.value}px`,
-    borderColor: sel ? (auto ? '#b45309' : '#be185d') : auto ? '#f59e0b' : '#f472b6',
-    background: auto ? 'rgba(245, 158, 11, 0.22)' : 'rgba(244, 114, 182, 0.2)',
-    // 选中的框（Delete / Backspace 删的是它）：框线加粗、颜色加深，外面再描一圈虚线。
-    outline: sel ? `${line.value}px dashed ${auto ? '#b45309' : '#be185d'}` : undefined,
-    outlineOffset: sel ? `${line.value * 2}px` : undefined,
   }
 }
 
@@ -292,7 +279,7 @@ const cropStyle = computed(() => {
     width: `${c.w}px`,
     height: `${c.h}px`,
     borderWidth: `${line.value}px`,
-    boxShadow: `0 0 0 ${99999}px rgba(0, 0, 0, 0.45)`,
+    boxShadow: `0 0 0 ${99999}px rgba(0, 0, 0, 0.35)`,
   }
 })
 const CORNERS = ['nw', 'ne', 'sw', 'se'] as const
@@ -328,12 +315,12 @@ function knobStyle(c: string) {
         :src="props.src"
         alt=""
         draggable="false"
-        class="block size-full bg-white shadow-[0_4px_18px_rgba(0,0,0,0.4)]"
+        class="block size-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.1),0_10px_30px_rgba(0,0,0,0.1)]"
         data-testid="edit-preview-img"
       />
       <div
         v-if="props.cropping && props.crop"
-        class="absolute border-dashed border-sky-400"
+        class="absolute border-dashed border-primary"
         :style="cropStyle"
         data-testid="crop-box"
         :data-x="Math.round(props.crop.x)"
@@ -344,7 +331,7 @@ function knobStyle(c: string) {
         <i
           v-for="c in CORNERS"
           :key="c"
-          class="absolute rounded-[2px] bg-sky-400"
+          class="absolute rounded-[2px] bg-primary"
           :style="knobStyle(c)"
           :data-handle="c"
         />
@@ -352,12 +339,11 @@ function knobStyle(c: string) {
       <div
         v-for="b in shownBoxes"
         :key="b.key"
-        class="absolute border-solid"
-        :style="boxStyle(b.rect, b.auto, b.index !== null && b.index === props.selected)"
+        class="absolute border-solid border-primary bg-primary/15"
+        :style="boxStyle(b.rect, b.index !== null && b.index === props.selected)"
         data-testid="erase-box"
         :data-box="b.index ?? undefined"
         :data-index="b.index ?? 'new'"
-        :data-auto="b.auto ? 'true' : undefined"
         :data-selected="b.index !== null && b.index === props.selected ? 'true' : undefined"
         :data-x="Math.round(b.rect.x)"
         :data-y="Math.round(b.rect.y)"
@@ -368,15 +354,13 @@ function knobStyle(c: string) {
           <i
             v-for="c in CORNERS"
             :key="c"
-            class="absolute rounded-[2px]"
-            :class="b.auto ? 'bg-amber-500' : 'bg-pink-400'"
+            class="absolute rounded-[2px] bg-primary"
             :style="knobStyle(c)"
             :data-handle="c"
           />
           <button
             type="button"
-            class="absolute flex items-center justify-center rounded-full leading-none text-white shadow"
-            :class="b.auto ? 'bg-amber-500' : 'bg-pink-500'"
+            class="absolute flex items-center justify-center rounded-full bg-primary leading-none text-white shadow"
             :style="removeStyle"
             title="删掉这个框"
             data-testid="erase-remove"

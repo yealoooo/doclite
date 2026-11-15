@@ -15,8 +15,12 @@
 //   - /wails/runtime.js：Wails 的前端运行时（和壳里的同一个版本）；/wails/ 下的其他地址回 404（命令调用等由页面里的
 //     模拟拦下）；
 //   - /shell/img/：壳的取图协议、本机缓存和切块（internal/imagecache、internal/tiles，和壳同一份代码）；
+//   - /shell/img/edit/、/shell/img/local/：修图的预览图、本机图片的缩略图（internal/shell 的修图桥 DevBridge）；
 //   - /__devshell/：给页面里的桥模拟用真实实现的命令：POST prepare_tiles {fileId, snapshotId}、GET cache_stats、
-//     POST cache_clear {projectId}。
+//     POST cache_clear {projectId}；修图（M17）：POST invoke {cmd, args} 调真的 imageedit_*、imageops_* 命令（用页面这次
+//     请求带的会话；失败时回 422 和 {kind, message, code}），POST picks {local?: [路径], outputDir?: 路径} 设置"系统对话框"
+//     下一次选到什么（没设过就是取消），POST bridge_reset 换一个空的数据目录重来（批次记录清空）。事件发不出来，页面里的
+//     模拟按批次状态自己补（web/scripts/lib/wails-mock.mjs 的 installImageOpsBridge）。
 package main
 
 import (
@@ -31,13 +35,17 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing/fstest"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/shell"
 	"doclite/client/internal/shellpages"
 	"doclite/client/internal/webcsp"
 )
@@ -72,8 +80,80 @@ func main() {
 	// Wails 的前端运行时（打包的壳由 Wails 自己在 /wails/runtime.js 提供）。
 	runtimeJS := application.BundledAssetFileServer(fstest.MapFS{})
 
+	// 修图桥：每次 bridge_reset 换一个新的数据目录（批次记录从头开始）。
+	var (
+		bridgeMu sync.Mutex
+		bridge   *shell.DevBridge
+		bridgeNo int
+	)
+	newBridge := func() {
+		bridgeMu.Lock()
+		defer bridgeMu.Unlock()
+		if bridge != nil {
+			bridge.Close()
+		}
+		bridgeNo++
+		dir := filepath.Join(*cacheDir, "devshell-data", "run-"+itoa(bridgeNo)+"-"+itoa(os.Getpid()))
+		bridge = shell.NewDevBridge(clientVersion, origin, dir, images, log)
+	}
+	currentBridge := func() *shell.DevBridge {
+		bridgeMu.Lock()
+		defer bridgeMu.Unlock()
+		return bridge
+	}
+	newBridge()
+	defer func() { currentBridge().Close() }()
+
 	mux := http.NewServeMux()
-	mux.Handle(imagecache.Prefix, images)
+	mux.Handle(imagecache.Prefix, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !currentBridge().ServeImage(w, r) {
+			images.ServeHTTP(w, r)
+		}
+	}))
+	mux.HandleFunc("POST /__devshell/invoke", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			http.Error(w, "只给本页面用", http.StatusForbidden)
+			return
+		}
+		var a struct {
+			Cmd  string          `json:"cmd"`
+			Args json.RawMessage `json:"args"`
+		}
+		if json.NewDecoder(r.Body).Decode(&a) != nil || a.Cmd == "" {
+			http.Error(w, "参数不对", http.StatusBadRequest)
+			return
+		}
+		res, err := currentBridge().Invoke(r.Context(), r.Header.Get("Cookie"), a.Cmd, a.Args)
+		if err != nil {
+			writeJSON(w, http.StatusUnprocessableEntity, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, res)
+	})
+	mux.HandleFunc("POST /__devshell/picks", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			http.Error(w, "只给本页面用", http.StatusForbidden)
+			return
+		}
+		var a struct {
+			Local     *[]string `json:"local"`
+			OutputDir *string   `json:"outputDir"`
+		}
+		if json.NewDecoder(r.Body).Decode(&a) != nil {
+			http.Error(w, "参数不对", http.StatusBadRequest)
+			return
+		}
+		currentBridge().SetPicks(a.Local, a.OutputDir)
+		writeJSON(w, http.StatusOK, nil)
+	})
+	mux.HandleFunc("POST /__devshell/bridge_reset", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			http.Error(w, "只给本页面用", http.StatusForbidden)
+			return
+		}
+		newBridge()
+		writeJSON(w, http.StatusOK, nil)
+	})
 	upstream := webProxy(target, origin, images, log)
 	mux.Handle("/api/", upstream)
 	mux.Handle("GET /wails/runtime.js", runtimeJS)
@@ -131,6 +211,17 @@ func main() {
 		log.Error("服务出错", "err", err)
 		os.Exit(1)
 	}
+}
+
+// clientVersion 是修图桥发请求时报的客户端版本（server 只看够不够新）。
+const clientVersion = "99.0.0"
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// sameOrigin：会动本机文件的几个地址只给 devshell 自己的页面和脚本（没有 Sec-Fetch-Site 的是脚本）用，别的网页调不了。
+func sameOrigin(r *http.Request) bool {
+	site := r.Header.Get("Sec-Fetch-Site")
+	return site == "" || site == "same-origin" || site == "none"
 }
 
 // withCSP：壳模式的地址（wails.localhost）上的页面和壳一样加 CSP。

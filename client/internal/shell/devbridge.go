@@ -1,0 +1,103 @@
+//go:build !production
+
+package shell
+
+// 给 cmd/devshell（截图脚本的开发服务器，不打包；正式构建不编进来）用的修图桥：不开窗口、不起 Wails，只把修图那几组命令
+// （imageedit_*、imageops_*，同一份实现）和它们的两个取图地址（/shell/img/edit/、/shell/img/local/）搭起来，
+// 截图脚本的页面经 devshell 调到真的实现，不用在页面里另写一套模拟。和打包的壳不一样的地方：
+//   - 会话：页面的接口请求不走这里的会话代理（devshell 把 /api/ 直接转给 web 入口），所以每次调命令时把页面带来的会话
+//     Cookie 放进这里的罐，壳这边发的请求（读版本、上传）用的就是页面的会话；
+//   - 系统对话框（选本机图片、选输出文件夹）换成脚本事先给的路径（SetPicks），没给就当取消；
+//   - 事件（imageedit:batch、imageedit:progress）发不出去（没有 Wails 的应用）：脚本在页面里按批次状态自己补。
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"doclite/client/internal/imagecache"
+	"doclite/client/internal/proxy"
+	"doclite/client/internal/upload"
+)
+
+// DevBridge 是 devshell 里的修图桥。
+type DevBridge struct {
+	s      *Shell
+	bridge *Bridge
+	jar    *proxy.Jar
+	server string
+
+	mu     sync.Mutex
+	local  []string
+	outDir string
+}
+
+// NewDevBridge 搭一个只有修图命令的壳。server 是接口的入口（devshell 的 -web），dataDir 放批次记录，images 是 devshell
+// 的图片缓存（和页面取图用的同一个，来源记录共用）。
+func NewDevBridge(version, server, dataDir string, images *imagecache.Service, log *slog.Logger) *DevBridge {
+	jar := proxy.OpenJar("", server)
+	sess := proxy.New(version, jar, log)
+	s := &Shell{cfg: Config{DataDir: dataDir}, log: log, proxy: sess, commands: map[string]command{}, images: images}
+	s.uploads = &uploadState{api: upload.NewClient(sess)}
+	// 壳这边读到的 batch、snapshots 也记来源（原图才取得到）。
+	sess.Observe(func(req *proxy.Request, status int, body []byte) {
+		images.Observe(sess.Server(), req.Method, req.Path, status, body)
+	})
+	d := &DevBridge{s: s, bridge: &Bridge{s: s}, jar: jar, server: server}
+	s.pickLocal = func(string) ([]string, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.local, nil
+	}
+	s.pickOutputDir = func() (string, error) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		return d.outDir, nil
+	}
+	s.registerImageEditCommands()
+	return d
+}
+
+// SetPicks 设置"系统对话框"下一次选到什么：local 是选本机图片时的路径（文件，或一个文件夹），outDir 是输出文件夹。
+// nil 表示这一项不变；空的表示取消。
+func (d *DevBridge) SetPicks(local *[]string, outDir *string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if local != nil {
+		d.local = *local
+	}
+	if outDir != nil {
+		d.outDir = *outDir
+	}
+}
+
+// Invoke 调一个命令。cookie 是页面这次请求带的 Cookie 头：其中的会话 Cookie 放进罐里。
+func (d *DevBridge) Invoke(ctx context.Context, cookie, cmd string, args json.RawMessage) (any, error) {
+	for _, part := range strings.Split(cookie, ";") {
+		name, value, ok := strings.Cut(strings.TrimSpace(part), "=")
+		if ok && name == "doclite_session" {
+			d.jar.Apply(d.server, []string{name + "=" + value + "; Path=/"}, time.Now())
+		}
+	}
+	return d.bridge.Invoke(ctx, cmd, args)
+}
+
+// ServeImage 给出修图的预览图、本机图片的缩略图；不是这两种地址时返回 false。
+func (d *DevBridge) ServeImage(w http.ResponseWriter, r *http.Request) bool {
+	switch p := r.URL.Path; {
+	case strings.HasPrefix(p, editPreviewPrefix):
+		d.s.servePreview(w, r)
+	case strings.HasPrefix(p, localThumbPrefix):
+		d.s.serveLocalThumb(w, r)
+	default:
+		return false
+	}
+	return true
+}
+
+// Close 停下正在跑的批。
+func (d *DevBridge) Close() { d.s.stopImageBatch() }

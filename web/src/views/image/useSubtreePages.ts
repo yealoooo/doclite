@@ -1,6 +1,6 @@
-// 图像处理页的中栏（M12-4，requirements 5.12"图像处理页"）：选中的文件夹的页。选有下级文件夹的文件夹 = 整个子树的页，
+// 图像处理页下面那一排（requirements 5.12"图像处理页 /image"）：选中的文件夹的页。选有下级文件夹的文件夹 = 整个子树的页，
 // 界面逐层取 children（不为子树合计加接口）：同时最多取 4 个文件夹，按"文件夹自己的页，再按顺序是各个下级文件夹"排。
-// 最多列出 LOAD_CAP 页（再多就停下不取了，写明"只列出了前 n 页"）；一批最多 2000 页由页面限制。
+// 最多放 LOAD_CAP 页（一批的上限；再多就停下不取了，页面写明"只放前 n 页"）。
 //
 // - `load(id)`：换一个文件夹（之前的结果作废）；
 // - `refresh(ids)`：这些文件夹变了（SSE 的 folders.changed、files.changed，修图后）：已经取过的重新取，新出现的下级文件夹接着取。
@@ -10,9 +10,10 @@ import { computed, ref, shallowReactive } from 'vue'
 import { listChildren } from '@/api/folders'
 import { errorMessage, isApiError } from '@/api/http'
 import type { FileEntry } from '@/api/types'
+import { MAX_BATCH_PAGES } from '@/lib/imagebatch'
 
-/** 最多列出这么多页。 */
-export const LOAD_CAP = 4000
+/** 最多放这么多页（一批的上限）。 */
+export const LOAD_CAP = MAX_BATCH_PAGES
 /** 同时取几个文件夹的 children。 */
 const CONCURRENCY = 4
 

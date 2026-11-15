@@ -11,9 +11,9 @@
 // - 右：文件标题、"上一轮因为某原因被驳回"、快照时间线（可以勾两个版本对比）、审核记录（已取消的默认隐藏）、文件信息
 //   （ReviewDetail）；底部是驳回原因面板、通过和驳回按钮、撤回通过（ReviewActions）。
 //
-// 修图（M12-3，requirements 5.12）：工具栏"修图"和键 E 打开修图窗口（ImageEditDialog，只在客户端里、有能力 imageedit 时；
-// 否则提示"请在客户端中使用 / 请升级客户端"）；保存（或恢复旧版本）后关窗，这里重取图片信息、版本和审核记录，看的是
-// 新版本，可以直接按 A。工具栏原来的 ⟲ ⟳ 只转视图、不保存，不变。
+// 修图（requirements 5.12"入口"，M17）：工具栏"修图"和键 E 原地进入编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、
+// 有能力 imageops 时，否则提示"请在客户端中使用 / 请升级客户端"）；完成、取消后回到这一页，出了新版本（完成、恢复旧版本）时
+// 这里重取图片信息、版本和审核记录，看的是新版本，可以直接按 A。编辑器开着时这一页的键盘不管。工具栏原来的 ⟲ ⟳ 只转视图、不保存，不变。
 // 批量通过带上每页看到的版本（snapshot_ids，M12-1：图片信息里的当前版本，没取过的先取）；409 conflict（有页刚有了新版本）
 // 提示"有 n 页刚有了新版本，请看过再通过"并刷新。
 //
@@ -57,7 +57,7 @@ import {
 } from '@/api/reviews'
 import type { FileReviews, MyReviewItem, MyReviewState, ProjectEvent, ReviewSettings, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
-import ImageEditDialog from '@/components/imageedit/ImageEditDialog.vue'
+import ImageEditor from '@/components/imageedit/ImageEditor.vue'
 import { Button } from '@/components/ui/button'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import CompareViewer, { type CompareSide, type CompareSideKey } from '@/components/viewer/CompareViewer.vue'
@@ -921,14 +921,12 @@ async function seenSnapshots(ids: string[]): Promise<Record<string, string> | un
   return ids.every((id) => out[id]) ? out : undefined
 }
 
-// ---------- 修图（M12-3） ----------
+// ---------- 修图（requirements 5.12"入口"） ----------
 
-/** 修图窗口开着时才渲染。 */
-const editOpen = ref(false)
-const editTarget = ref<EditTarget[]>([])
-const editFileId = ref<string | null>(null)
+/** 正在编辑器里修的那一页（null：没进编辑器）。 */
+const editTarget = ref<EditTarget | null>(null)
 
-/** 工具栏"修图"、键 E：修当前这一页（只这一页，保存后关窗回到这里）。 */
+/** 工具栏"修图"、键 E：修当前这一页（完成、取消后回到这里）。 */
 function openEdit() {
   const it = current.value
   if (!it) return
@@ -937,14 +935,10 @@ function openEdit() {
     return
   }
   closeCompare()
-  editTarget.value = [
-    { file_id: it.file_id, file_name: it.file_name, review_status: it.review_status, review_round: it.review_round, page_no: it.sort_no },
-  ]
-  editFileId.value = it.file_id
-  editOpen.value = true
+  editTarget.value = { file_id: it.file_id, file_name: it.file_name, review_status: it.review_status, review_round: it.review_round }
 }
 
-/** 修图窗口出了新版本：重取图片信息（查看器换成新版本）、版本和审核记录，列表刷新这一行。 */
+/** 编辑器出了新版本：重取图片信息（查看器换成新版本）、版本和审核记录，列表刷新这一行。 */
 function onEdited(e: { fileId: string }) {
   images.invalidate([e.fileId])
   void list.refreshFiles([e.fileId])
@@ -963,7 +957,7 @@ async function downloadOriginal(side?: CompareSideKey) {
 // ---------- 键盘（Q3，键位和规则见 useReviewKeys.ts） ----------
 
 useReviewKeys({
-  enabled: () => !!project.current,
+  enabled: () => !!project.current && !editTarget.value,
   panel: () => actionsRef.value,
   viewer: () => target(),
   step: (delta) => void step(delta),
@@ -1542,15 +1536,8 @@ const emptyText = computed(() => {
       </aside>
     </div>
 
-    <!-- 修图（M12-3）：保存后关窗 -->
-    <ImageEditDialog
-      v-if="editOpen"
-      v-model:open="editOpen"
-      :files="editTarget"
-      :file-id="editFileId"
-      close-on-save
-      @saved="onEdited"
-    />
+    <!-- 修图：原地的编辑器 -->
+    <ImageEditor v-if="editTarget" :files="[editTarget]" :file-id="editTarget.file_id" @close="editTarget = null" @saved="onEdited" />
     <ConfirmDialog
       v-model:open="confirmBatch.open"
       :title="`批量通过 ${confirmBatch.ids.length} 个文件？`"

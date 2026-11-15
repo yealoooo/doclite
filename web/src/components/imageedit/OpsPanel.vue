@@ -1,0 +1,473 @@
+<script setup lang="ts">
+// 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：三组动作按钮（校正、清理、颜色）、
+// 三个滑杆（角度、亮度、对比度）、"本次操作"（每行可以改参数、删掉）、底部"全部还原""历史版本"。没有开关，不显示以前做过什么。
+// 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor。
+//
+// - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句（已驳回的回去再审、锁定的件会标记）：
+//   这里取它的 snapshots 和归类信息。历史版本里点一版在中间看它（imageedit_preview），"恢复为当前"调 restore 接口。
+// - 有没保存的操作时进历史版本先确认放弃。
+// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；op-btn（data-op）；op-slider（data-kind）、
+// slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status）、op-level（data-level）、
+// op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove；ops-bw-note；ops-after；ops-reset、ops-versions、
+// versions-back；历史版本里的见 EditVersions。
+import { ChevronLeftIcon, XIcon } from '@lucide/vue'
+import { computed, reactive, ref, watch } from 'vue'
+import { toast } from 'vue-sonner'
+
+import { getFileCatalog } from '@/api/catalog'
+import { getFileSnapshots, restoreFile } from '@/api/files'
+import { errorMessage, HANDLE_ALL, isApiError, toastOpError } from '@/api/http'
+import type { CatalogPlacement, EditResponse, SnapshotItem } from '@/api/types'
+import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
+import {
+  ADJUST_MAX,
+  angleText,
+  type CropMode,
+  DESKEW_MAX,
+  DESKEW_STEP,
+  type EditTarget,
+  editShellErrorText,
+  forgetCurrentVersion,
+  type Level,
+  LEVEL_LABEL,
+  LEVELS,
+  type Op,
+  opLabel,
+  previewSnapshot,
+  signedText,
+  THRESHOLD_MAX,
+  THRESHOLD_MIN,
+} from '@/lib/imageedit'
+import { useImageInfoStore } from '@/stores/image-info'
+
+import EditVersions from './EditVersions.vue'
+import type { OpRow, OpsEditor, SliderKind } from './useOpsEditor'
+
+const props = defineProps<{
+  ed: OpsEditor
+  /** 正在修的项目里的页；本机图片为 null。 */
+  file?: EditTarget | null
+  /** 正在保存：都不能点。 */
+  disabled?: boolean
+}>()
+const emit = defineEmits<{
+  /** 恢复了旧版本（出了新版本）。 */
+  restored: [event: { fileId: string; result: EditResponse }]
+}>()
+
+const ed = props.ed
+const images = useImageInfoStore()
+
+const off = computed(() => !ed.ready.value || ed.busy.value || !!ed.frame.value || !!props.disabled)
+
+// ---------- 动作按钮 ----------
+
+interface Action {
+  key: string
+  label: string
+  /** 点了做什么：一个操作，或进框选。 */
+  op?: Op
+  frame?: 'crop' | 'erase'
+  /** 1 位黑白的原图做不了。 */
+  noBw?: boolean
+}
+const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
+  {
+    title: '校正',
+    actions: [
+      { key: 'rotate-left', label: '左转', op: { type: 'rotate', by: 270 } },
+      { key: 'rotate-right', label: '右转', op: { type: 'rotate', by: 90 } },
+      { key: 'orient', label: '自动摆正', op: { type: 'orient' } },
+      { key: 'deskew', label: '自动纠斜', op: { type: 'deskew' } },
+      { key: 'crop_auto', label: '去黑边', op: { type: 'crop_auto', mode: 'cut' } },
+      { key: 'crop', label: '裁剪…', frame: 'crop' },
+      { key: 'dewarp', label: '展平书页', op: { type: 'dewarp' } },
+      { key: 'spine', label: '去书脊阴影', op: { type: 'spine' }, noBw: true },
+    ],
+    slider: ['angle'],
+  },
+  {
+    title: '清理',
+    actions: [
+      { key: 'holes', label: '去装订孔', op: { type: 'holes' } },
+      { key: 'erase', label: '擦除…', frame: 'erase' },
+      { key: 'despeckle', label: '去噪', op: { type: 'despeckle', level: 'medium' } },
+      { key: 'whiten', label: '去底色', op: { type: 'whiten', level: 'medium' }, noBw: true },
+    ],
+  },
+  {
+    title: '颜色',
+    actions: [
+      { key: 'grayscale', label: '灰度', op: { type: 'grayscale' } },
+      { key: 'binarize', label: '黑白', op: { type: 'binarize', threshold: 0 } },
+      { key: 'sharpen', label: '锐化', op: { type: 'sharpen', level: 'medium' }, noBw: true },
+    ],
+    slider: ['brightness', 'contrast'],
+  },
+]
+const BW_REASON = '黑白图做不了'
+
+function run(a: Action) {
+  if (a.frame) ed.startFrame(a.frame)
+  else if (a.op) void ed.act({ ...a.op })
+}
+
+const SLIDERS: Record<SliderKind, { label: string; max: number; step: number }> = {
+  angle: { label: '角度', max: DESKEW_MAX, step: DESKEW_STEP },
+  brightness: { label: '亮度', max: ADJUST_MAX, step: 1 },
+  contrast: { label: '对比度', max: ADJUST_MAX, step: 1 },
+}
+function sliderText(kind: SliderKind): string {
+  const v = ed.sliderValue(kind)
+  return kind === 'angle' ? angleText(v) : signedText(v)
+}
+
+// ---------- 本次操作 ----------
+
+function rowValue(r: OpRow): string {
+  const op = r.op
+  if (op.type === 'deskew_by') return angleText(op.angle)
+  if (op.type === 'adjust') return signedText(r.slot === 'contrast' ? op.contrast : op.brightness)
+  if (op.type === 'erase') return `${op.boxes.length} 处`
+  return ''
+}
+function rowLabel(r: OpRow): string {
+  return r.op.type === 'adjust' ? (r.slot === 'contrast' ? '对比度' : '亮度') : opLabel(r.op)
+}
+function setLevel(r: OpRow, level: Level) {
+  if (r.op.type === 'despeckle' || r.op.type === 'whiten' || r.op.type === 'sharpen') ed.updateRow(r.key, { ...r.op, level })
+}
+function setMode(r: OpRow, mode: CropMode) {
+  if (r.op.type === 'crop' || r.op.type === 'crop_auto') ed.updateRow(r.key, { ...r.op, mode })
+}
+const MODES: { key: CropMode; label: string }[] = [
+  { key: 'cut', label: '裁掉' },
+  { key: 'fill', label: '涂白' },
+]
+/** 黑白：自动 ↔ 手动（手动从这次预览实际用的阈值起）。 */
+function setThresholdMode(r: OpRow, index: number, manual: boolean) {
+  if (r.op.type !== 'binarize' || r.op.threshold > 0 === manual) return
+  const used = ed.shown.value?.results[index]?.value
+  ed.updateRow(r.key, { type: 'binarize', threshold: manual ? Math.max(THRESHOLD_MIN, Math.min(THRESHOLD_MAX, Math.round(used ?? 128))) : 0 })
+}
+function setThreshold(r: OpRow, raw: string) {
+  const v = Math.round(Number(raw))
+  if (r.op.type !== 'binarize' || !Number.isFinite(v)) return
+  ed.updateRow(r.key, { type: 'binarize', threshold: Math.max(THRESHOLD_MIN, Math.min(THRESHOLD_MAX, v)) }, true)
+}
+
+// ---------- 这一页的版本、在哪个件里 ----------
+
+const snapshots = ref<SnapshotItem[] | null>(null)
+const placement = ref<CatalogPlacement | null>(null)
+let loadSeq = 0
+
+async function loadFile() {
+  const my = ++loadSeq
+  const fid = props.file?.file_id
+  if (!fid) {
+    snapshots.value = null
+    placement.value = null
+    return
+  }
+  try {
+    const [snaps, cat] = await Promise.all([
+      getFileSnapshots(fid, HANDLE_ALL),
+      // 只用来说"件上会标…"，取不到就不说。
+      getFileCatalog(fid, HANDLE_ALL).then(
+        (r) => r.placement,
+        () => null,
+      ),
+    ])
+    if (my !== loadSeq) return
+    snapshots.value = snaps.snapshots
+    placement.value = cat
+  } catch {
+    if (my === loadSeq) snapshots.value = null
+  }
+}
+
+const pane = ref<'ops' | 'versions'>('ops')
+const viewing = ref<string | null>(null)
+
+watch(
+  () => props.file?.file_id ?? null,
+  () => {
+    snapshots.value = null
+    placement.value = null
+    pane.value = 'ops'
+    viewing.value = null
+    void loadFile()
+  },
+  { immediate: true },
+)
+// 重新读了这张图（保存、恢复、批量处理完）：版本也重取。
+watch(
+  () => ed.original.value,
+  (o) => {
+    if (o && snapshots.value && props.file) void loadFile()
+  },
+)
+
+const current = computed(() => snapshots.value?.[snapshots.value.length - 1] ?? null)
+
+/** 最近一次驳回它的审核人。 */
+const rejecter = computed(() => {
+  let best: SnapshotItem | null = null
+  for (const s of snapshots.value ?? []) {
+    if (s.review?.result === 'rejected' && (!best || s.review.reviewed_at > best.review!.reviewed_at)) best = s
+  }
+  return best?.review?.reviewer_name ?? null
+})
+
+/** 保存会改变什么（状态，不是操作说明）。 */
+const afterText = computed(() => {
+  const f = props.file
+  if (!f) return []
+  const out: string[] = []
+  if (f.review_status === 'rejected') {
+    const round = f.review_round ? `（第 ${f.review_round + 1} 轮）` : ''
+    out.push(rejecter.value ? `保存后回到 ${rejecter.value} 那里重新审核${round}` : `保存后回去重新审核${round}`)
+  }
+  if (placement.value?.item_status === 'locked') out.push('件上会标"锁定后有新版本"')
+  return out
+})
+
+// ---------- 历史版本 ----------
+
+const ask = reactive({ open: false, title: '', description: '', confirmText: '确定', loading: false, action: null as null | (() => void | Promise<void>) })
+
+function confirm(title: string, description: string, confirmText: string, action: () => void | Promise<void>) {
+  Object.assign(ask, { open: true, title, description, confirmText, loading: false, action })
+}
+async function onConfirm() {
+  const a = ask.action
+  if (!a) return
+  ask.loading = true
+  try {
+    await a()
+  } finally {
+    ask.loading = false
+    ask.open = false
+    ask.action = null
+  }
+}
+
+function openVersions() {
+  const go = () => {
+    ed.clearOps()
+    void ed.reload()
+    pane.value = 'versions'
+  }
+  if (ed.dirty.value) confirm('放弃没保存的操作？', '', '放弃', go)
+  else pane.value = 'versions'
+}
+
+function closeVersions() {
+  pane.value = 'ops'
+  viewing.value = null
+  ed.viewVersion(null)
+}
+
+let viewSeq = 0
+async function viewVersion(s: SnapshotItem) {
+  const fid = props.file?.file_id
+  if (!fid) return
+  const my = ++viewSeq
+  if (viewing.value === s.snapshot_id || s.snapshot_id === current.value?.snapshot_id) {
+    viewing.value = null
+    ed.viewVersion(null)
+    return
+  }
+  viewing.value = s.snapshot_id
+  try {
+    const p = await previewSnapshot(fid, s.snapshot_id)
+    if (my === viewSeq && viewing.value === s.snapshot_id) ed.viewVersion(p)
+  } catch (e) {
+    if (my !== viewSeq) return
+    viewing.value = null
+    toast.error(editShellErrorText(e))
+  }
+}
+
+const restoring = ref<string | null>(null)
+
+function askRestore(s: SnapshotItem) {
+  const f = props.file
+  if (!f || restoring.value) return
+  const round = f.review_round ? `（第 ${f.review_round + 1} 轮）` : ''
+  const note = f.review_status === 'rejected' ? `这一页已驳回，恢复后回去重新审核${round}。` : ''
+  confirm(`把 v${s.version_no} 恢复为当前版本？`, note, '恢复', () => doRestore(s))
+}
+
+async function doRestore(s: SnapshotItem) {
+  const fid = props.file?.file_id
+  const cur = current.value
+  if (!fid || !cur) return
+  restoring.value = s.snapshot_id
+  try {
+    const res = await restoreFile(fid, { snapshot_id: s.snapshot_id, expected_version_no: cur.version_no }, HANDLE_ALL)
+    images.invalidate([fid])
+    toast.success(`已恢复，新版本 v${res.version_no}`)
+    viewing.value = null
+    emit('restored', { fileId: fid, result: res })
+    await forgetCurrentVersion(fid, cur.version_no)
+    await ed.reload()
+  } catch (e) {
+    if (isApiError(e, 'conflict')) toast.error(e.message || '这一页已经有新版本，请重新打开')
+    else if (isApiError(e, 'invalid_state')) toast.info('这一版已经是当前版本了')
+    else toastOpError(e, errorMessage(e))
+    void loadFile()
+    void ed.reload()
+  } finally {
+    restoring.value = null
+  }
+}
+</script>
+
+<template>
+  <aside class="ui-inspector overflow-hidden! text-[13px]" data-testid="ops-panel" :data-pane="pane" :data-busy="ed.busy.value ? 'true' : undefined">
+    <template v-if="pane === 'ops'">
+      <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+        <template v-for="(g, gi) in GROUPS" :key="g.title">
+          <h4 :class="gi === 0 ? 'mt-0!' : ''">{{ g.title }}</h4>
+          <div class="mb-1 grid grid-cols-2 gap-[5px]">
+            <button
+              v-for="a in g.actions"
+              :key="a.key"
+              type="button"
+              class="h-[27px] rounded-[7px] bg-fill text-foreground hover:bg-fill-strong active:bg-black/15 disabled:pointer-events-none disabled:opacity-40"
+              :disabled="off || (a.noBw && ed.bwOriginal.value)"
+              :title="a.noBw && ed.bwOriginal.value ? BW_REASON : undefined"
+              data-testid="op-btn"
+              :data-op="a.key"
+              @click="run(a)"
+            >{{ a.label }}</button>
+          </div>
+          <label v-for="k in g.slider ?? []" :key="k" class="flex min-h-[30px] items-center gap-2">
+            <span class="w-12 shrink-0">{{ SLIDERS[k].label }}</span>
+            <input
+              type="range"
+              class="h-[3px] min-w-0 flex-1 accent-primary"
+              :min="-SLIDERS[k].max"
+              :max="SLIDERS[k].max"
+              :step="SLIDERS[k].step"
+              :value="ed.sliderValue(k)"
+              :disabled="off"
+              data-testid="op-slider"
+              :data-kind="k"
+              @input="ed.setSlider(k, Number(($event.target as HTMLInputElement).value))"
+              @change="ed.endSlider()"
+            />
+            <span class="w-10 text-right text-xs text-muted-foreground tabular-nums" data-testid="slider-value" :data-kind="k">{{ sliderText(k) }}</span>
+          </label>
+        </template>
+        <p v-if="ed.bwOriginal.value" class="mt-1 text-xs text-faint" data-testid="ops-bw-note">黑白图：去书脊阴影、去底色、锐化做不了</p>
+
+        <h4>本次操作</h4>
+        <div v-if="!ed.rows.value.length" class="py-1.5 text-faint" data-testid="ops-empty">还没有操作</div>
+        <div v-else data-testid="ops-list">
+          <div
+            v-for="(r, i) in ed.rows.value"
+            :key="r.key"
+            class="flex min-h-[30px] items-center gap-2 border-b last:border-b-0"
+            data-testid="op-row"
+            :data-type="r.op.type"
+            :data-index="i"
+            :data-status="ed.rowStatus(i) ?? undefined"
+          >
+            <span class="shrink-0">{{ rowLabel(r) }}</span>
+            <span v-if="rowValue(r)" class="text-muted-foreground tabular-nums" data-testid="op-value">{{ rowValue(r) }}</span>
+            <span v-if="ed.rowStatus(i) === 'nothing'" class="truncate text-xs text-faint">这一页没有</span>
+            <span class="flex-1" />
+            <span v-if="r.op.type === 'despeckle' || r.op.type === 'whiten' || r.op.type === 'sharpen'" class="ui-seg sm">
+              <button
+                v-for="l in LEVELS"
+                :key="l"
+                type="button"
+                :class="{ on: r.op.level === l }"
+                :disabled="off"
+                data-testid="op-level"
+                :data-level="l"
+                @click="setLevel(r, l)"
+              >{{ LEVEL_LABEL[l] }}</button>
+            </span>
+            <span v-else-if="r.op.type === 'crop' || r.op.type === 'crop_auto'" class="ui-seg sm">
+              <button
+                v-for="m in MODES"
+                :key="m.key"
+                type="button"
+                :class="{ on: r.op.mode === m.key }"
+                :disabled="off"
+                data-testid="op-mode"
+                :data-mode="m.key"
+                @click="setMode(r, m.key)"
+              >{{ m.label }}</button>
+            </span>
+            <template v-else-if="r.op.type === 'binarize'">
+              <input
+                v-if="r.op.threshold > 0"
+                type="number"
+                class="h-6 w-12 rounded-md bg-fill px-1.5 text-right text-xs tabular-nums outline-none"
+                :min="THRESHOLD_MIN"
+                :max="THRESHOLD_MAX"
+                :value="r.op.threshold"
+                :disabled="off"
+                data-testid="op-threshold"
+                @change="setThreshold(r, ($event.target as HTMLInputElement).value)"
+              />
+              <span class="ui-seg sm">
+                <button type="button" :class="{ on: r.op.threshold === 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="auto" @click="setThresholdMode(r, i, false)">自动</button>
+                <button type="button" :class="{ on: r.op.threshold > 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="manual" @click="setThresholdMode(r, i, true)">手动</button>
+              </span>
+            </template>
+            <button
+              type="button"
+              class="-mr-1 shrink-0 rounded p-1 text-faint hover:text-foreground disabled:opacity-40"
+              :disabled="off"
+              aria-label="删掉这一步"
+              data-testid="op-remove"
+              @click="ed.removeRow(r.key)"
+            ><XIcon class="size-3.5" /></button>
+          </div>
+        </div>
+      </div>
+      <p v-if="afterText.length" class="border-t px-4 py-2 text-xs text-muted-foreground" data-testid="ops-after">
+        <template v-for="(t, i) in afterText" :key="i"><br v-if="i" />{{ t }}</template>
+      </p>
+      <div class="flex shrink-0 items-center border-t px-4 py-2.5">
+        <button type="button" class="font-medium text-primary hover:opacity-70 disabled:opacity-40" :disabled="off || !ed.dirty.value" data-testid="ops-reset" @click="ed.resetAll()">全部还原</button>
+        <span class="flex-1" />
+        <button
+          v-if="props.file"
+          type="button"
+          class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
+          :disabled="off || !snapshots"
+          data-testid="ops-versions"
+          @click="openVersions()"
+        >历史版本</button>
+      </div>
+    </template>
+
+    <template v-else>
+      <div class="flex shrink-0 items-center gap-1 px-2 pt-2.5">
+        <button type="button" class="inline-flex h-7 items-center gap-0.5 rounded-md pr-2 pl-1 text-primary hover:bg-fill" data-testid="versions-back" @click="closeVersions()">
+          <ChevronLeftIcon class="size-4" />操作
+        </button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-y-auto px-4 pb-3.5">
+        <h4 class="mt-1!">历史版本</h4>
+        <EditVersions v-if="snapshots" :snapshots="snapshots" :viewing="viewing" :restoring="restoring" @view="viewVersion" @restore="askRestore" />
+      </div>
+    </template>
+
+    <ConfirmDialog
+      v-model:open="ask.open"
+      :title="ask.title"
+      :description="ask.description || undefined"
+      :confirm-text="ask.confirmText"
+      :loading="ask.loading"
+      @confirm="onConfirm"
+    />
+  </aside>
+</template>

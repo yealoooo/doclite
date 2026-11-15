@@ -502,7 +502,7 @@ export interface SnapshotItem extends SnapshotImageFields {
   storage_key: string
   /**
    * 这一版的"原图"（M12，requirements 5.12）：edit、restore 的是修图时用的那一版；original、rescan、copy 的为 null
-   * （自己就是原图）。修图窗口从它按全部参数生成。
+   * （自己就是原图）。壳修图时从它按全部参数生成。
    */
   base_snapshot_id: string | null
   /** 上一版（M12）：edit 是修图时的当前版本，restore 是被恢复的那一版；其余为 null。 */

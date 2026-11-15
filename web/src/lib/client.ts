@@ -25,6 +25,7 @@ export type ShellCapability =
   | 'images'
   | 'settings'
   | 'imageedit'
+  | 'imageops'
   | 'smoke'
 
 let capabilities: Set<string> | null = null
@@ -55,6 +56,7 @@ export function commandCapability(cmd: string): ShellCapability | null {
   if (cmd === 'prepare_tiles' || cmd.startsWith('cache_')) return 'images'
   if (cmd === 'local_dirs' || cmd === 'open_local_dir') return 'settings'
   if (cmd.startsWith('imageedit_')) return 'imageedit'
+  if (cmd.startsWith('imageops_')) return 'imageops'
   if (cmd.startsWith('upload_') || cmd.startsWith('hotfolder_') || cmd === 'pick_and_enqueue_upload') return 'upload'
   if (cmd.startsWith('smoke_')) return 'smoke'
   return null

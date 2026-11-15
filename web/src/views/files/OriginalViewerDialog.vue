@@ -4,7 +4,7 @@
 // - 图片信息经 image-info store 取（batch，壳里因此记下来源）；当前这张和前后各一张一起取。
 // - 版本号大于 1 时可以"对比上一版"（CompareViewer，useSnapshotCompare）：两侧取自 snapshots 接口；"上一版"是最近一次
 //   被驳回的版本（文件日志里最近一条 reject 的 version_no，比当前小），没有驳回记录时取前一个版本；两侧的驳回原因也取自文件日志。
-// - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、对比、修图（M12-3：editable 时，发 edit，调用方打开修图窗口）、
+// - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、对比、修图（editable 时，发 edit，调用方进编辑器）、
 //   下载原图。键盘只有 Esc 关闭（审核台的键位在 M2-6）。
 import {
   ChevronLeftIcon,
@@ -49,7 +49,7 @@ const props = withDefaults(defineProps<{
 }>(), { canReadLogs: true, editable: false })
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{
-  /** 修这一页（调用方打开修图窗口）。 */
+  /** 修这一页（调用方进编辑器）。 */
   edit: [fileId: string]
 }>()
 

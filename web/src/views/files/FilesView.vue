@@ -19,11 +19,10 @@
 // - 上传（M1-12）：只在客户端里，调 `pick_and_enqueue_upload`（上传进度在 /scan 页看）；浏览器里提示"请在客户端中使用"。
 // - 查看原图（M2-4，Q11）：文件的右键菜单"查看原图"打开全屏的 OriginalViewerDialog（OpenSeadragon），可以在当前文件夹的
 //   文件之间切换、对比上一版。
-// - 修图（M12-3，requirements 5.12）：文件的右键菜单"修图…"、看原图对话框工具栏的"修图"打开修图窗口（ImageEditDialog；只在
-//   客户端里、有能力 imageedit 时，否则提示"请在客户端中使用 / 请升级客户端"），可以在当前文件夹的文件之间上一页、下一页；
-//   保存后留在那一页，列表、详情跟着刷新（SSE 的 files.changed 随后也会到）。
-// - 批量处理（M12-4）：选了文件时选择栏有"批量处理…"（有图像处理菜单的人）：跳到 /image，地址带当前文件夹，选中的页放在
-//   history.state 里（那边预先选好）；浏览器里、客户端没有修图时提示"请在客户端中使用 / 请升级客户端"。
+// - 修图（requirements 5.12"入口"，M17）：文件的右键菜单"修图…"、选择栏"修图"（选了一页）、看原图对话框工具栏的"修图"原地进入
+//   编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、有能力 imageops 时，否则提示"请在客户端中使用 / 请升级客户端"），
+//   工具栏的 ‹ › 在当前文件夹的文件之间换页；完成、取消后回到这里（从看原图进的回到看原图），列表、详情跟着刷新。
+// - 选了多页时选择栏"修图"（有图像处理菜单的人）跳到 /image，地址带当前文件夹，选中的页放在 history.state 里（那边预先选好）。
 // - 重扫件（M2-7）：文件夹摘要那一行的"只看已驳回"筛选（只筛当前文件夹直接放的文件，子文件夹照常显示）；一个已驳回的
 //   文件在右键菜单和选择栏里有"上传重扫件"（RescanDialog：客户端里走 `pick_and_rescan`）。
 // - 封存（M9，requirements 5.5"封存"、5.9"/files 也显示同样的横条和状态"）：打开的文件夹已归档时顶部横条（SealBanner：
@@ -54,7 +53,6 @@ import {
   SlidersHorizontalIcon,
   Trash2Icon,
   UploadIcon,
-  WandSparklesIcon,
   XIcon,
 } from '@lucide/vue'
 import { watchDebounced } from '@vueuse/core'
@@ -112,8 +110,8 @@ import { useFileActions } from './useFileActions'
 
 // 查看原图的对话框（带 OpenSeadragon）第一次打开时才加载。
 const OriginalViewerDialog = defineAsyncComponent(() => import('./OriginalViewerDialog.vue'))
-// 修图窗口（M12-3）也是第一次打开时才加载。
-const ImageEditDialog = defineAsyncComponent(() => import('@/components/imageedit/ImageEditDialog.vue'))
+// 编辑器也是第一次打开时才加载。
+const ImageEditor = defineAsyncComponent(() => import('@/components/imageedit/ImageEditor.vue'))
 
 const project = useProjectStore()
 const session = useSessionStore()
@@ -437,20 +435,15 @@ function viewOriginal(entry: Entry | null) {
   viewerOpen.value = true
 }
 
-// ---------- 修图（M12-3） ----------
+// ---------- 修图（requirements 5.12"入口"） ----------
 
-// 开着时才渲染（每次打开都挂在 body 的最后，盖在看原图对话框上面）。
-const editOpen = ref(false)
+/** 正在编辑器里修的页（null：没进编辑器）。 */
 const editFileId = ref<string | null>(null)
-/** 当前文件夹里的文件（修图窗口里上一页、下一页用，顺序同列表）。 */
+/** 从看原图对话框进的：完成、取消后回到看原图。 */
+let editFromViewer = false
+/** 当前文件夹里的文件（编辑器的 ‹ › 用，顺序同列表）。 */
 const editFiles = computed<EditTarget[]>(() =>
-  viewerFiles.value.map((f) => ({
-    file_id: f.file_id,
-    file_name: f.file_name,
-    review_status: f.review_status,
-    review_round: f.review_round,
-    page_no: pageOf.value.get(f.file_id) ?? f.sort_no,
-  })),
+  viewerFiles.value.map((f) => ({ file_id: f.file_id, file_name: f.file_name, review_status: f.review_status, review_round: f.review_round })),
 )
 function openEdit(fileId: string | null | undefined) {
   if (!fileId) return
@@ -458,26 +451,35 @@ function openEdit(fileId: string | null | undefined) {
     toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
     return
   }
+  editFromViewer = viewerOpen.value
+  viewerOpen.value = false
   editFileId.value = fileId
-  editOpen.value = true
 }
-/** 出了新版本：刷新当前文件夹和详情（封面由修图窗口让图片信息重取）。 */
-function onEdited() {
+function closeEdit() {
+  editFileId.value = null
+  if (editFromViewer) viewerOpen.value = true
+  editFromViewer = false
+}
+/** 出了新版本：刷新当前文件夹和详情（封面由编辑器让图片信息重取）。 */
+function onEdited(e: { fileId: string }) {
+  if (editFromViewer) viewerFileId.value = e.fileId
   const cur = folder.value
   if (cur) afterChange([cur.id])
   detailRefresh.value++
 }
 
-// ---------- 批量处理（M12-4） ----------
-
-/** 有图像处理菜单。 */
+/** 有图像处理菜单（多选后"修图"跳到 /image）。 */
 const canBatch = computed(() => session.menuCodes.has('image'))
 
-/** 跳到 /image：带上当前文件夹和选中的页。 */
-function batchSelected() {
+/** 选择栏"修图"：选了一页原地进编辑器；多页跳到 /image，带上当前文件夹和选中的页。 */
+function editSelected() {
   const cur = folder.value
   const ids = actions.files.value.map((f) => f.file_id)
   if (!cur || !ids.length) return
+  if (ids.length === 1) {
+    openEdit(ids[0])
+    return
+  }
   if (!imageEditAvailable()) {
     toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
     return
@@ -991,9 +993,8 @@ function onRescanFinished() {
             >
               <DownloadIcon />下载原图
             </Button>
-            <!-- M12-4 -->
-            <Button v-if="canBatch" variant="ghost" size="xs" data-testid="bar-batch-image" @click="batchSelected()">
-              <WandSparklesIcon />批量处理…
+            <Button v-if="actions.kind.value === 'file' || canBatch" variant="ghost" size="xs" data-testid="bar-edit-image" @click="editSelected()">
+              <SlidersHorizontalIcon />修图
             </Button>
             <!-- M2-7 -->
             <Button v-if="rescanFile" variant="ghost" size="xs" data-testid="bar-rescan" @click="openRescan(rescanFile)">
@@ -1120,8 +1121,8 @@ function onRescanFinished() {
       @edit="openEdit"
     />
 
-    <!-- 修图（M12-3）：保存后留在这一页 -->
-    <ImageEditDialog v-if="editOpen" v-model:open="editOpen" :files="editFiles" :file-id="editFileId" @saved="onEdited" />
+    <!-- 修图：原地的编辑器 -->
+    <ImageEditor v-if="editFileId" :files="editFiles" :file-id="editFileId" @close="closeEdit" @saved="onEdited" />
 
     <!-- 解除封存（M9） -->
     <UnsealDialog v-if="canCatalog" v-model:open="unsealOpen" :item-id="unsealItemId" @unsealed="onUnsealed" />

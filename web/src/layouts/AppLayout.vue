@@ -231,7 +231,7 @@ useTrayErrors()
       </div>
     </aside>
 
-    <main class="flex min-w-0 flex-1 flex-col overflow-hidden">
+    <main id="page-main" class="relative flex min-w-0 flex-1 flex-col overflow-hidden">
       <LicenseBanner />
       <RouterView />
     </main>
