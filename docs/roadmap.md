@@ -870,11 +870,18 @@
 - 彩色标签改成灰字或图标；封存（紫）、修改中（青）的颜色按 5.13 改（修改中用橙色文字）。
 - **完成标志：** `npm run build`、vue-tsc；现有截图脚本全过（选择器、文字变了的同步改）；每个菜单一张改版前后的对照截图。
 
-### [ ] M17-2 桥约定和 client：本机图片、保存成新文件、下载到本机
+### [x] M17-2 桥约定和 client：本机图片、保存成新文件、下载到本机
 - 先由总控在 `client/BRIDGE.md` 写约定，再开发：选本机文件 / 文件夹并列出（格式、大小、读不了的原因）；本机图片的封面、预览、自动检测（和项目里的页同一套 `imageedit`，来源换成本机路径）；批量的来源可以是本机图片，去向可以是"原位置（现有）/ 上传到文件夹当新文件 / 写到本机文件夹"；选本机输出文件夹；进度事件沿用 `imageedit:batch`。
 - 批量参数从"各项开关"扩成"一串操作"（5.12"在一页上做好，再决定用到哪些页"）：自动项每页测，手画的框和手拖的角度只用于指定的那一页；合成规则（rotate 叠加、crop 取交集、档位取大、亮度对比度相加……）放在 client 里，单页预览和批量用同一份。
 - 上传当新文件走现有的上传接口（查重、文件名规则、409 `folder_archived`），不进 /scan 的队列；写本机不覆盖已有文件（"名字 (1)"）。
 - **完成标志：** client gofmt、vet（含 windows）、`go test ./...`（合成规则、重名规则、本机来源的批量各有单元测试）；对着 29081 的 server 实测：本机 3 张图 → 上传到文件夹、下载到本机；项目里 3 页 → 其他文件夹。
+
+- **结果**（2026-11-16，约定 753deb3、实现 ebe8e64、审查修复 c9cac05）：新包 `client/internal/imageops`（操作的解析、合成、检测缓存、输出文件名）；`imagebatch` 加去向 folder、local 和本机来源；`upload.UploadData`（内存里的图当新文件传，不进队列）；六个 `imageops_*` 命令和缩略图 `/shell/img/local/`。旧的 `imageedit_*` 行为不变。没加依赖。
+  - gofmt、vet（含 windows）、`go test ./...` 全过；集成测试 `IntegrationImageOps`（设 `DOCLITE_IT_SERVER` 才跑）对着 29081 的 server 四步全过：本机 → 文件夹（再跑一遍算已上传）、本机 → 本机（重名写成 "(1)"）、项目 → 原位置（能撤销）、项目 → 其他文件夹（原页不动）。`--smoke` 没跑（没打包），等 M17-3 重新编译客户端时跑。
+  - 独立审查没发现越过信任边界的问题；修了：写本机改成排他占名（原来和别的程序同时写同名文件可能覆盖）、缩略图错误不再带本机路径、上传当新文件自动重试 2 次、不存盘的批不挤掉可撤销的记录、预览 10 秒内不重复读当前版本。
+  - 约定比最初多定的（都在 BRIDGE.md）：自动操作做不成记 `nothing` 不让整页失败（去黑边和已有的框没有交集、装订孔超过 30 个）；`deskew` 测出 < 0.3° 写成不纠斜；灰度只对彩色原图；状态里的 `dest` 是 `folder_id`；`imageedit_batch_status` 加 `inplaceOnly`、`projectId` 可以为 null。
+  - 遗留：保存成新文件、写到本机时，没有有效操作的页也会重新编码（JPEG 质量 95），不是原样拷贝——等用户定；退出登录时正在处理的一两页会做完才停；选本机文件夹没看 Windows 的隐藏、系统属性；预览缓存期间别人改了这一页，保存时得到 conflict。
+  - 给 M17-3：项目页直接 `imageops_preview {source:{fileId}, ops}`，单页保存 `imageops_save {fileId, expectedVersionNo: 预览的 version_no, ops}`；每次发完整的 ops，`ops: []` 是"原图"；最近一次批量和撤销用 `imageedit_batch_status {projectId, inplaceOnly: true}`；folder 批的页 done 时 `output.file_id` 可能为 null；`results[].status` 为 `nothing` 的操作从"本次操作"里去掉并提示。
 
 ### [ ] M17-3 web：编辑器和图像处理页
 - 编辑器（取代 ImageEditDialog 的弹窗和 EditAdjustPanel 的开关）：原地进入、动作按钮三组、本次操作（撤销、重做、删一行、全部还原）、原图、完成 / 取消、历史版本、保存后果那一句。/files、/scan 待重扫、看原图对话框的入口都改成原地进入。
