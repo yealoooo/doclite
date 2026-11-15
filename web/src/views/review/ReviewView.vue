@@ -1,15 +1,22 @@
 <script setup lang="ts">
-// 审核工作台 /review（M2-6，参考 plan.html 的 p-review Mockup；菜单码 review）。
+// 审核台 /review（M2-6；M17-4 改版，requirements 5.8"审核台"、Mockup doclite-image-review-redesign.html；菜单码 review）。
+// 审核员只做一件事：看图 → 通过 / 驳回 → 下一张。
 //
-// 三栏：
-// - 左：我的待办（`GET /api/me/reviews`，useMyReviews）：按文件夹分组、按状态（全部 / 待审 / 驳回 / 通过）和"DPI 不足"
-//   筛选、虚拟滚动（ReviewList），跟随左上角的项目切换（Q12），页头提示"其他项目还有 n 个待审"。范围可以缩到一个
-//   文件夹子树（地址栏 `?folder=<id>`，分组头上"只看这里"）。is_current 为 false 的行显示成历史、不给撤回。
-//   Ctrl/⌘、Shift 点选多个，底部"批量通过"（Q9：只发选中的里分给自己的待审，最多 500 个，确认框写明个数）。
-// - 中：M2-4 的 ImageViewer（第 2 轮及以后按 C 换成 CompareViewer：左边是上一轮被驳回的版本，标出原因）。
-//   客户端里看当前这张时给下一张提前切块（prepareTiles，M2-3）。
-// - 右：文件标题、"上一轮因为某原因被驳回"、快照时间线（可以勾两个版本对比）、审核记录（已取消的默认隐藏）、文件信息
-//   （ReviewDetail）；底部是驳回原因面板、通过和驳回按钮、撤回通过（ReviewActions）。
+// 布局：
+// - 中间是图，占满（M2-4 的 ImageViewer；按 C 换成 CompareViewer：左边是上一轮被驳回的版本，标出原因）。客户端里看当前
+//   这张时给下一张提前切块（prepareTiles，M2-3）。图上方的小条只放状态：第 2 轮起"上次驳回 <原因>"和"对比"、"DPI 不足（n）"、
+//   "只看了封面"、不能审的原因、对比时的"并排 / 切换 / 退出对比"。
+// - 图正下方（位置不变）："驳回 R""通过 A"；点"驳回"在按钮上方弹出原因列表；不是待审时同一个位置显示状态（ReviewActions）。
+// - 最下面一排缩略图（ReviewStrip）：当前范围里分给我的页（`GET /api/me/reviews`，useMyReviews，不带状态筛选），按原来的
+//   顺序，审过的变淡并留在原位，点一张跳过去。
+// - 工具栏：文件夹下拉（"全部"和有我的页的文件夹，带待审数；底下"其他项目还有 n 个待审"，点一个项目切过去）、进度
+//   "已审 x / y"、缩放、旋转（只转视图）、"修图"、批量、详情 ⓘ、实时状态。范围跟随项目切换（Q12），可以缩到一个文件夹子树
+//   （地址栏 `?folder=<id>`）。
+// - 详情（默认收起，ⓘ 从右边滑出，ReviewDetail）：文件信息、上次驳回、版本（点一版和当前的对比，也可以勾两版）、审核记录
+//   （已取消的默认隐藏）、归类信息、下载原图。
+// - 批量（工具栏的网格图标，ReviewBatch）：单独的缩略图视图，列出当前范围里的待审，点选、Shift 连选、"全选"、
+//   "通过选中的"（Q9：最多 500 个，确认框写明个数）。
+// is_current 为 false 的页（后来被撤回或改派，只是历史）只显示状态、不给撤回。
 //
 // 修图（requirements 5.12"入口"，M17）：工具栏"修图"和键 E 原地进入编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、
 // 有能力 imageops 时，否则提示"请在客户端中使用 / 请升级客户端"）；完成、取消后回到这一页，出了新版本（完成、恢复旧版本）时
@@ -19,7 +26,8 @@
 //
 // 全键盘（Q3，document 上绑，见 onKeydown）：← → ↑ ↓ 上一张、下一张；A 通过并跳到下一张待审；E 修图；R 打开驳回面板
 // （1–9 勾选原因、Tab 到说明框、Enter 确认、Esc 取消）；空格 适合窗口和 100% 切换；+ − 0 缩放；[ ] 向左、向右旋转
-// （不保存）；C 打开或关闭对比；对比时 V 在同一位置切换看另一版（Q2 的"另给一个快捷键"，自定）；Esc 退出对比。
+// （不保存）；C 打开或关闭对比；对比时 V 在同一位置切换看另一版（Q2 的"另给一个快捷键"，自定）；Esc 依次关面板、对比、
+// 批量视图里的多选（再按一次回到看图）。批量视图里只认 Esc。
 // 焦点在输入框时字母键不触发；按住不放的重复按键（e.repeat）一律忽略；带 Ctrl/⌘/Alt 的不处理（留给浏览器）。
 // "同一张图的请求在途时不接受新的操作"：这个文件的审核请求在途时、原图还在加载时（M2-4 须知：status.phase 为
 // loading），不能通过、驳回（翻页、缩放照常）。
@@ -32,15 +40,30 @@
 //
 // 实时（useProjectStream，去抖 300 ms、最多等 1 秒）：`files.changed` 的 file_ids 在列表里的逐个刷新（被改派走的
 // 从待办里消失），不在列表里的、只带 folder_ids 的（超过 500 个文件）按 useMyReviews 的规则核对计数或按文件夹整体重拉；
-// `folders.changed`、`resync`、断线重连整体重拉。M3-7：右栏的归类信息在当前这张的 `files.changed`、任何一条
+// `folders.changed`、`resync`、断线重连整体重拉。M3-7：详情栏的归类信息在当前这张的 `files.changed`、任何一条
 // `catalog.changed` 和整体重拉时重新取（catalogRefresh）。
 //
-// 截图脚本用的属性：data-testid=review-page（data-list、data-stream、data-current、data-phase（当前原图的状态）、
-// data-busy、data-compare、data-prepared（壳里最近一次提前切块的 file_id））；页头 other-projects（data-count）；
-// 标签 review-tab（data-state、data-count、aria-checked），review-tab-low-dpi；范围 review-scope；批量通过 batch-approve。
-import { Columns2Icon, DownloadIcon, LayersIcon, LoaderCircleIcon, RotateCwIcon, SlidersHorizontalIcon, XIcon } from '@lucide/vue'
+// 截图脚本用的属性：data-testid=review-page（data-list、data-stream、data-current、data-phase（当前原图的状态）、data-seen、
+// data-busy、data-compare、data-mode（view / batch）、data-prepared（壳里最近一次提前切块的 file_id））；范围 review-scope
+// （data-folder-id；下拉里 review-scope-all、review-scope-folder、review-refresh、other-projects（data-count）、other-project）；
+// 进度 review-progress（data-all、data-open、data-approved、data-rejected、data-low-dpi）；小条 review-hint（里面
+// viewer-prev-reject、review-compare、review-hint-low-dpi、review-cover-only、review-blocked、compare-mode-side、
+// compare-mode-toggle、compare-close）；工具栏 viewer-zoom-out、viewer-zoom、viewer-zoom-in、viewer-rotate-left、
+// viewer-rotate-right、review-edit、review-batch-open、review-info-toggle；详情栏 review-right；批量 batch-bar
+// （data-selected、data-eligible）、batch-back、batch-select-all、batch-approve。
+import {
+  ChevronDownIcon,
+  ChevronLeftIcon,
+  InfoIcon,
+  LayoutGridIcon,
+  LoaderCircleIcon,
+  MinusIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  RotateCwIcon,
+} from '@lucide/vue'
 import { useEventListener } from '@vueuse/core'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
@@ -51,26 +74,32 @@ import {
   approveMany,
   getFileReviews,
   getReviewSettings,
+  listMyReviews,
   MAX_APPROVE_FILE_IDS,
   reopenFile,
   submitReview,
 } from '@/api/reviews'
-import type { FileReviews, MyReviewItem, MyReviewState, ProjectEvent, ReviewSettings, SnapshotItem } from '@/api/types'
+import type { FileReviews, MyReviewFolder, MyReviewItem, ProjectEvent, ReviewSettings, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import ImageEditor from '@/components/imageedit/ImageEditor.vue'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import CompareViewer, { type CompareSide, type CompareSideKey } from '@/components/viewer/CompareViewer.vue'
 import ImageViewer, { type ViewerStatus, type ViewerView } from '@/components/viewer/ImageViewer.vue'
-import { staleInfo, viewerModeLabel, viewerStatusText } from '@/components/viewer/viewer-status'
-import ViewerToolbar from '@/components/viewer/ViewerToolbar.vue'
+import { staleInfo } from '@/components/viewer/viewer-status'
 import PageHeader from '@/components/app/PageHeader.vue'
 import StreamStatus from '@/components/app/StreamStatus.vue'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { useSelection } from '@/composables/useSelection'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { shellImages } from '@/lib/client'
-import { formatSpec } from '@/lib/files'
 import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
 import { prepareTiles } from '@/lib/image-cache'
 import { currentOriginalUrl, openOriginal, urlFresh } from '@/lib/original'
@@ -81,8 +110,9 @@ import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
 
 import ReviewActions from './ReviewActions.vue'
+import ReviewBatch from './ReviewBatch.vue'
 import ReviewDetail from './ReviewDetail.vue'
-import ReviewList from './ReviewList.vue'
+import ReviewStrip from './ReviewStrip.vue'
 import { defaultComparePair, previousRejection, rejectionForSnapshot } from './review-file'
 import { REFRESH_FILES_MAX, useMyReviews } from './useMyReviews'
 import { useReviewKeys } from './useReviewKeys'
@@ -96,8 +126,6 @@ const router = useRouter()
 // ---------- 范围和列表 ----------
 
 const folderScope = computed(() => (typeof route.query.folder === 'string' && route.query.folder ? route.query.folder : null))
-const stateFilter = ref<MyReviewState>('open')
-const lowDpi = ref(false)
 /**
  * 刚在切换器里换了项目、地址栏里还是原来项目的文件夹（正在 router.replace 清掉）：这期间范围按整个项目算，免得拿
  * 新项目配旧文件夹去取，得到 404 和"文件夹不在当前项目里"的提示（审查第 1 轮）。
@@ -110,20 +138,14 @@ const list = useMyReviews(
       ? {
           projectId: project.current.id,
           folderId: switchingProject.value ? null : folderScope.value,
-          state: stateFilter.value,
-          lowDpi: lowDpi.value,
+          // 不筛状态：审过的留在原位（变淡）。状态、DPI 不足这两个筛选 M17-4 去掉了，接口参数留着不用。
+          state: 'all',
+          lowDpi: false,
         }
       : null,
   () => session.me?.id ?? null,
   () => currentId.value,
 )
-
-const TABS: { state: MyReviewState; label: string }[] = [
-  { state: 'all', label: '全部' },
-  { state: 'open', label: '待审' },
-  { state: 'rejected', label: '驳回' },
-  { state: 'approved', label: '通过' },
-]
 
 /** 换了范围之后的第一批数据：当前文件不在里面时选第一个待审的（而不是"原来位置上的那个"）。 */
 let pickFresh = true
@@ -147,8 +169,15 @@ watch(
 )
 
 const items = computed(() => list.items.value)
-const selection = useSelection(() => items.value.map((i) => i.file_id))
-watch(items, () => selection.prune())
+/** 看图，还是批量视图。 */
+const mode = ref<'view' | 'batch'>('view')
+/** 详情栏开着没有（默认收起）。 */
+const infoOpen = ref(false)
+/** 当前范围里已经加载的待审（批量视图列的就是它们）。 */
+const pendingItems = computed(() => items.value.filter((i) => i.status === 'open'))
+/** 批量视图里选中的页。 */
+const selection = useSelection(() => pendingItems.value.map((i) => i.file_id))
+watch(pendingItems, () => selection.prune())
 
 /**
  * 范围文件夹自己的名字和路径（验收第 1 轮：按各项路径的公共前缀算，范围是上层文件夹、文件都在同一个子文件夹里时会
@@ -221,8 +250,10 @@ watch(
     }
     if (pickFresh || !id) {
       pickFresh = false
-      const first = list_.find((it) => it.status === 'open') ?? list_[0]!
-      goTo(first.file_id, false)
+      const first = list_.find((it) => it.status === 'open')
+      goTo((first ?? list_[0]!).file_id)
+      // 已加载的都审过了、后面还有没加载的待审：接着往后取，找到第一张待审。
+      if (!first) void seekFirstPending()
       return
     }
     // 当前文件不在了（改派走了、删了）：看原来位置上的那个。
@@ -230,20 +261,28 @@ watch(
   },
 )
 
-const listRef = ref<InstanceType<typeof ReviewList> | null>(null)
-
-function goTo(fileId: string, scroll = true) {
+/** 看这一页（缩略图那一排自己跟着滚到它）。 */
+function goTo(fileId: string) {
   currentId.value = fileId
-  selection.set([fileId])
   const i = list.indexOf.value.get(fileId)
   if (i !== undefined) lastIndex = i
-  if (scroll) void nextTick(() => listRef.value?.scrollToFile(fileId))
 }
 
-function activate(fileId: string) {
-  currentId.value = fileId
-  const i = list.indexOf.value.get(fileId)
-  if (i !== undefined) lastIndex = i
+/** 打开时已加载的那些都审过了：往后一页一页取，直到出现待审的（最多 SEEK_PAGES 页），跳过去。用户自己换了页就停。 */
+const SEEK_PAGES = 20
+async function seekFirstPending() {
+  const from = currentId.value
+  for (let n = 0; n < SEEK_PAGES; n++) {
+    if (!alive || currentId.value !== from || !list.hasMore.value || !(list.counts.value?.open ?? 0)) return
+    const progressed = await list.loadMore()
+    if (currentId.value !== from) return
+    const first = items.value.find((it) => it.status === 'open')
+    if (first) {
+      goTo(first.file_id)
+      return
+    }
+    if (!progressed) return
+  }
 }
 
 /** 上一张、下一张（到底了先加载下一页）。 */
@@ -302,7 +341,7 @@ async function jumpAfterReview(fileId: string) {
     if (!progressed) break
   }
   if (next) goTo(next)
-  else if (list.hasMore.value) toast.info('后面还有没加载出来的文件，请稍后在列表里往下翻', { id: 'all-done' })
+  else if (list.hasMore.value) toast.info('后面还有没加载出来的页', { id: 'all-done' })
   else toast.success(folderScope.value ? '这个文件夹里分给你的都审完了' : '分给你的都审完了', { id: 'all-done' })
 }
 
@@ -314,7 +353,7 @@ const nextTarget = computed(() => {
   return items.value[currentIndex.value + 1]?.file_id ?? null
 })
 
-// 当前这张和下一张的图片信息：登记成一个可见范围（和列表的可见范围分开），所以列表里这一行滚出视野之后，事件
+// 当前这张和下一张的图片信息：登记成一个可见范围（和缩略图的可见范围分开），所以缩略图里这一张滚出视野之后，事件
 // invalidate 时照样重取（重扫出新版本时查看器跟着换）、快过期时照样续、缓存满了也不淘汰（验收第 1 轮）。
 // 下一张先取好信息，切过去时不用等 batch。
 const CURRENT_OWNER = 'review-current'
@@ -452,9 +491,9 @@ const view = ref<ViewerView | null>(null)
 /** 当前文件的原图状态（对比时取右侧，即当前版本那一侧）。 */
 const viewerStatus = ref<{ fileId: string; status: ViewerStatus } | null>(null)
 
-// 换文件的那一刻清掉（之后的状态事件才算这个文件的）。
+// 换文件的那一刻清掉（之后的状态事件才算这个文件的）；进出批量视图时查看器是重新建的，也清掉。
 watch(
-  currentId,
+  [currentId, mode],
   () => {
     viewerStatus.value = null
   },
@@ -475,13 +514,6 @@ const loadStep = computed(() => (viewerStatus.value && viewerStatus.value.fileId
 function target() {
   return compare.value ? compareRef.value : viewerRef.value
 }
-
-const statusText = computed(() =>
-  viewerStatus.value?.fileId === currentId.value ? viewerStatusText(viewerStatus.value?.status) : '',
-)
-const modeLabel = computed(() =>
-  viewerStatus.value?.fileId === currentId.value ? viewerModeLabel(viewerStatus.value?.status) : '',
-)
 
 // ---------- 对比（C） ----------
 
@@ -652,30 +684,21 @@ const canAct = computed(() => {
   return seen.value === 'original' || seen.value === 'cover' || seen.value === 'cover-confirm'
 })
 
-/** 操作区按钮上方的提示：不能审的原因，或者"只看了封面"。 */
-const actionHint = computed(() => {
+/** 图上方小条里的一句：现在为什么不能审。warn：要人留意的（橙色），其余是灰字。 */
+const actionHint = computed<{ text: string; warn?: boolean } | null>(() => {
   const it = current.value
   if (!it || !isPending(it)) return null
-  if (busyIds.has(it.file_id)) return '正在提交…'
-  if (!info.value) return '正在取图片信息…'
-  if (compareHidesCurrent.value) return '对比里右边不是当前版本：退出对比后再审'
-  if (compareShowsOld.value) return '正在看上一轮的版本：切回当前版本再审'
-  switch (seen.value) {
-    case 'loading':
-      return '原图加载完才能审'
-    case 'none':
-      return '没看到这一版（原图和封面都没显示出来），不能审'
-    case 'cover':
-      return '原图太大或看不了，只看了封面'
-    case 'cover-confirm':
-      return '原图没加载出来，只看了封面；审之前会再确认一次'
-    default:
-      return null
-  }
+  if (busyIds.has(it.file_id)) return { text: '正在提交…' }
+  if (!info.value) return null
+  if (compareHidesCurrent.value) return { text: '右边不是当前版本，退出对比再审', warn: true }
+  if (compareShowsOld.value) return { text: '正在看上一轮，切回当前版本再审', warn: true }
+  if (seen.value === 'loading') return { text: '原图加载中' }
+  if (seen.value === 'none') return { text: '没看到这一版，不能审', warn: true }
+  return null
 })
 
 // 只看了封面（原图没显示出来）时，审之前先确认；同一个文件的同一版确认过一次就不再问。
-const coverConfirm = reactive({ open: false, action: 'approve' as 'approve' | 'reject', key: '', reason: null as string | null })
+const coverConfirm = reactive({ open: false, action: 'approve' as 'approve' | 'reject', key: '' })
 let coverConfirmedKey = ''
 const currentKey = () => `${currentId.value ?? ''}|${info.value?.snapshot_id ?? ''}`
 
@@ -687,30 +710,30 @@ function needCoverConfirm(): boolean {
 function requestApprove() {
   if (!canAct.value) return
   if (needCoverConfirm()) {
-    Object.assign(coverConfirm, { open: true, action: 'approve', key: currentKey(), reason: null })
+    Object.assign(coverConfirm, { open: true, action: 'approve', key: currentKey() })
     return
   }
   void approve()
 }
 
-/** R、"驳回重扫"按钮、点原因（reason：点的是哪个原因，打开面板时勾上）。 */
-function requestReject(reason?: string | null) {
+/** R、"驳回"按钮。 */
+function requestReject() {
   if (!canAct.value) return
   if (needCoverConfirm()) {
-    Object.assign(coverConfirm, { open: true, action: 'reject', key: currentKey(), reason: reason ?? null })
+    Object.assign(coverConfirm, { open: true, action: 'reject', key: currentKey() })
     return
   }
-  openRejectPanel(reason)
+  openRejectPanel()
 }
 
 function onCoverConfirmed() {
-  const { action, key, reason } = coverConfirm
+  const { action, key } = coverConfirm
   coverConfirm.open = false
   // 确认框开着的时候换了文件或版本：不做。
   if (key !== currentKey()) return
   coverConfirmedKey = key
   if (action === 'approve') void approve()
-  else openRejectPanel(reason)
+  else openRejectPanel()
 }
 
 watch(currentKey, () => {
@@ -794,10 +817,10 @@ async function reject(payload: { reasons: string[]; comment: string | null }) {
   }
 }
 
-function openRejectPanel(reason?: string | null) {
+function openRejectPanel() {
   if (!canAct.value) return
   if (settingsError.value && project.currentId) void loadSettings(project.currentId)
-  actionsRef.value?.openPanel(reason)
+  actionsRef.value?.openPanel()
 }
 
 // 撤回通过（Q8）：只对我通过的、现在仍是这一行结论的（is_current）。
@@ -838,16 +861,41 @@ async function doReopen() {
   }
 }
 
-// 批量通过（Q9）：选中的里分给自己的待审，最多 500 个，一个事务。
-const selectedItems = computed(() => items.value.filter((i) => selection.isSelected(i.file_id)))
-const batchEligible = computed(() => selectedItems.value.filter((i) => isPending(i) && !busyIds.has(i.file_id)))
+// 批量通过（Q9）：批量视图里选中的待审，最多 500 个，一个事务。
+const selectedItems = computed(() => pendingItems.value.filter((i) => selection.isSelected(i.file_id)))
+const batchEligible = computed(() => selectedItems.value.filter((i) => !busyIds.has(i.file_id)))
+const allSelected = computed(() => pendingItems.value.length > 0 && selection.count.value >= Math.min(pendingItems.value.length, MAX_APPROVE_FILE_IDS))
+
+function openBatch() {
+  closeCompare()
+  selection.clear()
+  mode.value = 'batch'
+}
+
+function closeBatch() {
+  selection.clear()
+  mode.value = 'view'
+}
+
+/** "全选"：已加载的待审都选上（一次最多通过 500 个，多了只选前 500 个）；已经全选时是取消。 */
+function toggleSelectAll() {
+  if (allSelected.value) {
+    selection.clear()
+    return
+  }
+  const ids = pendingItems.value.map((i) => i.file_id)
+  if (ids.length > MAX_APPROVE_FILE_IDS) {
+    selection.set(ids.slice(0, MAX_APPROVE_FILE_IDS))
+    toast.info(`一次最多通过 ${MAX_APPROVE_FILE_IDS} 页，已选前 ${MAX_APPROVE_FILE_IDS} 页`, { id: 'batch-max' })
+  } else selection.set(ids)
+}
 const confirmBatch = reactive({ open: false, loading: false, ids: [] as string[], skipped: 0 })
 
 function askBatch() {
   const ids = batchEligible.value.map((i) => i.file_id)
   if (!ids.length) return
   if (ids.length > MAX_APPROVE_FILE_IDS) {
-    toast.error(`一次最多批量通过 ${MAX_APPROVE_FILE_IDS} 个，现在选了 ${ids.length} 个待审的`)
+    toast.error(`一次最多通过 ${MAX_APPROVE_FILE_IDS} 页，现在选了 ${ids.length} 页`)
     return
   }
   confirmBatch.ids = ids
@@ -873,11 +921,11 @@ async function doBatch() {
     confirmBatch.open = false
     selection.clear()
     toast.success(`已批量通过 ${res.approved} 个文件`)
+    for (const id of ids) busyIds.delete(id)
     const cur = currentId.value
-    if (cur && ids.includes(cur)) {
-      for (const id of ids) busyIds.delete(id)
-      await jumpAfterReview(cur)
-    }
+    if (cur && ids.includes(cur)) await jumpAfterReview(cur)
+    // 这个范围里的待审都通过了：回去看图。
+    if (!pendingItems.value.length && !list.hasMore.value) closeBatch()
   } catch (e) {
     if (isApiError(e, 'conflict')) {
       // M12-1：有页的当前版本不是看到的那一版（刚被修图、恢复或重扫）。
@@ -903,7 +951,7 @@ async function doBatch() {
 }
 
 /**
- * 每页看到的版本（批量通过的 snapshot_ids）：图片信息里的当前版本（列表的封面、查看器用的就是它）；没取过的（没滚到过）
+ * 每页看到的版本（批量通过的 snapshot_ids）：图片信息里的当前版本（缩略图的封面、查看器用的就是它）；没取过的（没滚到过）
  * 现在取一次。有页已经取不到（刚被删除）时不带 snapshot_ids（server 要求一一对应），让 server 照旧报 404。
  */
 async function seenSnapshots(ids: string[]): Promise<Record<string, string> | undefined> {
@@ -929,7 +977,7 @@ const editTarget = ref<EditTarget | null>(null)
 /** 工具栏"修图"、键 E：修当前这一页（完成、取消后回到这里）。 */
 function openEdit() {
   const it = current.value
-  if (!it) return
+  if (!it || mode.value !== 'view') return
   if (!imageEditAvailable()) {
     toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
     return
@@ -938,7 +986,7 @@ function openEdit() {
   editTarget.value = { file_id: it.file_id, file_name: it.file_name, review_status: it.review_status, review_round: it.review_round }
 }
 
-/** 编辑器出了新版本：重取图片信息（查看器换成新版本）、版本和审核记录，列表刷新这一行。 */
+/** 编辑器出了新版本：重取图片信息（查看器换成新版本）、版本和审核记录，缩略图那一排刷新这一页。 */
 function onEdited(e: { fileId: string }) {
   images.invalidate([e.fileId])
   void list.refreshFiles([e.fileId])
@@ -956,15 +1004,24 @@ async function downloadOriginal(side?: CompareSideKey) {
 
 // ---------- 键盘（Q3，键位和规则见 useReviewKeys.ts） ----------
 
+const viewing = () => mode.value === 'view'
 useReviewKeys({
   enabled: () => !!project.current && !editTarget.value,
   panel: () => actionsRef.value,
-  viewer: () => target(),
-  step: (delta) => void step(delta),
-  approve: () => requestApprove(),
-  openReject: () => requestReject(),
+  viewer: () => (viewing() ? target() : null),
+  step: (delta) => {
+    if (viewing()) void step(delta)
+  },
+  approve: () => {
+    if (viewing()) requestApprove()
+  },
+  openReject: () => {
+    if (viewing()) requestReject()
+  },
   edit: () => openEdit(),
-  toggleCompare,
+  toggleCompare: () => {
+    if (viewing()) toggleCompare()
+  },
   // 并排时第一次按 V：切到同位切换，直接显示左边（上一轮）；之后在两边之间切换（验收第 1 轮）。
   toggleSide: () => {
     if (!compare.value) return
@@ -974,8 +1031,8 @@ useReviewKeys({
     } else compareRef.value?.toggleSide()
   },
   escape: () => {
+    if (!viewing()) return () => (selection.count.value ? selection.clear() : closeBatch())
     if (compare.value || compareLoading.value) return () => closeCompare()
-    if (selection.count.value > 1 && currentId.value) return () => selection.set([currentId.value!])
     return null
   },
 })
@@ -986,9 +1043,9 @@ const pendingFiles = new Set<string>()
 const pendingFolderOnly = new Set<string>()
 let pendingFolders = false
 let pendingFull = false
-/** M3-7：收到 `catalog.changed`（档号、题名、页序可能变了），右栏的归类信息要重新取。 */
+/** M3-7：收到 `catalog.changed`（档号、题名、页序可能变了），详情栏的归类信息要重新取。 */
 let pendingCatalog = false
-/** M3-7：右栏"归类信息（只读）"的刷新令牌。 */
+/** M3-7：详情栏"归类信息"的刷新令牌。 */
 const catalogRefresh = ref(0)
 const batch = useEventBatch(applyEvents)
 
@@ -1013,7 +1070,7 @@ async function applyEvents() {
   pendingFiles.clear()
   pendingFolderOnly.clear()
   const cur = currentId.value
-  // 归类信息：catalog.changed 不带文件，任何一条都重新取当前这张的（一次 1 ms 左右）；当前这张的 files.changed
+  // 归类信息（详情栏）：catalog.changed 不带文件，任何一条都重新取当前这张的（一次 1 ms 左右）；当前这张的 files.changed
   // （挂接、移出）在下面和版本、审核记录一起刷新。
   if (pendingCatalog || full) catalogRefresh.value++
   pendingCatalog = false
@@ -1034,7 +1091,7 @@ async function applyEvents() {
     const need = await list.refreshFiles(inList)
     const gone = [...before.values()].filter((it) => it.status === 'open' && !list.indexOf.value.has(it.file_id))
     if (gone.length === 1) toast.info(`「${gone[0]!.file_name}」已不再分给你（改派给别人或被删除），已从待办里移除`)
-    else if (gone.length > 1) toast.info(`${gone.length} 个待审文件已不再分给你（改派给别人或被删除），已从待办里移除`)
+    else if (gone.length > 1) toast.info(`${gone.length} 页待审已不再分给你（改派给别人或被删除），已从待办里移除`)
     if (need) await list.reload()
   }
   // 不在列表里的文件、只带文件夹的事件：可能有新分给我的，或者被筛掉的那几种变了。
@@ -1066,9 +1123,9 @@ const stream = useProjectStream(() => project.currentId, {
   },
 })
 
-// 范围变了（项目、文件夹、状态标签、DPI 不足）：从第一页重新取。放在最后：immediate 的第一次调用要用到上面的变量。
+// 范围变了（项目、文件夹）：从第一页重新取。放在最后：immediate 的第一次调用要用到上面的变量。
 watch(
-  () => [project.currentId, folderScope.value, stateFilter.value, lowDpi.value] as const,
+  () => [project.currentId, folderScope.value] as const,
   async ([pid]) => {
     if (pid !== lastProjectId) {
       const switched = lastProjectId !== null
@@ -1077,7 +1134,8 @@ watch(
       if (switched) {
         currentId.value = null
         closeCompare()
-        selection.clear()
+        closeBatch()
+        allFolders.value = null
         if (folderScope.value) {
           // 用户在切换器里换了项目：范围（文件夹）属于原来的项目，回到整个项目（地址变了会再进来一次）。
           // 换地址期间这个 watch 再进来时跳过（见下面），换完在这里取新项目的列表。
@@ -1125,21 +1183,66 @@ const otherProjectRows = computed(() =>
     return { ...p, code: pr?.project_code ?? '', name: pr?.project_name ?? '（未知项目）' }
   }),
 )
-const otherOpen = ref(false)
 
-const tabCount = (s: MyReviewState) => (list.counts.value ? list.counts.value[s] : null)
-const spec = computed(() => (info.value ? formatSpec(info.value) : ''))
-const positionText = computed(() => {
-  if (currentIndex.value < 0) return ''
-  return `${currentIndex.value + 1} / ${items.value.length}${list.hasMore.value ? '+' : ''}`
-})
+// 文件夹下拉：没缩范围时就是这次列表带回来的（有我的页的文件夹）；缩到一个文件夹之后列表只带这个子树的，打开下拉时另取
+// 一次整个项目的（只要 1 行）。
+const allFolders = ref<{ folders: MyReviewFolder[]; open: number } | null>(null)
+let allFoldersSeq = 0
+async function onScopeMenu(open: boolean) {
+  const pid = project.currentId
+  if (!open || !pid || !folderScope.value) return
+  const my = ++allFoldersSeq
+  try {
+    const res = await listMyReviews({ project_id: pid, limit: 1 }, HANDLE_ALL)
+    if (my === allFoldersSeq && project.currentId === pid) allFolders.value = { folders: res.folders, open: res.counts.open }
+  } catch {
+    // 取不到就只列当前范围里的。
+  }
+}
+const scopeFolders = computed(() => (folderScope.value && allFolders.value ? allFolders.value.folders : list.folders.value))
+/** "全部"后面的数：整个项目里我的待审。 */
+const projectOpen = computed(() => (folderScope.value ? (allFolders.value?.open ?? null) : (list.counts.value?.open ?? null)))
+/** 文件夹的上一级路径（重名的文件夹靠它分清；最前面的项目根不写）。 */
+function parentPath(f: MyReviewFolder): string {
+  return f.folder_path.split('/').slice(1, -1).join(' / ')
+}
 
-const emptyText = computed(() => {
-  const tab = TABS.find((t) => t.state === stateFilter.value)?.label ?? ''
-  // "DPI"前留空格（中文和英文之间）：没有 DPI 不足的文件。
-  const what = lowDpi.value ? ` DPI 不足、${tab === '全部' ? '' : tab}` : tab === '全部' ? '' : tab
-  return `没有${what ? `${what.replace(/、$/, '')}的` : '分给你的'}文件`
+/** 进度：当前范围里分给我的，审了多少。 */
+const progress = computed(() => {
+  const c = list.counts.value
+  return c ? { done: c.all - c.open, all: c.all } : null
 })
+const currentLowDpi = computed(() => {
+  const dpi = info.value?.dpi ?? current.value?.dpi
+  return dpi != null && dpi < list.lowDpiThreshold.value ? dpi : null
+})
+/** 这一行驳回时选的原因（已驳回的页在按钮的位置显示）。 */
+const rejectedReasons = computed(() => {
+  const it = current.value
+  if (!it || it.result !== 'rejected' || !detailForCurrent.value || !detail.reviews) return null
+  return detail.reviews.reviews.find((r) => r.assignment_id === it.assignment_id)?.reject_reasons ?? null
+})
+const zoomText = computed(() => {
+  if (!view.value || view.value.zoom == null || view.value.fitted) return '适合'
+  return `${Math.round(view.value.zoom * 100)}%`
+})
+const showPrevReject = computed(() => !!prevReject.value && (current.value?.review_round ?? 1) > 1)
+const coverOnly = computed(() => seen.value === 'cover' || seen.value === 'cover-confirm')
+const reloadFailed = computed(() => list.state.value === 'ready' && !!list.error.value)
+/** 图上方的小条有没有东西可放。 */
+const hintVisible = computed(
+  () =>
+    !!currentId.value &&
+    !missing.value &&
+    (!!compare.value ||
+      compareLoading.value ||
+      showPrevReject.value ||
+      currentLowDpi.value != null ||
+      coverOnly.value ||
+      !!actionHint.value ||
+      !!view.value?.rotation ||
+      reloadFailed.value),
+)
 </script>
 
 <template>
@@ -1153,48 +1256,138 @@ const emptyText = computed(() => {
     :data-seen="seen"
     :data-busy="busyIds.size ? 'true' : undefined"
     :data-compare="compare ? 'on' : 'off'"
+    :data-mode="mode"
     :data-prepared="lastPrepared ?? undefined"
   >
-    <PageHeader title="审核">
-      <template #meta>
-        <span v-if="list.counts.value" class="shrink-0 text-xs text-muted-foreground" data-testid="review-head-counts">
-          待审 {{ list.counts.value.open.toLocaleString() }} · 共 {{ list.counts.value.all.toLocaleString() }} 个分给我
+    <!-- 工具栏：看图 -->
+    <PageHeader v-if="mode === 'view'" title="审核">
+      <template v-if="project.current" #meta>
+        <DropdownMenu @update:open="onScopeMenu">
+          <DropdownMenuTrigger as-child>
+            <button
+              type="button"
+              class="inline-flex h-7 max-w-64 shrink-0 items-center gap-1 rounded-[7px] bg-fill px-2.5 text-sm font-medium hover:bg-fill-strong"
+              data-testid="review-scope"
+              :data-folder-id="folderScope ?? undefined"
+            >
+              <span class="truncate">{{ scopeName ?? '全部' }}</span>
+              <ChevronDownIcon class="size-3.5 shrink-0 text-muted-foreground" />
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="start" class="max-h-[70vh] w-72">
+            <DropdownMenuItem data-testid="review-scope-all" :data-on="folderScope ? undefined : 'true'" @select="scopeTo(null)">
+              <span class="min-w-0 flex-1 truncate" :class="folderScope ? '' : 'font-medium'">全部</span>
+              <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ projectOpen?.toLocaleString() ?? '' }}</span>
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              v-for="f in scopeFolders"
+              :key="f.folder_id"
+              :title="`/${f.folder_path}`"
+              data-testid="review-scope-folder"
+              :data-folder-id="f.folder_id"
+              :data-open="f.counts.open"
+              :data-all="f.counts.all"
+              :data-on="f.folder_id === folderScope ? 'true' : undefined"
+              @select="scopeTo(f.folder_id)"
+            >
+              <span class="min-w-0 flex-1 truncate">
+                <span :class="f.folder_id === folderScope ? 'font-medium' : ''">{{ f.folder_name }}</span>
+                <span v-if="parentPath(f)" class="ml-1.5 text-xs text-faint">{{ parentPath(f) }}</span>
+              </span>
+              <span class="shrink-0 text-xs tabular-nums" :class="f.counts.open ? 'text-muted-foreground' : 'text-faint'">{{ f.counts.open.toLocaleString() }}</span>
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem data-testid="review-refresh" @select="list.reload()">刷新</DropdownMenuItem>
+            <template v-if="list.otherOpen.value > 0">
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel class="font-normal text-muted-foreground" data-testid="other-projects" :data-count="list.otherOpen.value">
+                其他项目还有 {{ list.otherOpen.value.toLocaleString() }} 个待审
+              </DropdownMenuLabel>
+              <DropdownMenuItem v-for="p in otherProjectRows" :key="p.project_id" data-testid="other-project" @select="project.select(p.project_id)">
+                <span class="min-w-0 flex-1 truncate">
+                  {{ p.name }}<span class="ml-1.5 text-xs text-faint">{{ p.code }}<template v-if="p.status === 'archived'"> · 已归档</template></span>
+                </span>
+                <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ p.open.toLocaleString() }}</span>
+              </DropdownMenuItem>
+            </template>
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <span
+          v-if="progress"
+          class="shrink-0 text-xs text-muted-foreground tabular-nums"
+          data-testid="review-progress"
+          :data-all="list.counts.value?.all"
+          :data-open="list.counts.value?.open"
+          :data-approved="list.counts.value?.approved"
+          :data-rejected="list.counts.value?.rejected"
+          :data-low-dpi="list.counts.value?.low_dpi"
+        >
+          已审 {{ progress.done.toLocaleString() }} / {{ progress.all.toLocaleString() }}
         </span>
-        <Popover v-if="list.otherOpen.value > 0" v-model:open="otherOpen">
-          <PopoverTrigger as-child>
-            <button
-              type="button"
-              class="inline-flex shrink-0 items-center gap-1 text-xs leading-6 text-info hover:underline"
-              data-testid="other-projects"
-              :data-count="list.otherOpen.value"
-            >
-              其他项目还有 {{ list.otherOpen.value.toLocaleString() }} 个待审
-            </button>
-          </PopoverTrigger>
-          <PopoverContent align="start" class="w-80 gap-2 p-2">
-            <button
-              v-for="p in otherProjectRows"
-              :key="p.project_id"
-              type="button"
-              class="flex items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm hover:bg-muted"
-              data-testid="other-project"
-              @click="
-                otherOpen = false;
-                project.select(p.project_id)
-              "
-            >
-              <span class="font-mono text-xs text-muted-foreground">{{ p.code }}</span>
-              <span class="min-w-0 flex-1 truncate">{{ p.name }}</span>
-              <span v-if="p.status === 'archived'" class="shrink-0 rounded bg-muted px-1 text-2xs text-muted-foreground">已归档</span>
-              <span class="shrink-0 font-mono text-xs">{{ p.open.toLocaleString() }}</span>
-            </button>
-          </PopoverContent>
-        </Popover>
       </template>
-      <template #actions>
-        <StreamStatus v-if="project.current" :state="stream.state.value" />
+      <template v-if="project.current" #actions>
+        <Button variant="ghost" size="icon" :disabled="!currentId" aria-label="缩小" data-testid="viewer-zoom-out" @mousedown.prevent @click="target()?.zoomOut()">
+          <MinusIcon />
+        </Button>
+        <button
+          type="button"
+          class="h-7 w-11 shrink-0 rounded-[7px] text-center text-xs text-muted-foreground tabular-nums hover:bg-fill disabled:opacity-40"
+          :disabled="!currentId"
+          title="适合窗口 / 100%"
+          data-testid="viewer-zoom"
+          @mousedown.prevent
+          @click="target()?.toggleFit()"
+        >
+          {{ zoomText }}
+        </button>
+        <Button variant="ghost" size="icon" :disabled="!currentId" aria-label="放大" data-testid="viewer-zoom-in" @mousedown.prevent @click="target()?.zoomIn()">
+          <PlusIcon />
+        </Button>
+        <Button variant="ghost" size="icon" :disabled="!currentId" aria-label="向左转" title="向左转（只转视图）" data-testid="viewer-rotate-left" @mousedown.prevent @click="target()?.rotateLeft()">
+          <RotateCcwIcon />
+        </Button>
+        <Button variant="ghost" size="icon" :disabled="!currentId" aria-label="向右转" title="向右转（只转视图）" data-testid="viewer-rotate-right" @mousedown.prevent @click="target()?.rotateRight()">
+          <RotateCwIcon />
+        </Button>
+        <Button variant="outline" :disabled="!current" data-testid="review-edit" @mousedown.prevent @click="openEdit()">修图</Button>
+        <Button variant="ghost" size="icon" :disabled="!pendingItems.length" aria-label="批量" title="批量" data-testid="review-batch-open" @mousedown.prevent @click="openBatch()">
+          <LayoutGridIcon />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="详情"
+          title="详情"
+          :class="infoOpen ? 'bg-fill-strong text-primary' : ''"
+          :aria-pressed="infoOpen"
+          data-testid="review-info-toggle"
+          @mousedown.prevent
+          @click="infoOpen = !infoOpen"
+        >
+          <InfoIcon />
+        </Button>
+        <StreamStatus :state="stream.state.value" />
       </template>
     </PageHeader>
+
+    <!-- 工具栏：批量 -->
+    <header
+      v-else
+      class="flex h-[52px] shrink-0 items-center gap-2.5 border-b px-4"
+      data-testid="batch-bar"
+      :data-selected="selection.count.value"
+      :data-eligible="batchEligible.length"
+    >
+      <Button variant="ghost" class="-ml-2 px-2" data-testid="batch-back" @mousedown.prevent @click="closeBatch()"><ChevronLeftIcon />审核</Button>
+      <span class="text-xs text-muted-foreground tabular-nums">
+        待审 {{ (list.counts.value?.open ?? pendingItems.length).toLocaleString() }} 页 · 选中 {{ selection.count.value.toLocaleString() }} 页
+      </span>
+      <div class="flex-1" />
+      <Button variant="ghost" :disabled="!pendingItems.length" data-testid="batch-select-all" @mousedown.prevent @click="toggleSelectAll()">
+        {{ allSelected ? '取消全选' : '全选' }}
+      </Button>
+      <Button :disabled="batchEligible.length === 0" data-testid="batch-approve" @mousedown.prevent @click="askBatch()">通过选中的</Button>
+    </header>
 
     <!-- 项目还在加载 / 没有能进的项目 -->
     <div v-if="!project.current" class="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
@@ -1207,299 +1400,171 @@ const emptyText = computed(() => {
       </div>
     </div>
 
-    <div v-else class="flex min-h-0 flex-1">
-      <!-- 左：我的待办 -->
-      <aside class="flex w-72 shrink-0 flex-col border-r bg-sidebar/60" data-testid="review-left">
-        <div class="shrink-0 border-b px-3 pt-2.5 pb-2">
-          <div class="flex items-center gap-1.5" data-testid="review-scope" :data-folder-id="folderScope ?? undefined">
-            <b class="min-w-0 truncate text-sm font-semibold text-foreground">{{ scopeName ?? project.current.project_name }}</b>
-            <button
-              v-if="folderScope"
-              type="button"
-              class="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-2xs leading-5 text-muted-foreground hover:bg-muted hover:text-foreground"
-              title="看整个项目"
-              data-testid="review-scope-clear"
-              @click="scopeTo(null)"
-            >
-              <XIcon class="size-3" />整个项目
-            </button>
-            <span class="flex-1" />
-            <button
-              type="button"
-              class="shrink-0 rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
-              title="刷新列表"
-              data-testid="review-refresh"
-              @click="list.reload()"
-            >
-              <RotateCwIcon class="size-3.5" />
-            </button>
-          </div>
-          <div class="mt-0.5 text-xs text-muted-foreground">
-            {{ folderScope ? '只看这个文件夹（含子文件夹）' : '整个项目' }} · 分给我
-            {{ list.counts.value ? list.counts.value.all.toLocaleString() : '…' }} 个
-          </div>
-          <div class="mt-2 flex flex-wrap gap-1" role="radiogroup" aria-label="按状态筛选">
-            <button
-              v-for="t in TABS"
-              :key="t.state"
-              type="button"
-              role="radio"
-              :aria-checked="stateFilter === t.state"
-              class="rounded-md px-2 text-xs leading-6"
-              :class="stateFilter === t.state ? 'bg-fill-strong font-medium text-foreground' : 'text-muted-foreground hover:bg-fill'"
-              data-testid="review-tab"
-              :data-state="t.state"
-              :data-count="tabCount(t.state) ?? ''"
-              @click="stateFilter = t.state"
-            >
-              {{ t.label }} {{ tabCount(t.state) ?? '' }}
-            </button>
-            <button
-              type="button"
-              role="checkbox"
-              :aria-checked="lowDpi"
-              class="rounded-md px-2 text-xs leading-6 text-warn"
-              :class="lowDpi ? 'bg-fill-strong font-medium' : 'hover:bg-fill'"
-              data-testid="review-tab-low-dpi"
-              :data-count="list.counts.value?.low_dpi ?? ''"
-              :title="`当前版本的 DPI 低于 ${list.lowDpiThreshold.value}（读不出的不算）`"
-              @click="lowDpi = !lowDpi"
-            >
-              DPI 不足 {{ list.counts.value?.low_dpi ?? '' }}
-            </button>
-          </div>
-        </div>
+    <!-- 批量：当前范围里的待审 -->
+    <template v-else-if="mode === 'batch'">
+      <ReviewBatch
+        v-if="pendingItems.length"
+        :items="pendingItems"
+        :selection="selection"
+        :has-more="list.hasMore.value"
+        :loading-more="list.loadingMore.value"
+        @load-more="list.autoLoadMore()"
+      />
+      <div v-else class="flex flex-1 items-center justify-center text-sm text-muted-foreground" data-testid="batch-empty">没有待审的页</div>
+    </template>
 
-        <!-- 整体重拉失败（列表里还是原来的内容）：提示，带"重试"（另外会自动再试一次） -->
-        <div
-          v-if="list.state.value === 'ready' && list.error.value"
-          class="flex shrink-0 items-center gap-1.5 border-b bg-destructive-soft px-3 py-1.5 text-xs text-destructive"
-          data-testid="review-reload-error"
-        >
-          <span class="min-w-0 flex-1 truncate" :title="errorMessage(list.error.value)">列表刷新失败：{{ errorMessage(list.error.value) }}</span>
-          <button type="button" class="shrink-0 underline" @mousedown.prevent @click="list.reload()">重试</button>
-        </div>
-        <div v-if="list.state.value === 'loading'" class="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
+    <div v-else class="flex min-h-0 flex-1">
+      <!-- 图、驳回 / 通过、一排缩略图 -->
+      <section class="relative flex min-w-0 flex-1 flex-col bg-canvas" data-testid="review-center">
+        <div v-if="list.state.value === 'loading' || list.state.value === 'idle'" class="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
           <LoaderCircleIcon class="size-4 animate-spin" />正在加载…
         </div>
         <div v-else-if="list.state.value === 'error'" class="flex flex-1 flex-col items-center justify-center gap-3 px-4 text-center text-sm">
           <p class="text-destructive">{{ errorMessage(list.error.value) }}</p>
-          <Button variant="outline" size="sm" @click="list.reset()">重试</Button>
+          <Button variant="outline" @click="list.reset()">重试</Button>
         </div>
         <div
           v-else-if="!items.length"
           class="flex flex-1 flex-col items-center justify-center gap-1 px-6 text-center text-sm text-muted-foreground"
           data-testid="review-empty"
         >
-          <span>{{ emptyText }}</span>
-          <span v-if="list.otherOpen.value" class="text-xs">其他项目还有 {{ list.otherOpen.value }} 个待审</span>
+          <span>{{ folderScope ? '这个文件夹里没有分给你的页' : '没有分给你的页' }}</span>
+          <span v-if="list.otherOpen.value" class="text-xs">其他项目还有 {{ list.otherOpen.value.toLocaleString() }} 个待审</span>
+          <span v-if="reloadFailed" class="text-xs text-destructive" data-testid="review-reload-error">
+            刷新失败：{{ errorMessage(list.error.value) }}
+            <button type="button" class="ml-1 underline" @click="list.reload()">重试</button>
+          </span>
         </div>
-        <ReviewList
-          v-else
-          ref="listRef"
-          :items="items"
-          :folders="list.folderById.value"
-          :current-id="currentId"
-          :selection="selection"
-          :low-dpi-threshold="list.lowDpiThreshold.value"
-          :has-more="list.hasMore.value"
-          :loading-more="list.loadingMore.value"
-          :load-more-error="list.loadMoreError.value ? errorMessage(list.loadMoreError.value) : null"
-          :busy-ids="busyIds"
-          :scoped="!!folderScope"
-          @activate="activate"
-          @load-more="list.autoLoadMore()"
-          @retry-more="list.loadMore()"
-          @scope-folder="scopeTo"
-        />
+        <template v-else>
+          <div class="relative flex min-h-0 flex-1">
+            <div v-if="!currentId" class="flex-1" />
+            <div v-else-if="missing" class="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+              文件已不存在（可能刚被删除或移走）
+            </div>
+            <CompareViewer
+              v-else-if="compare"
+              ref="compareRef"
+              v-model:mode="compareMode"
+              v-model:showing="compareShowing"
+              :file-id="compare.fileId"
+              :left="compare.left"
+              :right="compare.right"
+              @status="onCompareStatus"
+              @view="(v) => (view = v)"
+              @download="(side) => downloadOriginal(side)"
+            />
+            <ImageViewer
+              v-else
+              ref="viewerRef"
+              class="min-w-0 flex-1"
+              :file-id="currentId"
+              :info="info"
+              @status="onViewerStatus"
+              @view="(v) => (view = v)"
+              @download="downloadOriginal()"
+            />
 
-        <div class="shrink-0 border-t px-3 py-2" data-testid="batch-bar" :data-selected="selection.count.value" :data-eligible="batchEligible.length">
-          <div v-if="selection.count.value > 1" class="mb-1.5 text-2xs text-muted-foreground">
-            已选 {{ selection.count.value }} 个，其中待审 {{ batchEligible.length }} 个
-            <button type="button" class="ml-1 underline hover:text-foreground" @click="currentId ? selection.set([currentId]) : selection.clear()">取消</button>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            class="w-full"
-            :disabled="batchEligible.length === 0 || selection.count.value < 2"
-            data-testid="batch-approve"
-            @mousedown.prevent
-            @click="askBatch()"
-          >
-            批量通过选中的{{ selection.count.value > 1 ? ` ${batchEligible.length} 个` : '文件' }}
-          </Button>
-        </div>
-      </aside>
-
-      <!-- 中：查看器 -->
-      <section class="relative flex min-w-0 flex-1 flex-col" data-testid="review-center">
-        <ViewerToolbar
-          :view="view"
-          :disabled="!currentId"
-          @fit="target()?.fit()"
-          @actual="target()?.actualSize()"
-          @zoom-in="target()?.zoomIn()"
-          @zoom-out="target()?.zoomOut()"
-          @rotate-left="target()?.rotateLeft()"
-          @rotate-right="target()?.rotateRight()"
-        >
-          <template #end>
-            <span class="mx-1 h-4 w-px bg-border" />
-            <template v-if="!compare">
-              <button
-                type="button"
-                class="viewer-tool"
-                :disabled="!current || (current.version_no < 2 && (detail.snapshots?.length ?? 0) < 2)"
-                data-testid="review-compare"
-                title="和上一轮（被驳回的版本）对比（C）"
-                @mousedown.prevent
-                @click="toggleCompare()"
-              >
-                <LoaderCircleIcon v-if="compareLoading" class="size-3.5 animate-spin" />
-                <Columns2Icon v-else class="size-3.5" />与上一轮对比
-                <span class="font-mono text-2xs text-muted-foreground">C</span>
-              </button>
-            </template>
-            <template v-else>
-              <button
-                type="button"
-                class="viewer-tool"
-                :class="{ on: compareMode === 'side' }"
-                data-testid="compare-mode-side"
-                @mousedown.prevent
-                @click="compareMode = 'side'"
-              >
-                <Columns2Icon class="size-3.5" />左右并排
-              </button>
-              <button
-                type="button"
-                class="viewer-tool"
-                :class="{ on: compareMode === 'toggle' }"
-                data-testid="compare-mode-toggle"
-                title="两张叠在同一个位置，切换着看（V）"
-                @mousedown.prevent
-                @click="compareMode = 'toggle'"
-              >
-                <LayersIcon class="size-3.5" />同位切换<span class="font-mono text-2xs text-muted-foreground">V</span>
-              </button>
-              <button type="button" class="viewer-tool" data-testid="compare-close" @mousedown.prevent @click="closeCompare()">
-                退出对比<span class="font-mono text-2xs text-muted-foreground">C</span>
-              </button>
-            </template>
-            <span class="mx-1 h-4 w-px bg-border" />
-            <button
-              type="button"
-              class="viewer-tool"
-              :disabled="!current"
-              title="修图：旋转、纠斜、裁剪，保存为这一页的新版本（E）"
-              data-testid="review-edit"
-              @mousedown.prevent
-              @click="openEdit()"
+            <!-- 图上方的小条：只放状态（对比时两侧上方是各自的版本角标，小条挪到下面） -->
+            <div
+              v-if="hintVisible"
+              class="absolute left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-background/85 px-3 py-[3px] text-xs whitespace-nowrap text-muted-foreground shadow-float backdrop-blur-xl"
+              :class="compare ? 'bottom-3' : 'top-3'"
+              data-testid="review-hint"
             >
-              <SlidersHorizontalIcon class="size-3.5" />修图<span class="font-mono text-2xs text-muted-foreground">E</span>
-            </button>
-            <div class="flex-1" />
-            <button
-              type="button"
-              class="viewer-tool"
-              :disabled="!currentId"
-              title="下载原图（当前版本）"
-              data-testid="viewer-download-original"
-              @mousedown.prevent
-              @click="downloadOriginal()"
-            >
-              <DownloadIcon class="size-3.5" />
-            </button>
-          </template>
-        </ViewerToolbar>
-
-        <div class="relative flex min-h-0 flex-1">
-          <div v-if="!currentId" class="flex flex-1 items-center justify-center bg-canvas text-sm text-muted-foreground">
-            {{ list.state.value === 'ready' ? '没有要看的文件' : '' }}
-          </div>
-          <div v-else-if="missing" class="flex flex-1 items-center justify-center bg-canvas text-sm text-muted-foreground">
-            文件已不存在（可能刚被删除或移走）
-          </div>
-          <CompareViewer
-            v-else-if="compare"
-            ref="compareRef"
-            v-model:mode="compareMode"
-            v-model:showing="compareShowing"
-            :file-id="compare.fileId"
-            :left="compare.left"
-            :right="compare.right"
-            @status="onCompareStatus"
-            @view="(v) => (view = v)"
-            @download="(side) => downloadOriginal(side)"
-          />
-          <ImageViewer
-            v-else
-            ref="viewerRef"
-            class="min-w-0 flex-1"
-            :file-id="currentId"
-            :info="info"
-            @status="onViewerStatus"
-            @view="(v) => (view = v)"
-            @download="downloadOriginal()"
-          >
-            <!-- 第 2 轮及以后：上一轮因为什么被驳回（Q2），按 C 对比 -->
-            <button
-              v-if="prevReject && current && current.review_round > 1"
-              type="button"
-              class="absolute top-2 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-1.5 rounded-full bg-background/95 py-1 pr-1.5 pl-3 text-xs text-foreground ring-1 ring-warn/25 shadow-float hover:bg-background"
-              data-testid="viewer-prev-reject"
-              @mousedown.prevent
-              @click="openCompare()"
-            >
-              <span class="size-1.5 shrink-0 rounded-full bg-warn" />
-              <span class="truncate">
-                第 {{ current.review_round }} 轮 · 上一轮（v{{ prevReject.version_no }}）因“{{ rejectReasonsText(prevReject.reject_reasons) }}”被驳回
+              <!-- 对比中：并排 / 切换、退出 -->
+              <template v-if="compare">
+                <div class="ui-seg sm -ml-2" role="radiogroup" aria-label="对比方式">
+                  <button type="button" role="radio" :aria-checked="compareMode === 'side'" data-testid="compare-mode-side" @mousedown.prevent @click="compareMode = 'side'">
+                    并排
+                  </button>
+                  <button type="button" role="radio" :aria-checked="compareMode === 'toggle'" data-testid="compare-mode-toggle" @mousedown.prevent @click="compareMode = 'toggle'">
+                    切换<kbd class="font-sans text-2xs opacity-55">V</kbd>
+                  </button>
+                </div>
+                <button type="button" class="hint-btn -mr-2" data-testid="compare-close" @mousedown.prevent @click="closeCompare()">
+                  退出对比<kbd class="font-sans text-2xs opacity-55">C</kbd>
+                </button>
+              </template>
+              <!-- 第 2 轮起：上次因为什么被驳回（Q2），点"对比"或按 C -->
+              <template v-else-if="showPrevReject && prevReject">
+                <span class="min-w-0 truncate" data-testid="viewer-prev-reject">
+                  上次驳回 <b class="font-medium text-foreground">{{ rejectReasonsText(prevReject.reject_reasons) }}</b>
+                </span>
+                <button type="button" class="hint-btn -mr-2" data-testid="review-compare" @mousedown.prevent @click="openCompare()">
+                  <LoaderCircleIcon v-if="compareLoading" class="size-3 animate-spin" />对比
+                </button>
+              </template>
+              <span v-else-if="compareLoading">正在取各个版本…</span>
+              <span v-if="currentLowDpi != null && !compare" class="text-warn" data-testid="review-hint-low-dpi">DPI 不足（{{ currentLowDpi }}）</span>
+              <!-- 原图没显示出来、只看了封面（验收第 1 轮） -->
+              <span
+                v-if="coverOnly"
+                class="text-warn"
+                :title="seen === 'cover' ? '原图太大或看不了' : undefined"
+                data-testid="review-cover-only"
+                :data-seen="seen"
+              >
+                只看了封面<template v-if="seen === 'cover-confirm'"> · 原图没加载出来</template>
               </span>
-              <span class="shrink-0 rounded-full bg-foreground px-2 leading-5 text-background">对比 C</span>
-            </button>
-          </ImageViewer>
-          <div v-if="compareLoading && !compare" class="pointer-events-none absolute inset-x-0 top-3 flex justify-center">
-            <span class="rounded-full bg-background/95 px-3 py-1 text-xs text-muted-foreground shadow">正在取各个版本…</span>
+              <span v-if="actionHint" :class="actionHint.warn ? 'text-warn' : ''" data-testid="review-blocked">{{ actionHint.text }}</span>
+              <span v-if="view?.rotation" data-testid="viewer-rotation">已旋转 {{ view.rotation }}°</span>
+              <!-- 整体重拉失败（缩略图里还是原来的内容）：带"重试"（另外会自动再试一次） -->
+              <span v-if="reloadFailed" class="text-destructive" :title="errorMessage(list.error.value)" data-testid="review-reload-error">
+                刷新失败
+                <button type="button" class="ml-0.5 underline" @mousedown.prevent @click="list.reload()">重试</button>
+              </span>
+            </div>
           </div>
-          <!-- 原图没显示出来、只看了封面：醒目标出来（验收第 1 轮） -->
-          <div
-            v-if="currentId && (seen === 'cover' || seen === 'cover-confirm')"
-            class="pointer-events-none absolute top-11 right-2 z-20 flex items-center gap-1.5 rounded-full bg-background/90 px-3 py-1 text-xs font-medium text-warn shadow-float backdrop-blur-xl"
-            data-testid="review-cover-only"
-            :data-seen="seen"
-          >
-            只看了封面 · {{ seen === 'cover' ? '原图太大或看不了' : '原图没加载出来' }}
-          </div>
-          <!-- 同位切换正在看上一轮的版本 -->
-          <div
-            v-if="compareShowsOld"
-            class="pointer-events-none absolute bottom-3 left-1/2 z-20 -translate-x-1/2 rounded-full bg-foreground/85 px-3 py-1 text-xs text-background"
-            data-testid="review-showing-old"
-          >
-            正在看上一轮的版本
-          </div>
-        </div>
 
-        <!-- 状态栏 -->
-        <div
-          class="flex h-7 shrink-0 items-center gap-3.5 overflow-hidden border-t bg-background px-3 font-mono text-2xs whitespace-nowrap text-muted-foreground"
-          data-testid="viewer-statusbar"
-        >
-          <span v-if="current" class="truncate">{{ current.file_name }}</span>
-          <span v-if="positionText">{{ positionText }}</span>
-          <span v-if="current">v{{ current.version_no }}</span>
-          <span v-if="spec">{{ spec }}</span>
-          <span v-if="!compare && modeLabel">{{ modeLabel }}</span>
-          <span class="flex-1" />
-          <span>{{ statusText }}</span>
-          <span v-if="view?.zoom != null">{{ Math.round(view.zoom * 100) }}%</span>
-        </div>
+          <!-- 图正下方：驳回 / 通过（位置不变）；左边是这一页的名字和第几张 -->
+          <div class="relative shrink-0">
+            <span
+              v-if="current"
+              class="absolute top-1/2 left-4 max-w-[calc(50%-11rem)] -translate-y-1/2 truncate text-xs text-muted-foreground"
+              :title="`/${current.folder_path}/${current.file_name}`"
+              data-testid="review-file-label"
+            >
+              {{ current.file_name }}<template v-if="currentIndex >= 0"> · {{ (currentIndex + 1).toLocaleString() }} / {{ items.length.toLocaleString() }}{{ list.hasMore.value ? '+' : '' }}</template>
+            </span>
+            <ReviewActions
+              ref="actionsRef"
+              :item="current"
+              :reasons="settings?.reject_reasons ?? null"
+              :reasons-error="settingsError"
+              :comment-max="settings?.comment_max_chars ?? 500"
+              :can-act="canAct"
+              :busy="!!current && busyIds.has(current.file_id)"
+              :server-error="rejectError"
+              :reviewed-version="reviewedVersion"
+              :rejected-reasons="rejectedReasons"
+              @approve="requestApprove()"
+              @open-request="requestReject()"
+              @reject="reject"
+              @reopen="askReopen()"
+              @retry-reasons="project.currentId && loadSettings(project.currentId)"
+            />
+            <div v-if="!current" class="h-[52px]" />
+          </div>
+
+          <!-- 最下面：当前范围里分给我的页 -->
+          <ReviewStrip
+            :items="items"
+            :current-id="currentId"
+            :low-dpi-threshold="list.lowDpiThreshold.value"
+            :has-more="list.hasMore.value"
+            :loading-more="list.loadingMore.value"
+            :load-more-error="list.loadMoreError.value ? errorMessage(list.loadMoreError.value) : null"
+            :busy-ids="busyIds"
+            @activate="goTo"
+            @load-more="list.autoLoadMore()"
+            @retry-more="list.loadMore()"
+          />
+        </template>
       </section>
 
-      <!-- 右：快照、审核记录、文件信息、操作 -->
-      <aside class="flex w-80 shrink-0 flex-col border-l" data-testid="review-right">
-        <div class="min-h-0 flex-1 overflow-y-auto">
+      <!-- 详情：默认收起，ⓘ 从右边滑出 -->
+      <div class="shrink-0 overflow-hidden transition-[width] duration-200 ease-out" :style="{ width: infoOpen ? '272px' : '0' }">
+        <aside v-if="infoOpen" class="ui-inspector h-full" data-testid="review-right">
           <ReviewDetail
             :item="current"
             :info="info"
@@ -1515,25 +1580,8 @@ const emptyText = computed(() => {
             @download="downloadOriginal()"
             @retry="currentId && loadDetail(currentId)"
           />
-        </div>
-        <ReviewActions
-          ref="actionsRef"
-          :item="current"
-          :reasons="settings?.reject_reasons ?? null"
-          :reasons-error="settingsError"
-          :comment-max="settings?.comment_max_chars ?? 500"
-          :can-act="canAct"
-          :blocked-hint="actionHint"
-          :busy="!!current && busyIds.has(current.file_id)"
-          :server-error="rejectError"
-          :reviewed-version="reviewedVersion"
-          @approve="requestApprove()"
-          @open-request="(reason) => requestReject(reason)"
-          @reject="reject"
-          @reopen="askReopen()"
-          @retry-reasons="project.currentId && loadSettings(project.currentId)"
-        />
-      </aside>
+        </aside>
+      </div>
     </div>
 
     <!-- 修图：原地的编辑器 -->
@@ -1541,9 +1589,9 @@ const emptyText = computed(() => {
     <ConfirmDialog
       v-model:open="confirmBatch.open"
       :title="`批量通过 ${confirmBatch.ids.length} 个文件？`"
-      :description="`只通过选中的里分给你、待审的 ${confirmBatch.ids.length} 个${
-        confirmBatch.skipped ? `（另有 ${confirmBatch.skipped} 个不是待审，不处理）` : ''
-      }。每个文件按你看到的版本记为通过，各记一条通过日志；任何一个已经不能通过（被改派、审过、删除）时整批都不做。之后可以逐个撤回通过。`"
+      :description="`${
+        confirmBatch.skipped ? `另有 ${confirmBatch.skipped} 个正在提交，不处理。` : ''
+      }每一页按你看到的版本记为通过，各记一条通过日志；任何一页已经不能通过（被改派、审过、删除、有了新版本）时整批都不做。之后可以逐个撤回通过。`"
       :confirm-text="`通过 ${confirmBatch.ids.length} 个`"
       :loading="confirmBatch.loading"
       @confirm="doBatch"
@@ -1568,3 +1616,20 @@ const emptyText = computed(() => {
     />
   </div>
 </template>
+
+<style scoped>
+.hint-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 11px;
+  background: var(--fill);
+  color: var(--foreground);
+  font-weight: 500;
+}
+.hint-btn:hover {
+  background: var(--fill-strong);
+}
+</style>

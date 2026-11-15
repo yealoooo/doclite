@@ -491,13 +491,32 @@ async function openAssign(page, folderId) {
   await context(page)
   await page.goto(`${pageOrigin(page)}/review-assign?folder=${folderId}`, { waitUntil: IDLE })
   await page.waitForSelector('[data-testid=review-assign-page][data-list=ready][data-stream=open]', { timeout: 15000 })
-  await page.waitForSelector('[data-testid=reviewer-row]', { timeout: 10000 })
+  await page.waitForSelector('[data-testid=assign-button]:not([disabled])', { timeout: 10000 })
+  // M17-5a：详情栏默认收起，脚本要看选中文件的分配记录和日志，先打开。
+  if (!(await page.$('[data-testid=assign-panel]'))) await page.click('[data-testid=toggle-inspector]')
+  await page.waitForSelector('[data-testid=assign-panel]', { timeout: 3000 })
   await waitCovers(page)
 }
 
-async function pickReviewer(page, username) {
-  await page.click(`[data-testid=reviewer-row][data-username="${username}"]`)
-  await page.waitForSelector(`[data-testid=reviewer-row][data-username="${username}"][aria-checked=true]`, { timeout: 3000 })
+/**
+ * M17-5a（同 m2-assign.mjs）：没有常驻的"分给谁"名单了——点"分配给…"（工具栏）或"改派给…"（选择栏）落下名单，点一个人
+ * 就执行。openPicker 打开名单，返回上面那行范围说明和名单里的人；clickPicked 打开名单点这个人。
+ */
+async function openPicker(page, button) {
+  const pop = button === 'assign-button' ? 'assign-popover' : 'reassign-popover'
+  if (!(await page.$(`[data-testid=${pop}]`))) await page.click(`[data-testid=${button}]`)
+  await page.waitForSelector(`[data-testid=${pop}] [data-testid=reviewer-row]`, { timeout: 5000 })
+  return page.$eval(`[data-testid=${pop}]`, (el) => ({
+    scope: el.querySelector('[data-testid=assign-scope],[data-testid=bulk-reassign-note]')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    users: [...el.querySelectorAll('[data-testid=reviewer-row]')].map((r) => r.dataset.username),
+  }))
+}
+
+async function clickPicked(page, button, username) {
+  const pop = button === 'assign-button' ? 'assign-popover' : 'reassign-popover'
+  const info = await openPicker(page, button)
+  await page.click(`[data-testid=${pop}] [data-testid=reviewer-row][data-username="${username}"]`)
+  return info
 }
 
 async function fileCell(page, name) {
@@ -535,11 +554,14 @@ async function openReview(page, folderId, { tab } = {}) {
   // 用页面现在的地址（壳模式那两步是 wails.localhost，跳到别的地址就离开了壳模式）。
   await page.goto(`${pageOrigin(page)}/review?folder=${folderId}`, { waitUntil: IDLE })
   await page.waitForSelector('[data-testid=review-page][data-list=ready][data-stream=open]', { timeout: 15000 })
-  if (tab) {
-    await page.click(`[data-testid=review-tab][data-state=${tab}]`)
-    await page.waitForSelector(`[data-testid=review-tab][data-state=${tab}][aria-checked=true]`, { timeout: 3000 })
-    await page.waitForSelector('[data-testid=review-page][data-list=ready]', { timeout: 10000 })
-  }
+  // M17-4：审核台没有状态筛选了（审过的留在缩略图里、变淡），tab 只是沿用原来的调用，不再用。
+  void tab
+}
+
+/** 打开审核台的详情栏（M17-4：默认收起；上次驳回的原因和说明、审核记录在里面）。 */
+async function openInfo(page) {
+  if (!(await page.$('[data-testid=review-right]'))) await page.click('[data-testid=review-info-toggle]')
+  await page.waitForSelector('[data-testid=review-right] [data-testid=review-detail]', { timeout: 3000 })
 }
 
 /** 等当前文件（或指定的文件）的原图状态落定：壳里画完（ready），浏览器里只显示封面（unsupported，照样能审）。 */
@@ -550,7 +572,11 @@ async function waitReady(page, fileId, timeout = 30000) {
         const el = document.querySelector('[data-testid=review-page]')
         if (!el || !el.dataset.current) return false
         if (fid && el.dataset.current !== fid) return false
-        return el.dataset.phase === 'ready' || el.dataset.phase === 'unsupported'
+        if (el.dataset.phase !== 'ready' && el.dataset.phase !== 'unsupported') return false
+        // 浏览器里 phase 马上就是 unsupported，封面可能还在加载：这时还不能审（data-seen 是 none），等封面有了结果再往下。
+        if (el.dataset.seen === 'original' || el.dataset.seen === 'cover') return true
+        const v = document.querySelector('[data-testid=image-viewer]')
+        return el.dataset.phase === 'unsupported' && !!v && v.dataset.cover !== 'loading' && v.dataset.cover !== 'loaded'
       },
       { timeout, polling: 50 },
       fileId ?? null,
@@ -559,9 +585,11 @@ async function waitReady(page, fileId, timeout = 30000) {
     const st = await page.evaluate(() => ({ ...document.querySelector('[data-testid=review-page]')?.dataset }))
     throw new Error(`等 ${fileId ?? '当前文件'} 的原图超时：${JSON.stringify(st)}（${e.message}）`)
   }
+  // 看到了什么：original（壳里的原图）、cover（浏览器里的封面）、none（浏览器里这一页没有封面：什么都没看到，不能审）。
+  return page.$eval('[data-testid=review-page]', (el) => el.dataset.seen)
 }
 
-/** 列表是虚拟滚动的：从头往下滚，直到这一行渲染出来，再点它。 */
+/** 那一排缩略图是虚拟滚动的：从头往右滚，直到这一页渲染出来，再点它。 */
 async function clickRow(page, fileId) {
   const sel = `[data-testid=review-row][data-file-id="${fileId}"]`
   const found = await page.evaluate(async (s) => {
@@ -569,35 +597,50 @@ async function clickRow(page, fileId) {
     if (!list) return false
     const frame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     if (!document.querySelector(s)) {
-      list.scrollTop = 0
+      list.scrollLeft = 0
       await frame()
     }
     for (let i = 0; i < 400 && !document.querySelector(s); i++) {
-      const before = list.scrollTop
-      list.scrollTop += Math.max(100, list.clientHeight * 0.7)
+      const before = list.scrollLeft
+      list.scrollLeft += Math.max(100, list.clientWidth * 0.7)
       await frame()
-      if (list.scrollTop === before) break
+      if (list.scrollLeft === before) break
     }
     const el = document.querySelector(s)
     if (!el) return false
-    el.scrollIntoView({ block: 'nearest' })
+    el.scrollIntoView({ inline: 'nearest', block: 'nearest' })
     await frame()
     return true
   }, sel)
-  assert(found, `列表里找不到文件 ${fileId}`)
+  assert(found, `缩略图里找不到文件 ${fileId}`)
   await page.click(sel)
 }
 
 /**
  * 只用键盘审完 items（按列表顺序，每次审完自动跳到下一张待审）：rejects 里的按 R → 数字 → [Tab → 说明] → Enter，
- * 其余按 A。返回耗时（毫秒）。
+ * 其余按 A。返回耗时（毫秒）。浏览器里没有封面的页什么都看不到，不能审（"没看到这一版不能审"）：核对按 A 没有通过，
+ * 这一页改用接口（unseen：这个审核员的接口）通过，再点下一页接着审。
  */
-async function keyboardReview(page, items, rejects) {
+async function keyboardReview(page, items, rejects, unseen = null) {
   const t0 = Date.now()
   for (let i = 0; i < items.length; i++) {
     const f = items[i]
-    await waitReady(page, f.file_id)
+    const seen = await waitReady(page, f.file_id)
     const rj = rejects[f.key]
+    if (seen === 'none') {
+      assert(unseen && !rj, `${f.key} 什么都没看到（data-seen=none）`)
+      await page.waitForSelector('[data-testid=review-actions][data-can-act=false]', { timeout: 3000 })
+      const hint = await page.$eval('[data-testid=review-blocked]', (e) => e.textContent.trim())
+      assert(hint.includes('没看到这一版'), `${f.key} 的提示：${hint}`)
+      await page.keyboard.press('a')
+      await sleep(500)
+      assert((await unseen('GET', `/api/files/${f.file_id}/reviews`)).review_status === 'pending', `${f.key} 什么都没看到，按 A 不该通过`)
+      await unseen('POST', `/api/files/${f.file_id}/review`, { result: 'approved' })
+      await page.waitForSelector(`[data-testid=review-row][data-file-id="${f.file_id}"][data-result=approved]`, { timeout: 5000 })
+      console.log(`  （${f.key} 没有封面，浏览器里不能审：按 A 没有反应，改用接口通过）`)
+      if (i < items.length - 1) await clickRow(page, items[i + 1].file_id)
+      continue
+    }
     if (rj) {
       await page.keyboard.press('r')
       await page.waitForSelector('[data-testid=review-actions][data-panel=open]', { timeout: 3000 })
@@ -663,6 +706,9 @@ async function openItems(ctx, call, folderId) {
 async function compareAndApprove(page, ctx, f, reviewer, rj, { mode, shot } = {}) {
   await clickRow(page, f.file_id)
   await waitReady(page, f.file_id)
+  // 图上方的小条写"上次驳回 <原因>"；原因和说明的全文在详情栏里。
+  await page.waitForSelector('[data-testid=review-hint] [data-testid=viewer-prev-reject]', { timeout: 8000 })
+  await openInfo(page)
   await page.waitForSelector('[data-testid=prev-reject][data-version="1"]', { timeout: 8000 })
   const banner = (await page.$eval('[data-testid=prev-reject]', (e) => e.textContent ?? '')).replace(/\s+/g, ' ').trim()
   for (const code of rj.reasons) assert(banner.includes(REASON_LABELS[code]), `横幅没写驳回原因「${REASON_LABELS[code]}」：${banner}`)
@@ -880,10 +926,8 @@ export default {
         console.log(`  seed 的文件夹（待分配/待审/通过/驳回）：${JSON.stringify(state.baseline)}`)
 
         await openAssign(page, ctx.demo.id)
-        await pickReviewer(page, REV1)
-        const label = await page.$eval('[data-testid=assign-button]', (el) => `${el.dataset.mode} ${el.textContent?.trim()}`)
-        assert(label === `folder 分给${ctx.displayName(REV1)}（${TOTAL} 个）`, `分配按钮是「${label}」`)
-        await page.click('[data-testid=assign-button]')
+        const picker = await clickPicked(page, 'assign-button', REV1)
+        assert(picker.scope.includes(`（含子文件夹）：${TOTAL} 个待分配`), `名单上面的范围是「${picker.scope}」`)
         const text = await alertText(page)
         assert(text.includes(`含子文件夹，共 ${TOTAL} 个待分配`), `确认框：${text}`)
         await page.screenshot({ path: path.join(OUT_DIR, 'm2-accept-assign-confirm.png') })
@@ -919,15 +963,13 @@ export default {
         const list = Object.values(ctx.files).filter((f) => f.folder_id === box.id)
         assert(list.length === REV2_TOTAL, `${REV2_BOX} 应有 ${REV2_TOTAL} 页：${list.length}`)
         await openAssign(page, box.id)
-        await pickReviewer(page, REV2)
         await (await fileCell(page, 'IMG_0001.png')).click()
         await page.keyboard.down('Meta')
         await page.keyboard.press('a')
         await page.keyboard.up('Meta')
         await page.waitForSelector('[data-testid=bulk-reassign-button]', { timeout: 3000 })
-        const bl = await page.$eval('[data-testid=bulk-reassign-button]', (el) => el.textContent?.trim())
-        assert(bl === `改派给${ctx.displayName(REV2)}（${REV2_TOTAL} 个待审）`, `批量改派按钮是「${bl}」`)
-        await page.click('[data-testid=bulk-reassign-button]')
+        const rp = await clickPicked(page, 'bulk-reassign-button', REV2)
+        assert(rp.scope === `选中的里有 ${REV2_TOTAL} 个待审`, `改派名单上面写的是「${rp.scope}」`)
         await waitToast(page, `已改派 ${REV2_TOTAL} 个给 ${ctx.displayName(REV2)}`)
         for (const f of list) {
           const r = await reviewsOf(ctx, f.file_id)
@@ -957,12 +999,12 @@ export default {
         assert(items.length === REV1_TOTAL, `${REV1} 在演示文件夹里应有 ${REV1_TOTAL} 个待审：${items.length}`)
         await openReview(page, ctx.demo.id, { tab: 'open' })
         await rest(page)
-        const ms = await keyboardReview(page, items, REJECTS_REV1)
+        const ms = await keyboardReview(page, items, REJECTS_REV1, ctx.rev1)
         state.timings.rev1 = ms
         const v = await verifyReviewed(ctx, items, REJECTS_REV1, REV1)
         assert(v.approved === REV1_TOTAL - REV1_REJECTS && v.rejected === REV1_REJECTS, `通过 ${v.approved}、驳回 ${v.rejected}`)
-        const tabs = await page.$$eval('[data-testid=review-tab]', (els) => Object.fromEntries(els.map((e) => [e.dataset.state, Number(e.dataset.count)])))
-        assert(tabs.open === 0 && tabs.approved === REV1_TOTAL - REV1_REJECTS && tabs.rejected === REV1_REJECTS, `标签计数 ${JSON.stringify(tabs)}`)
+        const tabs = await page.$eval('[data-testid=review-progress]', (e) => ({ open: Number(e.dataset.open), approved: Number(e.dataset.approved), rejected: Number(e.dataset.rejected) }))
+        assert(tabs.open === 0 && tabs.approved === REV1_TOTAL - REV1_REJECTS && tabs.rejected === REV1_REJECTS, `进度里的计数 ${JSON.stringify(tabs)}`)
         console.log(`  ✓ ${REV1} 在浏览器里只用键盘审完 ${REV1_TOTAL} 页（${(ms / 1000).toFixed(1)} 秒）：通过 ${v.approved}、驳回 ${v.rejected}（${Object.keys(REJECTS_REV1).join('、')}）；接口核对结论、原因、说明、所审快照、日志`)
         await waitNoToast(page)
         await rest(page)
@@ -1077,6 +1119,7 @@ export default {
         console.log(`  ✓ 撤回 ${FILE_A} 的通过（回到 ${REV1} 的待审，reopen 日志 v2 第 2 轮），再按 A 通过`)
         await clickRow(page, a.file_id)
         await waitReady(page, a.file_id)
+        await openInfo(page)
         await page.waitForSelector('[data-testid=review-record]', { timeout: 5000 })
         await waitNoToast(page)
         await rest(page)
@@ -1137,15 +1180,11 @@ export default {
         const ctx = await context(page)
         const c = file(ctx, FILE_C)
         await openAssign(page, ctx.boxes[REV2_BOX].id)
-        await page.waitForSelector('[data-testid=status-filter-unassigned][data-count="1"]', { timeout: 5000 })
-        const rows = await page.$$eval('[data-testid=reviewer-row]', (els) => els.map((e) => e.dataset.username))
-        assert(!rows.includes(REV2), `停用的 ${REV2} 不该出现在"分给谁"里`)
-        await pickReviewer(page, REV1)
+        await page.waitForSelector('[data-testid=folder-unassigned][data-count="1"]', { timeout: 5000 })
         await (await fileCell(page, c.file_name)).click()
-        await page.waitForSelector('[data-testid=assign-button][data-mode=files]', { timeout: 3000 })
-        const label = await page.$eval('[data-testid=assign-button]', (el) => `${el.dataset.mode} ${el.textContent?.trim()}`)
-        assert(label === `files 分给${ctx.displayName(REV1)}（1 个）`, `分配按钮是「${label}」`)
-        await page.click('[data-testid=assign-button]')
+        const picker = await clickPicked(page, 'assign-button', REV1)
+        assert(!picker.users.includes(REV2), `停用的 ${REV2} 不该出现在"分配给…"的名单里`)
+        assert(picker.scope.startsWith('选中 1 个'), `名单上面写的是「${picker.scope}」`)
         await waitToast(page, `已分配 1 个给 ${ctx.displayName(REV1)}`)
         const r = await reviewsOf(ctx, c.file_id)
         assert(r.review_status === 'pending' && r.reviews.at(-1).status === 'open' && r.reviews.at(-1).reviewer_id === ctx.id(REV1) && r.reviews.at(-1).assigned_by === ctx.id(MANAGER), `重新分配后：${JSON.stringify(r.reviews.at(-1))}`)

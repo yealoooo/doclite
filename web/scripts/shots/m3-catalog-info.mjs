@@ -1,4 +1,4 @@
-// M3-7 的截图清单和断言：归类信息（只读）——/review 右栏、/files 的详情面板（用户决定 Q10：只给档号、题名、第几页）。
+// M3-7 的截图清单和断言：归类信息（只读）——/review 的详情栏、/files 的详情面板（用户决定 Q10：只给档号、题名、第几页）。
 //
 //   INIT_ADMIN_PASSWORD=admin123456 \
 //     npm run screenshots -- --spec scripts/shots/m3-catalog-info.mjs --base http://localhost:<preview 端口>
@@ -7,9 +7,9 @@
 // Z001-WS·2025-Y-BGS-0002、0003（未锁定），第 4 个没归档、有待审的页；demo_reviewer 能进 DEMO-A。
 //
 // 断言（失败时这一张算失败，脚本退出码 1）：
-// - m3-review-uncataloged：demo_reviewer 打开第 4 个子文件夹的待审（IMG_0004，没归档）→ 右栏"归类信息（只读）"写
+// - m3-review-uncataloged：demo_reviewer 打开第 4 个子文件夹的待审（IMG_0004，没归档）→ 详情栏的归类信息写
 //   "未归档"，和接口 GET /api/files/{fid}/catalog 一致。
-// - m3-review-catalog-info：第 2 个子文件夹切到"全部"、点 IMG_0002（Z001-WS·2025-Y-BGS-0002 第 2 页）→ 档号、第几页、
+// - m3-review-catalog-info：第 2 个子文件夹里点缩略图 IMG_0002（Z001-WS·2025-Y-BGS-0002 第 2 页）→ 档号、第几页、
 //   题名和接口一致；页面之外经接口改题名（PATCH，发 catalog.changed）→ 3 秒内右栏的题名跟着变；最后改回去（after 里也改回去）。
 // - m3-files-catalog-info：admin 在 /files 打开第 3 个子文件夹、选 IMG_0002 → 档号 Z001-WS·2025-Y-BGS-0003、第 2 页、题名
 //   和接口一致；文件日志里"归档"的说明是"挂到 Z001-WS·2025-Y-BGS-0003 第 2 页 · 题名：… · v1 · 当时审核：通过"
@@ -146,6 +146,9 @@ async function openReview(page, folderId) {
   const ctx = await context(page)
   await page.goto(`${ctx.origin}/review?folder=${folderId}`, { waitUntil: IDLE })
   await page.waitForSelector('[data-testid=review-page][data-list=ready][data-stream=open]', { timeout: 15000 })
+  // M17-4：归类信息在详情栏里，详情栏默认收起，点 ⓘ 滑出来。
+  await page.click('[data-testid=review-info-toggle]')
+  await page.waitForSelector('[data-testid=review-right] [data-testid=review-detail]', { timeout: 3000 })
 }
 
 async function openFiles(page, folderId, fileName) {
@@ -184,7 +187,7 @@ export default {
         const f = ctx.byName(ctx.demo.files.s4, 'IMG_0004.png')
         await page.waitForFunction((fid) => document.querySelector('[data-testid=review-page]')?.dataset.current === fid, { timeout: 10000 }, f.file_id)
         const ms = await waitInfoMatches(page, ctx.rev, f.file_id, { scope: '[data-testid=review-right]' })
-        console.log(`  IMG_0004（待审、没归档）：右栏"未归档"，和接口一致（${ms} ms）`)
+        console.log(`  IMG_0004（待审、没归档）：详情栏"未归档"，和接口一致（${ms} ms）`)
       },
     },
     {
@@ -194,9 +197,7 @@ export default {
       prepare: async (page) => {
         const ctx = await context(page)
         await openReview(page, ctx.demo.folders.s2.id)
-        await page.click('[data-testid=review-tab][data-state=all]')
-        await page.waitForSelector('[data-testid=review-tab][data-state=all][aria-checked=true]', { timeout: 3000 })
-        await page.waitForSelector('[data-testid=review-page][data-list=ready]', { timeout: 10000 })
+        // M17-4：没有状态筛选了，审过的页留在下面那一排缩略图里，直接点。
         const f = ctx.byName(ctx.demo.files.s2, 'IMG_0002.png')
         await page.click(`[data-testid=review-row][data-file-id="${f.file_id}"]`)
         await page.waitForFunction((fid) => document.querySelector('[data-testid=review-page]')?.dataset.current === fid, { timeout: 10000 }, f.file_id)
@@ -208,7 +209,7 @@ export default {
         const item = await itemOf(ctx, f.file_id)
         await changeTitle(ctx, item.item_id, '办公室2024年度工作总结（改题名验证）')
         ms = await waitInfoMatches(page, ctx.rev, f.file_id, { timeout: LIVE_MS, scope: '[data-testid=review-right]' })
-        console.log(`  页面之外改题名 + catalog.changed：${ms} ms 后右栏的题名跟着变`)
+        console.log(`  页面之外改题名 + catalog.changed：${ms} ms 后详情栏的题名跟着变`)
         await restoreTitles()
         ms = await waitInfoMatches(page, ctx.rev, f.file_id, { timeout: LIVE_MS, scope: '[data-testid=review-right]' })
         console.log(`  改回去：${ms} ms`)
