@@ -216,7 +216,7 @@ ed.bindKeys({ enabled: () => !discard.open && save.state !== 'saving', onSave: (
         <span v-if="save.state === 'saving'" class="flex items-center gap-1.5 text-xs text-muted-foreground" data-testid="edit-progress">
           <LoaderCircleIcon class="size-3.5 animate-spin" />{{ progressText }}
         </span>
-        <span v-else-if="save.message" class="max-w-[36%] truncate text-xs text-destructive" :title="save.message" data-testid="edit-message">{{ save.message }}</span>
+        <span v-else-if="save.message" class="line-clamp-3 max-w-[36%] text-xs leading-[15px] break-words text-destructive" :title="save.message" data-testid="edit-message">{{ save.message }}</span>
         <Button v-if="save.state === 'conflict'" variant="outline" data-testid="edit-reopen" @click="openFile(fileId)">重新打开</Button>
         <Button
           variant="ghost"

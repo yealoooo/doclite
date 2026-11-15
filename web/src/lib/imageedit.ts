@@ -275,11 +275,27 @@ export function opLabel(op: Op): string {
   return OP_LABEL[op.type]
 }
 
-/** 自动的按钮没测出东西时的提示。 */
-export const NOTHING_TEXT: Partial<Record<OpType, string>> = {
-  orient: '方向已经是正的',
-  deskew: '已经是正的',
-  crop_auto: '没找到黑边',
-  holes: '没找到装订孔',
-  dewarp: '没有成行的字，或行本来就是直的',
+/** 自动的操作没测出东西时说什么：value 不为 null 是测出来了、和现在一样；为 null 是测不出。 */
+export function nothingText(type: OpType, value: number | null): string {
+  switch (type) {
+    case 'orient':
+      return value === null ? '测不出这一页的方向' : '方向已经是正的'
+    case 'deskew':
+      return value === null ? '测不出倾斜' : '已经是正的'
+    case 'crop_auto':
+      return '没找到黑边'
+    case 'holes':
+      return '没找到装订孔'
+    case 'dewarp':
+      return '没有成行的字，或本来就是平的'
+    default:
+      return '没有可做的'
+  }
+}
+
+/** 做了这个操作要留意的后果（requirements 5.12 的"界面写明""提示慎用"）。 */
+export const OP_CAUTION: Partial<Record<OpType, string>> = {
+  binarize: '红章会变黑',
+  erase: '只擦污渍、黑线、装订孔，批注、印章和字不要擦',
+  sharpen: '会改变原貌',
 }

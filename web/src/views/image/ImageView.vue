@@ -82,7 +82,7 @@ const mode = !inShell ? 'browser' : available ? 'shell' : 'old-client'
 
 const tree = useFolderTree()
 const sub = useSubtreePages()
-const ed = useOpsEditor()
+const ed = useOpsEditor({ keepNothing: true })
 
 // ---------- 确认框（放弃操作、撤销批量） ----------
 
@@ -365,10 +365,28 @@ const sessionBatchId = ref<string | null>(null)
 const live = computed(() => {
   const s = batch.live.status.value
   if (!s) return null
-  // 以前留下的一批只在没做完时显示（可以继续）。
+  // 以前留下的一批只在没做完时显示（可以继续）；接上的见下面。
   return s.batch_id === sessionBatchId.value || s.state === 'running' || s.state === 'paused' ? s : null
 })
 const liveActive = computed(() => live.value?.state === 'running' || live.value?.state === 'paused')
+
+// 不是这一次进页面开始的一批（关掉客户端再打开后继续的、离开页面时还在跑的）也接上，做完后标记和详情还在：还在进行的
+// 直接接上；刚做完的（10 分钟内）要有页在现在这一排里。
+const ADOPT_FINISHED_MS = 10 * 60_000
+const livePagesHere = computed(() => {
+  for (const k of batch.live.pages.keys()) if (itemByKey.value.has(k)) return true
+  return false
+})
+watch(
+  [() => batch.live.status.value, livePagesHere],
+  ([s, here]) => {
+    if (!s || s.batch_id === sessionBatchId.value) return
+    const active = s.state === 'running' || s.state === 'paused'
+    const fresh = s.state === 'finished' && here && s.finished_at !== null && Date.now() - s.finished_at < ADOPT_FINISHED_MS
+    if (active || fresh) sessionBatchId.value = s.batch_id
+  },
+  { immediate: true },
+)
 const liveProgress = computed(() => {
   const c = live.value?.counts
   return c ? `${c.done + c.skipped + c.failed} / ${c.total}` : ''

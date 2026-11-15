@@ -8,7 +8,7 @@
 // - 有没保存的操作时进历史版本先确认放弃。
 // 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；op-btn（data-op）；op-slider（data-kind）、
 // slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status）、op-level（data-level）、
-// op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove；ops-bw-note；ops-after；ops-reset、ops-versions、
+// op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、op-nothing、op-caution；ops-bw-note；ops-after；ops-reset、ops-versions、
 // versions-back；历史版本里的见 EditVersions。
 import { ChevronLeftIcon, XIcon } from '@lucide/vue'
 import { computed, reactive, ref, watch } from 'vue'
@@ -31,6 +31,7 @@ import {
   LEVEL_LABEL,
   LEVELS,
   type Op,
+  OP_CAUTION,
   opLabel,
   previewSnapshot,
   signedText,
@@ -368,65 +369,69 @@ async function doRestore(s: SnapshotItem) {
           <div
             v-for="(r, i) in ed.rows.value"
             :key="r.key"
-            class="flex min-h-[30px] items-center gap-2 border-b last:border-b-0"
+            class="border-b last:border-b-0"
             data-testid="op-row"
             :data-type="r.op.type"
             :data-index="i"
             :data-status="ed.rowStatus(i) ?? undefined"
           >
-            <span class="shrink-0">{{ rowLabel(r) }}</span>
-            <span v-if="rowValue(r)" class="text-muted-foreground tabular-nums" data-testid="op-value">{{ rowValue(r) }}</span>
-            <span v-if="ed.rowStatus(i) === 'nothing'" class="truncate text-xs text-faint">这一页没有</span>
-            <span class="flex-1" />
-            <span v-if="r.op.type === 'despeckle' || r.op.type === 'whiten' || r.op.type === 'sharpen'" class="ui-seg sm">
-              <button
-                v-for="l in LEVELS"
-                :key="l"
-                type="button"
-                :class="{ on: r.op.level === l }"
-                :disabled="off"
-                data-testid="op-level"
-                :data-level="l"
-                @click="setLevel(r, l)"
-              >{{ LEVEL_LABEL[l] }}</button>
-            </span>
-            <span v-else-if="r.op.type === 'crop' || r.op.type === 'crop_auto'" class="ui-seg sm">
-              <button
-                v-for="m in MODES"
-                :key="m.key"
-                type="button"
-                :class="{ on: r.op.mode === m.key }"
-                :disabled="off"
-                data-testid="op-mode"
-                :data-mode="m.key"
-                @click="setMode(r, m.key)"
-              >{{ m.label }}</button>
-            </span>
-            <template v-else-if="r.op.type === 'binarize'">
-              <input
-                v-if="r.op.threshold > 0"
-                type="number"
-                class="h-6 w-12 rounded-md bg-fill px-1.5 text-right text-xs tabular-nums outline-none"
-                :min="THRESHOLD_MIN"
-                :max="THRESHOLD_MAX"
-                :value="r.op.threshold"
-                :disabled="off"
-                data-testid="op-threshold"
-                @change="setThreshold(r, ($event.target as HTMLInputElement).value)"
-              />
-              <span class="ui-seg sm">
-                <button type="button" :class="{ on: r.op.threshold === 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="auto" @click="setThresholdMode(r, i, false)">自动</button>
-                <button type="button" :class="{ on: r.op.threshold > 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="manual" @click="setThresholdMode(r, i, true)">手动</button>
+            <div class="flex min-h-[30px] items-center gap-2">
+              <span class="shrink-0">{{ rowLabel(r) }}</span>
+              <span v-if="rowValue(r)" class="text-muted-foreground tabular-nums" data-testid="op-value">{{ rowValue(r) }}</span>
+              <span v-if="ed.rowStatus(i) === 'nothing'" class="truncate text-xs text-faint" data-testid="op-nothing">这一页没有</span>
+              <span class="flex-1" />
+              <span v-if="r.op.type === 'despeckle' || r.op.type === 'whiten' || r.op.type === 'sharpen'" class="ui-seg sm">
+                <button
+                  v-for="l in LEVELS"
+                  :key="l"
+                  type="button"
+                  :class="{ on: r.op.level === l }"
+                  :disabled="off"
+                  data-testid="op-level"
+                  :data-level="l"
+                  @click="setLevel(r, l)"
+                >{{ LEVEL_LABEL[l] }}</button>
               </span>
-            </template>
-            <button
-              type="button"
-              class="-mr-1 shrink-0 rounded p-1 text-faint hover:text-foreground disabled:opacity-40"
-              :disabled="off"
-              aria-label="删掉这一步"
-              data-testid="op-remove"
-              @click="ed.removeRow(r.key)"
-            ><XIcon class="size-3.5" /></button>
+              <span v-else-if="r.op.type === 'crop' || r.op.type === 'crop_auto'" class="ui-seg sm">
+                <button
+                  v-for="m in MODES"
+                  :key="m.key"
+                  type="button"
+                  :class="{ on: r.op.mode === m.key }"
+                  :disabled="off"
+                  data-testid="op-mode"
+                  :data-mode="m.key"
+                  @click="setMode(r, m.key)"
+                >{{ m.label }}</button>
+              </span>
+              <template v-else-if="r.op.type === 'binarize'">
+                <input
+                  v-if="r.op.threshold > 0"
+                  type="number"
+                  class="h-6 w-12 rounded-md bg-fill px-1.5 text-right text-xs tabular-nums outline-none"
+                  :min="THRESHOLD_MIN"
+                  :max="THRESHOLD_MAX"
+                  :value="r.op.threshold"
+                  :disabled="off"
+                  data-testid="op-threshold"
+                  @change="setThreshold(r, ($event.target as HTMLInputElement).value)"
+                />
+                <span class="ui-seg sm">
+                  <button type="button" :class="{ on: r.op.threshold === 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="auto" @click="setThresholdMode(r, i, false)">自动</button>
+                  <button type="button" :class="{ on: r.op.threshold > 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="manual" @click="setThresholdMode(r, i, true)">手动</button>
+                </span>
+              </template>
+              <button
+                type="button"
+                class="-mr-1 shrink-0 rounded p-1 text-faint hover:text-foreground disabled:opacity-40"
+                :disabled="off"
+                title="删掉这一步"
+                aria-label="删掉这一步"
+                data-testid="op-remove"
+                @click="ed.removeRow(r.key)"
+              ><XIcon class="size-3.5" /></button>
+            </div>
+            <p v-if="OP_CAUTION[r.op.type]" class="-mt-0.5 pb-1.5 text-xs text-warn" data-testid="op-caution">{{ OP_CAUTION[r.op.type] }}</p>
           </div>
         </div>
       </div>

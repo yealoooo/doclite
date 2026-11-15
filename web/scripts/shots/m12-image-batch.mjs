@@ -58,6 +58,7 @@ import {
   snapshotsOf,
   stamp,
   text,
+  toasts,
   uploadPage,
   waitCanvas,
 } from '../lib/imageops-shots.mjs'
@@ -319,7 +320,15 @@ const shots = [
     await waitCanvas(page)
     rows = await opRows(page)
     assert(rows.length === 2 && rows.every((r) => r.status === 'nothing'), `A_04 上没有可做的：${JSON.stringify(rows)}`)
+    // 当前页测不出的自动项也记一行（M17-7：要对别的页批量做），行上标"这一页没有"，不 toast；撤销去掉。
+    await act(page, 'holes')
+    rows = await opRows(page)
+    assert(rows.length === 3 && rows[2].label === '去装订孔' && rows[2].status === 'nothing' && rows[2].note === '这一页没有', `A_04 没有装订孔也记一行：${JSON.stringify(rows)}`)
+    assert(!(await toasts(page)).some((t) => t.includes('去装订孔')), `记了行就不 toast：${(await toasts(page)).join(' | ')}`)
     await page.screenshot({ path: `${OUT}/m17-img-nothing.png` })
+    await click(page, '[data-testid=image-undo]')
+    await waitCanvas(page)
+    assert((await opRows(page)).length === 2, '撤销去掉这一行')
     await click(page, thumb('A_02.jpg'))
     await waitCanvas(page)
     console.log('  ✓ 操作只在当前页预览；换页时操作留着（每页自己测），手画的框先确认去掉；端正的页行上标"这一页没有"')
@@ -382,6 +391,20 @@ const shots = [
     await sleep(400)
     await page.screenshot({ path: `${OUT}/m17-img-inplace-done.png` })
     console.log(`  ✓ 保存… → 全部 6 页 → 原位置：进度"${pausedAt}"时暂停、继续；完成 5、跳过 1（A_04 没有变化）；缩略图打 ✓；edit 带 batch_id；驳回的 A_03 回去待审`)
+
+    // 重新进页面（M17-7）：刚做完的这一批、页在现在这一排里 → 标记和详情接上。
+    await openImage(page, ctx.boxA.id, 6)
+    await page.waitForSelector('[data-testid=image-result]', { timeout: 5000 })
+    d = await pageData(page)
+    assert(d.result?.done === '5' && d.result.skipped === '1' && d.marks['A_01.jpg'] === 'done' && d.marks['A_04.png'] === 'skipped', `重新进页面后的标记：${JSON.stringify({ result: d.result, marks: d.marks })}`)
+    assert(await page.$('[data-testid=image-details]'), '重新进页面后还能看详情')
+    // 换到别的文件夹：这一批的页不在那里，不显示。
+    await openImage(page, ctx.boxB.id, 4)
+    await sleep(500)
+    d = await pageData(page)
+    assert(!d.result && Object.keys(d.marks).length === 0, `别的文件夹里不显示这一批：${JSON.stringify({ result: d.result, marks: d.marks })}`)
+    await openImage(page, ctx.boxA.id, 6)
+    console.log('  ✓ 重新进页面：刚做完的一批在它的文件夹里接上 ✓ 和详情，别的文件夹里不显示')
 
     // 最近一次批量 → 撤销。
     d = await pageData(page)

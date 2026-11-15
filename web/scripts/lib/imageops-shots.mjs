@@ -194,7 +194,9 @@ export function opRows(page) {
     [...document.querySelectorAll('[data-testid=op-row]')].map((el) => ({
       type: el.dataset.type,
       status: el.dataset.status ?? null,
-      label: el.firstElementChild.textContent.trim(),
+      label: el.querySelector('span').textContent.trim(),
+      caution: el.querySelector('[data-testid=op-caution]')?.textContent.trim() ?? null,
+      note: el.querySelector('[data-testid=op-nothing]')?.textContent.trim() ?? null,
       value: el.querySelector('[data-testid=op-value]')?.textContent.trim() ?? null,
       on: [...el.querySelectorAll('.ui-seg button.on')].map((b) => b.textContent.trim()),
     })),

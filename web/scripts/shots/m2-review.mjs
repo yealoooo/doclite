@@ -1025,6 +1025,8 @@ export default {
         await waitReady(page, f1.file_id)
         const msNew = Date.now() - t0
         await rest(page)
+        // 图片信息和列表里这一行是两个请求：图先换成 v2 时这一行可能还是"已驳回"（按 A 不管用），等它回到待审再按（M17-7）。
+        await page.waitForSelector('[data-testid=review-actions][data-can-act=true]', { timeout: 5000 })
         await page.keyboard.press('a')
         let r = null
         for (let i = 0; i < 30 && r?.review_status !== 'approved'; i++) {

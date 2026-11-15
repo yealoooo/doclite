@@ -41,6 +41,8 @@ interface Options {
   openSnapshots: (file: FileEntry) => void
   /** 进入一个文件夹。 */
   navigate: (folderId: string) => void
+  /** 看一个文件的原图。 */
+  viewOriginal: (entry: Entry) => void
 }
 
 export function useFileActions(opts: Options) {
@@ -365,13 +367,10 @@ export function useFileActions(opts: Options) {
 
   // ---------- 打开、快照、下载原图 ----------
 
-  /** 右键"打开"：文件夹进入；文件选中它（右侧详情面板显示它）。 */
+  /** 双击、右键"打开"：文件夹进入；文件看原图（详情栏默认收着，只选中它看不出变化）。 */
   function openEntry(entry: Entry) {
-    if (entry.kind === 'folder') {
-      opts.navigate(entry.folder.id)
-    } else {
-      opts.selection.set([entry.key])
-    }
+    if (entry.kind === 'folder') opts.navigate(entry.folder.id)
+    else opts.viewOriginal(entry)
   }
 
   function snapshotsOfSelected() {

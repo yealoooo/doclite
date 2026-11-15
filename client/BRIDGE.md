@@ -880,7 +880,8 @@ Op =
   手画的 `crop` 交集为空是 `invalid_ops`；`crop_auto` 测出的框和已有的框没有交集时这个操作记 `nothing`、裁剪不变（自动的操作不让整页失败）；
 - `erase`、`holes`：换算坐标后加进 `erase`（`holes` 的带 `auto: true`，换掉原来 auto 的）。合起来最多 30 个：手画的 `erase` 多了是
   `invalid_ops`；`holes` 多出的 auto 框不要（同批量的合并）；
-- `dewarp`：重测网格；`spine`：置为开；`grayscale`：只对彩色的原图置为开，灰度、1 位黑白的原图是 `not_applicable`（同 `BatchOps.grayscale`）；
+- `dewarp`：重测网格（**有这个操作时，合成的最后按最终的方向、角度再测一次**（M17-7）：后面的操作转到测不出的方向网格会被清掉，
+  再转回来要找得回来；最后测不出时这个操作记 `nothing`、不矫正）；`spine`：置为开；`grayscale`：只对彩色的原图置为开，灰度、1 位黑白的原图是 `not_applicable`（同 `BatchOps.grayscale`）；
 - `despeckle`、`whiten`、`sharpen`：原来的档和这次的档取大的；`binarize`：写成这次的；
 - `adjust`：两项各自相加，限制在 −100～100；
 - 纠斜角度、弯曲网格变了之后原来 `auto` 的裁剪框、装订孔框重测（同批量的合并，M14-4a）；1 位黑白的原图不写 `whiten`、`spine`、`sharpen`。
@@ -898,6 +899,7 @@ OpsPreview = {
   settings_before: object, settings_after: object
   results: { status: 'applied' | 'nothing' | 'not_applicable', value: number | null }[]
                                     // 和 ops 一一对应。nothing：自动的没测出东西（已经是正的、没有黑边、没有装订孔、没有成行的字）；
+                                    // orient、deskew 的 nothing 按 value 分：不为 null 是测出来了、和现在一样（已经是正的），null 是测不出；
                                     // not_applicable：对这张图没有意义（1 位黑白的去底色等）；value：测出的角度（orient、deskew）、
                                     // 实际用的阈值（binarize），其余 null
   preview: EditPreview

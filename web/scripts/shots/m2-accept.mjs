@@ -1184,7 +1184,7 @@ export default {
         await (await fileCell(page, c.file_name)).click()
         const picker = await clickPicked(page, 'assign-button', REV1)
         assert(!picker.users.includes(REV2), `停用的 ${REV2} 不该出现在"分配给…"的名单里`)
-        assert(picker.scope.startsWith('选中 1 个'), `名单上面写的是「${picker.scope}」`)
+        assert(picker.scope.startsWith('选中 1 页'), `名单上面写的是「${picker.scope}」`)
         await waitToast(page, `已分配 1 个给 ${ctx.displayName(REV1)}`)
         const r = await reviewsOf(ctx, c.file_id)
         assert(r.review_status === 'pending' && r.reviews.at(-1).status === 'open' && r.reviews.at(-1).reviewer_id === ctx.id(REV1) && r.reviews.at(-1).assigned_by === ctx.id(MANAGER), `重新分配后：${JSON.stringify(r.reviews.at(-1))}`)

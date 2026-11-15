@@ -5,7 +5,7 @@
 // - **档号只读**，按模板自动生成；为空时显示原因（`archive_no_reason`）：缺级、撞号（可以跳到占用的条目）、未生成
 //   （"按新模板重新生成"）、模板不对。件号未锁定时可以改（撞号、被占用 409 `conflict`，提示换一个号）。
 // - **细横条**（M9；M17-5 改成一行）：已封存写来源文件夹和"解除封存…"；修改中（橙字）写
-//   谁、何时、原因，"去文件目录"（左栏打开来源文件夹）和"重新归档…"。解除封存、重新归档的对话框在页面里
+//   谁、何时、原因，"去文件目录"（有 files 菜单时；跳到 /files 的来源文件夹，同解除封存后提示里的那个）和"重新归档…"。解除封存、重新归档的对话框在页面里
 //   （`unseal`、`reseal` 事件）。
 // - **著录表单**按 catalog-settings 的 item_fields 动态生成：text（长的用多行框）、date、enum（下拉）。旧值（Q1）：库里
 //   的值和现在的设置对不上（`field_issues`）时照样显示原值和提示；设置里已经删掉的著录项单独列出，只能保留或清空。保存时
@@ -78,6 +78,8 @@ const props = defineProps<{
   categoryLabel?: string | null
   /** 显示"导出这件"（有 export 菜单）。 */
   canExport?: boolean
+  /** 有 files 菜单（修改中横条上"去文件目录"）。 */
+  canFiles?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -109,6 +111,8 @@ const emit = defineEmits<{
   reseal: [item: ArchiveItem, label: string]
   /** 左栏打开来源文件夹。 */
   openFolder: [folderId: string]
+  /** 去文件目录页（/files）的来源文件夹。 */
+  openFiles: [folderId: string]
 }>()
 
 // ---------- 状态 ----------
@@ -759,7 +763,7 @@ defineExpose({
         </span>
         <span v-if="item.source_folder_deleted" class="shrink-0 text-destructive">来源文件夹已被删除，不能重新归档</span>
         <template #actions>
-          <Button v-if="!item.source_folder_deleted" size="xs" variant="ghost" data-testid="item-open-folder" @click="emit('openFolder', item.source_folder_id)">
+          <Button v-if="props.canFiles && !item.source_folder_deleted" size="xs" variant="ghost" data-testid="item-open-folder" @click="emit('openFiles', item.source_folder_id)">
             去文件目录
           </Button>
           <Button size="xs" variant="outline" :disabled="busy !== ''" data-testid="item-reseal" @click="emit('reseal', item, shortLabel)">

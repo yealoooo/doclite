@@ -276,9 +276,6 @@ function navigate(id: string | null, replace = false) {
   return replace ? router.replace(to) : router.push(to)
 }
 
-function onOpen(entry: Entry) {
-  if (entry.kind === 'folder') void navigate(entry.folder.id)
-}
 
 // ---------- 实时事件 ----------
 
@@ -402,6 +399,7 @@ const actions = useFileActions({
   afterChange,
   openSnapshots,
   navigate: (id) => void navigate(id),
+  viewOriginal: (entry) => viewOriginal(entry),
 })
 
 /** 快捷键提示：macOS 上是 ⌘。 */
@@ -928,7 +926,7 @@ function onRescanFinished() {
                 :view="view"
                 :selection="selection"
                 :page-of="pageOf"
-                @open="onOpen"
+                @open="actions.openEntry"
                 @command="onGridCommand"
               />
             </div>
@@ -985,7 +983,7 @@ function onRescanFinished() {
             </template>
             <!-- 多个文件 -->
             <template v-else-if="menuKind === 'files'">
-              <ContextMenuLabel class="text-xs text-muted-foreground">已选 {{ actions.files.value.length }} 个文件</ContextMenuLabel>
+              <ContextMenuLabel class="text-xs text-muted-foreground">选中 {{ actions.files.value.length }} 项</ContextMenuLabel>
               <ContextMenuItem :disabled="sealed" data-testid="menu-move" @select="actions.moveSelected()">
                 <FolderInputIcon />移动到…
               </ContextMenuItem>
@@ -1023,7 +1021,7 @@ function onRescanFinished() {
             <!-- 几个文件夹 -->
             <template v-else-if="menuKind === 'folders'">
               <ContextMenuLabel class="text-xs leading-relaxed font-normal text-muted-foreground">
-                已选 {{ actions.folders.value.length }} 个文件夹。文件夹一次只能改名、移动或删除一个，请只选一个。
+                选中 {{ actions.folders.value.length }} 项。文件夹一次只能改名、移动或删除一个，请只选一个。
               </ContextMenuLabel>
             </template>
             <!-- 文件夹和文件混在一起 -->

@@ -159,7 +159,7 @@ const reviewerLine = computed<{ label: string; name: string | null } | null>(() 
       </div>
     </template>
     <p v-else class="py-10 text-center text-xs text-faint" data-testid="assign-panel-empty">
-      {{ props.selectedFiles.length ? `选中了 ${props.selectedFiles.length} 个文件` : '没有选中文件' }}
+      {{ props.selectedFiles.length ? `选中 ${props.selectedFiles.length} 页` : '没有选中文件' }}
     </p>
   </aside>
 </template>

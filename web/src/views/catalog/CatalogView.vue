@@ -1224,7 +1224,7 @@ const templateHint = computed(() => {
           </span>
           <DropdownMenu v-if="treeState === 'ready'">
             <DropdownMenuTrigger as-child>
-              <Button variant="ghost" size="icon-sm" aria-label="节点操作" data-testid="category-more"><EllipsisIcon /></Button>
+              <Button variant="ghost" size="icon-sm" title="更多" aria-label="节点操作" data-testid="category-more"><EllipsisIcon /></Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent class="w-60" data-testid="category-more-menu">
               <DropdownMenuItem :disabled="!opNode" data-testid="category-new-child" @select="askCreate(opNode)">
@@ -1270,6 +1270,7 @@ const templateHint = computed(() => {
             :item-no-width="itemNoWidth"
             :refresh-token="detailRefresh"
             :category-label="detailCategoryLabel"
+            :can-files="canFiles"
             @loaded="onDetailChanged"
             @changed="onDetailChanged"
             @moved="onDetailMoved"
@@ -1285,6 +1286,7 @@ const templateHint = computed(() => {
             @unseal="(it, label) => askUnseal(it.id, label)"
             @reseal="(it, label) => askReseal(it.id, label)"
             @open-folder="setPaneFolder"
+            @open-files="openFiles"
           />
           <div
             v-else-if="category"

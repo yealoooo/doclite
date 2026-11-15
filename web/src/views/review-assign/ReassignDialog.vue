@@ -26,6 +26,7 @@ import {
 } from '@/api/reviews'
 import type { AssignmentReviewer, OpenAssignment, OpenAssignments, ProjectReviewer } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
+import GuardedButton from '@/components/app/GuardedButton.vue'
 import { Button } from '@/components/ui/button'
 import { NativeSelect } from '@/components/ui/native-select'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -489,16 +490,16 @@ async function reassignAllOfFilter() {
         >
           改派选中的 {{ checkedRows.length }} 个
         </Button>
-        <Button
+        <GuardedButton
           v-if="filterReviewer"
           size="sm"
-          :disabled="!targetReviewer || targetReviewer.id === filterReviewer.reviewer_id || busy || allTooMany"
-          :title="allTooMany ? `一次最多改派 ${MAX_REVIEW_FOLDER_FILES} 个，请选子文件夹` : undefined"
+          :disabled="!targetReviewer || targetReviewer.id === filterReviewer.reviewer_id || busy"
+          :reason="allTooMany ? `一次最多改派 ${MAX_REVIEW_FOLDER_FILES} 个，请选子文件夹` : null"
           data-testid="reassign-all-of"
           @click="askAll"
         >
           把 {{ filterReviewer.display_name }} 在这里的全部 {{ filterReviewer.open }} 个改派
-        </Button>
+        </GuardedButton>
       </div>
 
       <ConfirmDialog

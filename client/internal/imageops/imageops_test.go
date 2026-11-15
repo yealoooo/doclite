@@ -18,6 +18,7 @@ type fakeDetector struct {
 	skew     float64
 	skewOK   bool
 	grid     *imageedit.Dewarp
+	gridAt   func(deg int) *imageedit.Dewarp // 不为 nil 时网格按方向给
 	crop     func(deg int, angle float64) *imageedit.Crop
 	holes    []imageedit.EraseBox
 	calls    map[string]int
@@ -35,7 +36,13 @@ func (f *fakeDetector) DetectDeskew(int) (float64, bool) {
 	f.count("deskew")
 	return f.skew, f.skewOK
 }
-func (f *fakeDetector) DetectDewarp(int, float64) *imageedit.Dewarp { f.count("dewarp"); return f.grid }
+func (f *fakeDetector) DetectDewarp(deg int, _ float64) *imageedit.Dewarp {
+	f.count("dewarp")
+	if f.gridAt != nil {
+		return f.gridAt(deg)
+	}
+	return f.grid
+}
 func (f *fakeDetector) DetectCrop(deg int, angle float64, _ *imageedit.Dewarp) *imageedit.Crop {
 	f.count("crop")
 	if f.crop == nil {
@@ -248,6 +255,32 @@ func TestComposeDeskew(t *testing.T) {
 }
 
 // 档位取大、亮度对比度相加限幅、二值化写成这次的；1 位黑白的原图不写背景白化、书脊阴影、锐化，不是彩色的不写灰度。
+// 展平书页之后转成横向（测不出）再转回来：网格按最后的方向重测，不丢；停在测不出的方向时这个操作是 nothing。
+func TestComposeDewarpAfterRotate(t *testing.T) {
+	grid := &imageedit.Dewarp{Cols: 2, Rows: 2, DY: []int{10, 0, -10, 0}}
+	d := &fakeDetector{gridAt: func(deg int) *imageedit.Dewarp {
+		if deg%180 == 0 {
+			return grid
+		}
+		return nil
+	}}
+	st, res := compose(t, imageedit.Settings{}, `[{"type":"dewarp"},{"type":"rotate","by":90},{"type":"rotate","by":270}]`,
+		true, imagehdr.ColorColor, d)
+	if !st.Dewarp.Equal(grid) || st.Rotate != 0 || res[0].Status != StatusApplied {
+		t.Fatalf("转回来之后：%+v %+v", st, res)
+	}
+	st, res = compose(t, imageedit.Settings{}, `[{"type":"dewarp"},{"type":"rotate","by":90}]`, true, imagehdr.ColorColor, d)
+	if st.Dewarp != nil || st.Rotate != 90 || res[0].Status != StatusNothing {
+		t.Fatalf("停在横向：%+v %+v", st, res)
+	}
+	// 在测不出的方向上点的，转到测得出的方向后生效。
+	st, res = compose(t, imageedit.Settings{Rotate: 90}, `[{"type":"dewarp"},{"type":"rotate","by":90}]`, true,
+		imagehdr.ColorColor, d)
+	if !st.Dewarp.Equal(grid) || res[0].Status != StatusApplied {
+		t.Fatalf("先点后转：%+v %+v", st, res)
+	}
+}
+
 func TestComposeTone(t *testing.T) {
 	cur := imageedit.Settings{Whiten: str("medium"), Despeckle: str("large"), Adjust: &imageedit.Adjust{Brightness: 80, Contrast: -90}}
 	ops := `[{"type":"whiten","level":"small"},{"type":"despeckle","level":"small"},{"type":"sharpen","level":"small"},

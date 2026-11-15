@@ -236,6 +236,10 @@ const shots = [
     // 自动摆正：测不出东西，不记行，toast。
     await act(page, 'orient')
     await waitToast(page, '自动摆正')
+    // 测出来和现在一样 → "方向已经是正的"；测不出（value 为 null）→ "测不出这一页的方向"（M17-7）。
+    const orient = (await opsCalls(page, 'imageops_preview')).at(-1).result.results.at(-1)
+    const orientText = orient.value === null ? '测不出这一页的方向' : '方向已经是正的'
+    assert(orient.status === 'nothing' && (await toasts(page)).some((t) => t.includes(`自动摆正：${orientText}`)), `自动摆正的提示（${JSON.stringify(orient)}）：${(await toasts(page)).join(' | ')}`)
     rows = await opRows(page)
     assert(rows.length === 2, `没测出东西的不记行：${JSON.stringify(rows)}；toast：${(await toasts(page)).join(' | ')}`)
     // 去噪：默认中，行上改成重。
@@ -369,6 +373,7 @@ const shots = [
     await waitCanvas(page)
     rows = await opRows(page)
     assert(rows.length === 2 && rows[1].label === '擦除' && rows[1].value === '2 处', `擦除记一行：${JSON.stringify(rows)}`)
+    assert(rows[0].caution === null && rows[1].caution === '只擦污渍、黑线、装订孔，批注、印章和字不要擦', `擦除那一行下面的提醒：${JSON.stringify(rows)}`)
     pv = (await opsCalls(page, 'imageops_preview')).at(-1)
     assert(pv.result.settings_after.erase?.length === 2, `合成的擦除框：${JSON.stringify(pv.result.settings_after.erase)}`)
 
@@ -382,7 +387,11 @@ const shots = [
     pv = (await opsCalls(page, 'imageops_preview')).at(-1)
     assert(th >= 1 && th <= 255 && pv.args.ops[2].threshold === th && pv.result.preview.color_mode === 'bw', `手动阈值：${th} ${JSON.stringify(pv.args.ops[2])}`)
     await page.screenshot({ path: `${OUT}/m17-editor-rows.png` })
-    console.log(`  ✓ 擦除…画两个框记"擦除 2 处"（Esc 取消、Enter 确定）；黑白默认自动阈值，行上改手动（${th}）`)
+    await act(page, 'sharpen')
+    rows = await opRows(page)
+    assert(rows[2].caution === '红章会变黑' && rows[3]?.label === '锐化' && rows[3].caution === '会改变原貌', `黑白、锐化那一行下面的提醒：${JSON.stringify(rows)}`)
+    assert(await page.$eval('[data-testid=op-caution]', (el) => el.classList.contains('text-warn')), '提醒是橙色小字')
+    console.log(`  ✓ 擦除…画两个框记"擦除 2 处"（Esc 取消、Enter 确定）；黑白默认自动阈值，行上改手动（${th}）；擦除、黑白、锐化的行下面有橙色提醒`)
   }),
 
   shell('m17-edit-save', SCANNER, async (page) => {

@@ -50,6 +50,7 @@ import type {
   ReviewStatus,
 } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
+import GuardedButton from '@/components/app/GuardedButton.vue'
 import FolderTree from '@/components/files/FolderTree.vue'
 import { Button } from '@/components/ui/button'
 import {
@@ -834,7 +835,7 @@ useEventListener(window, 'focus', () => {
                     整个文件夹「{{ folderName ?? '…' }}」（含子文件夹）：{{ folderCounts ? formatCount(folderCounts.unassigned) : '…' }} 个待分配
                   </template>
                   <template v-else>
-                    选中 {{ selectedFiles.length }} 个：待分配 {{ selectedBy.unassigned }}、待审 {{ selectedBy.pending }}、通过
+                    选中 {{ selectedFiles.length }} 页：待分配 {{ selectedBy.unassigned }}、待审 {{ selectedBy.pending }}、通过
                     {{ selectedBy.approved }}、驳回 {{ selectedBy.rejected }}
                   </template>
                 </div>
@@ -958,16 +959,16 @@ useEventListener(window, 'focus', () => {
             <span class="mr-1 shrink-0 text-muted-foreground">选中 {{ selection.count.value }} 页</span>
             <Popover v-model:open="reassignPop">
               <PopoverTrigger as-child>
-                <Button
+                <GuardedButton
                   variant="outline"
                   class="rounded-full"
-                  :disabled="busy || selectedBy.pending === 0"
-                  :title="selectedBy.pending === 0 ? '选中的里没有待审的' : undefined"
+                  :disabled="busy"
+                  :reason="selectedBy.pending === 0 ? '选中的里没有待审的' : null"
                   data-testid="bulk-reassign-button"
                   :data-count="selectedBy.pending"
                 >
                   改派给…
-                </Button>
+                </GuardedButton>
               </PopoverTrigger>
               <PopoverContent side="top" align="center" class="w-64 gap-0 p-1.5" data-testid="reassign-popover">
                 <ReviewerPicker :reviewers="reviewers" :disabled-reason="reassignDisabledReason" @pick="pickReassign">

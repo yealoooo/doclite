@@ -117,8 +117,8 @@ function statusClass(item: QueueItem): string {
         />
       </div>
       <span
-        class="max-w-[42%] min-w-0 shrink-0 truncate text-right text-xs"
-        :class="[statusClass(item), item.status === 'uploading' ? 'w-28' : '']"
+        class="max-w-[42%] min-w-0 shrink-0 text-right text-xs"
+        :class="[statusClass(item), item.status === 'uploading' ? 'w-28' : '', item.status === 'failed' ? 'line-clamp-3 break-words' : 'truncate']"
         :title="item.status === 'failed' ? `${errorText(item)}${item.error_code ? `（${item.error_code}）` : ''}` : undefined"
         data-testid="queue-status"
       >{{ statusText(item, props.progressOf(item.id), props.now) }}</span>

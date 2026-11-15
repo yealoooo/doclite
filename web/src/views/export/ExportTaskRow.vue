@@ -229,7 +229,7 @@ const byLine = computed(() =>
 
       <DropdownMenu>
         <DropdownMenuTrigger as-child>
-          <Button variant="ghost" size="icon-sm" aria-label="更多" data-testid="task-more" @click.stop><EllipsisIcon /></Button>
+          <Button variant="ghost" size="icon-sm" title="更多" aria-label="更多" data-testid="task-more" @click.stop><EllipsisIcon /></Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent class="max-w-80" @click.stop>
           <DropdownMenuLabel class="font-normal">{{ byLine }}</DropdownMenuLabel>

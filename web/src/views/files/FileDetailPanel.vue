@@ -300,7 +300,7 @@ const summary = computed(() => {
     <!-- ===== 多选 ===== -->
     <template v-else-if="props.selected.length > 1">
       <div class="pt-2" data-testid="selection-summary">
-        <div class="text-base font-semibold text-foreground">已选 {{ props.selected.length }} 项</div>
+        <div class="text-base font-semibold text-foreground">选中 {{ props.selected.length }} 项</div>
         <div class="mt-1 text-xs text-muted-foreground">
           <template v-if="summary.folders">{{ summary.folders }} 个文件夹、</template>{{ selectedFiles.length }} 个文件
         </div>

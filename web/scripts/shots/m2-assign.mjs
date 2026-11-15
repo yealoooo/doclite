@@ -605,7 +605,7 @@ export default {
         await selectAll(page, files[0].file_name)
         await page.waitForSelector('[data-testid=assign-button][data-mode=files]', { timeout: 3000 })
         const picker = await assignPicked(page)
-        assert(picker.scope.startsWith('选中 8 个：待分配 6、待审 2') && picker.skipNote === '其中 2 个不是待分配的，会跳过', `名单上面写的是「${picker.scope}」「${picker.skipNote}」`)
+        assert(picker.scope.startsWith('选中 8 页：待分配 6、待审 2') && picker.skipNote === '其中 2 个不是待分配的，会跳过', `名单上面写的是「${picker.scope}」「${picker.skipNote}」`)
         await waitToast(page, `已分配 6 个给 ${ctx.displayName(REV2)}，跳过了 2 个`)
         const result = await page.$eval('[data-testid=last-result]', (el) => el.textContent?.trim())
         assert(result.includes('已分配 6 个') && result.includes('跳过了 2 个'), `列表下面的结果是「${result}」`)

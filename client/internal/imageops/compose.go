@@ -2,6 +2,7 @@ package imageops
 
 import (
 	"math"
+	"slices"
 
 	"doclite/client/internal/imageedit"
 	"doclite/client/internal/imagehdr"
@@ -145,6 +146,22 @@ func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode image
 		var err *Error
 		if st, results[i], err = geometry(st, op, w, h, d); err != nil {
 			return imageedit.Settings{}, nil, invalid("第 %d 个操作（%s）：%s", i+1, op.Type, err.Msg)
+		}
+	}
+	// 有展平书页时网格按最后的方向、角度再测一次（M17-7）：中间转到测不出的方向网格被清掉，再转回来要找得回来；
+	// 最后测不出，这个操作就是 nothing。
+	if slices.ContainsFunc(ops, func(op Op) bool { return op.Type == TypeDewarp }) {
+		next := st.Clone()
+		next.Dewarp = d.DetectDewarp(st.Rotate, angleOf(st.Deskew))
+		res := applied()
+		if next.Dewarp == nil {
+			res = nothing()
+		}
+		st = imageedit.Resettle(st, next, d)
+		for i, op := range ops {
+			if op.Type == TypeDewarp {
+				results[i] = res
+			}
 		}
 	}
 	if len(st.Erase) == 0 {

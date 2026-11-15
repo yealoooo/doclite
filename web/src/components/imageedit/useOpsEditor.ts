@@ -4,6 +4,7 @@
 // - open(source)：打开一张图（项目里的页或本机图片），先取 `ops: []` 的预览；操作、撤销重做都清空。
 // - act(op)：动作按钮点一下。先带上这个操作取一次预览：自动的没测出东西（results 最后一项 nothing）、对这张图没有意义
 //   （not_applicable）、合成后的参数没变（已经是这样了）都不记行，toast 说明；否则记一行、预览换成这一张。
+//   keepNothing（/image，要对别的页批量做）：自动的在这一页没测出东西也记一行，行上标"这一页没有"，不 toast。
 // - 滑杆（角度、亮度、对比度）：各自只记一行，值变回 0 这一行消失；一次拖动只算一步撤销。
 // - 改一行上的参数（轻中重、裁掉涂白、阈值）、删一行、全部还原、撤销、重做：改完按新的这一串取预览（停一小会儿再取，只取最新的）。
 //   这一页上测不出东西的自动行（前面的行删了，或 /image 换了一页）留着，行上标"这一页没有"（rowStatus）；框对不上现在的图
@@ -25,7 +26,7 @@ import {
   ERASE_MAX,
   isManualOp,
   MAX_OPS,
-  NOTHING_TEXT,
+  nothingText,
   type Op,
   opLabel,
   type OpsPreview,
@@ -76,7 +77,7 @@ function keyOf(rows: readonly OpRow[]): string {
   return JSON.stringify(rows.map((r) => r.op))
 }
 
-export function useOpsEditor() {
+export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   const source = shallowRef<Source | null>(null)
   const state = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
   const error = ref<string | null>(null)
@@ -270,9 +271,20 @@ export function useOpsEditor() {
       if (my !== gen || rows.value !== base) return false
       const r = p.results[p.results.length - 1]
       if (r?.status === 'nothing') {
-        const none = op.type === 'deskew' && r.value === null ? '测不出倾斜（没有成行的字）' : (NOTHING_TEXT[op.type] ?? '没有可做的')
-        toast.info(`${opLabel(op)}：${none}`, NOTE)
-        return false
+        if (!opts.keepNothing) {
+          toast.info(`${opLabel(op)}：${nothingText(op.type, r.value)}`, NOTE)
+          return false
+        }
+        // 批量的场合：这一页测不出也记一行（行上标"这一页没有"），别的页各自测；已经有同样的一行就不再记。
+        if (base.some((x) => JSON.stringify(x.op) === JSON.stringify(op))) {
+          toast.info(`${opLabel(op)}：已经是这样了`, NOTE)
+          return false
+        }
+        commit(next)
+        shown.value = p
+        shownKey.value = keyOf(next)
+        previewError.value = null
+        return true
       }
       if (r?.status === 'not_applicable') {
         toast.info(`${opLabel(op)}：这张图用不上`, NOTE)
