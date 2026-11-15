@@ -10,15 +10,15 @@ export type TaskStatusInfo = StatusStyle
 
 /** 任务状态的中文名和徽标颜色（排队中、生成中、完成、失败、已取消）。 */
 export const TASK_STATUS: Record<string, TaskStatusInfo> = {
-  queued: { label: '排队中', badge: 'bg-muted text-muted-foreground' },
-  running: { label: '生成中', badge: 'bg-info-soft text-info' },
-  done: { label: '完成', badge: 'bg-ok-soft text-ok' },
-  failed: { label: '失败', badge: 'bg-destructive-soft text-destructive' },
-  canceled: { label: '已取消', badge: 'bg-muted text-muted-foreground' },
+  queued: { label: '排队中', badge: 'text-muted-foreground' },
+  running: { label: '生成中', badge: 'text-info' },
+  done: { label: '完成', badge: 'text-muted-foreground' },
+  failed: { label: '失败', badge: 'text-destructive' },
+  canceled: { label: '已取消', badge: 'text-muted-foreground' },
   // 不是 server 的状态，是任务行按其他字段显示的：失败后等待重试、取消后正在清理、导出物已过期删除。
-  retrying: { label: '等待重试', badge: 'bg-warn-soft text-warn' },
-  cleaning: { label: '正在清理', badge: 'bg-muted text-muted-foreground' },
-  expired: { label: '已过期', badge: 'bg-muted text-muted-foreground' },
+  retrying: { label: '等待重试', badge: 'text-warn' },
+  cleaning: { label: '正在清理', badge: 'text-muted-foreground' },
+  expired: { label: '已过期', badge: 'text-muted-foreground' },
 }
 
 export function taskStatusOf(status: string): TaskStatusInfo {

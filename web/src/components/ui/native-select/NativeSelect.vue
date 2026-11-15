@@ -1,6 +1,6 @@
 <script setup lang="ts" generic="T">
-// 原生下拉框（M10-5）：样式和 Input 一样（边框、焦点环、字号），高度用 size 选：default h-9（和 Input 一样）、
-// sm h-8（筛选栏、对话框里的一行）、xs h-7（表格里）。用 v-model；<option> 写在插槽里。
+// 原生下拉框（M10-5）：样式和 Input 一样（浅灰底、焦点环、字号）。高度：default、sm 都是 28px（和 Input、按钮一样），
+// xs 24px（表格里）。用 v-model；<option> 写在插槽里。
 import type { HTMLAttributes } from 'vue'
 
 import { cn } from '@/lib/utils'
@@ -19,8 +19,8 @@ const model = defineModel<T>()
     data-slot="native-select"
     :class="
       cn(
-        'min-w-0 rounded-md border border-input bg-background text-foreground shadow-xs transition-[color,box-shadow] outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20',
-        props.size === 'default' ? 'h-9 px-2 text-sm' : props.size === 'sm' ? 'h-8 px-2 text-sm' : 'h-7 px-1.5 text-compact',
+        'bg-fill focus-visible:ring-ring/40 aria-invalid:ring-destructive/40 rounded-[7px] text-sm transition-shadow focus-visible:ring-3 aria-invalid:ring-2 min-w-0 outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-50 text-foreground',
+        props.size === 'xs' ? 'h-6 rounded-md px-1.5 text-xs' : 'h-7 px-2',
         props.class,
       )
     "

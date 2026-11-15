@@ -10,7 +10,7 @@ const props = defineProps<{
 <template>
   <td
     data-slot="table-cell"
-    :class="cn('p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0', props.class)"
+    :class="cn('h-[42px] px-2 py-1.5 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0', props.class)"
   >
     <slot />
   </td>

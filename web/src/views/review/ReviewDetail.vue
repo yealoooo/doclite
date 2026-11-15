@@ -142,7 +142,7 @@ function recordStatus(r: FileReviewRow): StatusStyle {
           </h2>
           <span
             v-if="props.item.review_round > 1"
-            class="shrink-0 rounded bg-warn-soft px-1.5 text-2xs leading-5 text-warn"
+            class="shrink-0 text-2xs leading-5 text-warn"
             data-testid="review-round"
           >第 {{ props.item.review_round }} 轮</span>
         </div>
@@ -198,7 +198,7 @@ function recordStatus(r: FileReviewRow): StatusStyle {
             <div class="min-w-0 flex-1 text-xs leading-5">
               <div class="flex items-center gap-1.5">
                 <b class="font-medium text-foreground">v{{ s.version_no }} · {{ snapshotTypeLabel(s.snapshot_type) }}</b>
-                <span v-if="s.snapshot_id === currentSid" class="rounded bg-info-soft px-1 text-2xs leading-4 text-info">当前</span>
+                <span v-if="s.snapshot_id === currentSid" class="text-2xs leading-4 text-muted-foreground">当前</span>
                 <span v-if="isComparing(s.snapshot_id)" class="rounded bg-foreground/80 px-1 text-2xs leading-4 text-background">对比中</span>
               </div>
               <div class="truncate text-muted-foreground">
@@ -289,12 +289,12 @@ function recordStatus(r: FileReviewRow): StatusStyle {
         <div class="mb-0.5 font-medium text-muted-foreground">文件信息（上传时从文件头读出）</div>
         <template v-if="props.info">
           <div class="flex items-center gap-1.5">
-            <span :class="lowDpi ? 'text-warn' : 'text-ok'">{{ lowDpi ? '!' : '✓' }}</span>
+            <span :class="lowDpi ? 'text-warn' : 'text-faint'">{{ lowDpi ? '!' : '✓' }}</span>
             <span>{{ formatSpec(props.info, false) }} · {{ colorModeLabel(props.info.color_mode) }}</span>
             <span v-if="lowDpi" class="text-warn" data-testid="review-low-dpi">DPI 不足（低于 {{ props.lowDpiThreshold }}）</span>
           </div>
           <div class="flex items-center gap-1.5">
-            <span class="text-ok">✓</span>
+            <span class="text-faint">✓</span>
             <span class="min-w-0 truncate">{{ formatName }} · {{ formatBytes(props.info.file_size) }} · v{{ props.info.version_no }}</span>
           </div>
         </template>

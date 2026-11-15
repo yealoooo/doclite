@@ -83,11 +83,11 @@ const BATCH_LABEL: Record<BatchPage['state'], string> = {
   failed: '失败',
 }
 const BATCH_CLASS: Record<BatchPage['state'], string> = {
-  pending: 'bg-muted text-muted-foreground',
-  processing: 'bg-info text-white',
-  done: 'bg-ok-soft text-ok',
-  skipped: 'bg-warn-soft text-warn',
-  failed: 'bg-destructive-soft text-destructive',
+  pending: 'text-muted-foreground',
+  processing: 'text-info',
+  done: 'text-muted-foreground',
+  skipped: 'text-warn',
+  failed: 'text-destructive',
 }
 
 function onClick(r: PageRow, ev: MouseEvent) {
@@ -138,7 +138,7 @@ function onClick(r: PageRow, ev: MouseEvent) {
             ><CheckIcon v-if="props.selected.has(r.file.file_id)" class="size-3" :stroke-width="3" /></span>
             <span
               v-if="props.batchState(r.file.file_id)"
-              class="absolute bottom-1 left-1 flex items-center gap-0.5 rounded px-1 text-2xs leading-4"
+              class="absolute bottom-1 left-1 flex items-center gap-0.5 rounded bg-background/90 px-1 text-2xs leading-4"
               :class="BATCH_CLASS[props.batchState(r.file.file_id)!]"
               data-testid="image-cell-batch"
             ><LoaderCircleIcon v-if="props.batchState(r.file.file_id) === 'processing'" class="size-2.5 animate-spin" />{{ BATCH_LABEL[props.batchState(r.file.file_id)!] }}</span>
@@ -150,7 +150,7 @@ function onClick(r: PageRow, ev: MouseEvent) {
           <div class="flex flex-wrap items-center justify-center gap-1 text-2xs leading-4">
             <span
               v-if="isEdited(images.get(r.file.file_id))"
-              class="rounded bg-edited-soft px-1 text-edited"
+              class="text-muted-foreground"
               data-testid="image-cell-version"
             >v{{ versionOf(r) }} 已修图</span>
             <span v-else class="rounded bg-muted px-1 font-mono text-muted-foreground" data-testid="image-cell-version">v{{ versionOf(r) }}</span>

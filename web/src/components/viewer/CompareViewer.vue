@@ -263,7 +263,7 @@ const sides = computed(() => [
           >v{{ side.versionNo }}<template v-if="side.label"> · {{ side.label }}</template></span>
           <span
             v-if="side.rejectReasons?.length"
-            class="max-w-full rounded bg-destructive-soft px-1.5 text-xs leading-5 text-destructive ring-1 ring-destructive/15"
+            class="max-w-full text-xs leading-5 text-destructive ring-1 ring-destructive/15"
             data-testid="compare-reasons"
           >驳回：{{ reasonsOf(side) }}</span>
           <span

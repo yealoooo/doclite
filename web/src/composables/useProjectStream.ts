@@ -62,6 +62,26 @@ function isFatal(e: unknown): e is ApiError {
   return isApiError(e) && e.status >= 400 && e.status < 500 && e.status !== 408 && e.status !== 429
 }
 
+/**
+ * 旁听（M17 侧栏的计数用）：当前页面的实时连接收到的每条事件，也发给这里登记的函数；断线后重新连上时发一条
+ * `resync`（断开期间的事件不补发）。外框自己不另开一条连接——页面没开实时连接时旁听的人什么也收不到，要自己
+ * 在别的时机刷新（例如换页时）。返回取消登记的函数。
+ */
+const listeners = new Set<(event: ProjectEvent) => void>()
+export function onProjectEvent(fn: (event: ProjectEvent) => void): () => void {
+  listeners.add(fn)
+  return () => listeners.delete(fn)
+}
+function tell(event: ProjectEvent) {
+  for (const fn of listeners) {
+    try {
+      fn(event)
+    } catch {
+      // 旁听的出错不影响页面自己的处理。
+    }
+  }
+}
+
 export function useProjectStream(projectId: () => string | null, handlers: ProjectStreamHandlers) {
   const project = useProjectStore()
   const onStopped =
@@ -101,7 +121,9 @@ export function useProjectStream(projectId: () => string | null, handlers: Proje
           } catch {
             return
           }
-          if (event.project_id === pid) handlers.onEvent(event)
+          if (event.project_id !== pid) return
+          handlers.onEvent(event)
+          tell(event)
         },
       })
     } finally {
@@ -124,6 +146,7 @@ export function useProjectStream(projectId: () => string | null, handlers: Proje
           const first = !opened
           opened = true
           handlers.onOpen?.(first)
+          if (!first) tell({ type: 'resync', project_id: pid })
         })
         openedAt = r.openedAt
       } catch (e) {

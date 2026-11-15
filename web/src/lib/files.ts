@@ -7,10 +7,10 @@ import { type StatusStyle, unknownStatus } from '@/lib/status'
 
 /** 审核状态的文字和颜色（design §2.2）。 */
 export const REVIEW_STATUS: Record<ReviewStatus, Required<Pick<StatusStyle, 'label' | 'badge' | 'dot'>>> = {
-  unassigned: { label: '待分配', dot: 'bg-muted-foreground/45', badge: 'bg-muted text-muted-foreground' },
-  pending: { label: '待审', dot: 'bg-warn', badge: 'bg-warn-soft text-warn' },
-  approved: { label: '通过', dot: 'bg-ok', badge: 'bg-ok-soft text-ok' },
-  rejected: { label: '驳回', dot: 'bg-destructive', badge: 'bg-destructive-soft text-destructive' },
+  unassigned: { label: '待分配', dot: 'bg-muted-foreground/45', badge: 'text-muted-foreground' },
+  pending: { label: '待审', dot: 'bg-muted-foreground', badge: 'text-muted-foreground' },
+  approved: { label: '通过', dot: 'bg-info', badge: 'text-muted-foreground' },
+  rejected: { label: '驳回', dot: 'bg-destructive', badge: 'text-destructive' },
 }
 
 export function reviewStatusOf(status: string): StatusStyle {

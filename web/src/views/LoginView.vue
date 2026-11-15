@@ -70,16 +70,16 @@ async function submit() {
       </div>
 
       <form
-        class="flex flex-col gap-4 rounded-xl bg-card p-6 shadow-overlay"
+        class="flex flex-col gap-4 rounded-xl bg-card p-6 shadow-float"
         @submit.prevent="submit"
       >
         <div class="flex flex-col gap-2">
           <Label for="username">登录名</Label>
-          <Input id="username" v-model="username" autocomplete="username" autofocus />
+          <Input id="username" v-model="username" class="h-8" autocomplete="username" autofocus />
         </div>
         <div class="flex flex-col gap-2">
           <Label for="password">密码</Label>
-          <Input id="password" v-model="password" type="password" autocomplete="current-password" />
+          <Input id="password" v-model="password" class="h-8" type="password" autocomplete="current-password" />
         </div>
         <p
           v-if="error"
@@ -90,7 +90,7 @@ async function submit() {
         >
           {{ error }}
         </p>
-        <Button type="submit" class="mt-1 w-full" :disabled="!canSubmit" data-testid="login-submit">
+        <Button type="submit" size="lg" class="mt-1 w-full" :disabled="!canSubmit" data-testid="login-submit">
           {{ submitting ? '登录中…' : '登录' }}
         </Button>
       </form>

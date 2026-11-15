@@ -99,9 +99,9 @@ function rowTitle(n: ArchiveCategory): string {
       :disabled="props.isDisabled?.(item.value) ?? false"
       :class="
         cn(
-          'group flex cursor-pointer items-center gap-1 rounded-md py-1 pr-2 text-sidebar-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50',
+          'group flex cursor-pointer items-center gap-1.5 rounded-md py-[5px] pr-2 text-sidebar-foreground outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-ring/50',
           'data-disabled:cursor-not-allowed data-disabled:opacity-45 data-disabled:hover:bg-transparent',
-          item.value.id === props.selectedId && 'bg-info-soft hover:bg-info-soft',
+          item.value.id === props.selectedId && 'bg-primary text-white hover:bg-primary **:text-white!',
           item.value.id === props.dropTargetId && 'bg-info-soft outline-2 outline-info outline-dashed',
         )
       "
@@ -131,21 +131,21 @@ function rowTitle(n: ArchiveCategory): string {
           :class="isExpanded ? 'rotate-90' : ''"
         />
       </span>
-      <LibraryBigIcon class="size-4 shrink-0 text-muted-foreground" />
+      <LibraryBigIcon class="size-4 shrink-0 text-primary" :stroke-width="1.6" />
       <span
         class="min-w-0 truncate"
         :class="
           isSelected || item.value.id === props.selectedId
-            ? 'font-medium text-info'
+            ? 'font-medium'
             : item.level === 1
-              ? 'font-medium text-foreground'
+              ? 'text-foreground'
               : ''
         "
       >
         {{ item.value.category_name }}
       </span>
       <span
-        class="shrink-0 rounded bg-muted px-1 font-mono text-2xs leading-4 text-muted-foreground"
+        class="shrink-0 text-2xs leading-4 text-muted-foreground"
         data-testid="tree-category-code"
       >{{ item.value.category_code }}</span>
       <span class="min-w-0 flex-1" />

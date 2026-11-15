@@ -6,6 +6,7 @@ import { RouterLink, useRoute } from 'vue-router'
 
 import PageHeader from '@/components/app/PageHeader.vue'
 import { Button } from '@/components/ui/button'
+import { menuName } from '@/lib/menu-icons'
 import { useSessionStore } from '@/stores/session'
 
 const route = useRoute()
@@ -31,7 +32,7 @@ const homeMenu = computed(() => (session.homePath ? session.menuForPath(session.
         <p v-if="from" class="font-mono text-xs text-muted-foreground">{{ from }}</p>
         <p class="text-sm text-muted-foreground">菜单权限由角色决定，如需开通请联系系统管理员。</p>
         <Button v-if="homeMenu" as-child variant="outline" class="mt-2">
-          <RouterLink :to="homeMenu.route_path!">前往「{{ homeMenu.menu_name }}」</RouterLink>
+          <RouterLink :to="homeMenu.route_path!">前往「{{ menuName(homeMenu) }}」</RouterLink>
         </Button>
       </template>
     </div>

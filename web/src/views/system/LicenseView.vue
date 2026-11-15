@@ -45,12 +45,12 @@ const STATUS_LABEL: Record<LicenseStatusCode, string> = {
 }
 
 const STATUS_CLASS: Record<LicenseStatusCode, string> = {
-  dev: 'bg-muted text-muted-foreground',
-  missing: 'bg-destructive-soft text-destructive',
-  valid: 'bg-ok-soft text-ok',
-  expiring: 'bg-warn-soft text-warn',
-  expired: 'bg-destructive-soft text-destructive',
-  invalid: 'bg-destructive-soft text-destructive',
+  dev: 'text-muted-foreground',
+  missing: 'text-destructive',
+  valid: 'text-muted-foreground',
+  expiring: 'text-warn',
+  expired: 'text-destructive',
+  invalid: 'text-destructive',
 }
 
 const EDITION_LABEL: Record<string, string> = { trial: '试用版', standard: '标准版', enterprise: '企业版' }

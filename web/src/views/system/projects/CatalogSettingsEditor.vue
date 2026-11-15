@@ -404,15 +404,13 @@ const problems = computed(() => props.draft.fields.map((f) => fieldProblems(f, p
               :aria-invalid="problems[i]!.some((p) => p.startsWith('名称')) || undefined"
               data-testid="field-label"
             />
-            <div class="flex shrink-0 rounded-md bg-muted p-0.5" role="radiogroup" aria-label="类型" data-testid="field-type" :data-type="f.type">
+            <div class="ui-seg sm" role="radiogroup" aria-label="类型" data-testid="field-type" :data-type="f.type">
               <button
                 v-for="t in TYPES"
                 :key="t"
                 type="button"
                 role="radio"
                 :aria-checked="f.type === t"
-                class="rounded px-2 py-0.5 text-xs"
-                :class="f.type === t ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground'"
                 :data-value="t"
                 @click="setType(i, t)"
               >

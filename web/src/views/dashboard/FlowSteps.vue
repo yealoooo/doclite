@@ -43,7 +43,7 @@ const steps = computed<Step[]>(() => {
       value: c.total,
       unit: '页',
       bar: c.total > 0 ? '100%' : '0%',
-      color: 'bg-foreground/70',
+      color: 'bg-primary',
       rest: [],
       data: {},
     },
@@ -53,7 +53,7 @@ const steps = computed<Step[]>(() => {
       value: c.review.approved,
       unit: `/ ${formatCount(c.total)} 页 · ${percentText(c.review.approved, c.total)}`,
       bar: barWidth(c.review.approved, c.total),
-      color: 'bg-ok',
+      color: 'bg-primary',
       rest: [
         { text: '待分配 ' },
         { text: formatCount(c.review.unassigned), em: true },
@@ -70,7 +70,7 @@ const steps = computed<Step[]>(() => {
       value: it.total,
       unit: `件 · ${formatCount(c.catalog.cataloged)} 页`,
       bar: barWidth(c.catalog.cataloged, c.total),
-      color: 'bg-sealed/60',
+      color: 'bg-primary',
       rest: [
         { text: `${formatCount(c.catalog.cataloged)} / ${formatCount(c.total)} 页 · ${percentText(c.catalog.cataloged, c.total)}` },
         ...(it.modifying ? [{ text: ' · 修改中 ' }, { text: formatCount(it.modifying), em: true }, { text: ' 件' }] : []),
@@ -83,7 +83,7 @@ const steps = computed<Step[]>(() => {
       value: it.locked,
       unit: `/ ${formatCount(it.total)} 件`,
       bar: barWidth(it.locked, it.total),
-      color: 'bg-sealed',
+      color: 'bg-primary',
       rest: [{ text: '未锁定 ' }, { text: formatCount(it.total - it.locked), em: true }, { text: ' 件' }],
       data: { total: it.total },
     },
@@ -93,7 +93,7 @@ const steps = computed<Step[]>(() => {
       value: it.exportable,
       unit: `件 · ${formatCount(it.exportable_pages)} 页`,
       bar: barWidth(it.exportable_pages, c.total),
-      color: 'bg-ok',
+      color: 'bg-primary',
       rest: [{ text: ex.short }],
       title: ex.long,
       data: { pages: it.exportable_pages },
@@ -110,9 +110,8 @@ const steps = computed<Step[]>(() => {
       :key="s.kind"
       class="relative min-w-0 border-r px-4 py-3.5 last:border-r-0"
       :class="[
-        s.kind === 'exportable' ? 'bg-ok-soft/70' : '',
         i < steps.length - 1
-          ? `after:absolute after:top-[22px] after:-right-[7px] after:z-[1] after:size-3 after:rotate-45 after:border-t after:border-r after:border-border after:content-[''] ${s.kind === 'exportable' ? 'after:bg-ok-soft' : 'after:bg-background'}`
+          ? `after:absolute after:top-[22px] after:-right-[7px] after:z-[1] after:size-3 after:rotate-45 after:border-t after:border-r after:border-border after:content-[''] after:bg-background`
           : '',
       ]"
       :title="s.title"
@@ -123,8 +122,8 @@ const steps = computed<Step[]>(() => {
     >
       <div class="flex items-center gap-1.5 text-xs text-muted-foreground">
         <span
-          class="inline-flex size-[18px] shrink-0 items-center justify-center rounded-full text-2xs"
-          :class="s.kind === 'exportable' ? 'bg-ok text-white' : 'bg-muted text-muted-foreground'"
+          class="inline-flex size-[18px] shrink-0 items-center justify-center rounded-full bg-fill text-2xs text-muted-foreground"
+          
         >{{ i + 1 }}</span>
         <span class="truncate">{{ s.label }}</span>
       </div>
@@ -132,7 +131,7 @@ const steps = computed<Step[]>(() => {
         <span class="text-2xl font-semibold tracking-tight text-foreground tabular-nums" data-testid="flow-value">{{ formatCount(s.value) }}</span>
         <span class="text-compact text-muted-foreground tabular-nums">{{ s.unit }}</span>
       </div>
-      <div class="mt-2 mb-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
+      <div class="mt-2 mb-1.5 h-1 overflow-hidden rounded-full bg-fill-strong">
         <div class="h-full rounded-full" :class="s.color" :style="{ width: s.bar }" />
       </div>
       <div class="truncate text-xs text-muted-foreground tabular-nums">

@@ -277,8 +277,8 @@ const headline = computed(() => {
     <!-- 标题行：状态 + 开始 / 暂停 -->
     <div class="flex items-start gap-3 border-b px-4 py-3.5">
       <span
-        class="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg"
-        :class="running ? 'bg-ok-soft text-ok' : 'bg-muted text-muted-foreground'"
+        class="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg bg-fill"
+        :class="running ? 'text-primary' : 'text-muted-foreground'"
       >
         <FolderSyncIcon class="size-4.5" :class="running ? 'animate-pulse' : ''" />
       </span>

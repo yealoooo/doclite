@@ -45,7 +45,7 @@ function onConfirm() {
       <AlertDialogFooter>
         <AlertDialogCancel :disabled="loading">取消</AlertDialogCancel>
         <Button
-          :variant="destructive ? 'destructive' : 'default'"
+          :class="destructive ? 'bg-destructive text-white hover:bg-destructive/90' : ''"
           :disabled="loading || !open"
           @click="onConfirm"
         >

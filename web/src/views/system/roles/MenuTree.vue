@@ -6,6 +6,7 @@ import { computed } from 'vue'
 
 import type { MenuItem } from '@/api/types'
 import { Checkbox } from '@/components/ui/checkbox'
+import { menuName } from '@/lib/menu-icons'
 import { roleMenuBlock } from '@/lib/privilege'
 import { useSessionStore } from '@/stores/session'
 
@@ -97,7 +98,7 @@ function toggleGroup(node: Node) {
             <CheckIcon v-else />
           </template>
         </Checkbox>
-        <span class="text-sm font-medium text-foreground">{{ node.item.menu.menu_name }}</span>
+        <span class="text-sm font-medium text-foreground">{{ menuName(node.item.menu) }}</span>
         <code class="ml-auto text-xs text-muted-foreground">{{ node.item.menu.menu_code }}</code>
       </label>
       <label
@@ -112,7 +113,7 @@ function toggleGroup(node: Node) {
           :disabled="!!node.item.reason"
           @update:model-value="(v) => setChecked([node.item.menu.menu_code], v === true)"
         />
-        <span class="text-sm text-foreground">{{ node.item.menu.menu_name }}</span>
+        <span class="text-sm text-foreground">{{ menuName(node.item.menu) }}</span>
         <code class="ml-auto text-xs text-muted-foreground">{{ node.item.menu.menu_code }}</code>
       </label>
 
@@ -129,7 +130,7 @@ function toggleGroup(node: Node) {
           :disabled="!!child.reason"
           @update:model-value="(v) => setChecked([child.menu.menu_code], v === true)"
         />
-        <span class="text-sm text-foreground">{{ child.menu.menu_name }}</span>
+        <span class="text-sm text-foreground">{{ menuName(child.menu) }}</span>
         <LockIcon v-if="child.reason && !locked" class="size-3.5 text-muted-foreground" />
         <code class="ml-auto text-xs text-muted-foreground">{{ child.menu.menu_code }}</code>
       </label>

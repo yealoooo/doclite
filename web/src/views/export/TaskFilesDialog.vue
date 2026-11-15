@@ -170,18 +170,16 @@ const totalBytes = computed(() => files.value.reduce((n, f) => n + f.file_size, 
       </DialogHeader>
 
       <div class="flex shrink-0 items-center gap-2 text-xs">
-        <div class="inline-flex rounded-md border p-0.5" role="tablist">
+        <div class="ui-seg sm" role="tablist">
           <button
             type="button"
-            class="rounded px-2.5 py-1"
-            :class="view === 'items' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'"
+            :data-on="view === 'items'"
             data-testid="task-files-view-items"
             @click="view = 'items'"
           >按件</button>
           <button
             type="button"
-            class="rounded px-2.5 py-1"
-            :class="view === 'pages' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'"
+            :data-on="view === 'pages'"
             data-testid="task-files-view-pages"
             @click="view = 'pages'"
           >按页</button>

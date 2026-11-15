@@ -32,17 +32,22 @@
 
 /* 字体：只用系统字体（客户内网不联网，不引外网字体）。 */
 @theme {
-  /* 两档补充字号（不带行高，沿用外层的行高，和原来的 text-[11px]、text-[13px] 一样）：
-     2xs = 11px，小徽标、表格角注；compact = 13px，紧凑的正文（列表行、表单、侧栏）。 */
+  /* 字号（M17，requirements 5.13）：正文 13px（text-sm、text-compact 都是它），小字 12px（text-xs），角注 11px（text-2xs）。 */
   --text-2xs: 11px;
   --text-compact: 13px;
-  /* 卡片、浮层的一像素描边（代替 border，不占尺寸）。 */
-  --shadow-outline: 0 0 0 1px rgba(0, 0, 0, 0.08);
-  /* 浮在图上的小条、小胶囊（看图的提示、工具条）。 */
-  --shadow-float: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 2px 8px rgba(0, 0, 0, 0.08);
-  /* 浮起的卡片、面板（登录框、看图的说明卡、全屏看图对话框）。 */
-  --shadow-overlay: 0 0 0 1px rgba(0, 0, 0, 0.08), 0 2px 2px rgba(0, 0, 0, 0.04), 0 8px 16px -4px rgba(0, 0, 0, 0.12);
-  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+  --text-sm: 13px;
+  --text-sm--line-height: 1.5;
+  /* 卡片的细描边（代替 border，不占尺寸）。 */
+  --shadow-outline: 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+  /* 浮在内容上的小条、小胶囊（选择栏、看图的提示）。 */
+  --shadow-float: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 2px 8px rgba(0, 0, 0, 0.06);
+  /* 浮出菜单、右键菜单、浮层、确认框。 */
+  --shadow-overlay: 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 12px 40px rgba(0, 0, 0, 0.2);
+  /* 从工具栏落下的面板（对话框）。 */
+  --shadow-sheet: 0 0 0 0.5px rgba(0, 0, 0, 0.1), 0 20px 60px rgba(0, 0, 0, 0.3);
+  /* 分段控件选中的那一格。 */
+  --shadow-seg: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", "Noto Sans CJK SC", sans-serif;
   --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Code", Menlo, Consolas, monospace;
 }
 
@@ -73,6 +78,9 @@
   --color-canvas: var(--canvas);
   --color-folder: var(--folder);
   --color-folder-fill: var(--folder-fill);
+  --color-fill: var(--fill);
+  --color-fill-strong: var(--fill-strong);
+  --color-faint: var(--faint);
   --color-accent-foreground: var(--accent-foreground);
   --color-accent: var(--accent);
   --color-muted-foreground: var(--muted-foreground);
@@ -94,53 +102,62 @@
 }
 
 :root {
-  /* 配色参照 doclite-desktop/DESIGN.md 和 plan.html 的 Mockup：白底、#171717 文字、浅灰细线、蓝色只用于焦点和提示。 */
+  /*
+   * 配色（M17，requirements 5.13，Mockup doclite-image-review-redesign.html）：全部浅色，黑、白、灰加一个强调色蓝。
+   * - 文字三档：foreground（正文）、muted-foreground（次要）、faint（更淡：计数、占位）。
+   * - 底色：background（白）、muted（浅灰的面，不透明）、fill / fill-strong（叠在任何底色上的浅灰：按钮、输入框、
+   *   悬停、选中的行）。
+   * - primary = info = 强调色：主按钮、选中、图标、进度、链接。
+   * - destructive（红）只用于驳回、删除、失败；ok（绿）只用于"正在运行"的小圆点；warn（橙）是要人留意的状态的
+   *   文字（修改中、DPI 不足、锁定后有新版本……），modifying 和它同色。
+   * - sealed（已归档、已封存、已锁定）、edited（已修图）不再有自己的颜色，都是灰色文字或小图标。
+   */
   --radius: 0.5rem;
   --background: #ffffff;
-  --foreground: #171717;
+  --foreground: #1d1d1f;
+  --faint: #aeaeb2;
+  --fill: rgba(0, 0, 0, 0.05);
+  --fill-strong: rgba(0, 0, 0, 0.08);
   --card: #ffffff;
-  --card-foreground: #171717;
+  --card-foreground: #1d1d1f;
   --popover: #ffffff;
-  --popover-foreground: #171717;
-  --primary: #171717;
-  --primary-foreground: #fafafa;
-  --secondary: #f4f4f5;
-  --secondary-foreground: #171717;
-  --muted: #f4f4f5;
-  --muted-foreground: #666666;
-  --accent: #f4f4f5;
-  --accent-foreground: #171717;
-  --destructive: #c62828;
-  --destructive-soft: #fcebeb;
-  --info: #0a6cdf;
-  --info-soft: #e9f2fd;
-  --ok: #15803d;
-  --ok-soft: #e6f5ea;
-  --warn: #b45309;
-  --warn-soft: #fcf1df;
-  /* 归档状态（见 lib/catalog.ts 的 ARCHIVE_STATE）：已归档、已封存、已锁定用紫色（锁定是实心）；修改中用青色，
-     和"待审"等提醒用的 warn（琥珀色）分开。 */
-  --sealed: #6d28d9;
-  --sealed-soft: #ede9fe;
+  --popover-foreground: #1d1d1f;
+  --primary: #007aff;
+  --primary-foreground: #ffffff;
+  --secondary: var(--fill);
+  --secondary-foreground: #1d1d1f;
+  --muted: #f5f5f7;
+  --muted-foreground: #6e6e73;
+  --accent: var(--fill);
+  --accent-foreground: #1d1d1f;
+  --destructive: #ff3b30;
+  --destructive-soft: rgba(255, 59, 48, 0.08);
+  --info: #007aff;
+  --info-soft: rgba(0, 122, 255, 0.08);
+  --ok: #34c759;
+  --ok-soft: #f5f5f7;
+  --warn: #c96a00;
+  --warn-soft: rgba(255, 149, 0, 0.1);
+  --sealed: #6e6e73;
+  --sealed-soft: #f5f5f7;
   --sealed-foreground: #ffffff;
-  --modifying: #0f766e;
-  --modifying-soft: #dcf3ef;
-  /* 已修图（M12：当前版本是修图、恢复出来的），和修图窗口里的版本角标。 */
-  --edited: #0e7490;
-  --edited-soft: #e0f2f7;
+  --modifying: var(--warn);
+  --modifying-soft: var(--warn-soft);
+  --edited: #6e6e73;
+  --edited-soft: var(--fill);
   /* 看图区的底色（大图、对比、原图）。 */
-  --canvas: #e4e4e7;
+  --canvas: #ececee;
   /* 文件夹图标（FolderGlyph）。 */
-  --folder: #d97706;
-  --folder-fill: rgba(252, 211, 77, 0.7);
-  --border: #ebebeb;
-  --input: #e2e2e2;
-  --ring: #0a72ef;
-  --sidebar: #fafafa;
-  --sidebar-foreground: #4d4d4d;
-  --sidebar-accent: #ededed;
-  --sidebar-accent-foreground: #171717;
-  --sidebar-border: #ebebeb;
+  --folder: #007aff;
+  --folder-fill: rgba(0, 122, 255, 0.12);
+  --border: rgba(0, 0, 0, 0.09);
+  --input: rgba(0, 0, 0, 0.2);
+  --ring: #007aff;
+  --sidebar: #f2f2f4;
+  --sidebar-foreground: #1d1d1f;
+  --sidebar-accent: var(--fill-strong);
+  --sidebar-accent-foreground: #1d1d1f;
+  --sidebar-border: rgba(0, 0, 0, 0.09);
 }
 
 
@@ -159,6 +176,108 @@
      自己带 focus-visible:ring-inset（外环会被裁掉）。 */
   button:focus-visible,
   [tabindex="0"]:focus-visible {
-    @apply ring-3 ring-ring/50 outline-none;
+    @apply ring-3 ring-ring/40 outline-none;
+  }
+}
+
+/*
+ * 公用控件里不是组件的那几样（M17，requirements 5.13）。组件见 components/ui（Button、Input、Dialog、Popover、
+ * ContextMenu、Table、Segmented、StatusBadge）和 components/app（PageHeader、ConfirmDialog）。
+ */
+@layer components {
+  /* 分段控件：容器写 class="ui-seg"（小一号加 sm），里面是 <button>；选中的那一格带 aria-checked="true"、
+     aria-selected="true"、data-on="true" 或 class="on" 之一。组件版是 components/ui/segmented。 */
+  .ui-seg {
+    display: inline-flex;
+    flex-shrink: 0;
+    width: fit-content;
+    padding: 2px;
+    border-radius: 8px;
+    background: var(--fill);
+  }
+  .ui-seg > button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    padding: 3px 14px;
+    border-radius: 6px;
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+  .ui-seg.sm > button {
+    padding: 2px 10px;
+    font-size: 12px;
+  }
+  .ui-seg > button:is([aria-checked='true'], [aria-selected='true'], [data-on='true'], .on) {
+    background: #fff;
+    box-shadow: var(--shadow-seg);
+  }
+  .ui-seg > button:disabled {
+    cursor: not-allowed;
+    opacity: 0.45;
+  }
+
+  /* 列表行：一行 42px、下面一条细线；表头那一行加 head（矮一点、灰色小字）；选中的行加 pick（蓝底白字）。
+     表格用 components/ui/table（同样的行高和细线）。 */
+  .ui-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 42px;
+    border-bottom: 1px solid var(--border);
+  }
+  .ui-row.head {
+    min-height: 34px;
+    color: var(--muted-foreground);
+    font-size: 12px;
+  }
+  .ui-row.pick {
+    background: var(--primary);
+    color: #fff;
+  }
+
+  /* 右侧的详情栏：容器写 class="ui-inspector"（272px 宽、左边一条细线、自己滚动）；里面的小标题用 <h4>，
+     一组"名称 值"用 class="ui-kv"（两列，左边灰色）。 */
+  .ui-inspector {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
+    width: 272px;
+    min-height: 0;
+    overflow-y: auto;
+    border-left: 1px solid var(--border);
+    background: var(--background);
+  }
+  .ui-inspector h4 {
+    margin: 12px 0 5px;
+    color: var(--muted-foreground);
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .ui-kv {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 10px;
+  }
+  .ui-kv > :nth-child(odd) {
+    color: var(--muted-foreground);
+  }
+
+  /* 细进度条：<div class="ui-bar"><i :style="{ width }" /></div>。 */
+  .ui-bar {
+    height: 4px;
+    overflow: hidden;
+    border-radius: 2px;
+    background: var(--fill-strong);
+  }
+  .ui-bar > i {
+    display: block;
+    height: 100%;
+    border-radius: 2px;
+    background: var(--primary);
   }
 }

@@ -459,18 +459,16 @@ const scopeHint = computed(() => {
         </div>
 
         <template v-else>
-          <div class="mb-2 inline-flex rounded-md border p-0.5 text-xs" role="tablist">
+          <div class="mb-2 ui-seg sm" role="tablist">
             <button
               type="button"
-              class="rounded px-2.5 py-1"
-              :class="mode === 'category' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'"
+              :data-on="mode === 'category'"
               data-testid="scope-mode-category"
               @click="switchMode('category')"
             >按归类节点</button>
             <button
               type="button"
-              class="rounded px-2.5 py-1"
-              :class="mode === 'item' ? 'bg-muted font-medium text-foreground' : 'text-muted-foreground hover:text-foreground'"
+              :data-on="mode === 'item'"
               data-testid="scope-mode-item"
               @click="switchMode('item')"
             >按条目</button>
@@ -546,7 +544,7 @@ const scopeHint = computed(() => {
             class="rounded-lg border px-3 py-2 text-left text-xs transition-colors"
             :class="[
               f.future ? 'cursor-not-allowed opacity-50' : 'hover:border-foreground/30',
-              format === f.value ? 'border-foreground bg-muted/60 ring-1 ring-foreground/20' : '',
+              format === f.value ? 'border-primary bg-info-soft ring-1 ring-primary/30' : '',
             ]"
             :disabled="f.future"
             data-testid="export-format"
@@ -627,7 +625,7 @@ const scopeHint = computed(() => {
             </div>
             <div class="rounded-lg border px-2.5 py-2">
               <div class="text-2xs text-muted-foreground">就绪</div>
-              <div class="mt-0.5 font-medium text-ok tabular-nums" data-testid="precheck-ready">{{ precheck.ready_item_count.toLocaleString() }} 件 · {{ precheck.ready_page_count.toLocaleString() }} 页</div>
+              <div class="mt-0.5 font-medium text-foreground tabular-nums" data-testid="precheck-ready">{{ precheck.ready_item_count.toLocaleString() }} 件 · {{ precheck.ready_page_count.toLocaleString() }} 页</div>
             </div>
             <div class="rounded-lg border px-2.5 py-2">
               <div class="text-2xs text-muted-foreground">不就绪</div>
@@ -652,7 +650,7 @@ const scopeHint = computed(() => {
           <div v-if="precheck.item_count === 0" class="rounded-lg border px-3 py-2 text-xs text-muted-foreground" data-testid="precheck-empty">
             范围里没有条目（下级节点里也没有）。
           </div>
-          <div v-else-if="precheck.not_ready_count === 0" class="flex items-center gap-2 rounded-lg bg-ok-soft px-3 py-2 text-xs text-ok" data-testid="precheck-all-ready">
+          <div v-else-if="precheck.not_ready_count === 0" class="flex items-center gap-2 rounded-lg bg-muted px-3 py-2 text-xs text-muted-foreground" data-testid="precheck-all-ready">
             <CheckIcon class="size-3.5" />全部 {{ precheck.item_count.toLocaleString() }} 件都可以导出
           </div>
           <div v-else class="rounded-lg bg-warn-soft/70 px-3 py-2 text-xs" data-testid="precheck-issues" :data-shown="shownIssues.length">

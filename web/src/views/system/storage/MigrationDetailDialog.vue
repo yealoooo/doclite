@@ -99,7 +99,7 @@ const status = computed(() => (data.value ? migrationStatusOf(data.value) : null
       >
         {{ data.error_message }}
       </p>
-      <p v-if="data && data.remaining === 0" class="shrink-0 rounded-md bg-ok-soft px-3 py-2 text-xs text-foreground">
+      <p v-if="data && data.remaining === 0" class="shrink-0 rounded-md bg-muted px-3 py-2 text-xs text-foreground">
         源存储里已经没有文件了。建议先改为只读（旧的导出物仍能下载），等导出物到期被自动清理后再停用。导出过的存储只能停用、不能删除。
         迁移没有删除源存储里的对象，要不要删由运维决定。
       </p>
@@ -121,7 +121,7 @@ const status = computed(() => (data.value ? migrationStatusOf(data.value) : null
             :data-snapshots="f.snapshot_count"
           >
             <div class="flex items-start gap-2">
-              <span class="shrink-0 rounded bg-warn-soft px-1.5 leading-5 text-warn">{{ MIGRATION_FAILURE_LABEL[f.reason_code] ?? f.reason_code }}</span>
+              <span class="shrink-0 leading-5 text-warn">{{ MIGRATION_FAILURE_LABEL[f.reason_code] ?? f.reason_code }}</span>
               <div class="min-w-0 flex-1">
                 <div class="leading-5 text-foreground">{{ f.reason }}</div>
                 <div class="font-mono text-2xs break-all text-muted-foreground">{{ f.storage_key }}</div>

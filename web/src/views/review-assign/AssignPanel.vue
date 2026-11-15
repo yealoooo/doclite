@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 审核分配页的右栏（M2-5，参考 plan.html 的 p-assign）：
-// - "分给谁"：可以分给的人（reviewers 接口：启用、有「我的审核」菜单、能进这个项目）和各自的待办数，单选一个；
+// - "分给谁"：可以分给的人（reviewers 接口：启用、有「审核」菜单、能进这个项目）和各自的待办数，单选一个；
 // - 分配：没选文件时按整个文件夹（含子文件夹）分配，页面先弹确认框写明"含子文件夹，共 n 个待分配"；
 //   选了文件时按选中的分配（不是待分配的由 server 跳过并计数）；选中的里有待审核的，可以批量改派给这个人
 //   （个数只算现在不是他在审的，都是他在审时按钮禁用并说明，M2-8 验收）；
@@ -173,7 +173,7 @@ const reviewerLine = computed<{ label: string; name: string | null } | null>(() 
         <LoaderCircleIcon class="size-3.5 animate-spin" />正在加载…
       </div>
       <p v-else-if="props.reviewers.length === 0" class="text-xs leading-relaxed text-muted-foreground">
-        没有可以分给的人。审核人要启用、有「我的审核」菜单、能进这个项目（在「系统管理 › 项目」里授权）。
+        没有可以分给的人。审核人要启用、有「审核」菜单、能进这个项目（在「系统管理 › 项目」里授权）。
       </p>
       <div v-else class="flex flex-col gap-1" role="radiogroup" aria-label="审核人" data-testid="reviewer-list">
         <button

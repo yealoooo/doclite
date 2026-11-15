@@ -88,16 +88,16 @@ export function actionLabel(action: string, type?: string | null): string {
 export function auditActionStatusOf(action: string, label: string): StatusStyle {
   const badge =
     action === 'create'
-      ? 'bg-ok-soft text-ok'
+      ? 'text-muted-foreground'
       : action === 'delete' || action === 'disable'
-        ? 'bg-destructive-soft text-destructive'
+        ? 'text-destructive'
         : action === 'archive' || action === 'reseal'
           ? ARCHIVE_STATE.archived.badge
           : action === 'lock'
             ? ARCHIVE_STATE.locked.badge
             : action === 'unseal'
               ? ARCHIVE_STATE.modifying.badge
-              : 'bg-muted text-muted-foreground'
+              : 'text-muted-foreground'
   return { label, badge }
 }
 

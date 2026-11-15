@@ -88,9 +88,9 @@ function onToggle(ev: CustomEvent<TreeEventDetail>) {
       :disabled="props.isDisabled?.(item.value) ?? false"
       :class="
         cn(
-          'group flex cursor-pointer items-center gap-1 rounded-md py-1 pr-2 text-sidebar-foreground outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50',
+          'group flex cursor-pointer items-center gap-1.5 rounded-md py-[5px] pr-2 text-sidebar-foreground outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-ring/50',
           'data-disabled:cursor-not-allowed data-disabled:opacity-45 data-disabled:hover:bg-transparent',
-          item.value.id === props.selectedId && 'bg-info-soft hover:bg-info-soft',
+          item.value.id === props.selectedId && 'bg-primary text-white hover:bg-primary **:text-white!',
         )
       "
       :style="{ paddingLeft: `${(item.level - 1) * 14 + 4}px` }"
@@ -115,14 +115,14 @@ function onToggle(ev: CustomEvent<TreeEventDetail>) {
           :class="isExpanded ? 'rotate-90' : ''"
         />
       </span>
-      <FolderGlyph :open="isExpanded && item.hasChildren" :stroke-width="2" class="size-4" />
+      <FolderGlyph :open="isExpanded && item.hasChildren" :stroke-width="1.6" class="size-4" />
       <span
         class="min-w-0 flex-1 truncate"
         :class="
           isSelected || item.value.id === props.selectedId
-            ? 'font-medium text-info'
+            ? 'font-medium'
             : item.level === 1
-              ? 'font-medium text-foreground'
+              ? 'text-foreground'
               : ''
         "
         :title="item.value.remark ? `${item.value.folder_name}（${item.value.remark}）` : item.value.folder_name"

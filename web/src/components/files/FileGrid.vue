@@ -260,7 +260,7 @@ defineExpose({ scrollToKey })
                 >
                   <span
                     v-if="entry.file.cataloged"
-                    class="absolute top-1 left-1 rounded bg-sealed-soft px-1 text-2xs leading-4 text-sealed"
+                    class="absolute top-1 left-1 rounded bg-background/90 px-1 text-2xs leading-4 text-muted-foreground"
                   >已归档</span>
                   <span
                     v-if="entry.file.version_no > 1"
@@ -268,12 +268,12 @@ defineExpose({ scrollToKey })
                   >v{{ entry.file.version_no }}</span>
                   <span
                     v-if="isLowDpi(images.get(entry.file.file_id)?.dpi)"
-                    class="absolute bottom-1 left-1 rounded bg-warn-soft px-1 text-2xs leading-4 text-warn"
+                    class="absolute bottom-1 left-1 rounded bg-background/90 px-1 text-2xs leading-4 text-warn"
                     title="DPI 低于 200"
                   >{{ images.get(entry.file.file_id)?.dpi }} dpi</span>
                   <span
                     v-if="isEdited(images.get(entry.file.file_id))"
-                    class="absolute right-1 bottom-1 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
+                    class="absolute right-1 bottom-1 rounded bg-background/90 px-1 text-2xs leading-4 text-muted-foreground"
                     title="当前版本是修图（或恢复旧版本）出来的"
                     data-testid="file-edited"
                   >已修图</span>
@@ -333,11 +333,11 @@ defineExpose({ scrollToKey })
                   <span class="truncate text-foreground" :title="entry.file.file_name">{{ entry.file.file_name }}</span>
                   <span
                     v-if="entry.file.cataloged"
-                    class="shrink-0 rounded bg-sealed-soft px-1 text-2xs leading-4 text-sealed"
+                    class="shrink-0 text-2xs leading-4 text-muted-foreground"
                   >已归档</span>
                   <span
                     v-if="isEdited(images.get(entry.file.file_id))"
-                    class="shrink-0 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
+                    class="shrink-0 text-2xs leading-4 text-muted-foreground"
                     data-testid="file-edited"
                   >已修图</span>
                 </span>

@@ -75,7 +75,7 @@ async function start() {
             :key="t.id"
             type="button"
             class="rounded-lg border px-3 py-2 text-left text-xs transition-colors hover:border-foreground/30"
-            :class="targetId === t.id ? 'border-foreground bg-muted/60 ring-1 ring-foreground/20' : ''"
+            :class="targetId === t.id ? 'border-primary bg-info-soft ring-1 ring-primary/30' : ''"
             data-testid="migrate-target"
             :data-profile-name="t.profile_name"
             :data-selected="targetId === t.id ? 'true' : undefined"
@@ -85,7 +85,7 @@ async function start() {
               {{ t.profile_name }}
               <span
                 v-if="t.is_default"
-                class="inline-flex items-center gap-1 rounded-md bg-primary px-1.5 py-0.5 text-2xs leading-none font-normal text-primary-foreground"
+                class="inline-flex items-center gap-1 text-2xs leading-none font-normal text-primary"
               ><StarIcon class="size-2.5" />默认</span>
               <CheckIcon v-if="targetId === t.id" class="ml-auto size-3.5" />
             </div>

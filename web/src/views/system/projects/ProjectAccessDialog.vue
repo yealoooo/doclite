@@ -186,7 +186,7 @@ async function submit() {
                   <span class="truncate font-mono text-xs text-muted-foreground">{{ u.username }}</span>
                   <span
                     v-if="u.status === 'disabled'"
-                    class="inline-flex shrink-0 items-center gap-0.5 rounded bg-destructive-soft px-1 text-2xs text-destructive"
+                    class="inline-flex shrink-0 items-center gap-0.5 text-2xs text-destructive"
                     data-testid="disabled-badge"
                   ><UserXIcon class="size-3" />已停用</span>
                 </span>
@@ -241,7 +241,7 @@ async function submit() {
                   v-for="m in membersOf(r.id)"
                   :key="m.id"
                   class="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-xs"
-                  :class="m.status === 'disabled' ? 'bg-destructive-soft text-destructive' : 'bg-info-soft text-foreground'"
+                  :class="m.status === 'disabled' ? 'bg-fill text-destructive' : 'bg-fill text-foreground'"
                   :title="m.status === 'disabled' ? '已停用' : m.username"
                 >
                   <UserXIcon v-if="m.status === 'disabled'" class="size-3" />{{ m.display_name }}

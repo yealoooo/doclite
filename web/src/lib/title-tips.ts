@@ -19,7 +19,7 @@ function ensureBubble(): HTMLDivElement {
   bubble = document.createElement('div')
   bubble.setAttribute('role', 'tooltip')
   bubble.className =
-    'pointer-events-none fixed z-[100] hidden w-fit max-w-xs rounded-md bg-foreground px-3 py-1.5 text-xs whitespace-pre-line break-words text-background'
+    'pointer-events-none fixed z-[100] hidden w-fit max-w-xs rounded-md bg-foreground/90 px-2 py-1 text-xs whitespace-pre-line break-words text-background'
   document.body.appendChild(bubble)
   return bubble
 }

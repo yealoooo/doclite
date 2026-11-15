@@ -422,15 +422,14 @@ async function submit() {
         </DialogDescription>
       </DialogHeader>
 
-      <div v-if="isEdit" class="flex w-fit shrink-0 rounded-md bg-muted p-0.5" role="tablist">
+      <div v-if="isEdit" class="ui-seg" role="tablist">
         <button
           v-for="t in ([['basic', '基本信息'], ['catalog', '著录项和档号']] as const)"
           :key="t[0]"
           type="button"
           role="tab"
           :aria-selected="tab === t[0]"
-          class="flex items-center gap-1.5 rounded px-3 py-1 text-sm"
-          :class="tab === t[0] ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground'"
+          class="flex items-center gap-1.5"
           data-testid="project-form-tab"
           :data-tab="t[0]"
           @click="tab = t[0]"
@@ -500,7 +499,7 @@ async function submit() {
         </div>
         <div v-if="isEdit" class="grid gap-2">
           <Label>状态</Label>
-          <div class="inline-flex w-fit rounded-md bg-muted p-0.5" role="radiogroup">
+          <div class="ui-seg" role="radiogroup">
             <button
               v-for="s in STATUSES"
               :key="s"
@@ -508,8 +507,7 @@ async function submit() {
               role="radio"
               :aria-checked="status === s"
               :disabled="basicLocked"
-              class="rounded px-3 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-              :class="status === s ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground'"
+              class="disabled:cursor-not-allowed disabled:opacity-50"
               @click="
                 status = s;
                 touched.status = true
@@ -523,7 +521,7 @@ async function submit() {
         <div v-if="isEdit" class="grid gap-2" data-testid="project-scan-hint">
           <Label>扫描参数建议（可选）</Label>
           <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <div class="inline-flex w-fit rounded-md bg-muted p-0.5" role="radiogroup" aria-label="颜色">
+            <div class="ui-seg" role="radiogroup" aria-label="颜色">
               <button
                 v-for="m in (['', ...SCAN_COLOR_MODES] as const)"
                 :key="m"
@@ -531,8 +529,7 @@ async function submit() {
                 role="radio"
                 :aria-checked="scan.colorMode === m"
                 :disabled="basicLocked || !detail"
-                class="rounded px-3 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-                :class="scan.colorMode === m ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground'"
+                class="disabled:cursor-not-allowed disabled:opacity-50"
                 data-testid="scan-hint-color"
                 :data-value="m"
                 @click="scan.colorMode = m"
@@ -554,7 +551,7 @@ async function submit() {
               />
               <span class="text-sm text-muted-foreground">dpi</span>
             </div>
-            <div class="inline-flex w-fit rounded-md bg-muted p-0.5" role="radiogroup" aria-label="格式">
+            <div class="ui-seg" role="radiogroup" aria-label="格式">
               <button
                 v-for="f in (['', ...SCAN_FORMATS] as const)"
                 :key="f"
@@ -562,8 +559,7 @@ async function submit() {
                 role="radio"
                 :aria-checked="scan.format === f"
                 :disabled="basicLocked || !detail"
-                class="rounded px-3 py-1 text-sm disabled:cursor-not-allowed disabled:opacity-50"
-                :class="scan.format === f ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground'"
+                class="disabled:cursor-not-allowed disabled:opacity-50"
                 data-testid="scan-hint-format"
                 :data-value="f"
                 @click="scan.format = f"

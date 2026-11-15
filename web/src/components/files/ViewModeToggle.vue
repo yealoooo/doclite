@@ -8,13 +8,12 @@ const view = defineModel<ViewMode>({ required: true })
 </script>
 
 <template>
-  <div class="flex shrink-0 rounded-md bg-muted p-0.5" role="radiogroup" aria-label="视图">
+  <div class="ui-seg sm" role="radiogroup" aria-label="视图">
     <button
       type="button"
       role="radio"
       :aria-checked="view === 'icons'"
-      class="flex items-center gap-1 rounded px-2 py-1 text-xs"
-      :class="view === 'icons' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground'"
+      class="flex items-center gap-1"
       data-testid="view-icons"
       @click="view = 'icons'"
     >
@@ -24,8 +23,7 @@ const view = defineModel<ViewMode>({ required: true })
       type="button"
       role="radio"
       :aria-checked="view === 'list'"
-      class="flex items-center gap-1 rounded px-2 py-1 text-xs"
-      :class="view === 'list' ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground'"
+      class="flex items-center gap-1"
       data-testid="view-list"
       @click="view = 'list'"
     >

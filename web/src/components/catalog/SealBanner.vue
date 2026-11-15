@@ -57,7 +57,7 @@ const modifying = computed(() => props.archive.source_status === 'modifying')
     </div>
     <div class="mt-1 flex flex-wrap gap-1 text-2xs" data-testid="seal-banner-steps">
       <span class="rounded bg-background/70 px-1.5">① 已解除封存</span>
-      <span class="rounded bg-modifying px-1.5 text-white">② {{ props.where === 'files' ? '在这里修改' : '在文件目录里修改' }}</span>
+      <span class="rounded bg-background/70 px-1.5 font-medium text-warn">② {{ props.where === 'files' ? '在这里修改' : '在文件目录里修改' }}</span>
       <span class="rounded bg-background/70 px-1.5">③ 重新归档</span>
     </div>
     <template #actions>
@@ -92,7 +92,7 @@ const modifying = computed(() => props.archive.source_status === 'modifying')
       <template v-if="!props.canCatalog">要修改请联系归类员解除封存。</template>
     </div>
     <template v-if="props.canCatalog" #actions>
-      <Button v-if="props.where === 'files'" size="xs" variant="ghost" class="text-sealed hover:bg-sealed-soft hover:text-sealed" data-testid="seal-banner-open-catalog" @click="emit('openCatalog')">
+      <Button v-if="props.where === 'files'" size="xs" variant="ghost" class="text-info" data-testid="seal-banner-open-catalog" @click="emit('openCatalog')">
         <ExternalLinkIcon />在归类页查看
       </Button>
       <Button size="xs" variant="outline" data-testid="seal-banner-unseal" @click="emit('unseal')">

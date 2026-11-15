@@ -1170,7 +1170,7 @@ const emptyText = computed(() => {
           <PopoverTrigger as-child>
             <button
               type="button"
-              class="inline-flex shrink-0 items-center gap-1 rounded-full bg-info-soft px-2.5 text-xs leading-6 text-info hover:bg-info-soft/70"
+              class="inline-flex shrink-0 items-center gap-1 text-xs leading-6 text-info hover:underline"
               data-testid="other-projects"
               :data-count="list.otherOpen.value"
             >
@@ -1251,8 +1251,8 @@ const emptyText = computed(() => {
               type="button"
               role="radio"
               :aria-checked="stateFilter === t.state"
-              class="rounded-full px-2 text-xs leading-6"
-              :class="stateFilter === t.state ? 'bg-foreground text-background' : 'bg-background text-foreground shadow-outline hover:bg-muted'"
+              class="rounded-md px-2 text-xs leading-6"
+              :class="stateFilter === t.state ? 'bg-fill-strong font-medium text-foreground' : 'text-muted-foreground hover:bg-fill'"
               data-testid="review-tab"
               :data-state="t.state"
               :data-count="tabCount(t.state) ?? ''"
@@ -1264,8 +1264,8 @@ const emptyText = computed(() => {
               type="button"
               role="checkbox"
               :aria-checked="lowDpi"
-              class="rounded-full px-2 text-xs leading-6"
-              :class="lowDpi ? 'bg-warn text-white' : 'bg-background text-warn ring-1 ring-warn/25 hover:bg-warn-soft'"
+              class="rounded-md px-2 text-xs leading-6 text-warn"
+              :class="lowDpi ? 'bg-fill-strong font-medium' : 'hover:bg-fill'"
               data-testid="review-tab-low-dpi"
               :data-count="list.counts.value?.low_dpi ?? ''"
               :title="`当前版本的 DPI 低于 ${list.lowDpiThreshold.value}（读不出的不算）`"
@@ -1471,7 +1471,7 @@ const emptyText = computed(() => {
           <!-- 原图没显示出来、只看了封面：醒目标出来（验收第 1 轮） -->
           <div
             v-if="currentId && (seen === 'cover' || seen === 'cover-confirm')"
-            class="pointer-events-none absolute top-11 right-2 z-20 flex items-center gap-1.5 rounded-md bg-warn px-2.5 py-1 text-xs font-medium text-white shadow-float"
+            class="pointer-events-none absolute top-11 right-2 z-20 flex items-center gap-1.5 rounded-full bg-background/90 px-3 py-1 text-xs font-medium text-warn shadow-float backdrop-blur-xl"
             data-testid="review-cover-only"
             :data-seen="seen"
           >

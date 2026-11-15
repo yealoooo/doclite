@@ -927,7 +927,7 @@ defineExpose({
       <div class="flex min-h-0 flex-1 flex-col" data-testid="item-pages" :data-count="item.pages.length">
         <div class="flex h-8 shrink-0 items-center gap-2 border-b px-4 text-xs text-muted-foreground">
           <span class="font-medium text-foreground">页（{{ item.page_count }}，只读，来自文件夹）</span>
-          <span v-if="item.page_counts.approved" class="text-ok">通过 {{ item.page_counts.approved }}</span>
+          <span v-if="item.page_counts.approved">通过 {{ item.page_counts.approved }}</span>
           <span v-if="item.page_counts.pending" class="text-warn">待审 {{ item.page_counts.pending }}</span>
           <span v-if="item.page_counts.rejected" class="text-destructive">驳回 {{ item.page_counts.rejected }}</span>
           <span v-if="item.page_counts.unassigned">待分配 {{ item.page_counts.unassigned }}</span>

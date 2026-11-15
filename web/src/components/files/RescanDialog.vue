@@ -266,14 +266,14 @@ const coverNote = computed(() => {
       <!-- 成功 -->
       <div
         v-else-if="done"
-        class="flex gap-2 rounded-md bg-ok-soft px-3 py-2.5 text-sm"
+        class="flex gap-2 rounded-md bg-muted px-3 py-2.5 text-sm"
         role="status"
         data-testid="rescan-result"
         data-result="done"
       >
-        <CheckCircle2Icon class="mt-0.5 size-4 shrink-0 text-ok" />
+        <CheckCircle2Icon class="mt-0.5 size-4 shrink-0 text-primary" />
         <div class="min-w-0 space-y-0.5">
-          <div class="font-medium text-ok" data-testid="rescan-result-title">
+          <div class="font-medium text-foreground" data-testid="rescan-result-title">
             已重扫：现在是 v{{ done.result.version_no }}，{{ reviewStatusOf(done.result.review_status).label }}（第 {{ done.result.review_round }} 轮）
           </div>
           <div class="text-foreground/85" data-testid="rescan-reassign">{{ reassignText(done.result, lastReject) }}</div>

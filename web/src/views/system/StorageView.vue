@@ -368,7 +368,7 @@ onBeforeUnmount(() => {
               <span class="font-semibold text-foreground">{{ p.profile_name }}</span>
               <span
                 v-if="p.is_default"
-                class="inline-flex items-center gap-1 rounded-md bg-primary px-1.5 py-0.5 text-2xs leading-none text-primary-foreground"
+                class="inline-flex items-center gap-1 text-2xs leading-none text-primary"
                 data-testid="default-badge"
               ><StarIcon class="size-3" />默认</span>
               <StatusBadge :status="STORAGE_STATUS[p.status]" />

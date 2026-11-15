@@ -198,7 +198,7 @@ const summary = computed(() => {
             <span class="text-muted-foreground">（共 {{ snapshots!.length }} 个）</span>
             <span
               v-if="isEditedSnapshot(snapshots)"
-              class="ml-1 rounded bg-edited-soft px-1 text-2xs leading-4 text-edited"
+              class="ml-1 text-2xs leading-4 text-muted-foreground"
               data-testid="detail-edited"
             >已修图</span>
           </template>

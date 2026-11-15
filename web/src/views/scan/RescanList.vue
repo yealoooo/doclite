@@ -217,8 +217,8 @@ const badge = computed(() => (total.value === null ? '' : total.value > 999 ? '9
       <span class="text-sm font-semibold text-foreground">待重扫</span>
       <span
         v-if="badge"
-        class="rounded-full px-1.5 py-0.5 text-xs font-medium tabular-nums"
-        :class="total ? 'bg-destructive text-white' : 'bg-muted text-muted-foreground'"
+        class="text-xs font-medium tabular-nums"
+        :class="total ? 'text-destructive' : 'text-muted-foreground'"
         data-testid="rescan-total"
       >{{ badge }}</span>
       <div class="flex-1" />

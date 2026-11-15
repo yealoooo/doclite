@@ -259,10 +259,10 @@ function rowClass(it: MyReviewItem): string[] {
             <div class="truncate text-compact text-foreground" :title="row.item.file_name">{{ row.item.file_name }}</div>
             <div class="mt-0.5 flex items-center gap-1.5 text-2xs text-muted-foreground">
               <span class="font-mono">v{{ row.item.version_no }}</span>
-              <span v-if="row.item.review_round > 1" class="rounded bg-warn-soft px-1 leading-4 text-warn">第 {{ row.item.review_round }} 轮</span>
+              <span v-if="row.item.review_round > 1" class="leading-4 text-warn">第 {{ row.item.review_round }} 轮</span>
               <span
                 v-if="lowDpi(row.item)"
-                class="rounded bg-warn-soft px-1 leading-4 text-warn"
+                class="leading-4 text-warn"
                 data-testid="review-row-low-dpi"
                 :title="`DPI 低于 ${props.lowDpiThreshold}`"
               >{{ row.item.dpi }} dpi</span>

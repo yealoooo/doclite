@@ -128,7 +128,7 @@ const tooManyToReexport = computed(() => t.value.scope_ids.length > MAX_SCOPE_ID
         <div class="mt-0.5 flex flex-wrap items-center gap-x-2 text-2xs text-muted-foreground">
           <span
             v-if="t.resubmit_of"
-            class="inline-block max-w-full truncate rounded bg-info-soft px-1 align-bottom leading-4 text-info"
+            class="inline-block max-w-full truncate align-bottom leading-4 text-muted-foreground"
             :title="`补交自${props.resubmitSource ? `「${props.resubmitSource}」` : '一个已完成的导出'}（任务 ${t.resubmit_of}）`"
           >
             补交自{{ props.resubmitSource ? `「${props.resubmitSource}」` : '一个已完成的导出' }}

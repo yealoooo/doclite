@@ -54,8 +54,8 @@ function reviewText(s: SnapshotItem): string {
 }
 
 function tagClass(s: SnapshotItem): string {
-  if (s.snapshot_id === currentSid.value) return 'bg-foreground text-background'
-  if (s.snapshot_type === 'edit' || s.snapshot_type === 'restore') return 'bg-edited-soft text-edited'
+  if (s.snapshot_id === currentSid.value) return 'bg-fill-strong font-medium text-foreground'
+  if (s.snapshot_type === 'edit' || s.snapshot_type === 'restore') return 'bg-fill text-muted-foreground'
   return 'bg-muted text-muted-foreground'
 }
 </script>
@@ -87,7 +87,7 @@ function tagClass(s: SnapshotItem): string {
         <div
           v-if="reviewText(s)"
           class="text-2xs leading-4"
-          :class="s.review?.result === 'rejected' ? 'text-destructive' : 'text-ok'"
+          :class="s.review?.result === 'rejected' ? 'text-destructive' : 'text-muted-foreground'"
           data-testid="edit-version-review"
         >{{ reviewText(s) }}</div>
       </div>

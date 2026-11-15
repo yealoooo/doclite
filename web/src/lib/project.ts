@@ -12,8 +12,8 @@ export const PROJECT_STATUS_LABEL: Record<ProjectStatus, string> = {
 }
 
 export const PROJECT_STATUS: Record<ProjectStatus, StatusStyle> = {
-  active: { label: PROJECT_STATUS_LABEL.active, badge: 'bg-ok-soft text-ok' },
-  archived: { label: PROJECT_STATUS_LABEL.archived, badge: 'bg-muted text-muted-foreground' },
+  active: { label: PROJECT_STATUS_LABEL.active, badge: 'text-muted-foreground' },
+  archived: { label: PROJECT_STATUS_LABEL.archived, badge: 'text-muted-foreground' },
 }
 
 export const MAX_PROJECT_CODE_CHARS = 32

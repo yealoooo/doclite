@@ -768,15 +768,13 @@ useEventListener(window, 'focus', () => {
             · 含子文件夹 {{ folderCounts.unassigned.toLocaleString() }} 个待分配
           </span>
           <div class="flex-1" />
-          <div class="flex shrink-0 items-center gap-0.5 rounded-md bg-muted p-0.5" role="radiogroup" aria-label="按状态筛选">
+          <div class="ui-seg sm" role="radiogroup" aria-label="按状态筛选">
             <button
               v-for="s in (['all', ...STATUS_ORDER] as StatusFilter[])"
               :key="s"
               type="button"
               role="radio"
               :aria-checked="statusFilter === s"
-              class="rounded px-2 py-0.5"
-              :class="statusFilter === s ? 'bg-background font-medium text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'"
               :data-testid="`status-filter-${s}`"
               :data-count="statusCounts[s]"
               @click="statusFilter = s"

@@ -33,10 +33,10 @@ const otherServer = computed(() => {
 })
 
 const state = computed(() => {
-  if (!props.hotfolder) return { text: props.error ? '读取失败' : '正在读取…', cls: 'bg-muted text-muted-foreground' }
-  if (props.hotfolder.running) return { text: '运行中', cls: 'bg-ok-soft text-ok' }
-  if (config.value) return { text: '已暂停', cls: 'bg-warn-soft text-warn' }
-  return { text: '未设置', cls: 'bg-muted text-muted-foreground' }
+  if (!props.hotfolder) return { text: props.error ? '读取失败' : '正在读取…', cls: 'text-muted-foreground' }
+  if (props.hotfolder.running) return { text: '运行中', cls: 'text-muted-foreground' }
+  if (config.value) return { text: '已暂停', cls: 'text-warn' }
+  return { text: '未设置', cls: 'text-muted-foreground' }
 })
 
 /** 目标文件夹：项目名和从根起的路径。 */

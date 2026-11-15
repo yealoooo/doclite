@@ -1124,7 +1124,7 @@ onBeforeUnmount(resetFile)
                     <p class="text-[12.5px] text-foreground" data-testid="edit-after-version">{{ after.version }}</p>
                     <p class="hint" data-testid="edit-after-format">格式：{{ after.format }}</p>
                     <p v-if="after.review" class="hint" data-testid="edit-after-review">审核状态：{{ after.review }}</p>
-                    <p v-if="lockText" class="hint text-sealed" data-testid="edit-after-lock">{{ lockText }}</p>
+                    <p v-if="lockText" class="hint text-warn" data-testid="edit-after-lock">{{ lockText }}</p>
                     <template v-if="save.state === 'saving'">
                       <div class="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" data-testid="edit-progress">
                         <b class="block h-full bg-info transition-[width]" :style="{ width: `${progressPct}%` }" />
@@ -1134,7 +1134,7 @@ onBeforeUnmount(resetFile)
                     <div
                       v-if="save.message"
                       class="mt-2 rounded-md px-2.5 py-1.5 text-xs leading-relaxed"
-                      :class="save.tone === 'error' ? 'bg-destructive-soft text-destructive' : save.tone === 'ok' ? 'bg-ok-soft text-ok' : 'bg-muted'"
+                      :class="save.tone === 'error' ? 'bg-destructive-soft text-destructive' : save.tone === 'ok' ? 'bg-muted text-foreground' : 'bg-muted'"
                       data-testid="edit-message"
                       :data-tone="save.tone"
                     >

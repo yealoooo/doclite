@@ -90,7 +90,7 @@ watch(
                 </span>
                 <span
                   v-if="s.version_no === latest"
-                  class="rounded bg-info-soft px-1.5 text-xs leading-5 text-info"
+                  class="text-xs leading-5 text-muted-foreground"
                 >当前</span>
               </div>
               <span class="text-xs leading-5 text-muted-foreground">时间</span>

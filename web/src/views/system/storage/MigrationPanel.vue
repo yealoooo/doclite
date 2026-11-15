@@ -100,7 +100,7 @@ const retrying = computed(() => m.value.status === 'queued' && m.value.attempts 
     >
       {{ m.error_message }}
     </p>
-    <p v-if="m.status === 'done' && !props.sourceInUse" class="mt-1 text-2xs text-ok" data-testid="storage-migration-empty">
+    <p v-if="m.status === 'done' && !props.sourceInUse" class="mt-1 text-2xs text-muted-foreground" data-testid="storage-migration-empty">
       这个存储里已经没有文件了。建议先改为只读（旧的导出物仍能下载），等导出物到期被自动清理后再停用；存储里的对象没有删除。
     </p>
     <p v-else-if="!active && props.sourceInUse" class="mt-1 text-2xs text-muted-foreground">

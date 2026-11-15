@@ -24,7 +24,7 @@ const modelValue = useVModel(props, 'modelValue', emits, {
     v-model="modelValue"
     data-slot="input"
     :class="cn(
-      'border-input focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 aria-invalid:border-destructive h-9 rounded-md border bg-transparent px-2.5 py-1 text-base shadow-xs transition-[color,box-shadow] file:h-7 file:text-sm file:font-medium focus-visible:ring-3 aria-invalid:ring-3 md:text-sm w-full min-w-0 outline-none file:inline-flex file:border-0 file:bg-transparent file:text-foreground placeholder:text-muted-foreground disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50',
+      'bg-fill focus-visible:ring-ring/40 aria-invalid:ring-destructive/40 rounded-[7px] text-sm transition-shadow focus-visible:ring-3 aria-invalid:ring-2 min-w-0 outline-none placeholder:text-faint disabled:cursor-not-allowed disabled:opacity-50 h-7 w-full px-2.5 file:h-6 file:text-sm file:font-medium file:inline-flex file:border-0 file:bg-transparent file:text-foreground disabled:pointer-events-none',
       props.class,
     )"
   >

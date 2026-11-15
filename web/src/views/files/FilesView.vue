@@ -751,8 +751,8 @@ function onRescanFinished() {
           <button
             v-if="folder && children && (rejectedCount > 0 || rejectedOnly)"
             type="button"
-            class="ml-1 flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-xs transition-colors"
-            :class="rejectedOnly ? 'bg-destructive text-white' : 'bg-destructive-soft text-destructive hover:bg-destructive/15'"
+            class="ml-1 flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-xs transition-colors"
+            :class="rejectedOnly ? 'bg-fill-strong font-medium text-destructive' : 'text-destructive hover:bg-fill'"
             :aria-pressed="rejectedOnly"
             :title="rejectedOnly ? '显示全部文件' : '只看这个文件夹里已驳回、等重扫的文件'"
             data-testid="filter-rejected"

@@ -3,32 +3,46 @@ import { cva } from 'class-variance-authority'
 
 export { default as Button } from './Button.vue'
 
+// 按钮（M17，requirements 5.13）：一套样子——高 28px、圆角 7px、没有边框和阴影。
+// - default：蓝色的主按钮（一页最多一个）；success、modify 是以前的语义色按钮，现在和主按钮同色。
+// - outline、secondary：浅灰底的普通按钮；ghost：没有底色（悬停才有），图标按钮用它；link：蓝色文字。
+// - destructive：浅灰底红字（工具栏、行内的删除、驳回）；确认框里的实心红按钮见 ConfirmDialog。
+const PRIMARY = 'bg-primary text-primary-foreground hover:bg-primary/90'
+const PLAIN = 'bg-secondary text-foreground hover:bg-fill-strong aria-expanded:bg-fill-strong'
+
 export const buttonVariants = cva(
-  'focus-visible:border-ring focus-visible:ring-ring/50 aria-invalid:ring-destructive/20 aria-invalid:border-destructive rounded-md border border-transparent bg-clip-padding text-sm font-medium focus-visible:ring-3 aria-invalid:ring-3 active:not-aria-[haspopup]:translate-y-px [&_svg:not([class*=size-])]:size-4 group/button inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-all outline-none select-none disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0',
+  'focus-visible:ring-ring/40 aria-invalid:ring-destructive/30 rounded-[7px] text-sm font-medium focus-visible:ring-3 aria-invalid:ring-3 active:not-aria-[haspopup]:opacity-80 [&_svg:not([class*=size-])]:size-4 group/button inline-flex shrink-0 items-center justify-center whitespace-nowrap transition-colors outline-none select-none disabled:pointer-events-none disabled:opacity-40 [&_svg]:pointer-events-none [&_svg]:shrink-0',
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground hover:bg-primary/80',
-        outline: 'border-border bg-background hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground shadow-xs',
-        secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80 aria-expanded:bg-secondary aria-expanded:text-secondary-foreground',
-        ghost: 'hover:bg-muted hover:text-foreground aria-expanded:bg-muted aria-expanded:text-foreground',
-        destructive: 'bg-destructive/10 hover:bg-destructive/20 focus-visible:ring-destructive/20 text-destructive focus-visible:border-destructive/40',
-        link: 'text-primary underline-offset-4 hover:underline',
-        // 语义色的实心按钮（M10-5）：审核通过（success）、解除封存、重新归档等修改中的主操作（modify）。
-        'success': 'bg-ok text-white hover:bg-ok/85 focus-visible:ring-ok/30',
-        'modify': 'bg-modifying text-white hover:bg-modifying/85 focus-visible:ring-modifying/30',
+        default: PRIMARY,
+        outline: PLAIN,
+        secondary: PLAIN,
+        ghost: 'hover:bg-accent aria-expanded:bg-fill-strong',
+        destructive: 'bg-secondary text-destructive hover:bg-fill-strong focus-visible:ring-destructive/30',
+        link: 'text-primary hover:opacity-70',
+        'success': PRIMARY,
+        'modify': PRIMARY,
       },
       size: {
-        'default': 'h-9 gap-1.5 px-2.5 in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
-        'xs': 'h-6 gap-1 rounded-[min(var(--radius-md),8px)] px-2 text-xs in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5 [&_svg:not([class*=size-])]:size-3',
-        'sm': 'h-8 gap-1 rounded-[min(var(--radius-md),10px)] px-2.5 in-data-[slot=button-group]:rounded-md has-data-[icon=inline-end]:pr-1.5 has-data-[icon=inline-start]:pl-1.5',
-        'lg': 'h-10 gap-1.5 px-2.5 has-data-[icon=inline-end]:pr-2 has-data-[icon=inline-start]:pl-2',
-        'icon': 'size-9',
-        'icon-xs': 'size-6 rounded-[min(var(--radius-md),8px)] in-data-[slot=button-group]:rounded-md [&_svg:not([class*=size-])]:size-3',
-        'icon-sm': 'size-8 rounded-[min(var(--radius-md),10px)] in-data-[slot=button-group]:rounded-md',
-        'icon-lg': 'size-10',
+        'default': 'h-7 gap-1.5 px-3',
+        'xs': 'h-6 gap-1 rounded-md px-2 text-xs [&_svg:not([class*=size-])]:size-3.5',
+        'sm': 'h-7 gap-1 px-2.5',
+        'lg': 'h-8 gap-1.5 px-4',
+        'icon': 'size-7',
+        'icon-xs': 'size-6 rounded-md [&_svg:not([class*=size-])]:size-3.5',
+        'icon-sm': 'size-7',
+        'icon-lg': 'size-8',
       },
     },
+    compoundVariants: [
+      // 图标按钮：图标是灰色的，悬停、按下（aria-pressed）时变深。
+      {
+        variant: 'ghost',
+        size: ['icon', 'icon-xs', 'icon-sm', 'icon-lg'],
+        class: 'text-muted-foreground hover:text-foreground aria-pressed:bg-fill-strong aria-pressed:text-foreground',
+      },
+    ],
     defaultVariants: {
       variant: 'default',
       size: 'default',

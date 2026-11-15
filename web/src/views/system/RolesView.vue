@@ -202,9 +202,9 @@ async function confirmDelete() {
 }
 
 function badgeOf(role: RoleItem): { text: string; cls: string } {
-  if (role.role_code === ADMIN_ROLE_CODE) return { text: '内置 · 锁定', cls: 'bg-secondary text-muted-foreground' }
-  if (role.is_builtin) return { text: '内置', cls: 'bg-secondary text-muted-foreground' }
-  return { text: '自定义', cls: 'bg-info-soft text-info' }
+  if (role.role_code === ADMIN_ROLE_CODE) return { text: '内置 · 锁定', cls: 'text-muted-foreground' }
+  if (role.is_builtin) return { text: '内置', cls: 'text-muted-foreground' }
+  return { text: '自定义', cls: 'text-muted-foreground' }
 }
 </script>
 
@@ -237,7 +237,7 @@ function badgeOf(role: RoleItem): { text: string; cls: string } {
       >
         <span class="flex items-center justify-between gap-2">
           <span class="truncate text-sm font-medium text-foreground">{{ role.role_name }}</span>
-          <span class="shrink-0 rounded px-1.5 py-0.5 text-2xs leading-none" :class="badgeOf(role).cls">
+          <span class="shrink-0 text-2xs leading-none" :class="badgeOf(role).cls">
             {{ badgeOf(role).text }}
           </span>
         </span>

@@ -22,9 +22,9 @@ export const STATUS_LABEL: Record<StorageStatus, string> = {
 
 /** 存储状态的徽标。 */
 export const STORAGE_STATUS: Record<StorageStatus, StatusStyle> = {
-  active: { label: STATUS_LABEL.active, badge: 'bg-ok-soft text-ok' },
-  readonly: { label: STATUS_LABEL.readonly, badge: 'bg-warn-soft text-warn' },
-  disabled: { label: STATUS_LABEL.disabled, badge: 'bg-destructive-soft text-destructive' },
+  active: { label: STATUS_LABEL.active, badge: 'text-muted-foreground' },
+  readonly: { label: STATUS_LABEL.readonly, badge: 'text-warn' },
+  disabled: { label: STATUS_LABEL.disabled, badge: 'text-faint' },
 }
 
 export const RESULT_LABEL: Record<ConnectionTestResultCode, string> = {
@@ -114,21 +114,21 @@ export function migrateBlock(p: StorageProfileItem, all: StorageProfileItem[]): 
 
 /** 迁移状态的中文和配色。 */
 export function migrationStatusOf(m: StorageMigration): StatusStyle {
-  if (m.status === 'running' && m.cancel_requested) return { label: '正在取消', badge: 'bg-muted text-muted-foreground' }
-  if (m.status === 'queued' && m.attempts > 0) return { label: '等待重试', badge: 'bg-warn-soft text-warn' }
+  if (m.status === 'running' && m.cancel_requested) return { label: '正在取消', badge: 'text-muted-foreground' }
+  if (m.status === 'queued' && m.attempts > 0) return { label: '等待重试', badge: 'text-warn' }
   switch (m.status) {
     case 'queued':
-      return { label: '排队中', badge: 'bg-muted text-muted-foreground' }
+      return { label: '排队中', badge: 'text-muted-foreground' }
     case 'running':
-      return { label: '迁移中', badge: 'bg-info-soft text-info' }
+      return { label: '迁移中', badge: 'text-info' }
     case 'done':
       return m.failed > 0
-        ? { label: '完成（有失败）', badge: 'bg-warn-soft text-warn' }
-        : { label: '完成', badge: 'bg-ok-soft text-ok' }
+        ? { label: '完成（有失败）', badge: 'text-warn' }
+        : { label: '完成', badge: 'text-muted-foreground' }
     case 'failed':
-      return { label: '失败', badge: 'bg-destructive-soft text-destructive' }
+      return { label: '失败', badge: 'text-destructive' }
     case 'canceled':
-      return { label: '已取消', badge: 'bg-muted text-muted-foreground' }
+      return { label: '已取消', badge: 'text-muted-foreground' }
   }
 }
 

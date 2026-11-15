@@ -109,7 +109,7 @@ const COLS = 'grid-cols-[minmax(220px,2.2fr)_64px_minmax(150px,1.4fr)_minmax(120
       <span class="text-right tabular-nums text-foreground">{{ formatCount(r.counts.total) }}</span>
       <div class="flex min-w-0 items-center gap-2">
         <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-muted">
-          <div class="h-full rounded-full bg-ok" :style="{ width: barWidth(r.counts.review.approved, r.counts.total) }" />
+          <div class="h-full rounded-full bg-primary" :style="{ width: barWidth(r.counts.review.approved, r.counts.total) }" />
         </div>
         <span class="shrink-0 text-xs text-muted-foreground tabular-nums">{{ formatCount(r.counts.review.approved) }}/{{ formatCount(r.counts.total) }}</span>
       </div>

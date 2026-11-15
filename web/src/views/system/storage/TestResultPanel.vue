@@ -28,12 +28,12 @@ const publicCheck = computed(() => props.result?.public_endpoint_check ?? null)
   <div
     v-else-if="result"
     class="flex flex-col gap-1.5 rounded-md px-3 py-2.5 text-sm"
-    :class="result.ok ? 'bg-ok-soft' : 'bg-destructive-soft'"
+    :class="result.ok ? 'bg-muted' : 'bg-destructive-soft'"
     data-testid="storage-test-result"
     :data-result="result.result"
   >
-    <div class="flex items-center gap-2 font-medium" :class="result.ok ? 'text-ok' : 'text-destructive'">
-      <CircleCheckIcon v-if="result.ok" class="size-4" />
+    <div class="flex items-center gap-2 font-medium" :class="result.ok ? 'text-foreground' : 'text-destructive'">
+      <CircleCheckIcon v-if="result.ok" class="size-4 text-primary" />
       <CircleXIcon v-else class="size-4" />
       {{ RESULT_LABEL[result.result] }}
       <span class="ml-auto text-xs font-normal text-muted-foreground tabular-nums">{{ result.elapsed_ms }} ms</span>
@@ -49,9 +49,9 @@ const publicCheck = computed(() => props.result?.public_endpoint_check ?? null)
     >
       <div
         class="flex items-center gap-2 font-medium"
-        :class="publicCheck.result === 'ok' ? 'text-ok' : 'text-warn'"
+        :class="publicCheck.result === 'ok' ? 'text-foreground' : 'text-warn'"
       >
-        <CircleCheckIcon v-if="publicCheck.result === 'ok'" class="size-4" />
+        <CircleCheckIcon v-if="publicCheck.result === 'ok'" class="size-4 text-primary" />
         <TriangleAlertIcon v-else class="size-4" />
         {{ PUBLIC_RESULT_LABEL[publicCheck.result] }}
         <span class="ml-auto text-xs font-normal text-muted-foreground tabular-nums">

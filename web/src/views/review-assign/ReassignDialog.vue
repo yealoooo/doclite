@@ -347,7 +347,7 @@ async function reassignAllOfFilter() {
         <button
           type="button"
           class="rounded-full px-2.5 text-xs leading-6"
-          :class="filter === null ? 'bg-foreground text-background' : 'bg-muted text-foreground hover:bg-muted/70'"
+          :class="filter === null ? 'bg-fill-strong font-medium text-foreground' : 'bg-fill text-foreground hover:bg-fill-strong'"
           data-testid="assignment-filter-all"
           @click="filter = null"
         >
@@ -361,11 +361,11 @@ async function reassignAllOfFilter() {
           :class="[
             filter === r.reviewer_id
               ? r.can_review
-                ? 'bg-foreground text-background'
-                : 'bg-destructive text-white'
+                ? 'bg-fill-strong font-medium text-foreground'
+                : 'bg-fill-strong font-medium text-destructive'
               : r.can_review
-                ? 'bg-muted text-foreground hover:bg-muted/70'
-                : 'bg-destructive-soft text-destructive shadow-[0_0_0_1px_var(--destructive)]',
+                ? 'bg-fill text-foreground hover:bg-fill-strong'
+                : 'bg-fill text-destructive hover:bg-fill-strong',
           ]"
           :title="r.can_review ? undefined : `不能再审这个项目：${reviewerProblemsText(r.problems)}`"
           data-testid="assignment-reviewer"

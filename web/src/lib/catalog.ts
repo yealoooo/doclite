@@ -327,14 +327,14 @@ export function placementNo(p: Pick<CatalogPlacement, 'archive_no' | 'item_no'>)
  * 横条、进度条按同样的色系：已封存横条浅紫、修改中横条浅青；看板"已归档"进度条半透明紫、"已锁定"实心紫。
  */
 export const ARCHIVE_STATE = {
-  none: { label: '未归档', badge: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground/45' },
-  draft: { label: '未锁定', badge: 'bg-muted text-muted-foreground', dot: 'bg-muted-foreground/45' },
-  archived: { label: '已归档', badge: 'bg-sealed-soft text-sealed', dot: 'bg-sealed/60', icon: 'lock' },
-  locked: { label: '已锁定', badge: 'bg-sealed text-sealed-foreground', dot: 'bg-sealed', icon: 'lock' },
+  none: { label: '未归档', badge: 'text-muted-foreground', dot: 'bg-muted-foreground/45' },
+  draft: { label: '未锁定', badge: 'text-muted-foreground', dot: 'bg-muted-foreground/45' },
+  archived: { label: '已归档', badge: 'text-muted-foreground', dot: 'bg-muted-foreground/45', icon: 'lock' },
+  locked: { label: '已锁定', badge: 'text-foreground', dot: 'bg-muted-foreground', icon: 'lock' },
   modifying: {
     label: '修改中',
-    badge: 'bg-modifying-soft text-modifying ring-1 ring-modifying/30 ring-inset',
-    dot: 'bg-modifying',
+    badge: 'text-warn',
+    dot: 'bg-warn',
     icon: 'pencil',
   },
 } satisfies Record<string, StatusStyle>

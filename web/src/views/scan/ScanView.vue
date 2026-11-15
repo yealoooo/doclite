@@ -236,7 +236,7 @@ onMounted(() => {
                   t.status === 'failed' && (stats?.failed ?? 0) > 0
                     ? 'text-destructive'
                     : t.status === 'done'
-                      ? 'text-ok'
+                      ? 'text-foreground'
                       : 'text-foreground'
                 "
                 data-testid="tile-count"

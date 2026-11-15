@@ -162,21 +162,21 @@ defineExpose({ scrollToItem })
               <span class="tabular-nums">{{ item.page_count }} 页</span>
               <span
                 v-if="item.page_counts.pending > 0"
-                class="rounded bg-warn-soft px-1 leading-4 text-warn"
+                class="leading-4 text-warn"
                 data-testid="item-row-pending"
               >{{ item.page_counts.pending }} 待审</span>
               <span
                 v-if="item.page_counts.rejected > 0"
-                class="rounded bg-destructive-soft px-1 leading-4 text-destructive"
+                class="leading-4 text-destructive"
               >{{ item.page_counts.rejected }} 驳回</span>
               <span
                 v-if="!item.archive_no"
-                class="rounded bg-warn-soft px-1 leading-4 text-warn"
+                class="leading-4 text-warn"
                 data-testid="item-row-no-archive-no"
               >档号为空</span>
               <span
                 v-if="item.new_version_after_lock"
-                class="rounded bg-info-soft px-1 leading-4 text-info"
+                class="leading-4 text-muted-foreground"
                 title="锁定之后有页出了新版本（重扫）"
               >锁定后有新版本</span>
             </div>

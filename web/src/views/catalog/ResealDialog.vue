@@ -129,7 +129,7 @@ function pageText(n: number) {
         <p v-if="notModifying" class="rounded-md bg-warn-soft px-3 py-2 text-xs text-warn">
           这一件现在不在"修改中"（{{ preview.status === 'locked' ? '已锁定' : '已封存' }}），不需要重新归档。
         </p>
-        <div v-if="preview.added.length" class="text-ok" data-testid="reseal-added">
+        <div v-if="preview.added.length" class="text-foreground" data-testid="reseal-added">
           <div class="font-medium">＋ 新增 {{ preview.added.length }} 页</div>
           <ul class="mt-0.5 space-y-0.5 pl-4 text-xs">
             <li v-for="p in preview.added" :key="p.file_id" class="truncate" :title="`${p.folder_path}/${p.file_name}`">

@@ -473,7 +473,7 @@ export default {
         await page.keyboard.press('Escape')
         await page.hover('[data-testid=side-nav] [data-menu=review]')
         await page.waitForSelector('[role=tooltip]')
-        await expectText(page, '[role=tooltip]', ['我的审核'])
+        await expectText(page, '[role=tooltip]', ['审核'])
       },
       delay: 500,
     },

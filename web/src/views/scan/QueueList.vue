@@ -40,7 +40,7 @@ const emit = defineEmits<{ retry: [item: QueueItem] }>()
 function barClass(item: QueueItem): string {
   switch (item.status) {
     case 'done':
-      return 'bg-ok'
+      return 'bg-primary'
     case 'duplicate':
       return 'bg-muted-foreground/40'
     case 'failed':
@@ -53,7 +53,7 @@ function barClass(item: QueueItem): string {
 function statusClass(item: QueueItem): string {
   switch (item.status) {
     case 'done':
-      return 'text-ok'
+      return 'text-muted-foreground'
     case 'failed':
       return 'text-destructive'
     case 'queued':
@@ -90,7 +90,7 @@ function statusClass(item: QueueItem): string {
       <!-- 状态图标 -->
       <span class="flex items-center justify-center">
         <LoaderCircleIcon v-if="item.status === 'uploading'" class="size-4 animate-spin text-info" />
-        <CircleCheckIcon v-else-if="item.status === 'done'" class="size-4 text-ok" />
+        <CircleCheckIcon v-else-if="item.status === 'done'" class="size-4 text-primary" />
         <CopyIcon v-else-if="item.status === 'duplicate'" class="size-3.5 text-muted-foreground" />
         <CircleAlertIcon v-else-if="item.status === 'failed'" class="size-4 text-destructive" />
         <ClockIcon v-else class="size-3.5" :class="isRetrying(item) ? 'text-warn' : 'text-muted-foreground'" />
@@ -105,24 +105,24 @@ function statusClass(item: QueueItem): string {
           <span class="truncate font-medium text-foreground" :title="item.local_path">{{ item.file_name }}</span>
           <span
             v-if="isLowDpi(item)"
-            class="shrink-0 rounded bg-warn-soft px-1.5 py-px text-2xs font-medium text-warn"
+            class="shrink-0 text-2xs font-medium text-warn"
             title="扫描分辨率低于 200 DPI，可能需要重扫"
             data-testid="badge-low-dpi"
           >DPI 低于 200</span>
           <span
             v-else-if="item.warnings.includes('dpi_unknown')"
-            class="shrink-0 rounded bg-muted px-1.5 py-px text-2xs text-muted-foreground"
+            class="shrink-0 text-2xs text-muted-foreground"
             title="文件里没有写分辨率"
           >DPI 未知</span>
           <span
             v-if="missingCover(item)"
-            class="shrink-0 rounded bg-muted px-1.5 py-px text-2xs font-medium text-muted-foreground"
+            class="shrink-0 text-2xs text-muted-foreground"
             :title="coverNote(item)"
             data-testid="badge-no-cover"
           >无封面</span>
           <span
             v-if="item.source === 'manual'"
-            class="shrink-0 rounded bg-info-soft px-1.5 py-px text-2xs text-info"
+            class="shrink-0 text-2xs text-muted-foreground"
             title="从文件目录的上传按钮加入的"
           >上传按钮</span>
         </div>

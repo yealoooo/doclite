@@ -85,7 +85,7 @@ function fieldValue(v: unknown): string {
           <span class="font-medium text-foreground" data-testid="task-changes-summary">
             导出 {{ data.item_count.toLocaleString() }} 件，其中 {{ data.changed_count.toLocaleString() }} 件有变更
           </span>
-          <span v-for="c in reasonChips" :key="c.code" class="rounded bg-warn-soft px-1.5 leading-5 text-warn" :data-reason="c.code">{{ c.text }}</span>
+          <span v-for="c in reasonChips" :key="c.code" class="leading-5 text-warn" :data-reason="c.code">{{ c.text }}</span>
         </template>
         <span class="flex-1" />
         <LoaderCircleIcon v-if="state === 'loading' || props.entry?.state === 'loading'" class="size-3.5 animate-spin text-muted-foreground" />
@@ -122,7 +122,7 @@ function fieldValue(v: unknown): string {
               <span class="shrink-0 font-mono font-medium text-foreground">{{ itemName(it.archive_no, it.item_no) }}</span>
               <span v-if="nowName(it)" class="shrink-0 font-mono text-muted-foreground">→ 现在 {{ nowName(it) }}</span>
               <span class="min-w-0 flex-1 truncate text-foreground" :title="it.title">{{ it.title || '（未填题名）' }}</span>
-              <StatusBadge v-if="it.deleted" :status="{ label: '已删除，不补交', badge: 'bg-destructive-soft text-destructive' }" />
+              <StatusBadge v-if="it.deleted" :status="{ label: '已删除，不补交', badge: 'text-destructive' }" />
               <StatusBadge v-else-if="it.now" :status="itemStatusOf(it.now.status)">现在{{ itemStatusOf(it.now.status).label }}</StatusBadge>
             </div>
             <div class="mt-1 space-y-0.5 pl-10">

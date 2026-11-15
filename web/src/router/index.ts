@@ -13,6 +13,7 @@ import { createRouter, createWebHistory, type RouteLocationRaw } from 'vue-route
 
 import AppLayout from '@/layouts/AppLayout.vue'
 import { safeRedirect } from '@/lib/redirect'
+import { menuName } from '@/lib/menu-icons'
 import { useSessionStore } from '@/stores/session'
 import ForbiddenView from '@/views/ForbiddenView.vue'
 import LoginView from '@/views/LoginView.vue'
@@ -166,7 +167,7 @@ router.beforeEach(async (to): Promise<boolean | RouteLocationRaw> => {
 router.afterEach((to) => {
   const session = useSessionStore()
   const menu = session.menuForPath(to.path)
-  const title = menu?.menu_name ?? to.meta.title
+  const title = (menu && menuName(menu)) ?? to.meta.title
   document.title = title ? `${title} · Doclite` : 'Doclite'
 })
 

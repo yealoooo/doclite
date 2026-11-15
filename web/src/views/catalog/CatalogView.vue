@@ -1055,7 +1055,7 @@ const templateHint = computed(() => {
         <button
           v-if="modifyingTotal"
           type="button"
-          class="flex shrink-0 items-center gap-1 rounded-full bg-modifying-soft px-2.5 py-0.5 text-xs text-modifying ring-1 ring-modifying/30 ring-inset hover:bg-modifying-soft/70"
+          class="flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs text-warn hover:bg-fill"
           title="点开看是哪几件"
           data-testid="modifying-chip"
           :data-count="modifyingTotal"

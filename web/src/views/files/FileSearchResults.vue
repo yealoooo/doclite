@@ -56,7 +56,7 @@ function locationOf(path: string): string {
       <span class="truncate">
         在「{{ props.folderName }}」和它的子文件夹里搜索「{{ props.query }}」<template v-if="result && !loading">：{{ result.items.length }} 个文件</template>
       </span>
-      <span v-if="result?.truncated" class="shrink-0 rounded bg-warn-soft px-1.5 text-warn" data-testid="search-truncated">
+      <span v-if="result?.truncated" class="shrink-0 text-warn" data-testid="search-truncated">
         只显示前 {{ result.items.length }} 个，请输入更具体的关键字
       </span>
     </div>

@@ -13,5 +13,5 @@ useTraySettings()
   <TooltipProvider :delay-duration="150">
     <RouterView />
   </TooltipProvider>
-  <Toaster position="top-center" close-button :toast-options="{ classes: { toast: 'rounded-lg' } }" />
+  <Toaster position="top-center" close-button :toast-options="{ classes: { toast: 'rounded-xl! shadow-overlay! text-sm!' } }" />
 </template>

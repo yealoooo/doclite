@@ -197,15 +197,13 @@ async function confirmDelete() {
       <span v-if="data" class="text-sm text-muted-foreground">共 {{ data.total }} 个</span>
     </template>
     <template #actions>
-      <div class="inline-flex rounded-md bg-muted p-0.5" role="radiogroup" data-testid="status-filter">
+      <div class="ui-seg" role="radiogroup" data-testid="status-filter">
         <button
           v-for="f in STATUS_FILTERS"
           :key="f.value"
           type="button"
           role="radio"
           :aria-checked="status === f.value"
-          class="rounded px-2.5 py-1 text-sm"
-          :class="status === f.value ? 'bg-background font-medium text-foreground shadow-xs' : 'text-muted-foreground'"
           @click="setStatus(f.value)"
         >
           {{ f.label }}

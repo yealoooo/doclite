@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 项目切换器（M1-5）：业务界面侧栏顶部，显示当前项目，点开后切换。
+// 项目切换器（M1-5）：业务界面侧栏底部（M17，requirements 5.13），显示当前项目，点开后切换。
 // - 列表来自 `GET /api/projects`（当前用户能进的项目），每次打开时刷新，刚被授权的项目会出现；
 // - 已归档的项目默认不显示，勾选"显示已归档"后才列出（当前项目是已归档的也照常显示）；
 // - 一个能进的项目都没有时显示空状态，提示找管理员授权。
@@ -60,13 +60,13 @@ async function choose(id: string) {
 </script>
 
 <template>
-  <div class="mb-2" data-testid="project-switcher" :data-collapsed="props.collapsed ? 'true' : 'false'">
+  <div data-testid="project-switcher" :data-collapsed="props.collapsed ? 'true' : 'false'">
     <!-- 收起时没有项目、加载失败：一个图标。 -->
     <Tooltip v-if="props.collapsed && (noProjects || project.state === 'error')">
       <TooltipTrigger as-child>
         <button
           type="button"
-          class="flex h-10 w-full items-center justify-center rounded-lg text-muted-foreground hover:bg-sidebar-accent"
+          class="flex h-9 w-full items-center justify-center rounded-[7px] text-muted-foreground hover:bg-fill"
           :class="project.state === 'error' ? 'text-destructive' : ''"
           :aria-label="noProjects ? '没有可进入的项目' : '项目列表加载失败，点击重试'"
           @click="noProjects ? emit('expand') : project.refresh()"
@@ -83,7 +83,7 @@ async function choose(id: string) {
     <!-- 一个能进的项目都没有：空状态。 -->
     <div
       v-else-if="noProjects"
-      class="rounded-lg border border-dashed border-sidebar-border px-3 py-3 text-center"
+      class="rounded-lg bg-fill px-3 py-3 text-center"
       data-testid="project-empty"
     >
       <FolderKanbanIcon class="mx-auto mb-1.5 size-5 text-muted-foreground" />
@@ -103,7 +103,7 @@ async function choose(id: string) {
 
     <div
       v-else-if="project.state === 'error'"
-      class="flex items-center gap-2 rounded-lg bg-destructive-soft px-3 py-2 text-xs text-destructive"
+      class="flex items-center gap-2 rounded-[7px] px-2 py-1.5 text-xs text-destructive"
     >
       <span class="flex-1">项目列表加载失败</span>
       <button type="button" class="underline" @click="project.refresh()">重试</button>
@@ -113,7 +113,7 @@ async function choose(id: string) {
       <PopoverTrigger v-if="props.collapsed" as-child>
         <button
           type="button"
-          class="flex h-10 w-full items-center justify-center rounded-lg bg-background px-0.5 shadow-outline hover:bg-sidebar-accent"
+          class="flex h-9 w-full items-center justify-center rounded-[7px] px-0.5 hover:bg-fill aria-expanded:bg-fill"
           :disabled="project.state !== 'ready'"
           :title="collapsedTitle"
           :aria-label="collapsedTitle"
@@ -121,7 +121,7 @@ async function choose(id: string) {
         >
           <span
             v-if="project.current"
-            class="line-clamp-2 text-center font-mono text-2xs leading-tight font-semibold break-all text-foreground"
+            class="line-clamp-2 text-center text-2xs leading-tight font-semibold break-all text-foreground"
             data-testid="project-current-code"
           >{{ shortCode }}</span>
           <FolderKanbanIcon v-else class="size-4 text-muted-foreground" />
@@ -130,14 +130,14 @@ async function choose(id: string) {
       <PopoverTrigger v-else as-child>
         <button
           type="button"
-          class="flex w-full items-center gap-2 rounded-lg px-2 py-2 text-left hover:bg-sidebar-accent"
+          class="flex w-full items-center gap-2 rounded-[7px] px-2 py-1.5 text-left hover:bg-fill aria-expanded:bg-fill"
           :disabled="project.state !== 'ready'"
           data-testid="project-switcher-trigger"
         >
           <span class="min-w-0 flex-1">
             <template v-if="project.current">
               <span class="flex items-center gap-1.5">
-                <span class="truncate text-sm font-semibold text-foreground" data-testid="project-current">
+                <span class="truncate text-sm font-medium text-foreground" data-testid="project-current">
                   {{ project.current.project_name }}
                 </span>
                 <ArchiveIcon
@@ -146,9 +146,7 @@ async function choose(id: string) {
                   aria-label="已归档"
                 />
               </span>
-              <span class="block truncate text-xs text-muted-foreground">
-                项目 <span class="font-mono">{{ project.current.project_code }}</span>
-              </span>
+              <span class="block truncate text-xs text-muted-foreground">{{ project.current.project_code }}</span>
             </template>
             <template v-else-if="project.state === 'ready'">
               <span class="block text-sm font-medium text-foreground">选择项目</span>
@@ -156,11 +154,11 @@ async function choose(id: string) {
             </template>
             <span v-else class="block text-sm text-muted-foreground">正在加载项目…</span>
           </span>
-          <ChevronsUpDownIcon class="size-4 shrink-0 text-muted-foreground" />
+          <ChevronsUpDownIcon class="size-3.5 shrink-0 text-faint" />
         </button>
       </PopoverTrigger>
-      <PopoverContent align="start" side="right" :side-offset="10" class="w-72 gap-0 p-1">
-        <div class="px-2.5 pt-2 pb-1.5 text-xs font-medium text-muted-foreground">切换项目</div>
+      <PopoverContent align="end" side="right" :side-offset="10" class="w-72 gap-0 p-1.5">
+        <div class="px-2.5 pt-1.5 pb-1 text-2xs font-semibold text-faint">切换项目</div>
         <div class="flex max-h-80 flex-col overflow-y-auto" role="listbox" data-testid="project-options">
           <button
             v-for="p in visible"
@@ -168,7 +166,7 @@ async function choose(id: string) {
             type="button"
             role="option"
             :aria-selected="p.id === project.currentId"
-            class="flex items-center gap-2 rounded-md px-2.5 py-2 text-left hover:bg-muted"
+            class="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-fill"
             :data-code="p.project_code"
             data-testid="project-option"
             @click="choose(p.id)"
@@ -176,14 +174,11 @@ async function choose(id: string) {
             <span class="min-w-0 flex-1">
               <span class="flex items-center gap-1.5">
                 <span class="truncate text-sm text-foreground">{{ p.project_name }}</span>
-                <span
-                  v-if="p.status === 'archived'"
-                  class="shrink-0 rounded bg-muted px-1 text-2xs text-muted-foreground"
-                >已归档</span>
+                <span v-if="p.status === 'archived'" class="shrink-0 text-2xs text-muted-foreground">已归档</span>
               </span>
-              <span class="block truncate font-mono text-xs text-muted-foreground">{{ p.project_code }}</span>
+              <span class="block truncate text-xs text-muted-foreground">{{ p.project_code }}</span>
             </span>
-            <CheckIcon v-if="p.id === project.currentId" class="size-4 shrink-0 text-foreground" />
+            <CheckIcon v-if="p.id === project.currentId" class="size-4 shrink-0 text-primary" />
           </button>
           <p v-if="visible.length === 0" class="px-2.5 py-3 text-sm text-muted-foreground">
             没有进行中的项目{{ project.archivedProjects.length ? '，可以勾选下面的「显示已归档」' : '' }}

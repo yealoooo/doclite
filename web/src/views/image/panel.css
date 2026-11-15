@@ -40,7 +40,7 @@
   width: 26px;
   height: 15px;
   border-radius: 8px;
-  background: #d6d5cf;
+  background: rgba(0, 0, 0, 0.14);
 }
 .image-batch .sw::after {
   content: '';
@@ -67,13 +67,13 @@
   display: inline-flex;
   margin-left: auto;
   padding: 2px;
-  border-radius: 6px;
-  background: var(--muted);
+  border-radius: 8px;
+  background: var(--fill);
 }
 .image-batch .seg button {
   padding: 1px 8px;
-  border-radius: 4px;
-  color: var(--muted-foreground);
+  border-radius: 6px;
+  color: var(--foreground);
   font-size: 12px;
   white-space: nowrap;
 }
@@ -87,8 +87,8 @@
 .image-batch .seg button.on {
   background: var(--background);
   color: var(--foreground);
-  font-weight: 600;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  font-weight: 500;
+  box-shadow: var(--shadow-seg);
 }
 .image-batch .tool {
   display: inline-flex;
@@ -96,14 +96,13 @@
   gap: 3px;
   height: 24px;
   padding: 0 8px;
-  border: 1px solid var(--border);
   border-radius: 6px;
-  background: var(--background);
+  background: var(--fill);
   font-size: 12px;
   white-space: nowrap;
 }
 .image-batch .tool:hover:not(:disabled) {
-  background: var(--muted);
+  background: var(--fill-strong);
 }
 .image-batch .tool:disabled {
   opacity: 0.45;
