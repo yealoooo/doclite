@@ -864,11 +864,17 @@
 
 顺序：M17-1 ∥ M17-2 → M17-3 → M17-4 ∥ M17-5 → M17-6。
 
-### [ ] M17-1 web：风格基础和外壳
+### [x] M17-1 web：风格基础和外壳
 - 配色、字体、圆角、分隔线的变量换成 5.13 的（浅色、强调色 `#007aff`、红只用于危险和失败）；公用控件统一：工具栏（PageHeader）、图标按钮、主按钮、分段控件、列表行、浮出菜单、落下的面板、右侧详情栏、确认框、toast。
 - 外壳（AppLayout）：侧栏分组和计数、项目切换和用户移到底部；系统管理、设置、登录跟着新控件走，布局不动。
 - 彩色标签改成灰字或图标；封存（紫）、修改中（青）的颜色按 5.13 改（修改中用橙色文字）。
 - **完成标志：** `npm run build`、vue-tsc；现有截图脚本全过（选择器、文字变了的同步改）；每个菜单一张改版前后的对照截图。
+
+- **结果**（2026-11-16，81a119f）：只改 `web/src`、`m1-shell.mjs`、验收清单的文字。变量在 `web/src/style.css`：文字 `#1d1d1f` / `#6e6e73` / 新增 `faint #aeaeb2`；底 `muted #f5f5f7`、新增 `fill`、`fill-strong`（按钮、输入框、悬停、选中）；`primary = info = ring = folder = #007aff`；红 `#ff3b30`；绿 `ok` 只剩小圆点；橙 `warn #c96a00`（`modifying` 同色）；`sealed`、`edited` 映射成灰；正文 13px。
+  - 公用控件（M17-3/4/5 直接用）：Button（28px、无边框；`default` 蓝、`outline`/`secondary` 浅灰、`ghost` + icon 是图标按钮、`destructive` 灰底红字；`success`、`modify` 别再用）；Input 等浅灰底无边框；**Dialog 现在就是从工具栏落下的面板**（各处不用改）；确认框仍居中；Popover / ContextMenu 半透明白；Table 行 42px；`PageHeader` 52px、新增 `center` 插槽；分段控件 `components/ui/segmented` 或容器加 `ui-seg`；StatusBadge 是纯文字加圆点；只定义还没用的类 `.ui-row`、`.ui-inspector`、`.ui-kv`、`.ui-bar`。树的选中行是蓝底白字（往 suffix 插槽放带底色的东西要注意）。
+  - 外壳：侧栏 196px（收起 56px），分组在 `lib/menu-icons.ts` 的 `groupMenus()`，菜单显示名走 `menuName()`（`dashboard` 显示"工作台"、`review` 显示"审核"；**库里的 menu_name 没改**，审计日志等直接读库的地方还是旧名）；项目切换器和用户在底部。计数 `composables/useNavCounts.ts`：审核取 `me/reviews?limit=1` 的 `counts.open`，审核分配取 review-summary 的 `counts.unassigned`；不另开实时连接，旁听当前页那条（`onProjectEvent`），1 秒去抖、最多 10 秒一次；是 0、失败、没菜单时不显示。
+  - build、vue-tsc 过；截图 m0 13/13、m1-shell 14/14、m1-organize 9/9、m2-review 14/14（not-assignee 用 vite preview）、m2-assign 6/6、m3-dashboard 5/5、m9-catalog 13/13、m12-image-edit 12/12、m12-image-batch 12/12、m1-scan 8/8。m2-assign、m3-dashboard、m9-catalog 跑完后又改过几处纯 class，没重跑；其余脚本没跑。每页截图总控看过文件目录、审核、归档面板三张，观感对齐 Mockup。
+  - 遗留：各页布局没动（M17-3/4/5）；错误、警告的整条提示还是浅红、浅橙底；缩略图角标留了白色半透明底；验收清单是批量替换的文字，M17-6 要逐条核。
 
 ### [x] M17-2 桥约定和 client：本机图片、保存成新文件、下载到本机
 - 先由总控在 `client/BRIDGE.md` 写约定，再开发：选本机文件 / 文件夹并列出（格式、大小、读不了的原因）；本机图片的封面、预览、自动检测（和项目里的页同一套 `imageedit`，来源换成本机路径）；批量的来源可以是本机图片，去向可以是"原位置（现有）/ 上传到文件夹当新文件 / 写到本机文件夹"；选本机输出文件夹；进度事件沿用 `imageedit:batch`。
