@@ -19,6 +19,14 @@ installTitleTips()
 
 const app = createApp(App)
 const pinia = createPinia()
+// 组件里没接住的异常：Vue 在正式构建里只写一行 console.error，页面留白也没人知道。照样写控制台，再异步抛出去，
+// 让 window 的 error 事件能收到（自检的 pages 一步靠它发现打不开的页面）。
+app.config.errorHandler = (err, _instance, info) => {
+  console.error(err)
+  setTimeout(() => {
+    throw err instanceof Error ? err : new Error(`${String(err)}（${info}）`)
+  })
+}
 app.use(pinia)
 
 setHttpHandlers({

@@ -62,6 +62,7 @@ const result = await rt.Call.ByName('doclite/client/internal/shell.Bridge.Invoke
 ```
 
 - 参数是 JSON 对象，键名照下面的表；没有参数的传 `{}`；
+- 没有结果的命令交回 JSON 的 `null`（不是 `{}`：Wails 会把 Go 的 nil 写成 `{}`，`Bridge.Invoke` 在出口换成 `null`，M17-8）；
 - **命名：参数 camelCase，结果和事件的数据 snake_case**（沿用上一版，新命令照此）；
 - 失败时运行时抛出 `RuntimeError`，壳给的错误在它的 `cause` 里：`{kind, message}`。`message` 是给人看的中文，可以直接提示；
   有的命令另给 `code`（更细的错误码，界面按它给特定的提示，见各命令；没有时不带。M12-2 起，目前只有修图的命令）；

@@ -986,3 +986,14 @@
   13. `m2-review-stale-guards` 偶发失败是脚本时序：重扫后图先换成 v2 时列表那一行还是"已驳回"，这时按 A 不起作用（页面行为是对的）；脚本改成按 A 前等 `data-can-act=true`。没复现出那次失败，结论是读代码得出的。
   - client gofmt、vet（含 windows）、`go test ./...`，web build、vue-tsc 过；m12-image-edit 13/13、m12-image-batch 8/8、m2-review 16/16、m2-assign 6/6、m1-organize 9/9、m1-scan 8/8、m9-catalog 13/13；m17-export 6 张过、两处收尾等"完成"超时（同 M17-6，子任务的 server 不执行后台任务）。第 4 条的重启路径、第 6、7、9、11 条没有脚本断言；m2-accept 改了一处文字没跑。
   - 合并后总控在 main 里重新 `npm run release`、`make build`。
+
+## M17-8 打包的客户端里图像处理页打不开（用户 2026-11-22 发现）
+
+### [x] M17-8 client + web：命令没有结果时交回 null；组件异常抛到全局
+- **现象**：打包的客户端里点"图像处理"，右边整页是空的（连标题都没有）。截图脚本（开发壳）和 `--smoke` 都没发现。
+- **原因**：没有批次时 `imageedit_batch_status` 返回 nil，Wails 把 nil 写成 `{}`，页面把它当成一批，读 `recent.counts.done` 抛异常，组件没渲染出来。开发壳自己编码结果，nil 是 `null`，所以脚本测不出。
+- **结果**（2026-11-22）：
+  1. `Bridge.Invoke` 没有结果时交回 `json.RawMessage("null")`（所有命令一起改，BRIDGE.md 写明）。
+  2. web `app.config.errorHandler`：组件里没接住的异常写控制台后异步抛到 window（Vue 正式构建里本来只写控制台）；`--smoke` 的 pages 一步靠 window 的 error 事件，以后能发现打不开的页面。
+  - 先在没修的客户端上加第 2 条复现出 `/image：TypeError … counts.done`，修后打包的客户端 `--smoke`（含 pages 14 页）通过；client gofmt、vet（含 windows）、`go test ./...`，web build 过；m12-image-batch 8/8、m12-image-edit 13/13。
+  - 没验证：别的页面在打包的客户端里点进具体操作后有没有同类问题（pages 一步只打开每页的初始状态）。

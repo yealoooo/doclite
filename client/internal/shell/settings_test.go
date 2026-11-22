@@ -48,7 +48,7 @@ func TestOpenLocalDir(t *testing.T) {
 	for args, want := range ok {
 		*opened = nil
 		res, err := b.Invoke(ctx, "open_local_dir", json.RawMessage(args))
-		if err != nil || res != nil {
+		if raw, _ := res.(json.RawMessage); err != nil || string(raw) != "null" {
 			t.Errorf("%s：%v %v", args, res, err)
 			continue
 		}

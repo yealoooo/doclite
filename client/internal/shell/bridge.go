@@ -45,8 +45,16 @@ func (b *Bridge) Invoke(ctx context.Context, cmd string, args json.RawMessage) (
 		}
 		return nil, pe
 	}
+	if res == nil {
+		// 没有结果的要明确交回 JSON 的 null：Wails 把 nil 写成 `{}`，页面会把它当成一个什么字段都没有的对象
+		// （"没有批次"被当成一批，图像处理页整页出不来）。
+		return jsonNull, nil
+	}
 	return res, nil
 }
+
+// jsonNull 是命令没有结果时交回的值，见 Invoke。
+var jsonNull = json.RawMessage("null")
 
 // command 是一个命令的实现。
 type command func(ctx context.Context, args json.RawMessage) (any, error)
