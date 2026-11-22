@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：三组动作按钮（校正、清理、颜色）、
-// 三个滑杆（角度、亮度、对比度）、"本次操作"（每行可以改参数、删掉）、底部"全部还原""历史版本"。没有开关，不显示以前做过什么。
+// 三个滑杆（角度、亮度、对比度，两头有 − / + 微调）、"本次操作"（每行可以改参数、删掉）、底部"全部还原""历史版本"。没有开关，不显示以前做过什么。
 // 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor。
 //
 // - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句（已驳回的回去再审、锁定的件会标记）：
@@ -10,7 +10,7 @@
 // slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status）、op-level（data-level）、
 // op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、op-nothing、op-caution；ops-bw-note；ops-after；ops-reset、ops-versions、
 // versions-back；历史版本里的见 EditVersions。
-import { ChevronLeftIcon, XIcon } from '@lucide/vue'
+import { ChevronLeftIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
 import { computed, reactive, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
@@ -117,6 +117,12 @@ const SLIDERS: Record<SliderKind, { label: string; max: number; step: number }> 
   brightness: { label: '亮度', max: ADJUST_MAX, step: 1 },
   contrast: { label: '对比度', max: ADJUST_MAX, step: 1 },
 }
+/** 滑杆两头的 − / +：每点一下走一格（角度 0.1°，亮度、对比度 1），连着点算一步（鼠标移出这一行后再点是新的一步）。 */
+function nudge(kind: SliderKind, dir: -1 | 1) {
+  ed.setSlider(kind, ed.sliderValue(kind) + dir * SLIDERS[kind].step)
+}
+const NUDGE_CLASS =
+  'flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-fill text-muted-foreground hover:bg-fill-strong hover:text-foreground active:bg-black/15 disabled:pointer-events-none disabled:opacity-40'
 function sliderText(kind: SliderKind): string {
   const v = ed.sliderValue(kind)
   return kind === 'angle' ? angleText(v) : signedText(v)
@@ -343,10 +349,20 @@ async function doRestore(s: SnapshotItem) {
               @click="run(a)"
             >{{ a.label }}</button>
           </div>
-          <label v-for="k in g.slider ?? []" :key="k" class="flex min-h-[30px] items-center gap-2">
+          <div v-for="k in g.slider ?? []" :key="k" class="flex min-h-[30px] items-center gap-1.5" @pointerleave="ed.endSlider()">
             <span class="w-12 shrink-0">{{ SLIDERS[k].label }}</span>
+            <button
+              type="button"
+              :class="NUDGE_CLASS"
+              :disabled="off || ed.sliderValue(k) <= -SLIDERS[k].max"
+              :aria-label="`${SLIDERS[k].label}减小`"
+              data-testid="slider-minus"
+              :data-kind="k"
+              @click="nudge(k, -1)"
+            ><MinusIcon class="size-3" /></button>
             <input
               type="range"
+              :aria-label="SLIDERS[k].label"
               class="h-[3px] min-w-0 flex-1 accent-primary"
               :min="-SLIDERS[k].max"
               :max="SLIDERS[k].max"
@@ -358,8 +374,17 @@ async function doRestore(s: SnapshotItem) {
               @input="ed.setSlider(k, Number(($event.target as HTMLInputElement).value))"
               @change="ed.endSlider()"
             />
+            <button
+              type="button"
+              :class="NUDGE_CLASS"
+              :disabled="off || ed.sliderValue(k) >= SLIDERS[k].max"
+              :aria-label="`${SLIDERS[k].label}增大`"
+              data-testid="slider-plus"
+              :data-kind="k"
+              @click="nudge(k, 1)"
+            ><PlusIcon class="size-3" /></button>
             <span class="w-10 text-right text-xs text-muted-foreground tabular-nums" data-testid="slider-value" :data-kind="k">{{ sliderText(k) }}</span>
-          </label>
+          </div>
         </template>
         <p v-if="ed.bwOriginal.value" class="mt-1 text-xs text-faint" data-testid="ops-bw-note">黑白图：去书脊阴影、去底色、锐化做不了</p>
 

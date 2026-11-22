@@ -295,6 +295,25 @@ const shots = [
     assert(rows.map((r) => r.label).join() === '自动纠斜,去黑边,右转' && !pv.result.settings_after.despeckle, `删一行：${JSON.stringify(rows)}`)
     console.log('  ✓ 撤销、重做（按钮、Ctrl+Z、Ctrl+Shift+Z）；删掉"去噪"那一行，其余的照旧')
 
+    // 滑杆两头的 − / +：每点一下走一格，连着点算一步。
+    for (let i = 0; i < 2; i++) {
+      await click(page, '[data-testid=slider-plus][data-kind=contrast]')
+      await sleep(350)
+      await waitCanvas(page)
+    }
+    rows = await opRows(page)
+    assert(rows.length === 4 && rows[3].label === '对比度' && rows[3].value === '+2', `点两下 +：${JSON.stringify(rows)}`)
+    await click(page, '[data-testid=slider-minus][data-kind=contrast]')
+    await sleep(350)
+    await waitCanvas(page)
+    assert((await opRows(page))[3].value === '+1', '点一下 −')
+    await page.screenshot({ path: `${OUT}/m17-editor-nudge.png` })
+    await click(page, '[data-testid=edit-undo]')
+    await waitCanvas(page)
+    rows = await opRows(page)
+    assert(rows.map((r) => r.label).join() === '自动纠斜,去黑边,右转', `连着点的三下一次撤销掉：${JSON.stringify(rows)}`)
+    console.log('  ✓ 对比度两头的 − / +：+2 → +1，连着点算一步，撤销一次回去')
+
     // 按住"原图"：看打开时的样子。
     const after = await canvasData(page)
     const hold = await page.$('[data-testid=edit-hold-original]')
