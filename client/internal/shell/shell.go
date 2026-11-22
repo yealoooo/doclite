@@ -20,6 +20,7 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"doclite/client/internal/appdata"
+	"doclite/client/internal/docmodel"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
 )
@@ -70,6 +71,8 @@ type Shell struct {
 	edit *editState
 	// ops 是图像处理的操作：这一组本机图片、输出文件夹、检测结果的缓存（M17-2，imageops.go）。
 	ops *opsState
+	// models 是修图用的模型（M18-1，models.go）。
+	models *docmodel.Models
 
 	// navGuard：导航保护装上了（macOS）。navBlocked：这个平台必须有导航保护却没装上，界面不开（assets.go）。
 	navGuard   bool
@@ -121,6 +124,7 @@ func Run(cfg Config) (int, error) {
 		s.smoke.install()
 	}
 	s.registerCommands()
+	s.startModels()
 	s.proxy.Observe(s.observeResponse)
 
 	s.navGuard = installNavigationGuard(s.log)

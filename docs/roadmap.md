@@ -1018,8 +1018,22 @@
 
 需求 requirements 5.14，设计和分步计划 `docs/design-models-ocr.md`（新会话接手先读它）。
 
-### [ ] M18-1 client：推理层（ONNX Runtime）加文档方向模型，自动摆正"模型优先、规则兜底"
-- 2026-11-22 只做到：方向模型已下载核实（地址、SHA-256、预处理写在设计文档 3.1）；推理库还没下（官方 GitHub 地址从开发机 404，改用 NuGet 官方包）。项目代码没动。
+### [x] M18-1 client：推理层（ONNX Runtime）加文档方向模型，自动摆正"模型优先、规则兜底"
+- **结果**：
+  - 推理库：NuGet 官方包 `Microsoft.ML.OnnxRuntime` 1.32.0（用户确认用这个渠道；核对了 NuGet 登记的 SHA-512 和包里微软的签名）。macOS arm64、Windows x64 两份库文件 gzip 后放在 `client/internal/infer/lib/`（13.4 MB、7.2 MB，连 LICENSE、ThirdPartyNotices），用户定放进仓库。
+  - `internal/infer`：purego 调 C 接口（不用 cgo，函数在表里的位置照头文件数，见 `capi.go`），按平台 embed 推理库，第一次用时解到数据目录 `runtime/onnxruntime-1.32.0/`，加载前核对 SHA-256、删旧版本目录；会话一个线程，可以并发 Run；关掉 Windows 版的使用统计。别的平台没有库 → 不可用。
+  - `internal/docmodel`：embed 方向模型（`models/`，Apache 2.0），预处理照官方 yml（短边 256、中间裁 224、ImageNet 归一化，按面积平均缩小），实现 `imageedit.Models`。
+  - `imageedit`：新接口 `Models`（`SetModels` 由壳注入）；`DetectOrient` 改成方向模型概率 ≥ 0.8 用模型的，否则规则法，规则法照样跑、两边不一样时记日志。接口、操作列表、界面都没变。
+  - 壳：`Run` 和 devshell 里装上模型、后台先加载；`--smoke` 第一步 `models`（推理库能加载、模型能跑，失败只记下）。
+  - 文档：requirements 5.12（自动转正）、5.14（已做）、第 6 节（引擎、数据目录、自检）、第 9 节（用户的决定）；设计文档；README 自检；CLAUDE.md 技术栈；验收清单 IMG-17 的说明。
+- **验证**：client gofmt、vet（含 windows）、`go test ./...` 过；新测试：固定输入对照记录的输出、合成扫描件四个方向、空白页、并发（`GOGC=1` 连跑也过）、解库（坏了重新解、删旧版本）、坏模型报错、imageedit 用假模型测"模型优先、规则兜底"。打包的客户端 `--smoke` 32/32（29080，doclite_dev，JOB_CONCURRENCY=0）：第一次加载连解库 832 ms，在后台做。
+  - 真实扫描件 `0068.jpg`（成绩单）四个方向、9 张合成扫描件：模型和规则法一致、都对，概率约 0.92～0.93。规则法测不出、模型测对的：英文页、字很少的页、带照片的页、竖排页。仍测不出的：空白页（0.25）、照片（0.33）、只有数字的合成表格（0.73，没过门槛）。
+  - 每页多花：预处理加推理约 10 ms（M3 Pro）；一页的自动摆正平均 51 ms → 63 ms（规则法照样跑）。可执行文件 39.6 MB（多约 20 MB）。
+- **遗留**：
+  - Windows 没验证（加载、结果、包大小）；Windows 的推理库依赖 VC++ 2015–2022 运行库（MSVCP140、MSVCP140_1、VCRUNTIME140、VCRUNTIME140_1），安装包（M8）要带上，缺了只是退回规则法。
+  - macOS 的推理库要 macOS 14 以上（客户端是 12 以上），更旧的系统退回规则法。
+  - 门槛 0.8 只对着一张真图和合成样本定的，继续收真实扫描件（以表格为主的、字少的、竖排的、倒置的）。
+  - M18-2 要用户的真实扫描件；文字检测模型（PP-OCRv6 det tiny）的官方 ONNX 文件还没核实。
 ### [ ] M18-2 client：文字检测模型，纠斜、去噪等逐项对比后接入
 ### [ ] M18-3 client：展平模型（先对比，好才接）
 ### [ ] M18-4 client + web：印章增强、文字增强、去底色改进

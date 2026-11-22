@@ -571,10 +571,10 @@ func outsideMask(w, h int, angle float64, d *Dewarp) []bool {
 	return out
 }
 
-// DetectOrient 在缩小图（只按文件里的方向转正）上测这一页应该用的 settings.rotate（自动转正）；测不出（空白页、照片、
-// 以表格为主、竖排、证据不够）时 ok 为 false。
+// DetectOrient 在缩小图（只按文件里的方向转正）上测这一页应该用的 settings.rotate（自动转正）：方向模型优先，规则法兜底
+// （[detectOrientAuto]，M18-1）；测不出（空白页、照片、模型没把握且规则法证据不够）时 ok 为 false。
 func (d *previewDetector) DetectOrient() (int, bool) {
-	return detectOrient(d.p.Img)
+	return detectOrientAuto(d.p.Img)
 }
 
 // DetectDeskew 在缩小图按 deg 转过、没纠斜的图上测文字行的倾斜（自动纠斜）：返回要纠正的角度（0.1° 一档，正数顺时针）；

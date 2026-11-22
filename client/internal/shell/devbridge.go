@@ -62,6 +62,8 @@ func NewDevBridge(version, server, dataDir string, images *imagecache.Service, l
 		return d.outDir, nil
 	}
 	s.registerImageEditCommands()
+	// 和打包的壳一样用模型（M18-1；推理库解到 dataDir 下）。
+	s.startModels()
 	return d
 }
 

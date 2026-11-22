@@ -1,0 +1,63 @@
+package imageedit
+
+import (
+	"bytes"
+	"log/slog"
+	"strings"
+	"testing"
+)
+
+type fakeModels struct {
+	rot   int
+	conf  float64
+	ok    bool
+	calls int
+}
+
+func (f *fakeModels) Orient(*Raster) (int, float64, bool) {
+	f.calls++
+	return f.rot, f.conf, f.ok
+}
+
+// 自动摆正（M18-1）：方向模型把握够用模型的（和规则法不一样时记日志），把握不够、出错、没装用规则法；规则法测不出时模型
+// 有把握也能测出。
+func TestDetectOrientWithModels(t *testing.T) {
+	defer SetModels(nil, nil)
+	page := rotate(docPage(false, 1), 90) // 规则法测出 270
+	blank := plain(620, 860, 240)         // 规则法测不出
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	for _, tc := range []struct {
+		name   string
+		model  *fakeModels
+		img    *Raster
+		want   int
+		wantOK bool
+		logged bool
+	}{
+		{"没装模型", nil, page, 270, true, false},
+		{"模型和规则法一样", &fakeModels{rot: 270, conf: 0.92, ok: true}, page, 270, true, false},
+		{"不一样用模型的", &fakeModels{rot: 90, conf: 0.92, ok: true}, page, 90, true, true},
+		{"把握不够用规则法", &fakeModels{rot: 90, conf: 0.6, ok: true}, page, 270, true, false},
+		{"模型不可用用规则法", &fakeModels{ok: false}, page, 270, true, false},
+		{"规则法测不出、模型有把握", &fakeModels{rot: 180, conf: 0.9, ok: true}, blank, 180, true, false},
+		{"都测不出", &fakeModels{rot: 180, conf: 0.3, ok: true}, blank, 0, false, false},
+	} {
+		logs.Reset()
+		if tc.model == nil {
+			SetModels(nil, nil)
+		} else {
+			SetModels(tc.model, log)
+		}
+		got, ok := (&Preview{Img: tc.img}).Detector().DetectOrient()
+		if ok != tc.wantOK || (ok && got != tc.want) {
+			t.Errorf("%s：测出 %d（%v），应为 %d（%v）", tc.name, got, ok, tc.want, tc.wantOK)
+		}
+		if tc.model != nil && tc.model.calls != 1 {
+			t.Errorf("%s：模型调了 %d 次", tc.name, tc.model.calls)
+		}
+		if has := strings.Contains(logs.String(), "模型和规则法测得不一样"); has != tc.logged {
+			t.Errorf("%s：日志 %q", tc.name, logs.String())
+		}
+	}
+}

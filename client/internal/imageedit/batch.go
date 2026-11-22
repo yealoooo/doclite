@@ -129,7 +129,8 @@ func ParseOps(raw json.RawMessage) (Ops, error) {
 
 // Detector 是合并时的自动检测（[Preview.Detector] 给出）。
 type Detector interface {
-	// DetectOrient 在原图（只按文件里的方向转正）上测文字的方向：返回这一页应该用的 settings.rotate；测不出时 ok 为 false。
+	// DetectOrient 在原图（只按文件里的方向转正）上测文字的方向（方向模型优先、规则法兜底）：返回这一页应该用的
+	// settings.rotate；测不出时 ok 为 false。
 	DetectOrient() (rotate int, ok bool)
 	// DetectDeskew 在按 deg 转过、没纠斜的图上测倾斜；测不出时 ok 为 false。
 	DetectDeskew(deg int) (angle float64, ok bool)

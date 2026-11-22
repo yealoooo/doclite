@@ -419,6 +419,9 @@ func (r *smokeRun) drive() {
 		}
 	}
 
+	// 推理库和方向模型（M18-1）：失败只记下，后面的步骤照常。
+	_ = r.step(&r.before, "models", r.checkModels)
+
 	// 第 1 段：客户端自带的页面。
 	if err := r.step(&r.before, "shell_page", r.checkShellPage); err != nil {
 		stop(err)
