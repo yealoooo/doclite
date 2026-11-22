@@ -106,11 +106,12 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `images` | `cache_stats`、`cache_clear`、`cache_set_limit`、`prepare_tiles` | 取图地址 `/shell/img/…` |
 | `settings` | `local_dirs`、`open_local_dir` | `tray:open-settings` |
 | `imageops` | `imageops_*`（M17：操作列表、本机图片、存成新文件、写到本机） | 沿用 `imageedit` 的两个事件，缩略图地址 `/shell/img/local/` |
+| `imageops2` | `imageops_models`；`imageops` 的操作和 settings 多了 `seal`（印章增强）、`text_enhance`（文字增强）（M18） | |
 | `imageedit` | `imageedit_preview`、`imageedit_save`、`imageedit_detect`、`imageedit_batch_*` | `imageedit:progress`、`imageedit:batch`，预览图地址 `/shell/img/edit/<n>.jpg` |
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
 0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
-`imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令，M13、M14 加了 settings、检测、BatchOps 的几项（同一项能力；M12、M13、M14 之间的客户端没发出去过，界面不为它们做兼容）。`shell_info` 本身不属于任何能力，总是有。
+`imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令，M13、M14 加了 settings、检测、BatchOps 的几项（同一项能力；M12、M13、M14 之间的客户端没发出去过，界面不为它们做兼容）。`imageops2` 是 M18 加的：没有这项能力的客户端不认 `seal`、`text_enhance`（`invalid_ops` / `invalid_settings`），界面不显示这两个按钮。`shell_info` 本身不属于任何能力，总是有。
 
 ## 命令
 
@@ -241,8 +242,8 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
   不在上一版修过的图上叠加。快照要在来源记录里（同[取图地址](#取图地址)：图片信息先经 batch 或 snapshots 取得），否则
   `invalid_request`、code `not_found`；
 - `settings` 是 edit_ops 的 settings，按固定顺序生效：旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 →
-  印章增强 → 亮度对比度 → 灰度 → 锐化 → 二值化（去噪点、背景白化、二值化是 M12-5 加的，擦除、亮度对比度、灰度是 M13 加的，弯曲矫正、
-  书脊阴影、锐化是 M14 加的，印章增强是 M18-4a 加的）：
+  印章增强 → 文字增强 → 亮度对比度 → 灰度 → 锐化 → 二值化（去噪点、背景白化、二值化是 M12-5 加的，擦除、亮度对比度、灰度是 M13 加的，弯曲矫正、
+  书脊阴影、锐化是 M14 加的，印章增强是 M18-4a 加的，文字增强是 M18-4b 加的）：
 
   ```ts
   settings = {
@@ -279,6 +280,10 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
                                                        // 淡章也加深；黑字、深灰、章压在字上的地方不动，不补画章的线条；红色的标题、
                                                        // 蓝色的签字、照片里红蓝紫的部分也会加深。会改变原貌。只对彩色原图有效果
                                                        // （灰度、1 位黑白的原图开不开一样；开了二值化时也不起作用），各档见下面"印章增强"
+    text_enhance?: 'small' | 'medium' | 'large' | null // 文字增强（M18-4b）：文字检测模型找到的文字行里，深色的笔画加深（淡字变清楚）；
+                                                       // 文字行外、行里的纸面一个字节都不变，不加粗、不补画笔画。会改变原貌。
+                                                       // 1 位黑白的原图开不开一样；要文字检测模型（这台电脑上推理库用不了时生成报
+                                                       // model_unavailable，见"错误"），各档见下面"文字增强"
     adjust?: { brightness: number, contrast: number } | null
                                                        // 亮度、对比度（M13）：各 −100～100 的整数，两项都是 0 同 null；整张
                                                        // 统一查表调，彩色的三个通道用同一张表
@@ -430,6 +435,12 @@ EditSaveOutcome = {
 - 按颜色分的必然结果：红头文件的红色标题、蓝色的签字、照片里红蓝紫的部分也会加深；
 - 预览在缩小图上按同一套算法算；同一组参数结果一样（整数、查表、按行多线程）。耗时（M3 Pro）：A4 300 dpi 全尺寸约 40 ms，预览约 25 ms。
 
+**文字增强** `text_enhance`（M18-4b）：在印章增强之后、亮度对比度之前。生成时在这一步的输入上用文字检测模型（`internal/docmodel`）
+找文字行（模型在长边 960 上跑，框按比例换到这张图上），只改落在文字行里、比这一行周围的纸暗的像素：按这一档把它们往更深的方向拉
+（`small`、`medium`、`large` 一档比一档深；彩色的三个通道按同一个比例，色相不变），文字行外的像素、行里的纸面一个字节都不变，
+不加粗、不补画笔画。预览在缩小图上按同一套算法算。同一台电脑上同一组参数结果一样（模型在不同 CPU 上的结果可能有极细微的差别，
+requirements 5.14）。具体的曲线、门槛由客户端定，写在实现说明里。
+
 **书脊阴影、弯曲矫正、锐化**（M14）：弯曲矫正在纠斜之后、擦除之前（擦除框、裁剪框都在矫正后的图上）；书脊阴影在裁剪之后、去噪点之前
 （阴影提亮了，纸色、去噪点、背景白化才准）；锐化在灰度之后、二值化之前。预览在缩小图上按同一套算法算（网格按比例、半径按缩小的比例
 换算）。同一组参数结果一样（整数运算、查表；弯曲矫正的位移按网格算，网格本身是记下的数值）。
@@ -456,6 +467,7 @@ ResolutionUnit），原图没写就不写。
 | `invalid_request` | `invalid_settings` | settings 不对（见上），包括裁剪框超出旋转、纠斜之后的图 |
 | `invalid_request` | `not_supported_yet` | 去噪点、背景白化、二值化：M12-4 及以前的客户端还没有（界面提示升级客户端）；M12-5 起不再报 |
 | `invalid_request` | `too_large` | **这张图太大，不能在本机修**：整张处理要的内存超过客户端的预算（和封面、切块共用 1.5 GB），或像素超过 3 亿、原图超过 512 MB |
+| `invalid_request` | `model_unavailable` | settings 里有 `text_enhance`，但这台电脑上文字检测模型用不了（推理库加载失败，M18-4b）：这一页生成不了，`message` 写原因（不带路径）。界面在 `imageops_models` 说用不了时不让点文字增强 |
 | `invalid_request` | `unsupported_format`、`unsupported`、`corrupt` | 原图解不了（格式、写法不支持，文件坏了） |
 | `invalid_request` | `canceled` | 超时（解码、生成超过 3 分钟）或页面取消了调用 |
 | `invalid_request` | `superseded` | 只有预览：有更新的预览请求，这一次的不要了（界面忽略） |
@@ -858,6 +870,7 @@ requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不
 | `imageops_save` | `{fileId, expectedVersionNo, ops}` | `EditSaveOutcome`（同 `imageedit_save`，另带 `changed: boolean`） |
 | `imageops_pick_output_dir` | 无 | `{cancelled: boolean, dir_token: string \| null, path: string \| null}` |
 | `imageops_batch_start` | `{projectId, label, sources: BatchSource[], ops, current: number \| null, dest: Dest}` | `BatchStatus` |
+| `imageops_models` | 无 | `{available: boolean, reason: string \| null}`（能力 `imageops2`，M18-4b）：修图用的模型（推理库、方向和文字检测模型）在这台电脑上能不能用。第一次调用时等模型加载完（第一次启动要把推理库解到数据目录，可能要一两秒），之后马上返回。`available: false` 时 `reason` 是给人看的原因（不带路径）；这时自动类的检测用规则法，文字增强用不了 |
 
 ```ts
 Source      = { fileId: string } | { localId: string }
@@ -899,7 +912,8 @@ Op =
   | { type: 'spine' }                                   // 去书脊阴影
   | { type: 'holes' }                                   // 去装订孔
   | { type: 'erase', boxes: { x, y, w, h: number }[] }  // 擦除框                                          【手动】
-  | { type: 'despeckle' | 'whiten' | 'seal' | 'sharpen', level: 'small' | 'medium' | 'large' }   // seal：印章增强（M18-4a）
+  | { type: 'despeckle' | 'whiten' | 'seal' | 'text_enhance' | 'sharpen', level: 'small' | 'medium' | 'large' }
+                                                        // seal：印章增强（M18-4a），text_enhance：文字增强（M18-4b）；这两个要能力 imageops2
   | { type: 'grayscale' }
   | { type: 'binarize', threshold: number }             // 0 = 自动，1–255
   | { type: 'adjust', brightness: number, contrast: number }     // 在原来的值上再加
@@ -917,8 +931,9 @@ Op =
   `invalid_ops`；`holes` 多出的 auto 框不要（同批量的合并）；
 - `dewarp`：重测网格（**有这个操作时，合成的最后按最终的方向、角度再测一次**（M17-7）：后面的操作转到测不出的方向网格会被清掉，
   再转回来要找得回来；最后测不出时这个操作记 `nothing`、不矫正）；`spine`：置为开；`grayscale`：只对彩色的原图置为开，灰度、1 位黑白的原图是 `not_applicable`（同 `BatchOps.grayscale`）；
-- `despeckle`、`whiten`、`seal`、`sharpen`：原来的档和这次的档取大的；`seal` 只对彩色的原图，灰度、1 位黑白的原图是
-  `not_applicable`、不写（批量里同样）；`binarize`：写成这次的；
+- `despeckle`、`whiten`、`seal`、`text_enhance`、`sharpen`：原来的档和这次的档取大的；`seal` 只对彩色的原图，灰度、1 位黑白的原图是
+  `not_applicable`、不写（批量里同样）；`text_enhance` 对 1 位黑白的原图是 `not_applicable`、不写（模型用不了时照样写，生成时报
+  `model_unavailable`）；`binarize`：写成这次的；
 - `adjust`：两项各自相加，限制在 −100～100；
 - 纠斜角度、弯曲网格变了之后原来 `auto` 的裁剪框、装订孔框重测（同批量的合并，M14-4a）；1 位黑白的原图不写 `whiten`、`spine`、`sharpen`，灰度、1 位黑白的原图不写 `grayscale`、`seal`。
 - 同一个来源、同样的前几个操作，自动测的结果要稳定：壳缓存检测结果（按来源 + 测之前的几何参数），界面每次都发完整的 `ops`，不自己记测出来的值。
