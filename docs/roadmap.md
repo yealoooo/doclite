@@ -1008,3 +1008,8 @@
   - client gofmt、vet（含 windows）、`go test ./...`，web build 过；m12-image-batch 8/8（devshell 的 `/__devshell/drop` 模拟拖放）；打包的客户端 `--smoke`（含 pages）通过。
   - **没验证**：真的从访达拖文件进打包的客户端（脚本只能模拟到"壳收到路径"这一步之后）；Windows 上打开文件拖放后归类页拖文件夹是否照常（Wails 3.1.0 的说明是不影响，以前的结论是会失效）。
   - 页面能自己发 `Window.FilesDropped`（等于给路径），是"页面给不了路径"的例外，见 BRIDGE.md。
+
+### [x] M17-11 client：标点很少的页也能自动摆正
+- 用户拿真实扫描件（成绩单，以表格为主）试：转 90° 后点"自动摆正"提示测不出。查实：字的横竖、行距都分得清，只是标点只有 4 票，不到 `orientMinVotes`（5）。
+- `orient.go` 加 `orientCleanVotes = 3`：一张反对票都没有（这个方向上另外两种、另一个方向上全部为 0）时 3 票就够；有反对票的仍按原来的 5 票、3 倍。
+- 验证：`imageedit`、`imageops`、`imagebatch` 测试通过（原有"测不出"的用例都还测不出）；这张图四个方向都测对。只对着这一张真图调过，继续收真实扫描件。

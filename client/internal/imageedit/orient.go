@@ -16,7 +16,8 @@ package imageedit
 //     或倒着时 > 1，横躺着时 < 1；黑体也略大于 1）。
 //  3. 定方向：字是正的那个方向（笔画比 ≥ orientStroke，另一个方向 ≤ 1/orientStroke）上，行和行之间要有行距（相邻两行空隙
 //     的中位数 ≥ orientLineGap × 行高：竖排的页在这个方向上切出来的"行"之间只有字距），A ≥ orientMinVotes 且 A ≥
-//     orientVoteRatio ×（B + C）、另一个方向上的票数合计 ≤ A / orientVoteRatio → 就是这个方向；B 同理 → 再加 180°；
+//     orientVoteRatio ×（B + C）、另一个方向上的票数合计 ≤ A / orientVoteRatio（或者一张反对票都没有、A ≥
+//     orientCleanVotes）→ 就是这个方向；B 同理 → 再加 180°；
 //     否则测不出。字少（标点少）、以表格为主、照片、空白页、竖排（字正着的方向上没有行距，另一个方向上都是 C）、标点居中的
 //     字体（苹果的黑体）、很小很浅的字（笔画比分不清）都测不出。
 //
@@ -40,6 +41,9 @@ const (
 	// orientMinVotes、orientVoteRatio：判定要的票数和倍数。
 	orientMinVotes  = 5
 	orientVoteRatio = 3
+	// orientCleanVotes：一张反对票都没有（这个方向上的另外两种、另一个方向上的全部都是 0）时要的票数。成绩单、名单这样
+	// 以表格为主的页标点很少（真实扫描件 0068.jpg：4 票对 0）。
+	orientCleanVotes = 3
 	// orientStroke：字是正的（或倒的）那个方向上，横向的笔画宽至少是竖向的这么多倍（另一个方向上反过来）。仿宋的横竖笔画
 	// 差不多粗（正着时约 1.00～1.09），M14-2c 从 1.05 降到 1.02（转错仍靠行距和标点的票挡住，竖排的仿宋、楷体仍测不出）。
 	orientStroke = 1.02
@@ -171,10 +175,17 @@ func decideOrient(frames [2]orientFrame) (int, orientVotes, bool) {
 	}
 	v := f.votes
 	other := o.votes.A + o.votes.B + o.votes.C
+	// enough：票够多且明显占优，或者票少一些但一张反对票都没有。
+	enough := func(n, against int) bool {
+		if n >= orientCleanVotes && against+other == 0 {
+			return true
+		}
+		return n >= orientMinVotes && n >= orientVoteRatio*against && orientVoteRatio*other <= n
+	}
 	switch {
-	case v.A >= orientMinVotes && v.A >= orientVoteRatio*(v.B+v.C) && orientVoteRatio*other <= v.A:
+	case enough(v.A, v.B+v.C):
 		return f.base, v, true
-	case v.B >= orientMinVotes && v.B >= orientVoteRatio*(v.A+v.C) && orientVoteRatio*other <= v.B:
+	case enough(v.B, v.A+v.C):
 		return f.base + 180, v, true
 	}
 	return 0, v, false
