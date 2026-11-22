@@ -240,7 +240,7 @@ DOCLITE_SMOKE_SERVER=http://127.0.0.1:9080 DOCLITE_SMOKE_USERNAME=demo_scanner D
 DOCLITE_BACKGROUND=1 client/bin/Doclite.app/Contents/MacOS/Doclite --smoke
 ```
 
-自检先查推理库（M18-1）：`models` 推理库能解出、加载，方向模型能跑出结果（失败只记下，后面照常跑）。然后分三段：① 客户端自带的页面（壳操作 `/shell/`）：`shell_page` 还没配置地址时出现连接页、填连不上的地址提示连不上且不保存；`shell_unreachable` 配置成连不上的地址时出现"连不上"页、重试、改地址；`shell_connect` 填 `DOCLITE_SMOKE_SERVER` 进到嵌入的界面。② 界面里的各步（probe、login……csp，同以前；M7-11 加了 `settings_page`：打开设置页，核对连接状态、本机目录，`open_local_dir` 只认 data、logs、cache，自检里不打开文件管理器）。③ 换地址：`shell_edit` 界面跳到客户端的修改地址页；`change_server` 换到壳另起的一个转发到 `DOCLITE_SMOKE_SERVER` 的地址，会话清空，接口请求走新地址（自检里不弹确认框）。
+自检先查推理库（M18-1）：`models` 推理库能解出、加载，方向模型、文字检测模型（M18-2）能跑出结果（失败只记下，后面照常跑）。然后分三段：① 客户端自带的页面（壳操作 `/shell/`）：`shell_page` 还没配置地址时出现连接页、填连不上的地址提示连不上且不保存；`shell_unreachable` 配置成连不上的地址时出现"连不上"页、重试、改地址；`shell_connect` 填 `DOCLITE_SMOKE_SERVER` 进到嵌入的界面。② 界面里的各步（probe、login……csp，同以前；M7-11 加了 `settings_page`：打开设置页，核对连接状态、本机目录，`open_local_dir` 只认 data、logs、cache，自检里不打开文件管理器）。③ 换地址：`shell_edit` 界面跳到客户端的修改地址页；`change_server` 换到壳另起的一个转发到 `DOCLITE_SMOKE_SERVER` 的地址，会话清空，接口请求走新地址（自检里不弹确认框）。
 
 | 变量 | 说明 |
 |---|---|

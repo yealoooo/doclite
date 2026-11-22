@@ -177,9 +177,10 @@ type GenerateOptions struct {
 const PreviewLongEdge = 2400
 
 // prepareExtra 是 Prepare 另占的内存：缩小图（长边 2400，最多 3 通道，约 12 MB）和自动检测的临时数据（转正、纠斜、
-// 弯曲矫正、去黑边、找装订孔依次做，一步做完才做下一步；最多的是转正：灰度、几张掩码、两个方向转过的掩码，一共分配约 66 MB；
-// [Preview.Detector] 另留着上一次转过、纠斜、矫正的缩小图和图外掩码，约 16 MB）。
-const prepareExtra = 96 << 20
+// 弯曲矫正、去黑边、找装订孔依次做，一步做完才做下一步；最多的是纠斜时跑文字检测模型（M18-2）：推理库约 65 MB、输入输出约
+// 12 MB，其次是转正：灰度、几张掩码、两个方向转过的掩码，一共分配约 66 MB；[Preview.Detector] 另留着上一次转过、纠斜、
+// 矫正的缩小图和图外掩码，约 16 MB）。
+const prepareExtra = 112 << 20
 
 // Generate 从原图全尺寸生成（保存用）：读文件头 → 核对参数 → 占内存预算 → 解码、转正 → 按参数生成 → 编码。
 func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions) (*Product, error) {

@@ -18,7 +18,7 @@ func (s *Shell) startModels() {
 	go s.models.Warm()
 }
 
-// checkModels（自检的 models 一步）：推理库能加载、方向模型能跑出结果。
+// checkModels（自检的 models 一步）：推理库能加载、方向模型和文字检测模型（M18-2）能跑出结果。
 func (r *smokeRun) checkModels() (any, error) {
 	m := r.s.models
 	if m == nil {
@@ -32,5 +32,9 @@ func (r *smokeRun) checkModels() (any, error) {
 	if !ok {
 		return nil, errors.New("方向模型没有跑出结果")
 	}
-	return map[string]any{"onnxruntime": infer.Version, "rotate": rot, "conf": conf}, nil
+	boxes, ok := m.TextBoxes(page)
+	if !ok {
+		return nil, errors.New("文字检测模型没有跑出结果")
+	}
+	return map[string]any{"onnxruntime": infer.Version, "rotate": rot, "conf": conf, "text_boxes": len(boxes)}, nil
 }

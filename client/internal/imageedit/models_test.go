@@ -12,11 +12,20 @@ type fakeModels struct {
 	conf  float64
 	ok    bool
 	calls int
+	// 文字检测（M18-2）：TextBoxes 给的框和 ok，调了几次。
+	boxes     []TextBox
+	boxesOK   bool
+	textCalls int
 }
 
 func (f *fakeModels) Orient(*Raster) (int, float64, bool) {
 	f.calls++
 	return f.rot, f.conf, f.ok
+}
+
+func (f *fakeModels) TextBoxes(*Raster) ([]TextBox, bool) {
+	f.textCalls++
+	return f.boxes, f.boxesOK
 }
 
 // 自动摆正（M18-1）：方向模型把握够用模型的（和规则法不一样时记日志），把握不够、出错、没装用规则法；规则法测不出时模型

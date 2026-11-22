@@ -13,6 +13,9 @@ type Models interface {
 	// Orient 测 img（只按文件里的方向转正的缩小图）应该顺时针转多少度才正（0、90、180、270）；conf 是模型给这个方向的
 	// 概率（0～1）。模型不可用、出错时 ok 为 false。
 	Orient(img *Raster) (rotate int, conf float64, ok bool)
+	// TextBoxes 找 img 上的字（M18-2，文字检测模型，不认字）：每块字（一般是一行）一个旋转矩形，坐标是 img 的像素。模型
+	// 不可用、出错时 ok 为 false；没有字时 ok 为 true、没有框。
+	TextBoxes(img *Raster) (boxes []TextBox, ok bool)
 }
 
 // orientModelMin：方向模型给的概率至少这么多才用它的结果。这个模型训练时做了标签平滑，正常的文字页最高约 0.92～0.93（到不了

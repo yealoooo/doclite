@@ -527,6 +527,8 @@ type previewDetector struct {
 	img        *Raster
 	outside    []bool
 	hasOutside bool
+	// text 是文字检测模型找到的框（M18-2，[previewDetector.textBoxes]；换几何时留着）。
+	text textCache
 }
 
 // geometry 是缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正之后的图；withOutside 时另给图外掩码（[outsideMask]）。
@@ -545,7 +547,7 @@ func (d *previewDetector) geometry(deg int, angle float64, dw *Dewarp, withOutsi
 		if dw != nil {
 			r = dewarp(r, dw)
 		}
-		*d = previewDetector{p: d.p, deg: deg, angle: angle, dw: dw.clone(), img: r}
+		*d = previewDetector{p: d.p, deg: deg, angle: angle, dw: dw.clone(), img: r, text: d.text}
 	}
 	if withOutside && !d.hasOutside {
 		d.outside, d.hasOutside = outsideMask(d.img.W, d.img.H, angle, dw), true
@@ -578,10 +580,22 @@ func (d *previewDetector) DetectOrient() (int, bool) {
 }
 
 // DetectDeskew 在缩小图按 deg 转过、没纠斜的图上测文字行的倾斜（自动纠斜）：返回要纠正的角度（0.1° 一档，正数顺时针）；
-// 测不出（空白页、照片、没有成行的字）时 ok 为 false。
+// 测不出（空白页、照片、没有成行的字）时 ok 为 false。投影法（[detectSkew]）和文字检测模型的文字框（M18-2，[chooseSkew]）
+// 互相印证，没有模型时只用投影法。
 func (d *previewDetector) DetectDeskew(deg int) (float64, bool) {
 	r, _ := d.geometry(deg, 0, nil, false)
-	return detectSkew(r)
+	angle, ok := detectSkew(r)
+	boxes, mok := d.textBoxes(deg, 0, nil)
+	if !mok {
+		return angle, ok
+	}
+	ts := textSkew(boxes)
+	a, aok, mixed := chooseSkew(angle, ok, ts)
+	if im := models.Load(); mixed && im != nil && im.log != nil {
+		im.log.Info("自动纠斜：文字框和投影法测得不一样", "text", ts.Angle, "n", ts.N, "strong", ts.Strong,
+			"projection", angle, "use", a)
+	}
+	return a, aok
 }
 
 // DetectDewarp 在缩小图按 deg、angle 转过、纠斜之后的图上测文字行的弯曲（弯曲矫正的"自动"、批量的弯曲矫正）：返回这一页
@@ -598,6 +612,9 @@ func (d *previewDetector) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
 	x0, y0, x1, y1, ok := detectCrop(r, outside)
 	if !ok {
 		return nil
+	}
+	if boxes, ok := d.textBoxes(deg, angle, dw); ok {
+		x0, y0, x1, y1 = cropAroundText(x0, y0, x1, y1, boxes, r.W, r.H)
 	}
 	gw, gh := GeometrySize(d.p.Info.Width, d.p.Info.Height, deg)
 	// 换算到全尺寸：左上取下整、右下取上整（框里的东西不会少），落在图内。
