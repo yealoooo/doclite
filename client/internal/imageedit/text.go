@@ -52,14 +52,15 @@ func (b TextBox) sides() (long, short, deg float64) {
 // 文字检测模型辅助的检测（M18-2）：模型给的文字框（[Models.TextBoxes]）在缩小图上测，各项这样用——
 //
 //   - 自动纠斜（[textSkew]、[chooseSkew]）：文字行（长边 ≥ 3 倍短边的框）长边的方向按长度的平方加权取中位数（长的行方向准）；
-//     竖排的列换算成同样的倾斜。文字行不到 3 行时（以表格为主、字少），短框（几个字、数字）和右边最近的、差不多高的框连起来，
-//     连线的方向也算（权重是间距一半的平方）。和投影法（[detectSkew]）互相印证，见 [chooseSkew]。
+//     竖排的列换算成同样的倾斜。文字行不到 3 行时（以表格为主、字少），短框（几个字、数字；分数 ≥ 0.7）和右边最近的、差不多
+//     高的框连起来，连线的方向也算（权重是间距一半的平方）。和投影法（[detectSkew]）互相印证，见 [chooseSkew]：文字行有把握
+//     时可以盖过投影法，连线的结果只在投影法测不出时用（M18-2b）。
 //   - 自动去黑边（[cropAroundText]）：框不能切进文字框。
 //
 // 去装订孔、去噪点、去底色比过、没接（docs/design-models-ocr.md 4.3）。模型在转过、没纠斜的图上跑一次；纠斜之后的图上的框由它绕画布中心转过去（[rotateBoxes]），弯曲矫正之后的图另跑一次。结果
 // 只取决于输入的像素和几何参数，不取决于先测哪一项。
 //
-// 参数是在合成扫描件和一张真实扫描件（成绩单）上调的（M18-2）。
+// 参数是在合成扫描件和一张真实扫描件（成绩单）上调的（M18-2）；连线的用法在 M18-5 的合成页（短横条页、框线表格页）上收紧过（M18-2b）。
 
 const (
 	// textLineAspect：长边至少是短边的这么多倍的框算文字行（方向可靠）。
@@ -68,6 +69,9 @@ const (
 	textPairLines = 3
 	// textPairMaxGap：短框找右边的邻居，中心最远隔开短边的这么多倍。
 	textPairMaxGap = 20.0
+	// textPairMinScore：分数（框里的平均概率）至少这么多的短框才参与连线（M18-2b）。真字的框约 0.73～0.94；字很少的页上
+	// 模型在框线交叉处、噪点上误找的小块约 0.4～0.7。文字行不另设门槛（同后处理的 0.4）。
+	textPairMinScore = 0.7
 	// textAgreeOK、textAgreeStrong：和中位数相差在这个角度（度）以内的算一致（测得出、有把握各用一个）。
 	textAgreeOK     = 1.0
 	textAgreeStrong = 0.5
@@ -77,13 +81,16 @@ const (
 	cropTextDepth = 0.5
 )
 
-// textSkewResult 是从文字框测的倾斜：Angle 是要纠正的角度（同 Settings.Deskew.Angle，按 0.1° 取整）；N 是用到的行和连线数。
-// OK（测得出）：至少 2 个，和中位数相差 ≤ 1° 的按权重过 6 成，角度在 ±15° 以内；Strong（有把握）：至少 3 个，相差 ≤ 0.5°
-// 的过 75%。
+// textSkewResult 是从文字框测的倾斜：Angle 是要纠正的角度（同 Settings.Deskew.Angle，按 0.1° 取整）；N 是用到的行和连线数；
+// FromLines 表示只用到了文字行（没有连线）。OK（测得出）：至少 2 个，和中位数相差 ≤ 1° 的按权重过 6 成，角度在 ±15° 以内；
+// Strong（有把握）：只用到文字行，至少 3 行，相差 ≤ 0.5° 的过 75%。用到连线的结果永远不算有把握（M18-2b）：连线只在文字行
+// 不到 3 行时才用，三四条连线彼此一致不足为凭——M18-5 在只有两三行短横条的合成页上，模型只找到几个分数 0.4～0.7 的小块，
+// 它们的连线一致地斜 10° 以上。
 type textSkewResult struct {
 	Angle      float64
 	N          int
 	OK, Strong bool
+	FromLines  bool
 }
 
 // textSkew 从文字框测倾斜（见上面的说明）。
@@ -107,13 +114,17 @@ func textSkew(boxes []TextBox) textSkewResult {
 			items = append(items, item{deg, long * long})
 			continue
 		}
+		if b.Score < textPairMinScore {
+			continue
+		}
 		var cx, cy float64
 		for _, p := range b.Pts {
 			cx, cy = cx+p[0]/4, cy+p[1]/4
 		}
 		short = append(short, info{cx, cy, sh})
 	}
-	if len(items) < textPairLines {
+	nLines := len(items)
+	if nLines < textPairLines {
 		tan := math.Tan(skewRange * math.Pi / 180)
 		for i, a := range short {
 			best := -1
@@ -159,23 +170,27 @@ func textSkew(boxes []TextBox) textSkewResult {
 		}
 		return in / total
 	}
-	res := textSkewResult{N: len(items)}
+	res := textSkewResult{N: len(items), FromLines: len(items) == nLines}
 	// 行往右下斜（y 向下时角度为正）要逆时针转回来：纠正的角度是它的相反数。
 	res.Angle = math.Round(-med*10) / 10
 	if res.Angle == 0 {
 		res.Angle = 0 // 去掉 -0
 	}
 	res.OK = res.N >= 2 && share(textAgreeOK) >= 0.6 && math.Abs(res.Angle) <= skewRange
-	res.Strong = res.OK && res.N >= 3 && share(textAgreeStrong) >= 0.75
+	res.Strong = res.OK && res.FromLines && res.N >= 3 && share(textAgreeStrong) >= 0.75
 	return res
 }
 
 // chooseSkew 是自动纠斜在有文字框时的判定：投影法（[detectSkew] 的结果）和文字框（[textSkew]）——
 //
-//   - 文字框测不出 → 投影法的（和没有模型一样）；投影法测不出 → 文字框的（字少、字淡、以表格为主的页）；
+//   - 文字框测不出 → 投影法的（和没有模型一样）；投影法测不出 → 文字框的（字少、字淡、以表格为主的页；文字行、连线的都用）；
 //   - 两个相差 ≤ skewConsistent → 投影法的（一致，投影法 0.1° 一档、更细）；
-//   - 相差得多 → 文字框有把握（Strong）用它的，否则用投影法的（投影法在框线为主、字很少的表格上会被噪点带偏，文字框这时
-//     仍是一致的几行；文字框只有两三行、行有点弯时不如投影法）。
+//   - 相差得多 → 文字框有把握（Strong，只有至少 3 行文字行的结果会有）用它的，否则用投影法的（文字行只有两三行、行有点弯时
+//     不如投影法）。
+//
+// 所以连线（用到连线的结果）只在投影法测不出时用，测得出时不盖过它（M18-2b）：M18-2 时三四条一致的连线也算有把握，M18-5
+// 在只有两三行短横条的合成页上发现，模型在框线、噪点上找到几个小块，连线把测对的投影法盖掉（歪 2° 测成 12°，48 张错 8 张）。
+// 代价是框线为主、字很少的表格上投影法被框线和噪点带偏时不再由连线纠正（可能纠不全，但不会转错）。
 //
 // mixed 表示两个都测得出、但不一致（记日志用）。
 func chooseSkew(angle float64, ok bool, ts textSkewResult) (a float64, aok, mixed bool) {

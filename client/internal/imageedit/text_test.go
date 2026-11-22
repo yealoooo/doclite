@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"log/slog"
 	"math"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -27,38 +28,55 @@ func lines(n int, deg float64) []TextBox {
 	return out
 }
 
-// 从文字框测倾斜（M18-2）：横排的行、竖排的列、表格里的短框（连线）都测得出；只有一行、方向乱的测不出。
-func TestTextSkew(t *testing.T) {
-	// 表格：5 列 × 8 行的短框（框是正的，同模型对短字给的），中心排在歪 1° 的格子上。
-	var table []TextBox
-	rad := 1.0 * math.Pi / 180
+// table 是表格里的短框：5 列 × 8 行（框是正的，同模型对短字给的），中心排在歪 deg 的格子上。
+func table(deg float64) []TextBox {
+	var out []TextBox
+	rad := deg * math.Pi / 180
 	for r := range 8 {
 		for c := range 5 {
 			x, y := float64(c)*150-300, float64(r)*50-200
-			table = append(table, lineBox(450+x*math.Cos(rad)-y*math.Sin(rad), 600+x*math.Sin(rad)+y*math.Cos(rad), 30, 24, 0))
+			out = append(out, lineBox(450+x*math.Cos(rad)-y*math.Sin(rad), 600+x*math.Sin(rad)+y*math.Cos(rad), 30, 24, 0))
 		}
 	}
+	return out
+}
+
+// withScore 把框的分数都换成 score。
+func withScore(boxes []TextBox, score float64) []TextBox {
+	out := slices.Clone(boxes)
+	for i := range out {
+		out[i].Score = score
+	}
+	return out
+}
+
+// 从文字框测倾斜（M18-2）：横排的行、竖排的列、表格里的短框（连线）都测得出；只有一行、方向乱的测不出。只有文字行的结果
+// 才可能有把握，连线的没有（M18-2b）；分数不到 0.7 的短框不参与连线，文字行不看这个门槛。
+func TestTextSkew(t *testing.T) {
 	scattered := []TextBox{}
 	for i, d := range []float64{-8, -3, 0, 4, 9, 12} {
 		scattered = append(scattered, lineBox(450, 150+float64(i)*45, 600, 30, d))
 	}
 	for _, tc := range []struct {
-		name       string
-		boxes      []TextBox
-		angle      float64
-		ok, strong bool
+		name              string
+		boxes             []TextBox
+		angle             float64
+		ok, strong, lines bool
 	}{
-		{"横排往右上斜 2°", lines(10, -2), 2, true, true},
-		{"竖排", lines(8, 88.5), 1.5, true, true},
-		{"表格", table, -1, true, true},
-		{"两行", lines(2, 1.2), -1.2, true, false},
-		{"一行", lines(1, 1), 0, false, false},
-		{"方向乱", scattered, 0, false, false},
-		{"没有字", nil, 0, false, false},
+		{"横排往右上斜 2°", lines(10, -2), 2, true, true, true},
+		{"竖排", lines(8, 88.5), 1.5, true, true, true},
+		{"表格", table(1), -1, true, false, false},
+		{"两行", lines(2, 1.2), -1.2, true, false, true},
+		{"一行", lines(1, 1), 0, false, false, false},
+		{"方向乱", scattered, 0, false, false, false},
+		{"没有字", nil, 0, false, false, false},
+		{"表格、分数 0.7", withScore(table(1), 0.7), -1, true, false, false},
+		{"表格、分数 0.69（误找的小块）", withScore(table(1), 0.69), 0, false, false, false},
+		{"文字行分数低照旧", withScore(lines(10, -2), 0.45), 2, true, true, true},
 	} {
 		got := textSkew(tc.boxes)
-		if got.OK != tc.ok || got.Strong != tc.strong || (tc.ok && math.Abs(got.Angle-tc.angle) > 0.05) {
-			t.Errorf("%s：%+v，应为 %.1f（%v、%v）", tc.name, got, tc.angle, tc.ok, tc.strong)
+		if got.OK != tc.ok || got.Strong != tc.strong || (tc.ok && (got.FromLines != tc.lines || math.Abs(got.Angle-tc.angle) > 0.05)) {
+			t.Errorf("%s：%+v，应为 %.1f（%v、%v、%v）", tc.name, got, tc.angle, tc.ok, tc.strong, tc.lines)
 		}
 	}
 }
@@ -76,13 +94,43 @@ func TestChooseSkew(t *testing.T) {
 		{"文字框测不出", 1.3, true, textSkewResult{}, 1.3, true, false},
 		{"都测不出", 0, false, textSkewResult{}, 0, false, false},
 		{"投影法测不出", 0, false, textSkewResult{Angle: -2.1, N: 2, OK: true}, -2.1, true, false},
-		{"一致", 1.3, true, textSkewResult{Angle: 1.7, N: 9, OK: true, Strong: true}, 1.3, true, false},
-		{"不一致、文字框有把握", 1.3, true, textSkewResult{Angle: -0.2, N: 9, OK: true, Strong: true}, -0.2, true, true},
-		{"不一致、文字框没把握", 1.3, true, textSkewResult{Angle: -0.2, N: 2, OK: true}, 1.3, true, true},
+		{"一致", 1.3, true, textSkewResult{Angle: 1.7, N: 9, OK: true, Strong: true, FromLines: true}, 1.3, true, false},
+		{"不一致、文字框有把握", 1.3, true, textSkewResult{Angle: -0.2, N: 9, OK: true, Strong: true, FromLines: true}, -0.2, true, true},
+		{"不一致、文字框没把握", 1.3, true, textSkewResult{Angle: -0.2, N: 2, OK: true, FromLines: true}, 1.3, true, true},
 	} {
 		a, ok, mix := chooseSkew(tc.angle, tc.ok, tc.ts)
 		if a != tc.want || ok != tc.wantOK || mix != tc.mix {
 			t.Errorf("%s：%.1f %v %v，应为 %.1f %v %v", tc.name, a, ok, mix, tc.want, tc.wantOK, tc.mix)
+		}
+	}
+}
+
+// 文字框的来源（M18-2b）：连线的结果只在投影法测不出时用，测得出时不盖过它（M18-5：只有两三行短横条的页上，模型在框线、
+// 噪点上找到几个低分的小块，连线一致地斜 12°）；低分的小块不参与连线；文字行有把握时照旧盖过投影法。
+func TestChooseSkewSources(t *testing.T) {
+	// 4 个小块排在斜 12° 的一条线上。
+	var blobs []TextBox
+	for i := range 4 {
+		blobs = append(blobs, lineBox(300+float64(i)*120, 400+float64(i)*120*math.Tan(12*math.Pi/180), 30, 26, 0))
+	}
+	for _, tc := range []struct {
+		name   string
+		angle  float64
+		ok     bool
+		boxes  []TextBox
+		want   float64
+		wantOK bool
+	}{
+		{"连线、投影法测得出", 1.3, true, table(1), 1.3, true},
+		{"连线、投影法测不出", 0, false, table(1), -1, true},
+		{"连线斜 12°、投影法测得出", 2, true, withScore(blobs, 0.8), 2, true},
+		{"低分小块、投影法测得出", 2, true, withScore(blobs, 0.5), 2, true},
+		{"低分小块、投影法测不出", 0, false, withScore(blobs, 0.5), 0, false},
+		{"文字行有把握", -0.5, true, lines(10, -2), 2, true},
+	} {
+		a, ok, _ := chooseSkew(tc.angle, tc.ok, textSkew(tc.boxes))
+		if ok != tc.wantOK || (ok && math.Abs(a-tc.want) > 0.05) {
+			t.Errorf("%s：%.1f %v，应为 %.1f %v", tc.name, a, ok, tc.want, tc.wantOK)
 		}
 	}
 }
@@ -110,6 +158,7 @@ func TestDetectDeskewWithModels(t *testing.T) {
 		{"一致用投影法的", &fakeModels{boxes: lines(12, -3.2), boxesOK: true}, skewed, 3, true, false},
 		{"不一致、模型有把握", &fakeModels{boxes: lines(12, 1), boxesOK: true}, skewed, -1, true, true},
 		{"不一致、模型没把握", &fakeModels{boxes: lines(2, 1), boxesOK: true}, skewed, 3, true, true},
+		{"不一致、只有连线", &fakeModels{boxes: table(1), boxesOK: true}, skewed, 3, true, true},
 		{"投影法测不出", &fakeModels{boxes: lines(6, -2), boxesOK: true}, blank, 2, true, false},
 		{"都测不出", &fakeModels{boxesOK: true}, blank, 0, false, false},
 	} {

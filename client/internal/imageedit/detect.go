@@ -592,8 +592,8 @@ func (d *previewDetector) DetectDeskew(deg int) (float64, bool) {
 	ts := textSkew(boxes)
 	a, aok, mixed := chooseSkew(angle, ok, ts)
 	if im := models.Load(); mixed && im != nil && im.log != nil {
-		im.log.Info("自动纠斜：文字框和投影法测得不一样", "text", ts.Angle, "n", ts.N, "strong", ts.Strong,
-			"projection", angle, "use", a)
+		im.log.Info("自动纠斜：文字框和投影法测得不一样", "text", ts.Angle, "n", ts.N, "lines", ts.FromLines,
+			"strong", ts.Strong, "projection", angle, "use", a)
 	}
 	return a, aok
 }
