@@ -6,12 +6,14 @@
 // - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句（已驳回的回去再审、锁定的件会标记）：
 //   这里取它的 snapshots 和归类信息。历史版本里点一版在中间看它（imageedit_preview），"恢复为当前"调 restore 接口。
 // - 有没保存的操作时进历史版本先确认放弃。
+// - 做不了的按钮置灰，说明气泡（title）写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
+//   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。印章增强、文字增强要能力 imageops2，没有就不显示。
 // 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；op-btn（data-op）；op-slider（data-kind）、
 // slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status）、op-level（data-level）、
-// op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、op-nothing、op-caution；ops-bw-note；ops-after；ops-reset、ops-versions、
-// versions-back；历史版本里的见 EditVersions。
+// op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、op-nothing（这一页没有 / 用不上）、op-caution；
+// ops-color-note；ops-after；ops-reset、ops-versions、versions-back；历史版本里的见 EditVersions。
 import { ChevronLeftIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { getFileCatalog } from '@/api/catalog'
@@ -27,9 +29,14 @@ import {
   DESKEW_STEP,
   type EditTarget,
   editShellErrorText,
+  imageOps2Available,
+  isLevelOp,
   type Level,
   LEVEL_LABEL,
   LEVELS,
+  MODELS_UNAVAILABLE,
+  type ModelsStatus,
+  modelsStatus,
   type Op,
   OP_CAUTION,
   opLabel,
@@ -70,6 +77,12 @@ interface Action {
   frame?: 'crop' | 'erase'
   /** 1 位黑白的原图做不了。 */
   noBw?: boolean
+  /** 只对彩色的原图（灰度、1 位黑白的做不了）。 */
+  colorOnly?: boolean
+  /** 要文字检测模型。 */
+  model?: boolean
+  /** 要能力 imageops2（M18），没有就不显示。 */
+  ops2?: boolean
 }
 const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
   {
@@ -101,11 +114,39 @@ const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
       { key: 'grayscale', label: '灰度', op: { type: 'grayscale' } },
       { key: 'binarize', label: '黑白', op: { type: 'binarize', threshold: 0 } },
       { key: 'sharpen', label: '锐化', op: { type: 'sharpen', level: 'medium' }, noBw: true },
+      { key: 'seal', label: '印章增强', op: { type: 'seal', level: 'medium' }, colorOnly: true, ops2: true },
+      { key: 'text_enhance', label: '文字增强', op: { type: 'text_enhance', level: 'medium' }, noBw: true, model: true, ops2: true },
     ],
     slider: ['brightness', 'contrast'],
   },
 ]
+const groups = imageOps2Available() ? GROUPS : GROUPS.map((g) => ({ ...g, actions: g.actions.filter((a) => !a.ops2) }))
 const BW_REASON = '黑白图做不了'
+const GRAY_REASON = '灰度图做不了'
+
+/** 修图用的模型能不能用（文字增强要它）：进来时问一次，还没回来时为 null。 */
+const models = shallowRef<ModelsStatus | null>(null)
+if (imageOps2Available()) void modelsStatus().then((m) => (models.value = m))
+
+/** 这个按钮为什么做不了（null：能做）。 */
+function offReason(a: Action): string | null {
+  if (a.noBw && ed.bwOriginal.value) return BW_REASON
+  if (a.colorOnly && ed.nonColorOriginal.value) return ed.original.value?.preview.color_mode === 'bw' ? BW_REASON : GRAY_REASON
+  if (a.model) {
+    const m = models.value
+    if (!m) return '正在检查文字检测模型…'
+    if (!m.available) return m.reason || MODELS_UNAVAILABLE
+  }
+  return null
+}
+
+/** 因为原图的颜色做不了的按钮，操作栏底下写一句。 */
+const colorNote = computed(() => {
+  const bw = ed.bwOriginal.value
+  if (!bw && !ed.nonColorOriginal.value) return ''
+  const names = groups.flatMap((g) => g.actions).filter((a) => (a.noBw && bw) || (a.colorOnly && ed.nonColorOriginal.value))
+  return `${bw ? '黑白图' : '灰度图'}：${names.map((a) => a.label).join('、')}做不了`
+})
 
 function run(a: Action) {
   if (a.frame) ed.startFrame(a.frame)
@@ -137,11 +178,16 @@ function rowValue(r: OpRow): string {
   if (op.type === 'erase') return `${op.boxes.length} 处`
   return ''
 }
+/** 这一行在眼前这张图上没起作用（/image 换了一页时）：写在行下面。 */
+function rowNote(index: number): string {
+  const st = ed.rowStatus(index)
+  return st === 'nothing' ? '这一页没有' : st === 'not_applicable' ? '这一页用不上' : ''
+}
 function rowLabel(r: OpRow): string {
   return r.op.type === 'adjust' ? (r.slot === 'contrast' ? '对比度' : '亮度') : opLabel(r.op)
 }
 function setLevel(r: OpRow, level: Level) {
-  if (r.op.type === 'despeckle' || r.op.type === 'whiten' || r.op.type === 'sharpen') ed.updateRow(r.key, { ...r.op, level })
+  if (isLevelOp(r.op)) ed.updateRow(r.key, { ...r.op, level })
 }
 function setMode(r: OpRow, mode: CropMode) {
   if (r.op.type === 'crop' || r.op.type === 'crop_auto') ed.updateRow(r.key, { ...r.op, mode })
@@ -334,16 +380,16 @@ async function doRestore(s: SnapshotItem) {
   <aside class="ui-inspector overflow-hidden! text-[13px]" data-testid="ops-panel" :data-pane="pane" :data-busy="ed.busy.value ? 'true' : undefined">
     <template v-if="pane === 'ops'">
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
-        <template v-for="(g, gi) in GROUPS" :key="g.title">
+        <template v-for="(g, gi) in groups" :key="g.title">
           <h4 :class="gi === 0 ? 'mt-0!' : ''">{{ g.title }}</h4>
           <div class="mb-1 grid grid-cols-2 gap-[5px]">
             <button
               v-for="a in g.actions"
               :key="a.key"
               type="button"
-              class="h-[27px] rounded-[7px] bg-fill text-foreground hover:bg-fill-strong active:bg-black/15 disabled:pointer-events-none disabled:opacity-40"
-              :disabled="off || (a.noBw && ed.bwOriginal.value)"
-              :title="a.noBw && ed.bwOriginal.value ? BW_REASON : undefined"
+              class="h-[27px] rounded-[7px] bg-fill text-foreground enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
+              :disabled="off || !!offReason(a)"
+              :title="offReason(a) ?? undefined"
               data-testid="op-btn"
               :data-op="a.key"
               @click="run(a)"
@@ -386,7 +432,7 @@ async function doRestore(s: SnapshotItem) {
             <span class="w-10 text-right text-xs text-muted-foreground tabular-nums" data-testid="slider-value" :data-kind="k">{{ sliderText(k) }}</span>
           </div>
         </template>
-        <p v-if="ed.bwOriginal.value" class="mt-1 text-xs text-faint" data-testid="ops-bw-note">黑白图：去书脊阴影、去底色、锐化做不了</p>
+        <p v-if="colorNote" class="mt-1 text-xs text-faint" data-testid="ops-color-note">{{ colorNote }}</p>
 
         <h4>本次操作</h4>
         <div v-if="!ed.rows.value.length" class="py-1.5 text-faint" data-testid="ops-empty">还没有操作</div>
@@ -403,9 +449,8 @@ async function doRestore(s: SnapshotItem) {
             <div class="flex min-h-[30px] items-center gap-2">
               <span class="shrink-0">{{ rowLabel(r) }}</span>
               <span v-if="rowValue(r)" class="text-muted-foreground tabular-nums" data-testid="op-value">{{ rowValue(r) }}</span>
-              <span v-if="ed.rowStatus(i) === 'nothing'" class="truncate text-xs text-faint" data-testid="op-nothing">这一页没有</span>
               <span class="flex-1" />
-              <span v-if="r.op.type === 'despeckle' || r.op.type === 'whiten' || r.op.type === 'sharpen'" class="ui-seg sm">
+              <span v-if="isLevelOp(r.op)" class="ui-seg sm">
                 <button
                   v-for="l in LEVELS"
                   :key="l"
@@ -456,7 +501,10 @@ async function doRestore(s: SnapshotItem) {
                 @click="ed.removeRow(r.key)"
               ><XIcon class="size-3.5" /></button>
             </div>
-            <p v-if="OP_CAUTION[r.op.type]" class="-mt-0.5 pb-1.5 text-xs text-warn" data-testid="op-caution">{{ OP_CAUTION[r.op.type] }}</p>
+            <p v-if="rowNote(i) || OP_CAUTION[r.op.type]" class="-mt-0.5 flex gap-2 pb-1.5 text-xs">
+              <span v-if="rowNote(i)" class="text-faint" data-testid="op-nothing">{{ rowNote(i) }}</span>
+              <span v-if="OP_CAUTION[r.op.type]" class="text-warn" data-testid="op-caution">{{ OP_CAUTION[r.op.type] }}</span>
+            </p>
           </div>
         </div>
       </div>

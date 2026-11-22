@@ -7,13 +7,15 @@
 // 前端地址是 devshell（壳模式）。修图的桥命令不在页面里模拟：经 devshell 走客户端的真实现（scripts/lib/wails-mock.mjs 的
 // installImageOpsBridge → POST /__devshell/invoke），合成、检测、预览、保存都是客户端的 Go 代码，保存真的发到 server。
 // 要先有 `npm run seed` 的 DEMO-A 和演示账号（demo_scanner、demo_manager、demo_reviewer，密码 demo123456）。脚本在 DEMO-A 根下建
-// 「截图验证 M17-3 编辑器 <时间>」传 8 页：P_01、P_02、P_06、P_07 是扫歪了带黑边的彩色页（scripts/lib/skewed-page.mjs；自动纠斜、
-// 去黑边测得出东西），P_03 同样、已驳回，P_04 是端正的页（自动的没有可做的），P_05 是 1 位黑白的页，P_08 分给审核员待审。
+// 「截图验证 M17-3 编辑器 <时间>」传 9 页：P_01、P_02、P_06、P_07 是扫歪了带黑边的彩色页（scripts/lib/skewed-page.mjs；自动纠斜、
+// 去黑边测得出东西），P_03 同样、已驳回，P_04 是端正的灰度页（自动的没有可做的），P_05 是 1 位黑白的页，P_08 分给审核员待审，
+// P_09 是端正的彩色页、右下角有红色的圆章（印章增强看得出变化）。
 // 跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
 //
 // 截图（docs/screenshots/m17/，或 --out；每一张 m17-edit-* 是这一步做完后的画面，步骤中间的画面另存成 m17-editor-*）：
 // - m17-edit-enter：/files 右键"修图…"原地进入编辑器（不是弹窗，盖住内容区）：工具栏"取消 · ‹ › · 文件名 · 撤销 重做 · 原图 ·
-//   完成"，操作栏三组按钮、三个滑杆、"还没有操作"、"全部还原""历史版本"；没有操作时取消直接回去；选择栏"修图"（选了一页）也进。
+//   完成"，操作栏三组按钮（颜色组有印章增强、文字增强）、三个滑杆、"还没有操作"、"全部还原""历史版本"；没有操作时取消直接回去；
+//   选择栏"修图"（选了一页）也进。
 // - m17-edit-ops：自动纠斜（记一行）→ 去黑边（行上裁掉 / 涂白）→ 自动摆正（没测出东西，不记行，toast）→ 去噪（行上轻中重，改成重）
 //   → 右转 → 亮度滑杆 +20（记一行）、拖回 0（这一行消失）→ 撤销、重做（按钮和 Ctrl/⌘+Z、Shift）→ 删一行 → 按住"原图"
 //   （m17-editor-original）→ 全部还原 → 有操作时取消先确认（m17-editor-cancel-confirm）。
@@ -23,7 +25,12 @@
 //   Ctrl/⌘+S 也是完成。
 // - m17-edit-versions：历史版本（有操作先确认放弃）：从新到旧、标出当前；点 v1 在中间看它；"恢复为当前"出 v3（restore）。
 // - m17-edit-conflict：完成时这一页已经有新版本 → "这一页已经有新版本（v2），请重新打开再修"，什么都不存；"重新打开"后是 v2。
-// - m17-edit-bw：1 位黑白的页：去书脊阴影、去底色、锐化置灰并写原因。
+// - m17-edit-bw：1 位黑白的页：去书脊阴影、去底色、锐化、印章增强、文字增强置灰，说明气泡写原因。
+// - m18-edit-seal（M18-4c）：彩色带章的页：进编辑器时问一次 imageops_models（这次会话里留着）；印章增强记一行、默认中、行上改重，
+//   行下"会改变原貌"，预览真的变了（章的像素）；文字增强：imageops_models 说能用时同样做一遍（M18-4b 合并后），调不通或说用不了时
+//   置灰、气泡写原因；完成后 edit_ops 里有 seal（和 text_enhance）。
+// - m18-edit-gray：灰度的页：印章增强置灰"灰度图做不了"，底下写一句；文字增强不因为灰度置灰。
+// - m18-edit-no-ops2：客户端没有能力 imageops2：不显示印章增强、文字增强，不问 imageops_models。
 // - m17-edit-rescan：/scan 待重扫的"修图"原地进入；操作栏底部写"保存后回到 … 那里重新审核（第 2 轮）"；完成后这一页离开待重扫。
 // - m17-edit-viewer：看原图对话框工具栏的"修图"进编辑器，取消后回到看原图。
 // - m17-edit-nav：‹ › 换一页；有操作先确认。
@@ -44,14 +51,19 @@ import {
   demoPassword,
   dragOnImage,
   editPage,
+  hoverTip,
   IDLE,
+  keepPreview,
   ONLY,
+  opButtons,
   opRows,
   opsCalls,
   opsEvents,
   OUT,
+  pixelsChanged,
   REV,
   SCANNER,
+  sealBytes,
   setSlider,
   shellInit,
   skewedBytes,
@@ -90,6 +102,7 @@ function context() {
     await put('P_06', 'P_06.jpg', skewedBytes(`${seed}#6`, -3))
     await put('P_07', 'P_07.jpg', skewedBytes(`${seed}#7`, 3))
     await put('P_08', 'P_08.jpg', skewedBytes(`${seed}#8`, -2))
+    await put('P_09', 'P_09.png', sealBytes(seed, 9))
     // P_03 驳回；P_08 分给审核员待审。
     await ctx.mgr('POST', `/api/projects/${ctx.project.id}/review-assignments`, { reviewer_id: ctx.reviewer.id, file_ids: [files.P_03.file_id, files.P_08.file_id] })
     await ctx.rev('POST', `/api/files/${files.P_03.file_id}/review`, { result: 'rejected', reject_reasons: ['skew'] })
@@ -199,12 +212,12 @@ const shots = [
     })
     assert(!shape.dialog && shape.fills, `原地进入、占满内容区：${JSON.stringify(shape)}`)
     assert(
-      shape.buttons.join(' ') === '左转 右转 自动摆正 自动纠斜 去黑边 裁剪… 展平书页 去书脊阴影 去装订孔 擦除… 去噪 去底色 灰度 黑白 锐化',
+      shape.buttons.join(' ') === '左转 右转 自动摆正 自动纠斜 去黑边 裁剪… 展平书页 去书脊阴影 去装订孔 擦除… 去噪 去底色 灰度 黑白 锐化 印章增强 文字增强',
       `动作按钮：${shape.buttons.join(' ')}`,
     )
     assert(shape.groups.join(' ') === '校正 清理 颜色 本次操作' && shape.switches === 0 && shape.prevNext, `三组、没有开关、有 ‹ ›：${JSON.stringify(shape)}`)
     await page.screenshot({ path: `${OUT}/m17-editor-enter.png` })
-    console.log('  ✓ /files 右键"修图…"原地进入：工具栏、三组 15 个动作按钮、三个滑杆、"还没有操作"，没有开关、不是弹窗')
+    console.log('  ✓ /files 右键"修图…"原地进入：工具栏、三组 17 个动作按钮（颜色组有印章增强、文字增强）、三个滑杆、"还没有操作"，没有开关、不是弹窗')
     // 没有操作：取消直接回去。
     await click(page, '[data-testid=edit-cancel]')
     await waitClosed(page)
@@ -517,11 +530,113 @@ const shots = [
   shell('m17-edit-bw', SCANNER, async (page) => {
     await openEditor(page, 'P_05')
     const off = await page.$$eval('[data-testid=op-btn]', (els) => els.filter((b) => b.disabled).map((b) => `${b.textContent.trim()}:${b.title}`))
-    const note = await text(page, '[data-testid=ops-bw-note]')
-    assert(off.join() === '去书脊阴影:黑白图做不了,去底色:黑白图做不了,锐化:黑白图做不了' && note?.includes('黑白图'), `黑白图置灰：${off.join()}；${note}`)
+    const note = await text(page, '[data-testid=ops-color-note]')
+    assert(
+      off.join() === '去书脊阴影:黑白图做不了,去底色:黑白图做不了,锐化:黑白图做不了,印章增强:黑白图做不了,文字增强:黑白图做不了' &&
+        note === '黑白图：去书脊阴影、去底色、锐化、印章增强、文字增强做不了',
+      `黑白图置灰：${off.join()}；${note}`,
+    )
+    // 置灰的按钮上也出说明气泡。
+    const tip = await hoverTip(page, '[data-testid=op-btn][data-op=sharpen]')
+    assert(tip === '黑白图做不了', `置灰的按钮的说明气泡：${tip}`)
     await page.screenshot({ path: `${OUT}/m17-editor-bw.png` })
-    console.log('  ✓ 1 位黑白的页：去书脊阴影、去底色、锐化置灰并写原因')
+    console.log('  ✓ 1 位黑白的页：去书脊阴影、去底色、锐化、印章增强、文字增强置灰，说明气泡写"黑白图做不了"')
   }),
+
+  shell('m18-edit-seal', SCANNER, async (page) => {
+    const ctx = await openEditor(page, 'P_09')
+    const fid = ctx.F('P_09').file_id
+    // 进编辑器时问一次模型能不能用。M18-4b 之前的客户端没有这条命令（unsupported），当成用不了。
+    let models = await opsCalls(page, 'imageops_models')
+    assert(models.length === 1, `进编辑器时问一次 imageops_models：${models.length} 次`)
+    const m = models[0]
+    const teOk = m.result?.available === true
+    const teReason = teOk ? null : m.result?.reason || '这台电脑上用不了文字检测模型'
+    let btn = await opButtons(page)
+    assert(!btn.seal.disabled && !btn.seal.title, `彩色的页上印章增强能点：${JSON.stringify(btn.seal)}`)
+    assert(teOk ? !btn.text_enhance.disabled : btn.text_enhance.disabled && btn.text_enhance.title === teReason, `文字增强（imageops_models：${JSON.stringify(m.result ?? m.error)}）：${JSON.stringify(btn.text_enhance)}`)
+
+    // 印章增强：记一行、默认中，行下"会改变原貌"；预览里章的像素变了。
+    await keepPreview(page, 'before')
+    await act(page, 'seal')
+    let rows = await opRows(page)
+    let pv = (await opsCalls(page, 'imageops_preview')).at(-1)
+    assert(rows.length === 1 && rows[0].label === '印章增强' && rows[0].on.join() === '中' && rows[0].caution === '会改变原貌' && rows[0].status === 'applied', `印章增强记一行：${JSON.stringify(rows)}`)
+    assert(pv.args.ops.at(-1).type === 'seal' && pv.args.ops.at(-1).level === 'medium' && pv.result.settings_after.seal === 'medium', `印章增强的操作和参数：${JSON.stringify({ ops: pv.args.ops, after: pv.result.settings_after })}`)
+    await keepPreview(page, 'medium')
+    const changedMedium = await pixelsChanged(page, 'before', 'medium')
+    assert(changedMedium > 500, `印章增强后预览变了：${changedMedium} 个像素`)
+    // 行上改成重。
+    await click(page, '[data-testid=op-row][data-type=seal] [data-testid=op-level][data-level=large]')
+    await waitCanvas(page)
+    pv = (await opsCalls(page, 'imageops_preview')).at(-1)
+    rows = await opRows(page)
+    assert(rows[0].on.join() === '重' && pv.args.ops.at(-1).level === 'large' && pv.result.settings_after.seal === 'large', `改成重：${JSON.stringify({ rows, ops: pv.args.ops })}`)
+    await keepPreview(page, 'large')
+    const changedLarge = await pixelsChanged(page, 'medium', 'large')
+    assert(changedLarge > 100, `中 → 重 预览又变了：${changedLarge} 个像素`)
+    console.log(`  ✓ 印章增强：记一行（默认中，行下"会改变原貌"），预览 ${changedMedium} 个像素变了；行上改成重，又变了 ${changedLarge} 个`)
+
+    // 文字增强。
+    if (teOk) {
+      await keepPreview(page, 'te-before')
+      await act(page, 'text_enhance')
+      rows = await opRows(page)
+      assert(rows.length === 2 && rows[1].label === '文字增强' && rows[1].on.join() === '中' && rows[1].caution === '会改变原貌', `文字增强记一行：${JSON.stringify(rows)}`)
+      await click(page, '[data-testid=op-row][data-type=text_enhance] [data-testid=op-level][data-level=small]')
+      await waitCanvas(page)
+      pv = (await opsCalls(page, 'imageops_preview')).at(-1)
+      assert(pv.args.ops.at(-1).type === 'text_enhance' && pv.args.ops.at(-1).level === 'small' && pv.result.settings_after.text_enhance === 'small', `文字增强改成轻：${JSON.stringify(pv.args.ops)}`)
+      await keepPreview(page, 'te-after')
+      const changedTe = await pixelsChanged(page, 'te-before', 'te-after')
+      assert(changedTe > 0, `文字增强后预览变了：${changedTe} 个像素`)
+      console.log(`  ✓ 文字增强（模型能用）：记一行，默认中、行上改成轻，行下"会改变原貌"，预览 ${changedTe} 个像素变了`)
+    } else {
+      const tip = await hoverTip(page, '[data-testid=op-btn][data-op=text_enhance]')
+      assert(tip === teReason, `文字增强的说明气泡：${tip}`)
+      console.log(`  ✓ 文字增强：imageops_models ${m.error ? `调不通（${m.error.code ?? m.error.kind}）` : '说用不了'}，置灰、气泡写「${teReason}」（M18-4b 合并后完整跑）`)
+    }
+    await page.screenshot({ path: `${OUT}/m18-editor-seal.png` })
+
+    // 完成：edit_ops 里是合成的 seal（和 text_enhance）。
+    await click(page, '[data-testid=edit-done]')
+    await waitClosed(page)
+    await waitToast(page, '已保存为新版本 v2')
+    const s = (await snapshotsOf(ctx, fid)).at(-1).edit_ops?.settings
+    assert(s?.seal === 'large' && (teOk ? s.text_enhance === 'small' : !s.text_enhance), `server 上的新版本：${JSON.stringify(s)}`)
+    // 再打开编辑器：模型的结果留着，不再问。
+    await menuEdit(page, fid)
+    await waitEditor(page, fid)
+    models = await opsCalls(page, 'imageops_models')
+    btn = await opButtons(page)
+    assert(models.length === 1 && btn.text_enhance.disabled === !teOk, `再打开不再问 imageops_models：${models.length} 次`)
+    console.log(`  ✓ 完成：v2 的参数 seal=large${teOk ? '、text_enhance=small' : ''}；再打开编辑器不再问 imageops_models`)
+  }),
+
+  shell('m18-edit-gray', SCANNER, async (page) => {
+    await openEditor(page, 'P_04')
+    const btn = await opButtons(page)
+    const note = await text(page, '[data-testid=ops-color-note]')
+    assert(btn.seal.disabled && btn.seal.title === '灰度图做不了' && note === '灰度图：印章增强做不了', `灰度图上印章增强置灰：${JSON.stringify(btn.seal)}；${note}`)
+    assert(btn.text_enhance.title !== '灰度图做不了' && !btn.sharpen.disabled && !btn.whiten.disabled, `别的不因为灰度置灰：${JSON.stringify(btn.text_enhance)}`)
+    const tip = await hoverTip(page, '[data-testid=op-btn][data-op=seal]')
+    assert(tip === '灰度图做不了', `印章增强的说明气泡：${tip}`)
+    await page.screenshot({ path: `${OUT}/m18-editor-gray.png` })
+    console.log('  ✓ 灰度的页：印章增强置灰，说明气泡"灰度图做不了"，底下写"灰度图：印章增强做不了"；文字增强、锐化、去底色不因为灰度置灰')
+  }),
+
+  shell(
+    'm18-edit-no-ops2',
+    SCANNER,
+    async (page) => {
+      await openEditor(page, 'P_01')
+      const labels = Object.values(await opButtons(page)).map((b) => b.label)
+      assert(labels.length === 15 && !labels.includes('印章增强') && !labels.includes('文字增强'), `没有 imageops2：${labels.join(' ')}`)
+      assert((await opsCalls(page, 'imageops_models')).length === 0, '没有 imageops2 时不问 imageops_models')
+      console.log('  ✓ 客户端没有能力 imageops2：不显示印章增强、文字增强，不问 imageops_models')
+    },
+    { init: { capabilities: ALL_CAPABILITIES.filter((c) => c !== 'imageops2') } },
+  ),
 
   shell('m17-edit-nav', SCANNER, async (page) => {
     const ctx = await openEditor(page, 'P_01')

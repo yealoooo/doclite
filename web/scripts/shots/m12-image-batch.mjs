@@ -9,7 +9,7 @@
 // 写本机真的写文件。两处和打包的客户端不一样：系统对话框（选本机图片、选输出文件夹）用 devshell 的替身，脚本事先给路径
 // （setDevshellPicks）；事件 imageedit:batch 是壳发的，经 devshell 的 /__devshell/events 推给页面。
 // 要先有 `npm run seed` 的 DEMO-A 和演示账号。脚本在 DEMO-A 根下建「截图验证 M17-3 图像处理 <时间>」：「盒 A」6 页（A_01…A_06 是
-// 扫歪了带黑边的彩色页，其中 A_04 是端正的页、A_03 已驳回）、「盒 B」4 页、空的「另存」「本机传来的」「要删的」；本机图片放在
+// 扫歪了带黑边的彩色页，其中 A_04 是端正的灰度页、A_03 已驳回）、「盒 B」4 页、空的「另存」「本机传来的」「要删的」；本机图片放在
 // SHOTS_TMP（默认系统临时目录）下的 m17-local-<时间>（4 张 JPEG 和一个 .txt），下载到 m17-out-<时间>。跑完最后一张（含 --only
 // 选的）后删掉文件夹（软删除）和本机的两个目录，可以反复跑。
 //
@@ -25,6 +25,9 @@
 // - m17-image-local：来源切到本机 →"选择文件夹…"（4 张，.txt 列在"没放进来"里写原因）→ 自动纠斜 → 保存… → 项目文件夹
 //   「本机传来的」→ 4 个新文件；再保存… → 下载到本机 → 输出文件夹里 4 个文件（m17-img-local-saved）。
 // - m17-image-failed：保存到一个刚被删掉的文件夹 → 全部失败，缩略图标红，"重试失败的"、"详情"列出错误。
+// - m18-image-seal（M18-4c）：盒 A，在 A_01 上印章增强（行上改重；imageops_models 说能用时再加文字增强）→ 换到灰度的 A_04：
+//   印章增强那一行标"这一页用不上"、按钮置灰 → 保存… → 全部 6 页、原位置：A_04 没有变化跳过（文字增强能用时 A_04 也处理），
+//   其余的新版本 edit_ops 里有 seal。
 // - m17-image-from-files：/files 选两页 → 选择栏"修图"→ /image 带着文件夹，预先选好这两页。
 // - m17-image-browser：浏览器里"图像处理请在客户端中使用"；m17-image-old-client：客户端没有 imageops 时"请升级客户端"。
 
@@ -248,7 +251,7 @@ const shots = [
       old: !!document.querySelector('[data-testid=batch-panel], [data-testid=batch-card], [data-testid=image-filter], [data-testid=image-cell]'),
       versions: !!document.querySelector('[data-testid=ops-versions]'),
     }))
-    assert(shape.buttons === 15 && !shape.old && shape.versions, `操作栏：${JSON.stringify(shape)}`)
+    assert(shape.buttons === 17 && !shape.old && shape.versions, `操作栏：${JSON.stringify(shape)}`)
     // 点树上的盒 B：换成它的 4 页。
     await click(page, `[data-testid=image-source-panel] [data-testid=tree-folder][data-folder-id="${ctx.boxB.id}"]`)
     await waitList(page, 4)
@@ -588,6 +591,45 @@ const shots = [
     assert(d.result?.failed === '4', `重试后：${JSON.stringify(d.result)}`)
     assert((await opsCalls(page, 'imageedit_batch_resume')).at(-1)?.args.retryFailed === true, '重试失败的：resume 带 retryFailed')
     console.log(`  ✓ 存到刚被删掉的文件夹：4 页都失败（${rows[0]}），缩略图标红；"重试失败的"再做一遍`)
+  }),
+
+  shell('m18-image-seal', async (page) => {
+    const ctx = await context()
+    const F = ctx.F
+    await openImage(page, ctx.boxA.id, 6)
+    const models = await opsCalls(page, 'imageops_models')
+    assert(models.length === 1, `进 /image 时问一次 imageops_models：${models.length} 次`)
+    const teOk = models[0].result?.available === true
+    await act(page, 'seal')
+    await click(page, '[data-testid=op-row][data-type=seal] [data-testid=op-level][data-level=large]')
+    await waitCanvas(page)
+    if (teOk) await act(page, 'text_enhance')
+    let rows = await opRows(page)
+    assert(rows[0].label === '印章增强' && rows[0].on.join() === '重' && rows[0].caution === '会改变原貌' && rows[0].status === 'applied' && rows.length === (teOk ? 2 : 1), `印章增强（重）：${JSON.stringify(rows)}`)
+    // 灰度的 A_04：这一行在这一页上用不上，按钮置灰。
+    await click(page, thumb('A_04.png'))
+    await waitCanvas(page)
+    rows = await opRows(page)
+    const sealBtn = await page.$eval('[data-testid=op-btn][data-op=seal]', (b) => ({ disabled: b.disabled, title: b.getAttribute('title') }))
+    assert(rows[0].status === 'not_applicable' && rows[0].note === '这一页用不上' && sealBtn.disabled && sealBtn.title === '灰度图做不了', `A_04 上：${JSON.stringify({ rows, sealBtn })}`)
+    await page.screenshot({ path: `${OUT}/m18-img-seal-gray.png` })
+    await click(page, thumb('A_01.jpg'))
+    await waitCanvas(page)
+    // 保存… → 全部 6 页、原位置。
+    await openSheet(page)
+    await click(page, '[data-testid=save-scope][data-scope=all]')
+    await click(page, '[data-testid=save-confirm]')
+    await waitBatch(page, 'finished')
+    const d = await pageData(page)
+    const start = (await opsCalls(page, 'imageops_batch_start')).at(-1)
+    assert(start.args.ops.map((o) => `${o.type}:${o.level}`).join() === (teOk ? 'seal:large,text_enhance:medium' : 'seal:large'), `batch_start 的操作：${JSON.stringify(start.args.ops)}`)
+    assert(d.result?.done === (teOk ? '6' : '5') && d.result.skipped === (teOk ? '0' : '1') && d.result.failed === '0', `做完：${JSON.stringify(d.result)}`)
+    const s1 = (await snapshotsOf(ctx, F('A_01').file_id)).at(-1)
+    const s4 = (await snapshotsOf(ctx, F('A_04').file_id)).at(-1)
+    assert(s1.edit_ops?.batch_id === start.result.batch_id && s1.edit_ops.settings.seal === 'large', `A_01 的新版本：${JSON.stringify(s1.edit_ops)}`)
+    assert(teOk ? s4.edit_ops?.settings.text_enhance === 'medium' && !s4.edit_ops.settings.seal : s4.edit_ops?.batch_id !== start.result.batch_id, `A_04（灰度）：${JSON.stringify(s4.edit_ops)}`)
+    await page.screenshot({ path: `${OUT}/m18-img-seal-done.png` })
+    console.log(`  ✓ /image：印章增强（重）${teOk ? '、文字增强' : ''}；换到灰度的 A_04 行上标"这一页用不上"、按钮置灰；保存到原位置 ${d.result.done} 页，${teOk ? '' : 'A_04 没有变化跳过，'}新版本的参数有 seal=large`)
   }),
 
   shell(

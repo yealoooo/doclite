@@ -79,6 +79,12 @@ export function cleanBytes(seed, pageNo) {
   return { data: Buffer.from(p.png), cover: Buffer.from(p.cover), type: 'image/png', ext: 'png' }
 }
 
+/** 一张端正的彩色页，右下角有一个红色的圆章（PNG）：印章增强在它上面看得出变化。 */
+export function sealBytes(seed, pageNo) {
+  const p = makeScanPage({ seed, pageNo, color: true })
+  return { data: Buffer.from(p.png), cover: Buffer.from(p.cover), type: 'image/png', ext: 'png' }
+}
+
 /** 一张 1 位黑白的页（PNG，没有封面）。 */
 export function bwBytes(seed) {
   return { data: makeBwPage({ seed }).png, cover: null, type: 'image/png', ext: 'png' }
@@ -210,6 +216,59 @@ export function canvasData(page) {
     const img = el?.querySelector('[data-testid=edit-preview-img]')
     return { ...(el?.dataset ?? {}), src: img?.getAttribute('src') ?? null, w: img?.naturalWidth ?? 0, h: img?.naturalHeight ?? 0 }
   })
+}
+
+/** 把现在的预览图的像素记在页面里（键 key），之后用 pixelsChanged 和别的比。 */
+export function keepPreview(page, key) {
+  return page.evaluate(async (k) => {
+    const img = document.querySelector('[data-testid=edit-preview-img]')
+    await img.decode().catch(() => {})
+    const c = document.createElement('canvas')
+    c.width = img.naturalWidth
+    c.height = img.naturalHeight
+    const g = c.getContext('2d')
+    g.drawImage(img, 0, 0)
+    ;(window.__px ??= {})[k] = g.getImageData(0, 0, c.width, c.height)
+  }, key)
+}
+
+/** 两张记下的预览图有几个像素不一样（任一通道差超过 8）；尺寸不同时为 -1。 */
+export function pixelsChanged(page, a, b) {
+  return page.evaluate(
+    (ka, kb) => {
+      const x = window.__px[ka]
+      const y = window.__px[kb]
+      if (x.width !== y.width || x.height !== y.height) return -1
+      let n = 0
+      for (let i = 0; i < x.data.length; i += 4) {
+        if (Math.abs(x.data[i] - y.data[i]) > 8 || Math.abs(x.data[i + 1] - y.data[i + 1]) > 8 || Math.abs(x.data[i + 2] - y.data[i + 2]) > 8) n++
+      }
+      return n
+    },
+    a,
+    b,
+  )
+}
+
+/** 动作按钮的状态：{label: {disabled, title}}（title 是说明气泡的字，读的时候鼠标不要停在按钮上）。 */
+export function opButtons(page) {
+  return page.$$eval('[data-testid=op-btn]', (els) => Object.fromEntries(els.map((b) => [b.dataset.op, { label: b.textContent.trim(), disabled: b.disabled, title: b.getAttribute('title') }])))
+}
+
+/** 鼠标停在 sel 上，等说明气泡（lib/title-tips.ts，原生 title 换成的气泡）出来，返回它的字；之后鼠标移开。 */
+export async function hoverTip(page, sel) {
+  const el = await page.waitForSelector(sel, { visible: true, timeout: 10000 })
+  const b = await el.boundingBox()
+  await page.mouse.move(b.x + b.width / 2, b.y + b.height / 2)
+  try {
+    await page.waitForFunction(() => document.querySelector('body > [role=tooltip]:not(.hidden)'), { timeout: 3000, polling: 50 })
+    return await page.$eval('body > [role=tooltip]', (t) => t.textContent.trim())
+  } catch {
+    return null
+  } finally {
+    await page.mouse.move(2, 2)
+    await sleep(100)
+  }
 }
 
 /** 拖滑杆到某个值（设值并发 input、change，同真的拖一次）。 */

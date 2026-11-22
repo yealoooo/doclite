@@ -8,6 +8,8 @@
 // - 看某个旧版本 `imageedit_preview {fileId, snapshotId, settings: {}}`（历史版本里点一版）。
 // - 本机图片 `imageops_pick_local`、`imageops_local_clear`，输出文件夹 `imageops_pick_output_dir`（/image 用）。
 // - 框（裁剪、擦除）的坐标是做这个操作时看到的那张图上的全尺寸整数像素（预览给的 output_width × output_height）。
+// - 印章增强、文字增强（M18）要能力 imageops2（旧客户端不认这两个操作，不显示按钮）；文字增强要文字检测模型，能不能用问
+//   `imageops_models`（modelsStatus）。
 
 import type { ReviewStatus } from '@/api/types'
 import { CLIENT_TOO_OLD, isShell, SHELL_ONLY, shellHas } from '@/lib/client'
@@ -46,12 +48,20 @@ export type Op =
   | { type: 'spine' }
   | { type: 'holes' }
   | { type: 'erase'; boxes: Box[] }
-  | { type: 'despeckle' | 'whiten' | 'sharpen'; level: Level }
+  | { type: LevelOpType; level: Level }
   | { type: 'grayscale' }
   | { type: 'binarize'; threshold: number }
   | { type: 'adjust'; brightness: number; contrast: number }
 
 export type OpType = Op['type']
+
+/** 带轻 / 中 / 重的操作（seal：印章增强，text_enhance：文字增强，M18，要能力 imageops2）。 */
+export type LevelOpType = 'despeckle' | 'whiten' | 'seal' | 'text_enhance' | 'sharpen'
+export type LevelOp = Extract<Op, { level: Level }>
+
+export function isLevelOp(op: Op): op is LevelOp {
+  return 'level' in op
+}
 
 /** 手画的框和手拖的角度：批量时只用于当前这一页。 */
 export function isManualOp(op: Op): boolean {
@@ -141,6 +151,34 @@ export function imageEditAvailable(): boolean {
 /** 不能修图时给人看的话：浏览器里"请在客户端中使用"，客户端太旧"请升级客户端"。 */
 export function imageEditUnavailableText(): string {
   return isShell() ? CLIENT_TOO_OLD : SHELL_ONLY
+}
+
+/** 客户端认印章增强、文字增强（能力 imageops2，M18）。 */
+export function imageOps2Available(): boolean {
+  return shellHas('imageops2')
+}
+
+/** `imageops_models` 的结果：修图用的模型在这台电脑上能不能用，用不了时 reason 是给人看的原因。 */
+export interface ModelsStatus {
+  available: boolean
+  reason: string | null
+}
+
+/** 模型用不了、又没说原因（或问不了）时说什么。 */
+export const MODELS_UNAVAILABLE = '这台电脑上用不了文字检测模型'
+
+let models: Promise<ModelsStatus> | null = null
+
+/**
+ * 修图用的模型能不能用（文字增强要文字检测模型）。第一次调用要等模型加载完（可能一两秒），结果在这次会话里留着；
+ * 调用失败（unsupported 等）当成用不了。
+ */
+export function modelsStatus(): Promise<ModelsStatus> {
+  models ??= invoke<ModelsStatus>('imageops_models').then(
+    (r) => ({ available: r?.available === true, reason: r?.reason || null }),
+    () => ({ available: false, reason: null }),
+  )
+  return models
 }
 
 // ---------- 桥 ----------
@@ -240,6 +278,7 @@ export function shellErrorCode(e: unknown): string | null {
 export function editShellErrorText(e: unknown): string {
   const code = shellErrorCode(e)
   if (code === 'too_large') return '这张图太大，不能在本机修'
+  if (code === 'model_unavailable') return (isShellError(e) && e.message) || MODELS_UNAVAILABLE
   if (code === 'busy') return '正在保存另一页，等它保存完再试'
   if (code === 'not_found') return '客户端里没有这张图的记录，请重新打开'
   if (code === 'invalid_ops') return '这一步做不了：框对不上现在的图，或操作太多'
@@ -273,6 +312,8 @@ const OP_LABEL: Record<Exclude<OpType, 'rotate' | 'adjust'>, string> = {
   erase: '擦除',
   despeckle: '去噪',
   whiten: '去底色',
+  seal: '印章增强',
+  text_enhance: '文字增强',
   sharpen: '锐化',
   grayscale: '灰度',
   binarize: '黑白',
@@ -308,4 +349,6 @@ export const OP_CAUTION: Partial<Record<OpType, string>> = {
   binarize: '红章会变黑',
   erase: '只擦污渍、黑线、装订孔，批注、印章和字不要擦',
   sharpen: '会改变原貌',
+  seal: '会改变原貌',
+  text_enhance: '会改变原貌',
 }

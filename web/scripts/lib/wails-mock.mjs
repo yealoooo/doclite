@@ -22,7 +22,7 @@
 //      上传队列和热文件夹的空状态；prepare_tiles、cache_stats、cache_clear 转给 devshell 的真实实现；设置页的
 //      local_dirs（数据目录下的 logs、image-cache，大小是假的）、open_local_dir（和壳一样只认 data、logs、cache，
 //      记在 `window.__shell.openedDirs`，不打开任何东西）。抛出的错误带 code 时一起交给页面（和壳的 cause.code 一样）。
-//    - 修图（M17，能力 imageedit、imageops）不在页面里模拟：`installImageOpsBridge(page)`（在 installWailsMock 之后）把
+//    - 修图（M17，能力 imageedit、imageops、imageops2）不在页面里模拟：`installImageOpsBridge(page)`（在 installWailsMock 之后）把
 //      imageedit_*、imageops_* 全部转给 devshell 的真实现（`POST /__devshell/invoke`，client/internal/shell 的 DevBridge：
 //      合成、检测、预览、保存、批量都是客户端的 Go 代码，上传真的发到 server）。系统对话框用 `setDevshellPicks(base, …)` 事先
 //      给路径；事件 imageedit:batch、imageedit:progress 也是壳发的（devshell 把壳发事件的地方注入成发到 `GET /__devshell/events`，
@@ -37,8 +37,8 @@
 //    页面之外登录拿到的 Cookie 要设在 shellOrigin(base) 上（`useShellSession`）。
 // 以后 Windows 上（M8）照样能用：只要本机有 Chrome、node 和 devshell。
 
-/** 当前客户端的能力，见 client/BRIDGE.md（settings 是 M7-11 加的，imageedit 是 M12-2 加的）。 */
-export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops']
+/** 当前客户端的能力，见 client/BRIDGE.md（settings 是 M7-11 加的，imageedit 是 M12-2 加的，imageops2 是 M18 加的）。 */
+export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops', 'imageops2']
 
 /** 壳模式的地址：把 base 的主机换成 wails.localhost（端口不变）。 */
 export function shellOrigin(base) {
@@ -410,6 +410,8 @@ export async function installImageOpsBridge(page) {
     for (const cmd of [
       'imageedit_preview', 'imageedit_save', 'imageedit_detect', 'imageops_pick_local', 'imageops_local_clear', 'imageops_preview', 'imageops_save',
       'imageops_pick_output_dir', 'imageops_take_drop', 'imageops_batch_start', 'imageedit_batch_status', 'imageedit_batch_pause', 'imageedit_batch_resume', 'imageedit_batch_undo',
+      // M18-4b 之前的客户端没有这条命令（devshell 回 unsupported，界面当成模型用不了）。
+      'imageops_models',
     ]) {
       shell.commands[cmd] = (args) => real(cmd, args)
     }

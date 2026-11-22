@@ -116,6 +116,15 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     const o = original.value
     return !!o && o.preview.color_mode === 'bw' && !o.settings_before.binarize
   })
+  /**
+   * 原图不是彩色（灰度、1 位黑白）：印章增强做不了。开过黑白的看不出原图的颜色，不算（点了壳说用不上）；开过灰度的
+   * 原图是彩色的（灰度只写给彩色的原图）。
+   */
+  const nonColorOriginal = computed(() => {
+    const o = original.value
+    if (!o || o.preview.color_mode === 'color' || o.settings_before.binarize) return false
+    return !o.settings_before.grayscale
+  })
   /** 这一行在眼前这张图上的结果（预览还没到时为 null）。 */
   function rowStatus(index: number) {
     return stale.value ? null : (shown.value?.results[index]?.status ?? null)
@@ -554,6 +563,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     shown,
     previewError,
     bwOriginal,
+    nonColorOriginal,
     rowStatus,
     display,
     holding,
