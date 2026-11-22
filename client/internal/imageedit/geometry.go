@@ -206,16 +206,18 @@ func threshold(r *Raster) {
 	}
 }
 
-// Render 按固定顺序生成：旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 → 印章增强 → 亮度对比度 →
-// 灰度 → 锐化 → 二值化（弯曲矫正见 dewarp.go，擦除见 erase.go，书脊阴影见 spine.go，清理、印章增强、亮度对比度、灰度、锐化见
-// cleanup.go、seal.go、adjust.go、sharpen.go）。r 是转正后的原图（全尺寸，或预览用的缩小图），info 是原图的文件头（宽高是转正后的全尺寸）：
+// Render 按固定顺序生成：旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 → 印章增强 → 文字增强 →
+// 亮度对比度 → 灰度 → 锐化 → 二值化（弯曲矫正见 dewarp.go，擦除见 erase.go，书脊阴影见 spine.go，清理、印章增强、文字增强、
+// 亮度对比度、灰度、锐化见 cleanup.go、seal.go、textenhance.go、adjust.go、sharpen.go）。r 是转正后的原图（全尺寸，或预览用的
+// 缩小图），info 是原图的文件头（宽高是转正后的全尺寸）：
 // 裁剪框、擦除框是全尺寸上的坐标，按比例换算到 r 上（r 是全尺寸时就是原值）；清理、擦除的尺寸按 info.DPI 和缩小的比例换算，
 // 弯曲矫正的网格按比例。beforeCrop 时停在擦除、裁剪之前（修图窗口框选时看的图：转过、纠斜、弯曲矫正之后，不擦、不清理）。
-// 不改 r（没有要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化实际用的阈值（没开为 0）。
+// 不改 r（没有要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化实际用的阈值（没开为 0）。开了文字增强
+// 而文字检测模型用不了时返回 model_unavailable（[CodeModelUnavailable]）。
 //
 // 每一步生成新的一张时，上一步的图就不再引用（调用方也不再用 r 时可以回收），所以同时存活的最多是两张（[Source.Estimate]）；
 // owned 记着当前的图是不是 Render 自己生成的（是才能就地改）。
-func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raster, int) {
+func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raster, int, error) {
 	owned := false
 	step := func(next *Raster) { // 这一步可能原样返回（没做），生成了新的一张才归 Render 所有
 		if next != r {
@@ -232,7 +234,7 @@ func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raste
 	gw, gh := GeometrySize(info.Width, info.Height, st.Rotate)
 	scale := float64(r.W) / float64(gw)
 	if beforeCrop {
-		return r, 0
+		return r, 0, nil
 	}
 	if len(st.Erase) > 0 {
 		if !owned {
@@ -252,7 +254,7 @@ func Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool) (*Raste
 		step(spineShadow(r, owned, pxPerMM(info.DPI, scale)))
 	}
 	if !st.hasCleanup() {
-		return r, 0
+		return r, 0, nil
 	}
 	return cleanup(r, owned, st, info, scale)
 }

@@ -76,7 +76,7 @@ type noArgs struct{}
 // capabilities 是这个客户端的能力（shell_info 的 capabilities），页面按它决定显示哪些本机功能。每一项对应哪些命令、
 // 事件、地址见 client/BRIDGE.md；加命令时要么归进已有的一项，要么加一项新的（页面没看到这一项就隐藏或提示升级）。
 var capabilities = []string{"api", "server", "pages", "external", "tray", "upload", "rescan", "images", "settings",
-	"imageedit", "imageops"}
+	"imageedit", "imageops", "imageops2"}
 
 func (s *Shell) registerCommands() {
 	s.commands = map[string]command{}

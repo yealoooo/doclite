@@ -119,7 +119,7 @@ func TestGeometry(t *testing.T) {
 	}
 	rot := rotate(src, 90)
 	info := imagehdr.Info{Width: 5, Height: 3}
-	cutImg, _ := Render(src, st, info, false)
+	cutImg, _, _ := Render(src, st, info, false)
 	if cutImg.W != 2 || cutImg.H != 3 {
 		t.Fatalf("裁掉后 %d×%d，应为 2×3", cutImg.W, cutImg.H)
 	}
@@ -129,11 +129,11 @@ func TestGeometry(t *testing.T) {
 	if w, h := st.OutputSize(5, 3); w != 2 || h != 3 {
 		t.Fatalf("OutputSize = %d×%d", w, h)
 	}
-	if before, _ := Render(src, st, info, true); before.W != 3 || before.H != 5 {
+	if before, _, _ := Render(src, st, info, true); before.W != 3 || before.H != 5 {
 		t.Fatal("停在裁剪之前应是旋转后的整张")
 	}
 	st.Crop.Mode = CropFill
-	filled, _ := Render(src, st, info, false)
+	filled, _, _ := Render(src, st, info, false)
 	if filled.W != 3 || filled.H != 5 || px(filled, 0, 0, 0) != 255 || px(filled, 1, 2, 0) != px(rot, 1, 2, 0) {
 		t.Fatal("涂白应尺寸不变、框外白、框内不变")
 	}
@@ -185,12 +185,13 @@ func TestSettings(t *testing.T) {
 	if string(ops) != want {
 		t.Fatalf("edit_ops = %s", ops)
 	}
-	st, err = ParseSettings(json.RawMessage(`{"despeckle":"small","whiten":"large","seal":"medium","binarize":{"threshold":0}}`))
+	st, err = ParseSettings(json.RawMessage(`{"despeckle":"small","whiten":"large","seal":"medium","text_enhance":"small",` +
+		`"binarize":{"threshold":0}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/2","settings":{"rotate":0,"despeckle":"small",`+
-		`"whiten":"large","seal":"medium","binarize":{"threshold":0}}}` {
+		`"whiten":"large","seal":"medium","text_enhance":"small","binarize":{"threshold":0}}}` {
 		t.Fatalf("edit_ops = %s", ops)
 	}
 	ops, _ = EditOps(Settings{}, "0199c3aa-0000-7000-8000-000000000001")
@@ -207,6 +208,7 @@ func TestSettings(t *testing.T) {
 		`{"despeckle":"huge"}`:                              CodeInvalidSettings,
 		`{"whiten":"Medium"}`:                               CodeInvalidSettings,
 		`{"seal":"max"}`:                                    CodeInvalidSettings,
+		`{"text_enhance":"max"}`:                            CodeInvalidSettings,
 		`{"binarize":{"threshold":256}}`:                    CodeInvalidSettings,
 		`{"binarize":{"t":0}}`:                              CodeInvalidSettings,
 	} {

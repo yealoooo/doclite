@@ -84,9 +84,9 @@ func TestParse(t *testing.T) {
 		{"type":"spine"},{"type":"holes"},{"type":"erase","boxes":[{"x":1,"y":2,"w":3,"h":4}]},
 		{"type":"despeckle","level":"small"},{"type":"whiten","level":"medium"},{"type":"sharpen","level":"large"},
 		{"type":"grayscale"},{"type":"binarize","threshold":0},{"type":"adjust","brightness":10,"contrast":-5},
-		{"type":"seal","level":"small"}]`
+		{"type":"seal","level":"small"},{"type":"text_enhance","level":"medium"}]`
 	ops := parse(t, good)
-	if len(ops) != 17 || !ops[3].Manual() || !ops[5].Manual() || !ops[9].Manual() || ops[4].Manual() || ops[0].Manual() {
+	if len(ops) != 18 || !ops[3].Manual() || !ops[5].Manual() || !ops[9].Manual() || ops[4].Manual() || ops[0].Manual() {
 		t.Fatalf("解析的结果不对：%+v", ops)
 	}
 	// 规整后的写法能原样读回来（批次记录、BatchStatus.op_list）。
@@ -101,7 +101,8 @@ func TestParse(t *testing.T) {
 		`[{"type":"orient","by":90}]`, `[{"type":"crop","x":0,"y":0,"w":0,"h":5,"mode":"cut"}]`,
 		`[{"type":"crop_auto","mode":"trim"}]`, `[{"type":"erase","boxes":[]}]`, `[{"type":"whiten","level":"max"}]`,
 		`[{"type":"binarize","threshold":256}]`, `[{"type":"deskew_by","angle":31}]`, `[{"type":"adjust","brightness":1}]`,
-		`[{"type":"spine","extra":1}]`, `[{"type":"seal","level":"max"}]`, `[{"type":"seal"}]`, `[1]`} {
+		`[{"type":"spine","extra":1}]`, `[{"type":"seal","level":"max"}]`, `[{"type":"seal"}]`, `[{"type":"text_enhance","level":"huge"}]`,
+		`[{"type":"text_enhance"}]`, `[1]`} {
 		var oe *Error
 		if _, err := Parse(json.RawMessage(bad)); !errors.As(err, &oe) {
 			t.Errorf("%s 应当是 invalid_ops，得到 %v", bad, err)
@@ -321,6 +322,25 @@ func TestComposeTone(t *testing.T) {
 		}
 	}
 	if p := Prelim(imageedit.Settings{}, parse(t, seal)); p.Seal == nil || *p.Seal != "large" {
+		t.Fatalf("Prelim：%+v", p)
+	}
+	// 文字增强（M18-4b）：取大的；彩色、灰度的原图写，1 位黑白的是 not_applicable、不写（模型用不了也照样写，生成时才报错）。
+	text := `[{"type":"text_enhance","level":"small"}]`
+	for _, mode := range []imagehdr.ColorMode{imagehdr.ColorColor, imagehdr.ColorGray} {
+		if st, res = compose(t, imageedit.Settings{TextEnhance: str("medium")}, text, true, mode, &fakeDetector{}); st.TextEnhance == nil ||
+			*st.TextEnhance != "medium" || res[0].Status != StatusApplied {
+			t.Fatalf("%s 的原图文字增强取大的：%+v %+v", mode, st, res)
+		}
+	}
+	if st, _ = compose(t, imageedit.Settings{TextEnhance: str("small")}, `[{"type":"text_enhance","level":"large"}]`, true,
+		imagehdr.ColorGray, &fakeDetector{}); *st.TextEnhance != "large" {
+		t.Fatalf("文字增强取大的：%v", *st.TextEnhance)
+	}
+	if st, res = compose(t, imageedit.Settings{}, text, true, imagehdr.ColorBW, &fakeDetector{}); st.TextEnhance != nil ||
+		res[0].Status != StatusNotApplicable {
+		t.Fatalf("1 位黑白的原图：%+v %+v", st, res)
+	}
+	if p := Prelim(imageedit.Settings{}, parse(t, text)); p.TextEnhance == nil || *p.TextEnhance != "small" {
 		t.Fatalf("Prelim：%+v", p)
 	}
 	// 加回 0 就是不调。

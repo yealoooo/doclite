@@ -2,11 +2,12 @@
 // [imageedit.Models]。壳在启动时建一个（[New]）、装进 imageedit（imageedit.SetModels），并在后台先加载（[Models.Warm]）。
 //
 // 现在有文档方向模型（PP-LCNet_x1_0_doc_ori，自动摆正用，orient.go）和文字检测模型（PP-OCRv6_tiny_det，M18-2，自动纠斜、
-// 去黑边、去装订孔用，textdet.go）。模型文件的来源、校验值、授权见 models/README.md。
+// 去黑边、文字增强（M18-4b）用，textdet.go）。模型文件的来源、校验值、授权见 models/README.md。
 package docmodel
 
 import (
 	_ "embed"
+	"errors"
 	"log/slog"
 	"sync"
 	"time"
@@ -60,4 +61,17 @@ func (m *Models) Warm() error {
 		m.log.Info("模型已加载", "onnxruntime", infer.Version, "lib", rt.LibPath, "ms", time.Since(t).Milliseconds())
 	})
 	return m.err
+}
+
+// Available 等模型加载完（[Models.Warm]），返回能不能用；不能用时 reason 是给人看的原因（中文、不带路径；[imageedit.Models]，
+// 壳的 imageops_models 也用它）。
+func (m *Models) Available() (bool, string) {
+	err := m.Warm()
+	if err == nil {
+		return true, ""
+	}
+	if ie := (*infer.Error)(nil); errors.As(err, &ie) {
+		return false, ie.Reason
+	}
+	return false, "修图用的模型加载不了（详情见客户端日志）"
 }

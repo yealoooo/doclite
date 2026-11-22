@@ -16,7 +16,11 @@ type fakeModels struct {
 	boxes     []TextBox
 	boxesOK   bool
 	textCalls int
+	// unavailable 不为空时 Available 说用不了（M18-4b）。
+	unavailable string
 }
+
+func (f *fakeModels) Available() (bool, string) { return f.unavailable == "", f.unavailable }
 
 func (f *fakeModels) Orient(*Raster) (int, float64, bool) {
 	f.calls++

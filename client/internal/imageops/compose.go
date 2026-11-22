@@ -63,7 +63,7 @@ func intersect(a, b Box) (Box, bool) {
 }
 
 // Prelim 是生成之前就能定的那部分（imageedit.Generate 的初始参数：输出格式、内存预算按它定）：cur 加上不用看图的几项
-// （去噪点、背景白化、印章增强、锐化、灰度、二值化、亮度对比度、书脊阴影），这时还不知道原图的颜色，都按彩色写上。[Compose] 的结果里
+// （去噪点、背景白化、印章增强、文字增强、锐化、灰度、二值化、亮度对比度、书脊阴影），这时还不知道原图的颜色，都按彩色写上。[Compose] 的结果里
 // 这几项和它一样或者少写（对原图没有效果的不写）。不改 cur。
 func Prelim(cur imageedit.Settings, ops []Op) imageedit.Settings {
 	st := cur.Clone()
@@ -73,8 +73,9 @@ func Prelim(cur imageedit.Settings, ops []Op) imageedit.Settings {
 	return st
 }
 
-// tone 做不用看图的几项；不是这几项时 ok 为 false。mode 是原图的颜色：1 位黑白的原图不写背景白化、书脊阴影、锐化，
-// 不是彩色的原图不写灰度、印章增强（对它们没有效果，写了只会出一个像素不变的新版本）。
+// tone 做不用看图的几项；不是这几项时 ok 为 false。mode 是原图的颜色：1 位黑白的原图不写背景白化、书脊阴影、文字增强、锐化，
+// 不是彩色的原图不写灰度、印章增强（对它们没有效果，写了只会出一个像素不变的新版本）。文字增强在模型用不了时照样写（生成时报
+// model_unavailable）。
 func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, ok bool) {
 	bilevel := mode == imagehdr.ColorBW
 	na := Result{Status: StatusNotApplicable}
@@ -102,6 +103,11 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 			return na, true
 		}
 		level(&st.Seal)
+	case TypeTextEnhance:
+		if bilevel {
+			return na, true
+		}
+		level(&st.TextEnhance)
 	case TypeSharpen:
 		if bilevel {
 			return na, true

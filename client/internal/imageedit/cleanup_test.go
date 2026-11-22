@@ -73,7 +73,7 @@ func TestDespeckle(t *testing.T) {
 	orig := bytes.Clone(src.Pix)
 	info := imagehdr.Info{Width: src.W, Height: src.H, DPI: 300, ColorMode: imagehdr.ColorGray}
 
-	out, thr := Render(src, Settings{Despeckle: level("medium")}, info, false)
+	out, thr, _ := Render(src, Settings{Despeckle: level("medium")}, info, false)
 	if thr != 0 || !bytes.Equal(src.Pix, orig) {
 		t.Fatal("没开二值化阈值应为 0；输入不能改")
 	}
@@ -101,18 +101,18 @@ func TestDespeckle(t *testing.T) {
 		t.Errorf("去掉的点填成 %d，应接近纸色 225", v)
 	}
 	// 小档：只去 0.3 mm 以下的
-	out, _ = Render(src, Settings{Despeckle: level("small")}, info, false)
+	out, _, _ = Render(src, Settings{Despeckle: level("small")}, info, false)
 	if darkest(out, 495, 95, 505, 105) < 200 || darkest(out, 594, 94, 606, 106) > 100 {
 		t.Error("小档应只去掉 0.25 mm 的点")
 	}
 	// 大档：0.85 mm 的也去掉，字、标点照样留下
-	out, _ = Render(src, Settings{Despeckle: level("large")}, info, false)
+	out, _, _ = Render(src, Settings{Despeckle: level("large")}, info, false)
 	if darkest(out, 694, 94, 706, 106) < 200 || darkest(out, 270, 78, 290, 90) > 100 || darkest(out, 195, 295, 245, 305) > 100 {
 		t.Error("大档应去掉 0.85 mm 的点、留下句号和省略号")
 	}
 	// 尺寸按 DPI 换算：同一张图当 600 dpi，6 像素只有 0.25 mm，小档也去掉
 	info.DPI = 600
-	out, _ = Render(src, Settings{Despeckle: level("small")}, info, false)
+	out, _, _ = Render(src, Settings{Despeckle: level("small")}, info, false)
 	if darkest(out, 594, 94, 606, 106) < 200 {
 		t.Error("600 dpi 时 6 像素的点小档应去掉")
 	}
@@ -121,7 +121,7 @@ func TestDespeckle(t *testing.T) {
 	bw := plain(600, 300, 255)
 	rect(bw, 40, 40, 200, 46, 0)
 	disk(bw, 400, 150, 4, 0)
-	out, _ = Render(bw, Settings{Despeckle: level("small")}, imagehdr.Info{Width: 600, Height: 300, ColorMode: imagehdr.ColorBW}, false)
+	out, _, _ = Render(bw, Settings{Despeckle: level("small")}, imagehdr.Info{Width: 600, Height: 300, ColorMode: imagehdr.ColorBW}, false)
 	if darkest(out, 395, 145, 405, 155) != 255 || darkest(out, 40, 40, 200, 46) != 0 {
 		t.Error("1 位原图：点应去掉、横线留下")
 	}
@@ -169,7 +169,7 @@ func TestWhiten(t *testing.T) {
 	info := imagehdr.Info{Width: w, Height: h, DPI: 300, ColorMode: imagehdr.ColorColor}
 	h0, s0 := hueSat(src, 450, 200)
 	for _, lv := range []string{"small", "medium", "large"} {
-		out, _ := Render(src, Settings{Whiten: level(lv)}, info, false)
+		out, _, _ := Render(src, Settings{Whiten: level(lv)}, info, false)
 		for _, p := range [][2]int{{10, 10}, {580, 390}, {30, 200}, {350, 30}} { // 纸面（含左边暗的地方）
 			if q := out.Pix[(p[1]*w+p[0])*3 : (p[1]*w+p[0])*3+3]; q[0] < 250 || q[1] < 250 || q[2] < 250 {
 				t.Errorf("%s：纸面 %v 是 %v，应变白", lv, p, q)
@@ -186,13 +186,13 @@ func TestWhiten(t *testing.T) {
 	// 灰度：纸面 190 变白，字仍黑
 	g := plain(400, 300, 190)
 	rect(g, 50, 100, 300, 106, 40)
-	out, _ := Render(g, Settings{Whiten: level("medium")}, imagehdr.Info{Width: 400, Height: 300, ColorMode: imagehdr.ColorGray}, false)
+	out, _, _ := Render(g, Settings{Whiten: level("medium")}, imagehdr.Info{Width: 400, Height: 300, ColorMode: imagehdr.ColorGray}, false)
 	if out.Pix[10*400+10] != 255 || darkest(out, 50, 100, 300, 106) > 55 {
 		t.Errorf("灰度：纸面 %d、字 %d", out.Pix[10*400+10], darkest(out, 50, 100, 300, 106))
 	}
 	// 1 位黑白的原图不白化
 	bw := plain(200, 100, 200)
-	out, _ = Render(bw, Settings{Whiten: level("large")}, imagehdr.Info{Width: 200, Height: 100, ColorMode: imagehdr.ColorBW}, false)
+	out, _, _ = Render(bw, Settings{Whiten: level("large")}, imagehdr.Info{Width: 200, Height: 100, ColorMode: imagehdr.ColorBW}, false)
 	if !bytes.Equal(out.Pix, bw.Pix) {
 		t.Error("1 位黑白的原图不应白化")
 	}
@@ -233,7 +233,7 @@ func TestWhitenShadow(t *testing.T) {
 	})
 	flat := page(func(int, int) float64 { return 1 })
 	for _, lv := range []string{"small", "medium", "large"} {
-		out, _ := Render(shadow, Settings{Whiten: level(lv)}, info, false)
+		out, _, _ := Render(shadow, Settings{Whiten: level(lv)}, info, false)
 		edge := 9 // 1.5 mm
 		for x := 0; x < w-edge; x += 3 {
 			for _, y := range []int{edge, 20, 215, 418, 690} { // 字行之间的纸面（含上边的阴影）
@@ -253,7 +253,7 @@ func TestWhitenShadow(t *testing.T) {
 			t.Errorf("%s：红章 色相 %.1f→%.1f 饱和度 %.2f→%.2f，应不变", lv, h0, h1, s0, s1)
 		}
 
-		out, _ = Render(flat, Settings{Whiten: level(lv)}, info, false)
+		out, _, _ = Render(flat, Settings{Whiten: level(lv)}, info, false)
 		for _, p := range [][2]int{{5, 5}, {300, 20}, {595, 300}, {100, 618}, {500, 695}} {
 			if q := out.Pix[(p[1]*w+p[0])*3 : (p[1]*w+p[0])*3+3]; min(q[0], q[1], q[2]) < 250 {
 				t.Errorf("%s：均匀的页纸面 %v 是 %v，应变白", lv, p, q)
@@ -286,7 +286,7 @@ func TestBinarize(t *testing.T) {
 	rect(src, 20, 20, 280, 40, 30)    // 黑字
 	rect(src, 20, 100, 280, 104, 160) // 浅色字（约纸面的 70%）
 	info := imagehdr.Info{Width: 300, Height: 200, ColorMode: imagehdr.ColorGray}
-	out, thr := Render(src, Settings{Binarize: &Binarize{}}, info, false)
+	out, thr, _ := Render(src, Settings{Binarize: &Binarize{}}, info, false)
 	if thr < 161 || thr > 230 {
 		t.Fatalf("自动阈值 %d，应在浅色字和纸面之间", thr)
 	}
@@ -298,7 +298,7 @@ func TestBinarize(t *testing.T) {
 	if out.Pix[30*300+50] != 0 || out.Pix[102*300+50] != 0 || out.Pix[150*300+50] != 255 {
 		t.Fatal("自动：黑字、浅色字应黑，纸面白")
 	}
-	out, thr = Render(src, Settings{Binarize: &Binarize{Threshold: 100}}, info, false)
+	out, thr, _ = Render(src, Settings{Binarize: &Binarize{Threshold: 100}}, info, false)
 	if thr != 100 || out.Pix[30*300+50] != 0 || out.Pix[102*300+50] != 255 {
 		t.Fatal("手动阈值 100：浅色字（160）应白")
 	}

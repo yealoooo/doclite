@@ -43,7 +43,24 @@ var loaded struct {
 	err  error
 }
 
+// Error 是 [Open] 的错误：Reason 是给人看的原因（中文、不带路径，界面显示用：M18-4b 的 imageops_models），Err 是详情（可能带
+// 本机路径，只写日志）。
+type Error struct {
+	Reason string
+	Err    error
+}
+
+func (e *Error) Error() string {
+	if e.Err == nil {
+		return e.Reason
+	}
+	return e.Reason + "：" + e.Err.Error()
+}
+
+func (e *Error) Unwrap() error { return e.Err }
+
 // Open 把嵌入的推理库解到 dir 下（已有且校验值对就直接用）并加载。一个进程只做一次：之后的调用（不管 dir）返回第一次的结果。
+// 失败时是 [*Error]。
 func Open(dir string) (*Runtime, error) {
 	loaded.once.Do(func() { loaded.rt, loaded.err = open(dir) })
 	return loaded.rt, loaded.err
@@ -51,35 +68,43 @@ func Open(dir string) (*Runtime, error) {
 
 func open(dir string) (*Runtime, error) {
 	if libGz == nil {
-		return nil, fmt.Errorf("没有 %s/%s 的推理库", runtime.GOOS, runtime.GOARCH)
+		return nil, &Error{Reason: fmt.Sprintf("没有这个系统（%s/%s）的推理库", runtime.GOOS, runtime.GOARCH)}
 	}
 	path, err := extract(dir)
 	if err != nil {
-		return nil, err
+		return nil, &Error{Reason: "推理库没能解到数据目录（磁盘满了或没有写权限）", Err: err}
 	}
 	getBase, err := loadLibrary(path)
 	if err != nil {
-		return nil, fmt.Errorf("加载推理库 %s：%w", path, err)
+		reason := "推理库加载不了"
+		switch runtime.GOOS {
+		case "darwin":
+			reason += "（要 macOS 14 以上）"
+		case "windows":
+			reason += "（可能缺 VC++ 2015–2022 运行库）"
+		}
+		return nil, &Error{Reason: reason, Err: fmt.Errorf("加载推理库 %s：%w", path, err)}
 	}
+	fail := func(err error) error { return &Error{Reason: "推理库初始化失败", Err: err} }
 	base, _, _ := purego.SyscallN(getBase)
 	if base == 0 {
-		return nil, errors.New("推理库：OrtGetApiBase 返回空")
+		return nil, fail(errors.New("OrtGetApiBase 返回空"))
 	}
 	rt := &Runtime{LibPath: path}
 	if rt.api, _, _ = purego.SyscallN(ptrAt(base, 0), apiVersion); rt.api == 0 {
 		ver, _, _ := purego.SyscallN(ptrAt(base, 1))
-		return nil, fmt.Errorf("推理库 %s 不支持接口版本 %d", goString(ver), apiVersion)
+		return nil, fail(fmt.Errorf("推理库 %s 不支持接口版本 %d", goString(ver), apiVersion))
 	}
 	logID := cString("doclite")
 	if err := rt.check(rt.call(fnCreateEnv, logLevelError, uintptr(unsafe.Pointer(&logID[0])), uintptr(unsafe.Pointer(&rt.env))), "CreateEnv"); err != nil {
-		return nil, err
+		return nil, fail(err)
 	}
 	// Windows 版默认往系统的事件跟踪里写使用统计：关掉（离线的档案系统，不需要）。
 	if err := rt.check(rt.call(fnDisableTelemetryEvents, rt.env), "DisableTelemetryEvents"); err != nil {
-		return nil, err
+		return nil, fail(err)
 	}
 	if err := rt.check(rt.call(fnCreateCpuMemoryInfo, allocatorDevice, memTypeDefault, uintptr(unsafe.Pointer(&rt.mem))), "CreateCpuMemoryInfo"); err != nil {
-		return nil, err
+		return nil, fail(err)
 	}
 	removeOldVersions(dir)
 	return rt, nil

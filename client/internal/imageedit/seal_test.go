@@ -49,7 +49,7 @@ func TestSeal(t *testing.T) {
 	_, sp0 := hueSat(src, pale[0], pale[1])
 	prevPale := lumaAt(src, pale[0], pale[1])
 	for _, lv := range []string{"small", "medium", "large"} {
-		out, _ := Render(src, Settings{Seal: level(lv)}, info, false)
+		out, _, _ := Render(src, Settings{Seal: level(lv)}, info, false)
 		if !bytes.Equal(src.Pix, orig) {
 			t.Fatal("输入不能改")
 		}
@@ -79,8 +79,8 @@ func TestSeal(t *testing.T) {
 		prevPale = l
 	}
 	// 同样的输入两次结果一样（按行多线程）
-	a, _ := Render(src, Settings{Seal: level("medium"), Whiten: level("medium")}, info, false)
-	b, _ := Render(src, Settings{Seal: level("medium"), Whiten: level("medium")}, info, false)
+	a, _, _ := Render(src, Settings{Seal: level("medium"), Whiten: level("medium")}, info, false)
+	b, _, _ := Render(src, Settings{Seal: level("medium"), Whiten: level("medium")}, info, false)
 	if !bytes.Equal(a.Pix, b.Pix) {
 		t.Fatal("两次结果不一样")
 	}
@@ -91,7 +91,7 @@ func TestSeal(t *testing.T) {
 	// 灰度图：不变
 	g := plain(200, 100, 200)
 	rect(g, 20, 20, 180, 26, 30)
-	out, _ := Render(g, Settings{Seal: level("large")}, imagehdr.Info{Width: 200, Height: 100, ColorMode: imagehdr.ColorGray}, false)
+	out, _, _ := Render(g, Settings{Seal: level("large")}, imagehdr.Info{Width: 200, Height: 100, ColorMode: imagehdr.ColorGray}, false)
 	if !bytes.Equal(out.Pix, g.Pix) {
 		t.Error("灰度图不应变")
 	}

@@ -275,6 +275,16 @@ func (s *Shell) registerImageOpsCommands() {
 		return out, nil
 	})
 
+	// M18-4b（能力 imageops2）：修图用的模型能不能用（第一次等它加载完）。
+	handle(s, "imageops_models", func(context.Context, noArgs) (any, error) {
+		ok, reason := s.modelsAvailable()
+		res := map[string]any{"available": ok, "reason": nil}
+		if !ok {
+			res["reason"] = reason
+		}
+		return res, nil
+	})
+
 	handle(s, "imageops_pick_output_dir", func(context.Context, noArgs) (any, error) {
 		dir, err := s.pickOutputDir()
 		if err != nil {

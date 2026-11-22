@@ -43,7 +43,9 @@ func Open(path string) (*Source, error) {
 // P = px × 处理时的通道数，R = px × 输出的通道数；只有开了灰度的彩色原图 P ≠ R）：解码（解出来的图 + TIFF 条带的缓冲，同
 // tiles.DecodeEstimate）→ 转正（解出来的图 + P）→ 旋转、纠斜、弯曲矫正、擦除、裁剪（每步 2P：上一步的图和这一步的，上一步的
 // 做完就放掉，见 [Render]；没转的图擦除前复制一份）→ 书脊阴影（2P，同下）→ 清理、亮度对比度、灰度、锐化（开了任何一项：上一步的图 +
-// 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有每像素 1 字节：彩色的亮度，或灰度在复制过的图上另写的新图）
+// 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有每像素 1 字节：彩色的亮度，或灰度在复制过的图上另写的新图；文字增强
+// （M18-4b）另有每像素 2 字节（笔画深浅、挨着印章色）和给模型的缩小图，模型自己的内存 textModelMem 不归 Go 的垃圾回收管，单算、
+// 不 ×2）
 // → 编码：JPEG、PNG 彩色要一份
 // RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，封面的 RGBA 在编码之前用完）。取最大的
 // 那段 ×2（Go 的垃圾回收留的余量）+ 16 MB。
@@ -60,20 +62,32 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 		encode = r + max(conv, 2*r)
 	}
 	geo := 2 * work
-	var clean int64
+	var clean, model int64
 	if st.hasCleanup() {
 		clean = 2 * work
 		if st.Despeckle != nil {
 			clean += 4 * px
 		}
+		text := st.TextEnhance != nil && !isBilevelSource(s.Info)
+		if text {
+			clean += 2*px + textSmallMax
+			model = textModelMem
+		}
 		// 锐化（M14）读上一步的图写新图：彩色另有一份亮度；灰度的新图就是"自己的一份"，前面几项已经复制过一份时另算。
-		if st.Sharpen != nil && !isBilevelSource(s.Info) &&
-			(work > px || st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.Adjust != nil || st.Binarize != nil) {
+		if st.Sharpen != nil && !isBilevelSource(s.Info) && (work > px || st.Despeckle != nil || st.Whiten != nil ||
+			st.Seal != nil || text || st.Adjust != nil || st.Binarize != nil) {
 			clean += px
 		}
 	}
-	return max(tiles.DecodeEstimate(s.src)+2*work, 2*max(geo, encode, clean)+16<<20)
+	return max(tiles.DecodeEstimate(s.src)+2*work, 2*max(geo, encode, clean)+16<<20+model)
 }
+
+// textSmallMax 是文字增强给模型的缩小图最多占的内存（长边 PreviewLongEdge，按正方形、3 通道算）；textModelMem 是文字检测模型
+// 跑一次另占的（推理库约 65 MB，输入输出约 12 MB，同 prepareExtra 里的估计）。
+const (
+	textSmallMax = PreviewLongEdge * PreviewLongEdge * 3
+	textModelMem = 80 << 20
+)
 
 // previewEstimate 是解码后缩成预览用的缩小图时内存峰值的估算：解码、转正同 Estimate，缩小图很小。
 func (s *Source) previewEstimate(ch int) int64 {
@@ -236,7 +250,9 @@ func Generate(ctx context.Context, path string, st Settings, opt GenerateOptions
 		st = next
 	}
 	p.Settings = st
-	r, p.Threshold = Render(r, st, s.Info, false)
+	if r, p.Threshold, err = Render(r, st, s.Info, false); err != nil {
+		return nil, err
+	}
 	if out.Bilevel {
 		threshold(r) // 生成的图归 Generate 所有，可以就地改
 	}
@@ -318,11 +334,10 @@ func PreviewSize(w, h, longEdge int) (int, int) {
 }
 
 // Render 在预览图上按参数算（裁剪框从全尺寸换算过来，清理的尺寸按缩小的比例换算；beforeCrop 时停在裁剪之前）。
-// 不改 p.Img。第二个返回值是二值化实际用的阈值（没开为 0）。
+// 不改 p.Img。第二个返回值是二值化实际用的阈值（没开为 0）。文字增强在缩小图上找文字行（同 [Render]）。
 func (p *Preview) Render(st Settings, beforeCrop bool) (*Raster, int, error) {
 	if err := st.Check(p.Info.Width, p.Info.Height); err != nil {
 		return nil, 0, err
 	}
-	r, t := Render(p.Img, st, p.Info, beforeCrop)
-	return r, t, nil
+	return Render(p.Img, st, p.Info, beforeCrop)
 }

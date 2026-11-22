@@ -1,9 +1,9 @@
 package imageedit
 
-// 清理（requirements 5.12，M12-5）：裁剪之后按 去噪点 → 背景白化 →（印章增强，M18-4a，见 seal.go）→（亮度对比度 → 灰度，
-// M13，见 adjust.go）→（锐化，M14）→ 二值化的顺序做。预览（缩小图）和保存（全尺寸）同一套算法，尺寸按毫米定、按原图 DPI
-// （没有按 300）和缩小的比例换算成像素。逐像素的运算全是整数（查表、定点数），同一组参数在不同电脑上结果一样。参数是在合成的
-// 公文扫描件上调的（M12-5、M18-4a），拿到真实扫描件后重调下面的常量。
+// 清理（requirements 5.12，M12-5）：裁剪之后按 去噪点 → 背景白化 →（印章增强，M18-4a，见 seal.go）→（文字增强，M18-4b，见
+// textenhance.go）→（亮度对比度 → 灰度，M13，见 adjust.go）→（锐化，M14）→ 二值化的顺序做。预览（缩小图）和保存（全尺寸）
+// 同一套算法，尺寸按毫米定、按原图 DPI（没有按 300）和缩小的比例换算成像素。逐像素的运算全是整数（查表、定点数），同一组参数
+// 在不同电脑上结果一样。参数是在合成的公文扫描件上调的（M12-5、M18-4a），拿到真实扫描件后重调下面的常量。
 //
 // 纸色（[estimateBackground]，去噪点、背景白化共用；M18-4a 改成能跟上阴影，引擎版本 doclite-client/2）：图分成约 3 mm 的
 // 格子，每格取亮度 90% 分位以上的像素的平均颜色。差不多全白（≥ 253）的像素过半的格子：这种格子占全图一半以上时纸本来就是白的
@@ -137,10 +137,11 @@ func lumaOf(r, g, b byte) int {
 	return int((19595*uint32(r) + 38470*uint32(g) + 7471*uint32(b) + 1<<15) >> 16)
 }
 
-// hasCleanup：开了去噪点、背景白化、印章增强（M18-4a）、亮度对比度、灰度、锐化（M14）、二值化中的哪一项（裁剪之后的几步）。
+// hasCleanup：开了去噪点、背景白化、印章增强（M18-4a）、文字增强（M18-4b）、亮度对比度、灰度、锐化（M14）、二值化中的哪一项
+// （裁剪之后的几步）。
 func (st Settings) hasCleanup() bool {
-	return st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.Binarize != nil || st.Adjust != nil ||
-		st.Grayscale || st.Sharpen != nil
+	return st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.TextEnhance != nil || st.Binarize != nil ||
+		st.Adjust != nil || st.Grayscale || st.Sharpen != nil
 }
 
 // pxPerMM 是图上每毫米的像素数：原图 DPI（没有按 300）× 缩小的比例（全尺寸是 1）。
@@ -151,19 +152,20 @@ func pxPerMM(dpi int, scale float64) float64 {
 	return float64(dpi) / 25.4 * scale
 }
 
-// cleanup 按 st 在 r 上依次去噪点、背景白化、印章增强（M18-4a）、亮度对比度（M13）、灰度（M13）、锐化（M14）、二值化，返回
-// 结果和二值化实际用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的缩小图），要就地改时先复制
-// 一份（锐化自己读 r 写新图，不用先复制）。info 是原图的文件头（DPI、是不是 1 位黑白），scale 是缩小的比例。1 位黑白的原图
-// 不白化、不锐化。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做，印章增强因此不做）；只开了灰度的彩色图
-// 在亮度对比度之后才转。
-func cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64) (*Raster, int) {
+// cleanup 按 st 在 r 上依次去噪点、背景白化、印章增强（M18-4a）、文字增强（M18-4b）、亮度对比度（M13）、灰度（M13）、
+// 锐化（M14）、二值化，返回结果和二值化实际用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的
+// 缩小图），要就地改时先复制一份（锐化自己读 r 写新图，不用先复制）。info 是原图的文件头（DPI、是不是 1 位黑白），scale 是缩小的
+// 比例。1 位黑白的原图不白化、不做文字增强、不锐化。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做，
+// 印章增强因此不做）；只开了灰度的彩色图在亮度对比度之后才转。只有文字增强会出错（模型用不了：model_unavailable）。
+func cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64) (*Raster, int, error) {
 	mm, bilevelSrc := pxPerMM(info.DPI, scale), isBilevelSource(info)
 	if st.Binarize != nil && r.Ch == 3 {
 		r, owned = toGray(r), true
 	}
 	whiten := st.Whiten != nil && !bilevelSrc
 	seal := st.Seal != nil && r.Ch == 3
-	if !owned && (st.Despeckle != nil || whiten || seal || st.Adjust != nil || st.Binarize != nil) {
+	text := st.TextEnhance != nil && !bilevelSrc
+	if !owned && (st.Despeckle != nil || whiten || seal || text || st.Adjust != nil || st.Binarize != nil) {
 		r, owned = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}, true
 	}
 	if st.Despeckle != nil || whiten {
@@ -178,6 +180,11 @@ func cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float
 	if seal {
 		sealEnhance(r, *st.Seal, mm)
 	}
+	if text {
+		if err := textEnhance(r, *st.TextEnhance, mm, scale, info); err != nil {
+			return nil, 0, err
+		}
+	}
 	if a := st.Adjust; a != nil {
 		applyLUT(r, adjustLUT(a.Brightness, a.Contrast))
 	}
@@ -191,7 +198,7 @@ func cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float
 	if b := st.Binarize; b != nil {
 		t = binarize(r, b.Threshold)
 	}
-	return r, t
+	return r, t, nil
 }
 
 // toGray 把 RGB 转成灰度（新的一张）。

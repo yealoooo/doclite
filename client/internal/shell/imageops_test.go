@@ -10,9 +10,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"doclite/client/internal/docmodel"
 	"doclite/client/internal/imagecache"
+	"doclite/client/internal/imageedit"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
 )
@@ -98,6 +101,12 @@ func TestImageOpsLocal(t *testing.T) {
 	if _, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[{"type":"crop","x":0,"y":0,"w":99999,"h":1,"mode":"cut"}]}`); codeOf(err) != "invalid_ops" {
 		t.Fatalf("框出了图应 invalid_ops：%v", err)
 	}
+	// 文字增强（M18-4b）：没有文字检测模型时 invalid_request、model_unavailable。
+	imageedit.SetModels(nil, nil)
+	_, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[{"type":"text_enhance","level":"medium"}]}`)
+	if pe := (*proxy.Error)(nil); !errors.As(err, &pe) || pe.Kind != proxy.KindInvalidRequest || pe.Code != "model_unavailable" {
+		t.Fatalf("没有模型时的文字增强应 model_unavailable：%v", err)
+	}
 	// 输出文件夹：取消、选了一个；不认识的编号 not_found。
 	s.pickOutputDir = func() (string, error) { return "", nil }
 	if res, _ = invoke("imageops_pick_output_dir", `{}`); res.(map[string]any)["cancelled"] != true {
@@ -123,5 +132,36 @@ func TestImageOpsLocal(t *testing.T) {
 	}
 	if _, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[]}`); codeOf(err) != "not_found" {
 		t.Fatalf("清掉以后应 not_found：%v", err)
+	}
+}
+
+// imageops_models（M18-4b）：没装模型时 available false、带原因；装上时等它加载完，这个平台有推理库就是 true，没有时原因里不带
+// 本机路径。
+func TestImageOpsModels(t *testing.T) {
+	log := slog.New(slog.DiscardHandler)
+	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), ""), log)
+	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
+	s.registerImageOpsCommands()
+	b := &Bridge{s: s}
+	get := func() map[string]any {
+		t.Helper()
+		res, err := b.Invoke(context.Background(), "imageops_models", json.RawMessage(`{}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res.(map[string]any)
+	}
+	if res := get(); res["available"] != false || res["reason"] == nil || res["reason"] == "" {
+		t.Fatalf("没装模型：%+v", res)
+	}
+	dir := t.TempDir()
+	s.models = docmodel.New(dir, log)
+	res := get()
+	ok, reason := s.models.Available()
+	if res["available"] != ok || (ok && res["reason"] != nil) {
+		t.Fatalf("装上模型：%+v（Available %v %q）", res, ok, reason)
+	}
+	if r, _ := res["reason"].(string); !ok && (r == "" || strings.Contains(r, dir)) {
+		t.Fatalf("原因里不能带路径：%q", r)
 	}
 }

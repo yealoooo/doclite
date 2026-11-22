@@ -16,6 +16,9 @@ type Models interface {
 	// TextBoxes 找 img 上的字（M18-2，文字检测模型，不认字）：每块字（一般是一行）一个旋转矩形，坐标是 img 的像素。模型
 	// 不可用、出错时 ok 为 false；没有字时 ok 为 true、没有框。
 	TextBoxes(img *Raster) (boxes []TextBox, ok bool)
+	// Available 等模型加载完（第一次可能要一两秒），返回能不能用；不能用时 reason 是给人看的原因（中文、不带路径）。文字增强
+	// （M18-4b）要模型，用不了时报 model_unavailable。
+	Available() (ok bool, reason string)
 }
 
 // orientModelMin：方向模型给的概率至少这么多才用它的结果。这个模型训练时做了标签平滑，正常的文字页最高约 0.92～0.93（到不了

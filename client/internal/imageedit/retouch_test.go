@@ -29,7 +29,7 @@ func TestErase(t *testing.T) {
 	orig := append([]byte(nil), src.Pix...)
 	info := imagehdr.Info{Width: 300, Height: 200, DPI: 300, ColorMode: imagehdr.ColorColor}
 	st := Settings{Erase: []EraseBox{{X: 95, Y: 55, W: 50, H: 50}}}
-	out, _ := Render(src, st, info, false)
+	out, _, _ := Render(src, st, info, false)
 	if !bytes.Equal(src.Pix, orig) {
 		t.Fatal("擦除改了原图")
 	}
@@ -48,19 +48,19 @@ func TestErase(t *testing.T) {
 			}
 		}
 	}
-	if b, _ := Render(src, st, info, true); !bytes.Equal(b.Pix, orig) {
+	if b, _, _ := Render(src, st, info, true); !bytes.Equal(b.Pix, orig) {
 		t.Fatal("beforeCrop 应停在擦除之前")
 	}
 	// 贴着图边的框（左边没有环）、和文字挨着的框：仍是纸色。
 	st = Settings{Erase: []EraseBox{{X: 0, Y: 50, W: 30, H: 40}}}
-	out, _ = Render(src, st, info, false)
+	out, _, _ = Render(src, st, info, false)
 	if p := out.Pix[(70*300+5)*3:]; p[0] < 235 || p[1] < 224 || p[2] < 188 {
 		t.Fatalf("贴边的框填成了 %v", p[:3])
 	}
 	// 1 位黑白的原图填白。
 	bw := plain(60, 40, 255)
 	rect(bw, 10, 10, 30, 30, 0)
-	out, _ = Render(bw, Settings{Erase: []EraseBox{{X: 5, Y: 5, W: 30, H: 30}}},
+	out, _, _ = Render(bw, Settings{Erase: []EraseBox{{X: 5, Y: 5, W: 30, H: 30}}},
 		imagehdr.Info{Width: 60, Height: 40, ColorMode: imagehdr.ColorBW}, false)
 	if darkest(out, 0, 0, 60, 40) != 255 {
 		t.Fatal("1 位黑白的原图应填白")
@@ -108,7 +108,7 @@ func TestAdjustGray(t *testing.T) {
 	}
 	src := plain(40, 30, 200, 60, 40)
 	info := imagehdr.Info{Width: 40, Height: 30, ColorMode: imagehdr.ColorColor}
-	out, _ := Render(src, Settings{Adjust: &Adjust{Brightness: 10, Contrast: 30}, Grayscale: true}, info, false)
+	out, _, _ := Render(src, Settings{Adjust: &Adjust{Brightness: 10, Contrast: 30}, Grayscale: true}, info, false)
 	lut := adjustLUT(10, 30)
 	if want := lumaOf(lut[200], lut[60], lut[40]); out.Ch != 1 || int(out.Pix[0]) != want {
 		t.Fatalf("先调再转灰度：%d 通道、%d，应为 1 通道、%d", out.Ch, out.Pix[0], want)
