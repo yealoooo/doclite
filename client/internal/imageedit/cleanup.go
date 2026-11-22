@@ -1,14 +1,22 @@
 package imageedit
 
-// 清理（requirements 5.12，M12-5）：裁剪之后按 去噪点 → 背景白化 →（亮度对比度 → 灰度，M13，见 adjust.go）→ 二值化
-// 的顺序做。预览（缩小图）和保存（全尺寸）同一套算法，尺寸按毫米定、按原图 DPI（没有按 300）和缩小的比例换算成像素。逐像素的运算全是整数（查表、定点数），
-// 同一组参数在不同电脑上结果一样。参数是在合成的公文扫描件上调的（M12-5），拿到真实扫描件后重调下面的常量。
+// 清理（requirements 5.12，M12-5）：裁剪之后按 去噪点 → 背景白化 →（印章增强，M18-4a，见 seal.go）→（亮度对比度 → 灰度，
+// M13，见 adjust.go）→（锐化，M14）→ 二值化的顺序做。预览（缩小图）和保存（全尺寸）同一套算法，尺寸按毫米定、按原图 DPI
+// （没有按 300）和缩小的比例换算成像素。逐像素的运算全是整数（查表、定点数），同一组参数在不同电脑上结果一样。参数是在合成的
+// 公文扫描件上调的（M12-5、M18-4a），拿到真实扫描件后重调下面的常量。
 //
-// 纸色（[estimateBackground]，去噪点、背景白化共用）：图分成约 3 mm 的格子，每格取亮度 90% 分位以上的像素的平均颜色。
-// 差不多全白（≥ 253）的像素过半的格子：这种格子占全图一半以上时纸本来就是白的（过曝、1 位黑白），算 255；否则是纠斜补的角、
-// 涂白的框外，不算。3×3 格取最亮的（压在粗笔画上的格子）；比周围 24 mm 内最亮的格子暗 25% 以上的（照片、大块深色）不算；
-// 不算的格子用相邻的格子一圈圈补上，再 3×3 平滑两遍。每个像素的纸色按格子中心双线性插值。所以纸色是局部的：发黄、发灰、
-// 光照不匀、斑驳都跟着走。
+// 纸色（[estimateBackground]，去噪点、背景白化共用；M18-4a 改成能跟上阴影，引擎版本 doclite-client/2）：图分成约 3 mm 的
+// 格子，每格取亮度 90% 分位以上的像素的平均颜色。差不多全白（≥ 253）的像素过半的格子：这种格子占全图一半以上时纸本来就是白的
+// （过曝、1 位黑白），算 255；否则是纠斜补的角、涂白的框外，不算。然后（[bgGrid]）：
+//  1. 压在粗笔画上的格子取 3×3 里最亮的；但纸色是平的或直线渐变的、颜色像整页的纸的格子用自己的（阴影里取最亮的会抬高一格的
+//     落差）；
+//  2. 比周围 24 mm 内最亮的格子、或比整页的纸（格子亮度的 90% 分位）暗 25% 以上的（照片、大块深色）先不算；
+//  3. 阴影接回来：从像整页的纸的格子一圈圈往外，逐渐暗下去、颜色不变的格子仍算纸（书脊、上下边、一边亮一边暗；照片、大块深色
+//     的边是一下子暗下去的，接不进去）；
+//  4. 不算的格子用相邻的格子一圈圈补上，再 3×3 平滑两遍（图外按直线外推一圈）；像纸的格子取平滑前后暗的那个（窄的暗带不被
+//     旁边抬高）。
+// 每个像素的纸色按格子中心双线性插值，图边上最外的格子中心以外按直线外推。所以纸色是局部的：发黄、发灰、光照不匀、斑驳、
+// 阴影都跟着走。
 //
 // 去噪点（[despeckle]）：比纸色暗 20% 以上的像素算"墨"，按 8 连通分块。块的"芯"（比纸色和块里最暗的中间还暗的像素，
 // 大致是肉眼看到的点，不受模糊的影响）的外接框的长边不超过这一档的尺寸（小 0.3 mm、中 0.6 mm、大 1.0 mm，多给 1 像素）
@@ -23,7 +31,8 @@ package imageedit
 // 变 255，≤ 拐点的乘一个系数（压暗一点，字更黑），之间用三次 Hermite 曲线平滑接上（小：白点 242、拐点 190、不压暗；
 // 中：230、165、×0.92；大：218、150、×0.84）。有颜色的像素（归一后各通道最大减最小 ≥ 56；24–56 之间按比例混合）
 // 不走曲线：三个通道按纸色的亮度同一个比例拉亮，色相、饱和度不变——红章、红头、蓝色签字不变灰、不变粉、不变黑；
-// 归一后亮度接近、超过白点的（纸上很浅的黄斑）不管有没有颜色都走曲线。灰度图只有曲线；1 位黑白的原图不白化。
+// 归一后亮度接近、超过白点的（纸上很浅的黄斑）不管有没有颜色都走曲线（所以很淡的章也会被拉白；同时开了印章增强时淡的红、
+// 蓝、紫不拉白，留给印章增强，M18-4a）。灰度图只有曲线；1 位黑白的原图不白化。
 //
 // 二值化（[binarize]）：在前面几步之后的亮度上，亮度 < 阈值的变黑、其余变白；阈值 0 = 自动：Otsu，但不低于纸面亮度
 // （亮度的中位数）的 3/4（Otsu 偏向字那一边，浅色字、细笔画会断；透印约是纸面的 8 成，仍是白的）。彩色图先按
@@ -32,6 +41,7 @@ package imageedit
 import (
 	"math"
 	"runtime"
+	"slices"
 	"sync"
 
 	"doclite/client/internal/imagehdr"
@@ -56,6 +66,17 @@ const (
 	bgValidMM    = 24.0
 	bgValidRatio = 192
 	bgSaturated  = 253
+	// bgLinearTol：格子不比任何一对对边两格的平均暗 bgLinearTol/256 以上就用自己的值（纸色平的、直线渐变的地方；M18-4a）。
+	bgLinearTol = 2
+	// 阴影接回纸面（[growShadow]，M18-4a）：每一步暗下去的不超过前一步的 bgGrowRatio/2 倍加纸色的 bgGrowSlack/256，
+	// 各通道按亮度归一后和前一格相差不到 bgGrowColor/256。
+	bgGrowRatio = 3
+	bgGrowSlack = 10
+	bgGrowColor = 24
+	// bgSourceRatio：亮度不低于整页的纸的 bgSourceRatio/256、颜色和整页的纸相差不到 bgPageColor/256 的格子才从它往外接阴影；
+	// 颜色像整页的纸的格子才用 bgLinearTol 的规则。
+	bgSourceRatio = 230
+	bgPageColor   = 48
 
 	// inkRatio：亮度 < 纸色 × inkRatio/256 的像素算墨（去噪点用）。
 	inkRatio = 205
@@ -116,10 +137,10 @@ func lumaOf(r, g, b byte) int {
 	return int((19595*uint32(r) + 38470*uint32(g) + 7471*uint32(b) + 1<<15) >> 16)
 }
 
-// hasCleanup：开了去噪点、背景白化、亮度对比度、灰度、锐化（M14）、二值化中的哪一项（裁剪之后的几步）。
+// hasCleanup：开了去噪点、背景白化、印章增强（M18-4a）、亮度对比度、灰度、锐化（M14）、二值化中的哪一项（裁剪之后的几步）。
 func (st Settings) hasCleanup() bool {
-	return st.Despeckle != nil || st.Whiten != nil || st.Binarize != nil || st.Adjust != nil || st.Grayscale ||
-		st.Sharpen != nil
+	return st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.Binarize != nil || st.Adjust != nil ||
+		st.Grayscale || st.Sharpen != nil
 }
 
 // pxPerMM 是图上每毫米的像素数：原图 DPI（没有按 300）× 缩小的比例（全尺寸是 1）。
@@ -130,17 +151,19 @@ func pxPerMM(dpi int, scale float64) float64 {
 	return float64(dpi) / 25.4 * scale
 }
 
-// cleanup 按 st 在 r 上依次去噪点、背景白化、亮度对比度（M13）、灰度（M13）、锐化（M14）、二值化，返回结果和二值化实际
-// 用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的缩小图），要就地改时先复制一份（锐化
-// 自己读 r 写新图，不用先复制）。info 是原图的文件头（DPI、是不是 1 位黑白），scale 是缩小的比例。1 位黑白的原图不白化、
-// 不锐化。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做）；只开了灰度的彩色图在亮度对比度之后才转。
+// cleanup 按 st 在 r 上依次去噪点、背景白化、印章增强（M18-4a）、亮度对比度（M13）、灰度（M13）、锐化（M14）、二值化，返回
+// 结果和二值化实际用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的缩小图），要就地改时先复制
+// 一份（锐化自己读 r 写新图，不用先复制）。info 是原图的文件头（DPI、是不是 1 位黑白），scale 是缩小的比例。1 位黑白的原图
+// 不白化、不锐化。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做，印章增强因此不做）；只开了灰度的彩色图
+// 在亮度对比度之后才转。
 func cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64) (*Raster, int) {
 	mm, bilevelSrc := pxPerMM(info.DPI, scale), isBilevelSource(info)
 	if st.Binarize != nil && r.Ch == 3 {
 		r, owned = toGray(r), true
 	}
 	whiten := st.Whiten != nil && !bilevelSrc
-	if !owned && (st.Despeckle != nil || whiten || st.Adjust != nil || st.Binarize != nil) {
+	seal := st.Seal != nil && r.Ch == 3
+	if !owned && (st.Despeckle != nil || whiten || seal || st.Adjust != nil || st.Binarize != nil) {
 		r, owned = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}, true
 	}
 	if st.Despeckle != nil || whiten {
@@ -149,8 +172,11 @@ func cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float
 			despeckle(r, bg, despeckleMM[*st.Despeckle]*mm, mm)
 		}
 		if whiten {
-			whitenRaster(r, bg, whitenLUT[*st.Whiten], whitenCurve[*st.Whiten].white)
+			whitenRaster(r, bg, whitenLUT[*st.Whiten], whitenCurve[*st.Whiten].white, seal)
 		}
+	}
+	if seal {
+		sealEnhance(r, *st.Seal, mm)
 	}
 	if a := st.Adjust; a != nil {
 		applyLUT(r, adjustLUT(a.Brightness, a.Contrast))
@@ -275,13 +301,18 @@ func paperGrid(r *Raster, cell, gx, gy int, each func(c, x0, y0, x1, y1, p int))
 }
 
 // estimateBackground 估计每个格子的纸色（算法见文件开头）。
-func estimateBackground(r *Raster, mm float64) *background {
+func estimateBackground(r *Raster, mm float64) *background { return estimatePaper(r, mm, false) }
+
+// estimatePaper 同 [estimateBackground]。strict 时只把像整页的纸的格子（含接上来的阴影）当纸，照片里浅色的部分也用旁边的
+// 纸色补（印章增强用：照片里每处都按周围的纸归一，不会一块按纸、一块按照片自己的颜色，出一块块的斑）。
+func estimatePaper(r *Raster, mm float64, strict bool) *background {
 	cell := max(4, int(math.Round(bgCellMM*mm)))
 	gx, gy := (r.W+cell-1)/cell, (r.H+cell-1)/cell
 	nc := 1
 	if r.Ch == 3 {
 		nc = 4
 	}
+	g := bgGrid{gx: gx, gy: gy, nc: nc}
 	n := gx * gy
 	val := make([]int32, n*nc) // 格子的纸色（×16）
 	known := make([]bool, n)
@@ -313,7 +344,6 @@ func estimateBackground(r *Raster, mm float64) *background {
 		}
 		known[c] = true
 	})
-	lum := func(v []int32, c int) int32 { return v[c*nc+nc-1] }
 	// 全白的格子过半（paperGrid 给 255）：纸本来就是白的，全白的格子就是纸；不到一半的（−1）不算，用旁边的纸色补。
 	for c, v := range level {
 		if v == 255 {
@@ -323,131 +353,300 @@ func estimateBackground(r *Raster, mm float64) *background {
 			known[c] = true
 		}
 	}
+	page, pageColor := g.pagePaper(val, known)
+	mx := g.robust(val, known, pageColor)
+	paper := g.valid(mx, known, page)
+	plain := g.growShadow(mx, known, paper, page, pageColor)
+	if strict {
+		paper = plain
+	}
+	g.fill(mx, slices.Clone(paper))
+	g.smooth(mx, plain)
+	return &background{cell: cell, gx: gx, gy: gy, nc: nc, v: mx}
+}
 
-	// 3×3 取最亮的格子（带上它的颜色）。
-	mx := make([]int32, n*nc)
-	mxKnown := make([]bool, n)
-	for j := 0; j < gy; j++ {
-		for i := 0; i < gx; i++ {
-			best := -1
-			for dj := -1; dj <= 1; dj++ {
-				for di := -1; di <= 1; di++ {
-					ii, jj := i+di, j+dj
-					if ii < 0 || jj < 0 || ii >= gx || jj >= gy || !known[jj*gx+ii] {
-						continue
-					}
-					if c := jj*gx + ii; best < 0 || lum(val, c) > lum(val, best) {
-						best = c
-					}
-				}
-			}
-			c := j*gx + i
-			if known[c] && best >= 0 {
-				copy(mx[c*nc:c*nc+nc], val[best*nc:best*nc+nc])
-				mxKnown[c] = true
+// bgGrid 是纸色格子（gx × gy 个，按 [gy][gx] 排，每格 nc 个值：灰度图是亮度，RGB 图是 R、G、B、亮度，都是 16 倍）上的几步。
+type bgGrid struct{ gx, gy, nc int }
+
+func (g bgGrid) lum(v []int32, c int) int32 { return v[c*g.nc+g.nc-1] }
+
+func (g bgGrid) at(v []int32, c int) []int32 { return v[c*g.nc : c*g.nc+g.nc] }
+
+// sameColor：两个颜色按亮度归一后各通道相差不到 tol/256（同一种纸，亮一点暗一点）。灰度图总是 true。
+func (g bgGrid) sameColor(x, y []int32, tol int64) bool {
+	if g.nc == 1 {
+		return true
+	}
+	lx, ly := int64(x[3]), int64(y[3])
+	for k := 0; k < 3; k++ {
+		a, b := int64(x[k])*ly, int64(y[k])*lx
+		if abs64(a-b)*256 > max(a, b)*tol {
+			return false
+		}
+	}
+	return true
+}
+
+// inside：(i, j) 在格子里。
+func (g bgGrid) inside(i, j int) bool { return i >= 0 && j >= 0 && i < g.gx && j < g.gy }
+
+// pagePaper 是整页的纸（M18-4a）：有值的格子亮度的 90% 分位，和亮度不低于它的格子的平均颜色。
+func (g bgGrid) pagePaper(v []int32, known []bool) (int32, []int32) {
+	var lums []int32
+	for c, k := range known {
+		if k {
+			lums = append(lums, g.lum(v, c))
+		}
+	}
+	color := make([]int32, g.nc)
+	if len(lums) == 0 {
+		return 0, color
+	}
+	slices.Sort(lums)
+	page := lums[len(lums)*9/10]
+	var sum [4]int64
+	cnt := int64(0)
+	for c, k := range known {
+		if k && g.lum(v, c) >= page {
+			cnt++
+			for i, x := range g.at(v, c) {
+				sum[i] += int64(x)
 			}
 		}
 	}
+	for i := range color {
+		color[i] = int32(sum[i] / cnt)
+	}
+	return page, color
+}
 
-	// 比周围 bgValidMM 内最亮的格子暗 25% 以上的不算（照片、大块深色）。可分离的最大值滤波（不算的格子当 0）。
+// robust 处理压在粗笔画上的格子：取 3×3 里最亮的格子（带上它的颜色）。和整页的纸同色、纸色平的或直线渐变的格子（自己不比
+// 任何一对对边两格的平均暗 bgLinearTol/256 以上）用自己的（M18-4a）：阴影里取最亮的会抬高一格的落差。角上没有成对的对边
+// 格子，改用往里两格的直线外推（几个方向里小的）。颜色不像纸的（照片）照旧取最亮的。
+func (g bgGrid) robust(val []int32, known []bool, pageColor []int32) []int32 {
+	gx, gy, nc := g.gx, g.gy, g.nc
+	mx := make([]int32, len(val))
+	for j := 0; j < gy; j++ {
+		for i := 0; i < gx; i++ {
+			c := j*gx + i
+			if !known[c] {
+				continue
+			}
+			best := c
+			for jj := j - 1; jj <= j+1; jj++ {
+				for ii := i - 1; ii <= i+1; ii++ {
+					if cc := jj*gx + ii; g.inside(ii, jj) && known[cc] && g.lum(val, cc) > g.lum(val, best) {
+						best = cc
+					}
+				}
+			}
+			pair := int32(-1) // 对边两格亮度和的最大值（角上：往里两格外推的值的两倍，取小的）
+			for _, d := range [4][2]int{{1, 0}, {0, 1}, {1, 1}, {1, -1}} {
+				a, b := (j+d[1])*gx+i+d[0], (j-d[1])*gx+i-d[0]
+				if g.inside(i+d[0], j+d[1]) && g.inside(i-d[0], j-d[1]) && known[a] && known[b] {
+					pair = max(pair, g.lum(val, a)+g.lum(val, b))
+				}
+			}
+			if pair < 0 {
+				for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					a, b := (j+d[1])*gx+i+d[0], (j+2*d[1])*gx+i+2*d[0]
+					if g.inside(i+2*d[0], j+2*d[1]) && known[a] && known[b] {
+						if e := 2 * (2*g.lum(val, a) - g.lum(val, b)); pair < 0 || e < pair {
+							pair = max(0, e)
+						}
+					}
+				}
+			}
+			if pair >= 0 && g.lum(val, c)*512 >= pair*(256-bgLinearTol) && g.sameColor(g.at(val, c), pageColor, bgPageColor) {
+				best = c
+			}
+			copy(mx[c*nc:c*nc+nc], g.at(val, best))
+		}
+	}
+	return mx
+}
+
+// valid 是算作纸的格子：有值、亮度不比周围 bgValidMM 内最亮的格子、也不比整页的纸 page 暗 25% 以上（照片、大块深色不算；
+// 整页的纸是 M18-4a 加的：大照片的中间离纸面超过 bgValidMM，周围最亮的也是照片）。阴影由 [bgGrid.growShadow] 接回来。
+// 周围最亮的用可分离的最大值滤波（没有值的格子当 0）。
+func (g bgGrid) valid(mx []int32, known []bool, page int32) []bool {
+	gx, gy := g.gx, g.gy
 	rad := max(1, int(math.Round(bgValidMM/bgCellMM)))
-	rowMax := make([]int32, n)
+	rowMax := make([]int32, gx*gy)
 	for j := 0; j < gy; j++ {
 		for i := 0; i < gx; i++ {
 			var m int32
 			for ii := max(0, i-rad); ii <= min(gx-1, i+rad); ii++ {
-				if c := j*gx + ii; mxKnown[c] {
-					m = max(m, lum(mx, c))
+				if c := j*gx + ii; known[c] {
+					m = max(m, g.lum(mx, c))
 				}
 			}
 			rowMax[j*gx+i] = m
 		}
 	}
+	paper := make([]bool, gx*gy)
 	for j := 0; j < gy; j++ {
 		for i := 0; i < gx; i++ {
-			var m int32
+			m := page
 			for jj := max(0, j-rad); jj <= min(gy-1, j+rad); jj++ {
 				m = max(m, rowMax[jj*gx+i])
 			}
-			if c := j*gx + i; mxKnown[c] && lum(mx, c)*256 < m*bgValidRatio {
-				mxKnown[c] = false
-			}
+			c := j*gx + i
+			paper[c] = known[c] && g.lum(mx, c)*256 >= m*bgValidRatio
 		}
 	}
+	return paper
+}
 
-	// 不算的格子用相邻（8 邻）算了的格子的平均一圈圈补上；一个都没有时是白色。
-	anyKnown := false
-	for _, k := range mxKnown {
-		anyKnown = anyKnown || k
+// growShadow 把阴影接回纸面（M18-4a），就地改 paper。书脊、上下边、一边暗的页上阴影深处比周围最亮的暗得多，但是从纸面
+// 逐渐暗下去的；照片、大块深色的边是一下子暗下去的。所以从纸面一圈圈往外接（上下左右）：这一步暗下去的不超过前一步（同一方向
+// 再往外一格到这一格）的 bgGrowRatio/2 倍加上纸色的 bgGrowSlack/256，颜色和前一格同色（[bgGrid.sameColor]，bgGrowColor）。
+// 起点只用像整页的纸的格子（亮度不低于 page 的 bgSourceRatio/256、和整页的纸同色）和接上来的格子：照片里浅色的部分（浅蓝的底、
+// 人脸）虽然算纸，但不从它们往外接。每一圈只看上一圈的结果，和扫描的先后无关。返回像整页的纸的格子（起点和接上来的）。
+func (g bgGrid) growShadow(v []int32, known, paper []bool, page int32, pageColor []int32) []bool {
+	gx, gy := g.gx, g.gy
+	lum := func(c int) int64 { return int64(g.lum(v, c)) }
+	src := make([]bool, len(paper))
+	for c, k := range paper {
+		src[c] = k && lum(c)*256 >= int64(page)*bgSourceRatio && g.sameColor(g.at(v, c), pageColor, bgPageColor)
 	}
-	if !anyKnown {
-		for i := range mx {
-			mx[i] = 255 * 16
-		}
-	} else {
-		next := make([]bool, n)
-		for {
-			changed := false
-			copy(next, mxKnown)
-			for j := 0; j < gy; j++ {
-				for i := 0; i < gx; i++ {
-					c := j*gx + i
-					if mxKnown[c] {
+	next := make([]bool, len(paper))
+	for changed := true; changed; {
+		changed = false
+		copy(next, src)
+		for j := 0; j < gy; j++ {
+			for i := 0; i < gx; i++ {
+				c := j*gx + i
+				if src[c] || !known[c] {
+					continue
+				}
+				for _, d := range [4][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+					ni, nj := i-d[0], j-d[1] // 前一格（靠纸面那边）
+					nb := nj*gx + ni
+					if !g.inside(ni, nj) || !src[nb] {
 						continue
 					}
-					var sum [4]int64
-					cnt := int64(0)
-					for dj := -1; dj <= 1; dj++ {
-						for di := -1; di <= 1; di++ {
-							ii, jj := i+di, j+dj
-							if ii < 0 || jj < 0 || ii >= gx || jj >= gy || !mxKnown[jj*gx+ii] {
-								continue
-							}
-							cnt++
-							for k := 0; k < nc; k++ {
-								sum[k] += int64(mx[(jj*gx+ii)*nc+k])
-							}
-						}
+					var step0 int64
+					if pi, pj := ni-d[0], nj-d[1]; g.inside(pi, pj) && known[pj*gx+pi] {
+						step0 = max(0, lum(pj*gx+pi)-lum(nb))
 					}
-					if cnt > 0 {
-						for k := 0; k < nc; k++ {
-							mx[c*nc+k] = int32((sum[k] + cnt/2) / cnt)
-						}
-						next[c] = true
-						changed = true
+					if (lum(nb)-lum(c))*2 <= step0*bgGrowRatio+lum(nb)*bgGrowSlack/128 &&
+						g.sameColor(g.at(v, c), g.at(v, nb), bgGrowColor) {
+						next[c], changed = true, true
+						break
 					}
 				}
 			}
-			mxKnown, next = next, mxKnown
-			if !changed {
-				break
+		}
+		copy(src, next)
+	}
+	for c, k := range src {
+		paper[c] = paper[c] || k
+	}
+	return src
+}
+
+// fill：不算的格子用相邻（8 邻）算了的格子的平均一圈圈补上；一个都没有时是白色。ok 是算了的格子（会被改）。
+func (g bgGrid) fill(mx []int32, ok []bool) {
+	gx, gy, nc := g.gx, g.gy, g.nc
+	if !slices.Contains(ok, true) {
+		for i := range mx {
+			mx[i] = 255 * 16
+		}
+		return
+	}
+	next := make([]bool, len(ok))
+	for changed := true; changed; {
+		changed = false
+		copy(next, ok)
+		for j := 0; j < gy; j++ {
+			for i := 0; i < gx; i++ {
+				c := j*gx + i
+				if ok[c] {
+					continue
+				}
+				var sum [4]int64
+				cnt := int64(0)
+				for jj := j - 1; jj <= j+1; jj++ {
+					for ii := i - 1; ii <= i+1; ii++ {
+						if cc := jj*gx + ii; g.inside(ii, jj) && ok[cc] {
+							cnt++
+							for k, x := range g.at(mx, cc) {
+								sum[k] += int64(x)
+							}
+						}
+					}
+				}
+				if cnt > 0 {
+					for k := 0; k < nc; k++ {
+						mx[c*nc+k] = int32((sum[k] + cnt/2) / cnt)
+					}
+					next[c], changed = true, true
+				}
 			}
 		}
+		ok, next = next, ok
 	}
+}
 
-	// 平滑两遍（3×3 平均，边上按现有的格子算）。
-	tmp := make([]int32, n*nc)
+// smooth 平滑两遍（3×3 平均；图外的一圈按直线外推：2 × 边上的格子 − 里面一格，渐变到图边不被抬高）。像整页的纸的格子（plain，
+// 含接上来的阴影）再取平滑前后亮度小的那个（M18-4a）：平滑只把纸色往暗里改，书脊最暗的那条这种窄的暗带不被旁边抬高（抬高了
+// 纸面发灰，压低了只是更白）；别的格子（补出来的、照片里浅色的部分）用平滑后的。
+func (g bgGrid) smooth(mx []int32, plain []bool) {
+	gx, gy, nc := g.gx, g.gy, g.nc
+	raw := slices.Clone(mx)
+	cur, tmp := mx, make([]int32, len(mx))
+	// axis：一个方向上第 i 格（可以在图外一格）由哪几格、按什么权重得到：图内是它自己；图外是 2 × 边上的 − 里面一格（只有一格时
+	// 就是边上的）。角外两个方向的权重相乘。
+	axis := func(i, cnt int) (idx [2]int, w [2]int64, m int) {
+		if i >= 0 && i < cnt {
+			return [2]int{i}, [2]int64{1}, 1
+		}
+		a := min(max(i, 0), cnt-1)
+		if b := 2*a - i; b >= 0 && b < cnt {
+			return [2]int{a, b}, [2]int64{2, -1}, 2
+		}
+		return [2]int{a}, [2]int64{1}, 1
+	}
 	for range 2 {
 		for j := 0; j < gy; j++ {
 			for i := 0; i < gx; i++ {
 				var sum [4]int64
-				cnt := int64(0)
-				for jj := max(0, j-1); jj <= min(gy-1, j+1); jj++ {
-					for ii := max(0, i-1); ii <= min(gx-1, i+1); ii++ {
-						cnt++
-						for k := 0; k < nc; k++ {
-							sum[k] += int64(mx[(jj*gx+ii)*nc+k])
+				for jj := j - 1; jj <= j+1; jj++ {
+					ys, wy, my := axis(jj, gy)
+					for ii := i - 1; ii <= i+1; ii++ {
+						xs, wx, mxn := axis(ii, gx)
+						for a := 0; a < my; a++ {
+							for b := 0; b < mxn; b++ {
+								wt := wy[a] * wx[b]
+								for k, x := range g.at(cur, ys[a]*gx+xs[b]) {
+									sum[k] += wt * int64(x)
+								}
+							}
 						}
 					}
 				}
 				for k := 0; k < nc; k++ {
-					tmp[(j*gx+i)*nc+k] = int32((sum[k] + cnt/2) / cnt)
+					tmp[(j*gx+i)*nc+k] = int32(min(255*16, max(16, (sum[k]+4)/9)))
 				}
 			}
 		}
-		mx, tmp = tmp, mx
+		cur, tmp = tmp, cur
 	}
-	return &background{cell: cell, gx: gx, gy: gy, nc: nc, v: mx}
+	for c := range plain {
+		if !plain[c] || g.lum(raw, c) >= g.lum(cur, c) {
+			copy(mx[c*nc:c*nc+nc], g.at(cur, c))
+		} else {
+			copy(mx[c*nc:c*nc+nc], g.at(raw, c))
+		}
+	}
+}
+
+func abs64(v int64) int64 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // pixLuma 是第 k 个像素的亮度。
@@ -489,9 +688,29 @@ type bgRows struct {
 }
 
 func (b *background) rows(w, h int) *bgRows {
-	xi, xw := bgAxis(w, b.cell, b.gx)
-	yi, yw := bgAxis(h, b.cell, b.gy)
+	xi, xw := bgAxisLinear(w, b.cell, b.gx)
+	yi, yw := bgAxisLinear(h, b.cell, b.gy)
 	return &bgRows{bg: b, xi: xi, xw: xw, yi: yi, yw: yw}
+}
+
+// bgAxisLinear 同 [bgAxis]，但最外面的格子中心外面（图边上半格）按最外两格的直线外推（M18-4a：阴影一直暗到图边时，
+// 边上不按半格里面的纸色算，不留一条灰边）：低端 i0 = 0、w < 0，高端 i0 = cells − 2、w > 256。只有一格时不外推。
+func bgAxisLinear(n, cell, cells int) (i0 []int32, w []int32) {
+	i0, w = bgAxis(n, cell, cells)
+	if cells < 2 {
+		return i0, w
+	}
+	for x := 0; x < n; x++ {
+		num := 2*x + 1 - cell
+		switch {
+		case num < 0:
+			w[x] = int32(num * 256 / (2 * cell))
+		case num/(2*cell) >= cells-1:
+			i0[x] = int32(cells - 2)
+			w[x] = int32((num - (cells-2)*2*cell) * 256 / (2 * cell))
+		}
+	}
+	return i0, w
 }
 
 // at 返回第 y 行的纸色（每像素 nc 个，×16）。每个协程用自己的 bgRows（clone）。
@@ -513,7 +732,8 @@ func (br *bgRows) at(y int) []int32 {
 		i1 := min(i0+1, b.gx-1)
 		wx := br.xw[x]
 		for k := 0; k < nc; k++ {
-			br.px[x*nc+k] = (br.rowCells[i0*nc+k]*(256-wx) + br.rowCells[i1*nc+k]*wx + 128) >> 8
+			v := (br.rowCells[i0*nc+k]*(256-wx) + br.rowCells[i1*nc+k]*wx + 128) >> 8
+			br.px[x*nc+k] = min(255*16, max(16, v)) // 图边上外推的可能出界
 		}
 	}
 	return br.px
@@ -524,8 +744,10 @@ func (br *bgRows) clone() *bgRows {
 }
 
 // whitenRaster 就地白化（算法见文件开头）。white 是这一档的白点（有颜色的像素在它附近逐渐也走曲线）。
-// 有颜色的像素三个通道按同一个比例（纸色的亮度）拉亮：色相、饱和度不变。
-func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int) {
+// 有颜色的像素三个通道按同一个比例（纸色的亮度）拉亮：色相、饱和度不变。keepSeal（同时开了印章增强，M18-4a）时淡的红、
+// 蓝、紫（色相、色度同印章增强，色度 sealKeepLo 起、再多 sealKeepRamp 算满）不拉白：按纸色各通道归一（去掉纸的黄），留给
+// 印章增强加深；没开印章增强时和原来一样（淡章照旧会被拉白）。
+func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal bool) {
 	base := bg.rows(r.W, r.H)
 	nc := bg.nc
 	parallelRows(r.H, func(y0, y1 int) {
@@ -559,15 +781,22 @@ func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int) {
 						a = a * (white - l) / lightGate
 					}
 				}
-				if a == 0 {
+				var keep int // 淡章：0～256
+				if keepSeal {
+					if cs := sealChroma(p, int(n0), int(n1), int(n2)); cs > sealKeepLo {
+						hw := sealHue[hue6(int(n0), int(n1), int(n2), int(max(n0, n1, n2)), c)]
+						keep = int(hw) * min(256, (cs-sealKeepLo)*256/sealKeepRamp) >> 8
+					}
+				}
+				if a == 0 && keep == 0 {
 					p[0], p[1], p[2] = lut[n0], lut[n1], lut[n2]
 					continue
 				}
 				bl := b[x*nc+3]
-				k0, k1, k2 := norm(p[0], bl), norm(p[1], bl), norm(p[2], bl)
-				p[0] = byte((int(k0)*a + int(lut[n0])*(256-a) + 128) >> 8)
-				p[1] = byte((int(k1)*a + int(lut[n1])*(256-a) + 128) >> 8)
-				p[2] = byte((int(k2)*a + int(lut[n2])*(256-a) + 128) >> 8)
+				for k, n := range [3]byte{n0, n1, n2} {
+					v := (int(norm(p[k], bl))*a + int(lut[n])*(256-a) + 128) >> 8
+					p[k] = byte((int(n)*keep + v*(256-keep) + 128) >> 8)
+				}
 			}
 		}
 	})

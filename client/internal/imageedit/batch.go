@@ -343,7 +343,8 @@ func Same(a, b Settings) bool {
 		}
 		return *p
 	}
-	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && adj(a.Adjust) == adj(b.Adjust) &&
+	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && str(a.Seal) == str(b.Seal) &&
+		adj(a.Adjust) == adj(b.Adjust) &&
 		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize)
 }
 
@@ -394,6 +395,10 @@ func (st Settings) clone() Settings {
 	if st.Whiten != nil {
 		v := *st.Whiten
 		out.Whiten = &v
+	}
+	if st.Seal != nil {
+		v := *st.Seal
+		out.Seal = &v
 	}
 	if st.Adjust != nil {
 		v := *st.Adjust

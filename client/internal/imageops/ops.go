@@ -40,6 +40,7 @@ const (
 	TypeErase     = "erase"
 	TypeDespeckle = "despeckle"
 	TypeWhiten    = "whiten"
+	TypeSeal      = "seal" // 印章增强（M18-4a）
 	TypeSharpen   = "sharpen"
 	TypeGrayscale = "grayscale"
 	TypeBinarize  = "binarize"
@@ -70,7 +71,7 @@ type Op struct {
 	H *int `json:"h,omitempty"`
 	// Boxes：erase 的框。
 	Boxes []Box `json:"boxes,omitempty"`
-	// Level：despeckle、whiten、sharpen 的档（small、medium、large）。
+	// Level：despeckle、whiten、seal、sharpen 的档（small、medium、large）。
 	Level string `json:"level,omitempty"`
 	// Threshold：binarize 的阈值（0 = 自动）。
 	Threshold *int `json:"threshold,omitempty"`
@@ -90,7 +91,7 @@ var levelRank = map[string]int{"small": 1, "medium": 2, "large": 3}
 var fields = map[string][]string{
 	TypeRotate: {"by"}, TypeOrient: {}, TypeDeskew: {}, TypeDeskewBy: {"angle"}, TypeCropAuto: {"mode"},
 	TypeCrop: {"x", "y", "w", "h", "mode"}, TypeDewarp: {}, TypeSpine: {}, TypeHoles: {}, TypeErase: {"boxes"},
-	TypeDespeckle: {"level"}, TypeWhiten: {"level"}, TypeSharpen: {"level"}, TypeGrayscale: {},
+	TypeDespeckle: {"level"}, TypeWhiten: {"level"}, TypeSeal: {"level"}, TypeSharpen: {"level"}, TypeGrayscale: {},
 	TypeBinarize: {"threshold"}, TypeAdjust: {"brightness", "contrast"},
 }
 
@@ -171,7 +172,7 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 				return op, invalid("擦除框不对（x、y 不能是负数，宽高要大于 0）")
 			}
 		}
-	case TypeDespeckle, TypeWhiten, TypeSharpen:
+	case TypeDespeckle, TypeWhiten, TypeSeal, TypeSharpen:
 		if levelRank[op.Level] == 0 {
 			return op, invalid("%s 的 level 只能是 small、medium、large", op.Type)
 		}

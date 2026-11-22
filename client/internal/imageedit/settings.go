@@ -1,13 +1,14 @@
 // Package imageedit 是修图的处理引擎（requirements 5.12、第 6 节"修图引擎"）：参数模型（edit_ops 的 settings）、
-// 按固定顺序从原图生成（旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 → 亮度对比度 → 灰度 →
-// 锐化 → 二值化）、按输出规则编码（JPEG 质量 95、PNG、1 位 TIFF G4、TIFF Deflate，DPI 照抄原图，带上原图的 ICC 和 EXIF 的几项）。
+// 按固定顺序从原图生成（旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 → 印章增强 → 亮度对比度 →
+// 灰度 → 锐化 → 二值化）、按输出规则编码（JPEG 质量 95、PNG、1 位 TIFF G4、TIFF Deflate，DPI 照抄原图，带上原图的 ICC 和 EXIF 的几项）。
 // 纯算法加编码，不依赖壳；解码用 internal/imgdecode，读像素、转正用 internal/tiles（和封面、切块同一套），内存预算和
 // 它们共用（tiles.MemoryBudget）。
 //
 // M12-2 有旋转、手动纠斜、裁剪和涂白；M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）和批量处理每页的
 // 参数合并（batch.go）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）；M13 加了自动转正（orient.go）、擦除和找装订孔
 // （erase.go、holes.go）、亮度对比度和灰度（adjust.go）；M14 加了弯曲矫正（dewarp.go）、书脊阴影（spine.go）、锐化（sharpen.go）、
-// 黑白存 TIFF G4（g4.go）、保留 ICC 和 EXIF（meta.go）。
+// 黑白存 TIFF G4（g4.go）、保留 ICC 和 EXIF（meta.go）；M18-4a 加了印章增强（seal.go），背景白化的纸色改成能跟上阴影
+// （cleanup.go，引擎版本因此换成 doclite-client/2）。
 // 同一组参数生成两次结果逐字节一样：几何变换、清理全用整数运算（纠斜的三角函数只在开头算一次、换成定点数；清理用
 // 查表和定点数），多线程只按行分工，压缩器是确定的。
 package imageedit
@@ -21,7 +22,8 @@ import (
 )
 
 // Engine 是算法版本（edit_ops 的 engine）。算法改了要换一个，旧版本照旧，下次保存按新算法算。
-const Engine = "doclite-client/1"
+// doclite-client/2（M18-4a）：去噪点、背景白化的纸色能跟上阴影（cleanup.go），同样的参数结果和 /1 不一样。
+const Engine = "doclite-client/2"
 
 // Settings 是 edit_ops 的 settings（requirements 5.12）：每项一个开关加参数，没开的项是 null 或不写。
 // 坐标、尺寸都是全尺寸原图（转正后）上的像素。
@@ -43,6 +45,8 @@ type Settings struct {
 	// （亮度低于阈值的算黑）。
 	Despeckle *string `json:"despeckle,omitempty"`
 	Whiten    *string `json:"whiten,omitempty"`
+	// Seal 是印章增强（M18-4a，seal.go）：small / medium / large；只对彩色原图有效果。
+	Seal *string `json:"seal,omitempty"`
 	// Adjust 是亮度、对比度（M13，各 −100～100）：两项都是 0 时规整成 nil（不写）。
 	Adjust *Adjust `json:"adjust,omitempty"`
 	// Grayscale：彩色转灰度（M13）；false 不写。
@@ -124,7 +128,7 @@ func errorf(code, format string, args ...any) *Error {
 
 func invalid(format string, args ...any) *Error { return errorf(CodeInvalidSettings, format, args...) }
 
-// levels 是去噪点、背景白化、锐化（M14）的档位。
+// levels 是去噪点、背景白化、印章增强（M18-4a）、锐化（M14）的档位。
 var levels = map[string]bool{"small": true, "medium": true, "large": true}
 
 // ParseSettings 解析、校验页面给的 settings（JSON 对象）：不认识的键、类型不对、取值超出范围是 invalid_settings。
@@ -165,9 +169,9 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 			return Settings{}, invalid("裁剪的方式只能是 cut（裁掉）或 fill（涂白）")
 		}
 	}
-	for _, v := range []*string{st.Despeckle, st.Whiten, st.Sharpen} {
+	for _, v := range []*string{st.Despeckle, st.Whiten, st.Seal, st.Sharpen} {
 		if v != nil && !levels[*v] {
-			return Settings{}, invalid("去噪点、背景白化、锐化只能是 small、medium、large 或 null")
+			return Settings{}, invalid("去噪点、背景白化、印章增强、锐化只能是 small、medium、large 或 null")
 		}
 	}
 	if b := st.Binarize; b != nil && (b.Threshold < 0 || b.Threshold > 255) {

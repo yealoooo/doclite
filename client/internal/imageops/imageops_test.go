@@ -83,9 +83,10 @@ func TestParse(t *testing.T) {
 		{"type":"crop_auto","mode":"cut"},{"type":"crop","x":0,"y":0,"w":10,"h":10,"mode":"fill"},{"type":"dewarp"},
 		{"type":"spine"},{"type":"holes"},{"type":"erase","boxes":[{"x":1,"y":2,"w":3,"h":4}]},
 		{"type":"despeckle","level":"small"},{"type":"whiten","level":"medium"},{"type":"sharpen","level":"large"},
-		{"type":"grayscale"},{"type":"binarize","threshold":0},{"type":"adjust","brightness":10,"contrast":-5}]`
+		{"type":"grayscale"},{"type":"binarize","threshold":0},{"type":"adjust","brightness":10,"contrast":-5},
+		{"type":"seal","level":"small"}]`
 	ops := parse(t, good)
-	if len(ops) != 16 || !ops[3].Manual() || !ops[5].Manual() || !ops[9].Manual() || ops[4].Manual() || ops[0].Manual() {
+	if len(ops) != 17 || !ops[3].Manual() || !ops[5].Manual() || !ops[9].Manual() || ops[4].Manual() || ops[0].Manual() {
 		t.Fatalf("解析的结果不对：%+v", ops)
 	}
 	// 规整后的写法能原样读回来（批次记录、BatchStatus.op_list）。
@@ -100,7 +101,7 @@ func TestParse(t *testing.T) {
 		`[{"type":"orient","by":90}]`, `[{"type":"crop","x":0,"y":0,"w":0,"h":5,"mode":"cut"}]`,
 		`[{"type":"crop_auto","mode":"trim"}]`, `[{"type":"erase","boxes":[]}]`, `[{"type":"whiten","level":"max"}]`,
 		`[{"type":"binarize","threshold":256}]`, `[{"type":"deskew_by","angle":31}]`, `[{"type":"adjust","brightness":1}]`,
-		`[{"type":"spine","extra":1}]`, `[1]`} {
+		`[{"type":"spine","extra":1}]`, `[{"type":"seal","level":"max"}]`, `[{"type":"seal"}]`, `[1]`} {
 		var oe *Error
 		if _, err := Parse(json.RawMessage(bad)); !errors.As(err, &oe) {
 			t.Errorf("%s 应当是 invalid_ops，得到 %v", bad, err)
@@ -303,6 +304,24 @@ func TestComposeTone(t *testing.T) {
 	if st, _ = compose(t, imageedit.Settings{}, `[{"type":"grayscale"},{"type":"whiten","level":"small"}]`, true,
 		imagehdr.ColorGray, &fakeDetector{}); st.Grayscale || st.Whiten == nil {
 		t.Fatalf("灰度的原图：%+v", st)
+	}
+	// 印章增强（M18-4a）：原来的档和这次的取大的；只对彩色的原图，灰度、1 位黑白的是 not_applicable、不写；Prelim 按彩色写上。
+	seal := `[{"type":"seal","level":"small"},{"type":"seal","level":"large"}]`
+	if st, res = compose(t, imageedit.Settings{Seal: str("medium")}, `[{"type":"seal","level":"small"}]`, true,
+		imagehdr.ColorColor, &fakeDetector{}); *st.Seal != "medium" || res[0].Status != StatusApplied {
+		t.Fatalf("印章增强取大的：%+v %+v", st, res)
+	}
+	if st, _ = compose(t, imageedit.Settings{Seal: str("medium")}, seal, true, imagehdr.ColorColor, &fakeDetector{}); *st.Seal != "large" {
+		t.Fatalf("印章增强取大的：%v", *st.Seal)
+	}
+	for _, mode := range []imagehdr.ColorMode{imagehdr.ColorGray, imagehdr.ColorBW} {
+		if st, res = compose(t, imageedit.Settings{}, seal, true, mode, &fakeDetector{}); st.Seal != nil ||
+			res[0].Status != StatusNotApplicable || res[1].Status != StatusNotApplicable {
+			t.Fatalf("%s 的原图：%+v %+v", mode, st, res)
+		}
+	}
+	if p := Prelim(imageedit.Settings{}, parse(t, seal)); p.Seal == nil || *p.Seal != "large" {
+		t.Fatalf("Prelim：%+v", p)
 	}
 	// 加回 0 就是不调。
 	if st, _ = compose(t, imageedit.Settings{Adjust: &imageedit.Adjust{Brightness: 5}}, `[{"type":"adjust","brightness":-5,"contrast":0}]`,

@@ -68,7 +68,7 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 		}
 		// 锐化（M14）读上一步的图写新图：彩色另有一份亮度；灰度的新图就是"自己的一份"，前面几项已经复制过一份时另算。
 		if st.Sharpen != nil && !isBilevelSource(s.Info) &&
-			(work > px || st.Despeckle != nil || st.Whiten != nil || st.Adjust != nil || st.Binarize != nil) {
+			(work > px || st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.Adjust != nil || st.Binarize != nil) {
 			clean += px
 		}
 	}
@@ -168,7 +168,7 @@ type GenerateOptions struct {
 	// Prepare（可为 nil）在解码之后、生成之前调用，拿到预览用的缩小图（长边 PreviewLongEdge，和 [LoadPreview] 得到的
 	// 逐像素一样，所以在它上面自动测的结果和修图窗口里一样），返回最终的参数（批量处理：合并、自动测）。返回错误时不再生成
 	// （批量里"参数没有变化"用它跳过）。返回的参数的输出格式、处理的通道数要和 st 一样，st 没开清理（去噪点、背景白化、
-	// 亮度对比度、灰度、锐化、二值化）时它也不能开，st 没开去噪点时它也不能开（输出格式、内存预算按 st 定；批量要先把这几项合进
+	// 印章增强、亮度对比度、灰度、锐化、二值化）时它也不能开，st 没开去噪点时它也不能开（输出格式、内存预算按 st 定；批量要先把这几项合进
 	// st，见 [WithCleanup]）。
 	Prepare func(pv *Preview) (Settings, error)
 }

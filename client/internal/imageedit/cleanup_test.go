@@ -198,6 +198,87 @@ func TestWhiten(t *testing.T) {
 	}
 }
 
+// 背景白化跟得上阴影（M18-4a，150 dpi）：右边一直暗到 40%（书脊、一边暗）、上边有阴影的页处理后纸面基本均匀（离图边 1.5 mm
+// 以外都 ≥ 245；两边都有阴影的右上角 10 mm 见方不算），阴影里的字仍黑，红章的色相、饱和度不变；原来均匀的页纸面全白，字和
+// 粗的黑块（比纸色格子大）不变浅。
+func TestWhitenShadow(t *testing.T) {
+	const w, h = 600, 700
+	const mm = 150 / 25.4
+	paper := [3]float64{238, 230, 205}
+	page := func(light func(x, y int) float64) *Raster {
+		r := newRaster(w, h, 3)
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				c := paper
+				if x >= 30 && x < 590 && y%40 < 5 && y > 30 { // 字的横笔画，一直到阴影里
+					c = [3]float64{28, 28, 30}
+				}
+				if dx, dy := float64(x-250), float64(y-420); dx*dx+dy*dy < 60*60 && dx*dx+dy*dy > 50*50 {
+					c = [3]float64{c[0] * 205 / 255, c[1] * 35 / 255, c[2] * 45 / 255} // 红章
+				}
+				if x >= 400 && x < 430 && y >= 500 && y < 650 { // 粗的黑块（5 mm 宽）
+					c = [3]float64{25, 25, 25}
+				}
+				f := light(x, y)
+				for k := 0; k < 3; k++ {
+					r.Pix[(y*w+x)*3+k] = byte(math.Round(c[k] * f))
+				}
+			}
+		}
+		return r
+	}
+	info := imagehdr.Info{Width: w, Height: h, DPI: 150, ColorMode: imagehdr.ColorColor}
+	shadow := page(func(x, y int) float64 {
+		return (1 - 0.6*math.Exp(-float64(w-1-x)/(8*mm))) * (1 - 0.5*math.Exp(-float64(y)/(10*mm)))
+	})
+	flat := page(func(int, int) float64 { return 1 })
+	for _, lv := range []string{"small", "medium", "large"} {
+		out, _ := Render(shadow, Settings{Whiten: level(lv)}, info, false)
+		edge := 9 // 1.5 mm
+		for x := 0; x < w-edge; x += 3 {
+			for _, y := range []int{edge, 20, 215, 418, 690} { // 字行之间的纸面（含上边的阴影）
+				if (x > 180 && x < 320 && y == 418) || (x > w-60 && y < 60) { // 红章里、右上角
+					continue
+				}
+				if q := out.Pix[(y*w+x)*3 : (y*w+x)*3+3]; min(q[0], q[1], q[2]) < 245 {
+					t.Fatalf("%s：阴影的页 (%d, %d) 处理后是 %v，应基本是白的", lv, x, y, q)
+				}
+			}
+		}
+		if d := darkest(out, w-60, 80, w-20, 85); d > 90 {
+			t.Errorf("%s：阴影里的字变成 %d", lv, d)
+		}
+		h0, s0 := hueSat(flat, 250+55, 420)
+		if h1, s1 := hueSat(out, 250+55, 420); math.Abs(h1-h0) > 3 || math.Abs(s1-s0) > 0.04 {
+			t.Errorf("%s：红章 色相 %.1f→%.1f 饱和度 %.2f→%.2f，应不变", lv, h0, h1, s0, s1)
+		}
+
+		out, _ = Render(flat, Settings{Whiten: level(lv)}, info, false)
+		for _, p := range [][2]int{{5, 5}, {300, 20}, {595, 300}, {100, 618}, {500, 695}} {
+			if q := out.Pix[(p[1]*w+p[0])*3 : (p[1]*w+p[0])*3+3]; min(q[0], q[1], q[2]) < 250 {
+				t.Errorf("%s：均匀的页纸面 %v 是 %v，应变白", lv, p, q)
+			}
+		}
+		if d, b := darkest(out, 40, 80, 300, 85), darkest(out, 405, 520, 425, 630); d > 40 || b > 40 {
+			t.Errorf("%s：均匀的页字 %d、粗黑块 %d，应仍是黑的", lv, d, b)
+		}
+		if m := lightest(out, 405, 520, 425, 630); m > 60 {
+			t.Errorf("%s：粗黑块里最浅的 %d，不应变浅", lv, m)
+		}
+	}
+}
+
+// lightest 是 [x0, x1)×[y0, y1) 里最浅的灰度。
+func lightest(r *Raster, x0, y0, x1, y1 int) int {
+	m := 0
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			m = max(m, pixLuma(r, y*r.W+x))
+		}
+	}
+	return m
+}
+
 // 二值化：自动阈值（Otsu，不低于纸面的 3/4）和手动阈值；结果只有黑白；彩色原图开了二值化存成 1 位 TIFF G4（M14），
 // 预览给出这次用的阈值。
 func TestBinarize(t *testing.T) {
