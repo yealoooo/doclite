@@ -55,6 +55,8 @@ type opsState struct {
 	mu         sync.Mutex
 	local      map[string]*localImage
 	thumbBytes int64
+	// dropped 是拖进图像处理页、页面还没取走的路径（M17-10）。
+	dropped []string
 	// dirs 是选过的输出文件夹（编号 → 路径），dirOrder 是先后。
 	dirs     map[string]string
 	dirOrder []string
@@ -213,6 +215,17 @@ func (s *Shell) registerImageOpsCommands() {
 		res, images := collectLocal(paths)
 		s.ops.setLocal(images)
 		s.log.Info("图像处理：选了本机图片", "mode", a.Mode, "items", len(res.Items), "skipped", len(res.Skipped))
+		return res, nil
+	})
+
+	handle(s, "imageops_take_drop", func(context.Context, noArgs) (any, error) {
+		paths := s.ops.takeDropped()
+		if len(paths) == 0 {
+			return LocalPick{Cancelled: true, Items: []LocalItem{}, Skipped: []LocalSkipped{}}, nil
+		}
+		res, images := collectLocal(expandDropped(paths))
+		s.ops.setLocal(images)
+		s.log.Info("图像处理：拖进来的本机图片", "items", len(res.Items), "skipped", len(res.Skipped))
 		return res, nil
 	})
 
@@ -426,6 +439,58 @@ func inspectLocal(path string) (item LocalItem, reason string) {
 	info := src.Info
 	return LocalItem{Size: st.Size(), Width: info.Width, Height: info.Height, DPI: dpiPtr(info.DPI),
 		ColorMode: string(info.ColorMode), MimeType: info.Format.MIME()}, ""
+}
+
+// 文件拖放的落点（M17-10）：页面在图像处理页的根元素上写 data-file-drop-target="image-local"。
+const (
+	dropTargetAttr  = "data-file-drop-target"
+	dropTargetImage = "image-local"
+	// maxDroppedPaths：一次拖进来最多记这么多个路径（文件夹算一个，里面的文件到取走时再列）。
+	maxDroppedPaths = 4 * maxLocalImages
+)
+
+// dropLocalImages 记下拖进图像处理页的路径（文件、文件夹），告诉页面（事件 imageops:drop）；页面确认后用
+// imageops_take_drop 取走。新的一次拖放换掉还没取走的。
+func (s *Shell) dropLocalImages(paths []string) {
+	if len(paths) == 0 {
+		return
+	}
+	if len(paths) > maxDroppedPaths {
+		paths = paths[:maxDroppedPaths]
+	}
+	s.ops.mu.Lock()
+	s.ops.dropped = slices.Clone(paths)
+	s.ops.mu.Unlock()
+	s.log.Info("图像处理：有文件拖进来", "count", len(paths))
+	s.emitEdit("imageops:drop", map[string]int{"count": len(paths)})
+}
+
+// takeDropped 取走拖进来的路径。
+func (o *opsState) takeDropped() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	paths := o.dropped
+	o.dropped = nil
+	return paths
+}
+
+// expandDropped 把拖进来的文件夹换成直接放在里面的文件（同"选择文件夹…"，不往下一层看）；读不了的文件夹不要。
+func expandDropped(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		st, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		if !st.IsDir() {
+			out = append(out, p)
+			continue
+		}
+		if inside, err := listLocalFolder(p); err == nil {
+			out = append(out, inside...)
+		}
+	}
+	return out
 }
 
 // setLocal 换成新的一组本机图片（上一组的编号不再有效）。

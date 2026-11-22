@@ -59,7 +59,9 @@ import {
   isManualOp,
   LOCAL_SKIP_LABEL,
   type LocalPick,
+  onLocalDrop,
   pickLocal,
+  takeDrop,
   type Source,
 } from '@/lib/imageedit'
 import { useImageInfoStore } from '@/stores/image-info'
@@ -158,6 +160,38 @@ async function pickLocalImages(pickMode: 'files' | 'folder') {
   } finally {
     picking.value = false
   }
+}
+
+/** 从系统拖进来的图片、文件夹（M17-10）：同"选择文件…"，换成这一组。批量进行中不收。 */
+async function takeDropped() {
+  if (picking.value) return
+  if (liveActive.value) {
+    toast.info('批量处理还在进行，做完再拖进来')
+    return
+  }
+  if (!(await confirmDiscard())) return
+  picking.value = true
+  try {
+    const r = await takeDrop()
+    if (r.cancelled) return
+    resetPages()
+    if (srcKind.value !== 'local') srcKind.value = 'local'
+    local.value = r
+    if (!r.items.length) toast.info('拖进来的里面没有能处理的图片')
+  } catch (e) {
+    toast.error(editShellErrorText(e))
+  } finally {
+    picking.value = false
+  }
+}
+let stopDrop: (() => void) | null = null
+if (mode === 'shell') {
+  void onLocalDrop(() => void takeDropped())
+    .then((stop) => {
+      if (alive) stopDrop = stop
+      else stop()
+    })
+    .catch(() => null)
 }
 
 // ---------- 项目：当前文件夹 ----------
@@ -597,6 +631,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   alive = false
+  stopDrop?.()
   dropLocal()
 })
 
@@ -672,7 +707,7 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
       <span v-else>没有可进入的项目</span>
     </div>
 
-    <div v-else class="flex min-h-0 flex-1">
+    <div v-else class="image-drop relative flex min-h-0 flex-1" data-file-drop-target="image-local">
       <!-- 左：来源 -->
       <aside v-show="srcOpen" class="flex w-[216px] shrink-0 flex-col border-r bg-sidebar/60" data-testid="image-source-panel">
         <div class="ui-seg sm mx-3 mt-3 mb-2.5 w-auto!" role="radiogroup" aria-label="来源">

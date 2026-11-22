@@ -84,6 +84,7 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 - 请求体按 Wails 自己的结构解析（同样的 Go 结构体和 `encoding/json`：重复的键以最后一个为准，键名不分大小写，和 Wails 看到的一致），只放行：
   - `Call`（object 0）的 CallBinding（method 0），`methodName` 是 `doclite/client/internal/shell.Bridge.Invoke`——所有命令都走它；
   - `CancelCall`（object 10，method 0）——运行时取消一个还在进行的调用；
+  - `Window`（object 6）的 `FilesDropped`（method 50，M17-10）——文件拖进窗口时运行时把路径和落点交回壳；
 - 运行时把超过 512 KB 的请求体分块发（`x-wails-chunk-id`、`-index`、`-total`）：壳先把各块收齐拼好再按上面校验，放行时当作一个普通请求交给 Wails；
 - 其余一律 403（日志里记一条"拦下了不在白名单里的运行时调用"）。`--smoke` 的 `runtime_guard` 一步在打包的客户端里核对（页面自己发带查询串的 GET、text/plain、System.Environment、别的绑定方法，都要 403）。
 
@@ -821,6 +822,7 @@ requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不
 | 命令 | 参数 | 结果 |
 |---|---|---|
 | `imageops_pick_local` | `{mode: 'files' \| 'folder'}` | `LocalPick` |
+| `imageops_take_drop` | 无 | `LocalPick`（M17-10）：取走拖进图像处理页的文件、文件夹，登记成这一组本机图片；没有时 `cancelled: true` |
 | `imageops_local_clear` | 无 | `null` |
 | `imageops_preview` | `{source: Source, ops: Op[], fresh?: boolean}` | `OpsPreview` |
 | `imageops_save` | `{fileId, expectedVersionNo, ops}` | `EditSaveOutcome`（同 `imageedit_save`，另带 `changed: boolean`） |
@@ -836,6 +838,8 @@ Dest        = { type: 'inplace' }                       // 原位置：每页一
 ```
 
 **本机图片** `imageops_pick_local`：壳自己弹系统对话框（选多个文件，或选一个文件夹——只取直接放在里面的），页面给不了路径。
+**拖进来**（M17-10）：窗口打开了 Wails 的文件拖放（`EnableFileDrop`）。页面在图像处理页的根元素上写 `data-file-drop-target="image-local"`；从系统把文件、文件夹拖到它上面松开，壳记下路径、发事件 `imageops:drop`（`{count}`），页面确认（有没保存的操作、批量进行中）后调 `imageops_take_drop` 取走：文件夹换成直接放在里面的文件，之后同 `imageops_pick_local`（排序、上限、读不了的进 `skipped`）。落点不是这个元素的拖放不理。拖动悬在上面时运行时给元素加类 `file-drop-target-active`。路径经运行时的 `Window.FilesDropped` 交回壳（白名单放行了这一个方法，见"运行时白名单"），页面自己也能发这个调用——等于页面能把任意路径登记成本机图片（只读图片、只在图像处理页用；每次写日志），这是"页面给不了路径"的一个例外。devshell 用 `POST /__devshell/drop {paths}` 模拟。
+
 选出来的是"这一组本机图片"，同一时间只有一组：再选一次换掉上一组，`imageops_local_clear`、换服务器地址、退出登录时清掉。
 格式和读不读得了按上传的规则（文件头 + 壳解码的内存预算）；按文件名自然排序；最多 2000 张，多的不要并在 `truncated` 里写总数。
 

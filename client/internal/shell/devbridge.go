@@ -78,6 +78,9 @@ func (d *DevBridge) SetPicks(local *[]string, outDir *string) {
 	}
 }
 
+// Drop 模拟把这些路径拖进图像处理页（正式运行时是 Wails 的 WindowFilesDropped）。
+func (d *DevBridge) Drop(paths []string) { d.s.dropLocalImages(paths) }
+
 // Invoke 调一个命令。cookie 是页面这次请求带的 Cookie 头：其中的会话 Cookie 放进罐里。
 func (d *DevBridge) Invoke(ctx context.Context, cookie, cmd string, args json.RawMessage) (any, error) {
 	for _, part := range strings.Split(cookie, ";") {

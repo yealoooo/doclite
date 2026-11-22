@@ -11,6 +11,9 @@ package shell
 //     和 Wails 看到的一致），只放行页面和客户端自带的页面实际用到的两种：
 //       Call（object 0）的 CallBinding（method 0），methodName 是 Bridge.Invoke —— 所有命令都走它；
 //       CancelCall（object 10，method 0）—— 运行时取消一个还在进行的 Call（CancellablePromise）。
+//       Window（object 6）的 FilesDropped（method 50，M17-10）—— 文件拖进窗口时运行时把路径和落点交回 Go。页面自己
+//       也能发这个调用（等于自己给路径）：壳只在落点是图像处理页时收下，只当作"本机图片"登记（同对话框选的：只读
+//       图片、只在这一页用），每次写日志；
 //     别的对象、方法一律 403；
 //   - 运行时把超过 512 KB 的请求体分块发（x-wails-chunk-id、-index、-total）：这里先把各块收齐拼好再按上面校验，
 //     放行时把拼好的整个请求体当作一个普通请求交给 Wails（Wails 不再看到分块）；没收齐的块回 200（和 Wails 一样）。
@@ -44,6 +47,10 @@ const (
 	wailsObjectCancelCall = 10
 	wailsMethodCall       = 0 // CallBinding
 	wailsMethodCancel     = 0 // 运行时的 CancelMethod
+	// Window（object 6）的 FilesDropped（method 50，M17-10）：系统把文件拖进窗口时，Wails 先把路径交给运行时的
+	// handlePlatformFileDrop，运行时找到落点的元素后经这个调用交回 Go（messageprocessor_window.go）。
+	wailsObjectWindow       = 6
+	wailsMethodFilesDropped = 50
 
 	// 和 Wails 的 HTTPTransport 一样的上限（transport_http.go）。
 	runtimeMaxBody     = 64 << 20
@@ -104,6 +111,11 @@ func checkRuntimeCall(body []byte) error {
 	case wailsObjectCancelCall:
 		if *req.Method != wailsMethodCancel {
 			return fmt.Errorf("不许调 CancelCall 的方法 %d", *req.Method)
+		}
+		return nil
+	case wailsObjectWindow:
+		if *req.Method != wailsMethodFilesDropped {
+			return fmt.Errorf("不许调 Window 的方法 %d", *req.Method)
 		}
 		return nil
 	}

@@ -156,6 +156,21 @@ func main() {
 		currentBridge().SetPicks(a.Local, a.OutputDir)
 		writeJSON(w, http.StatusOK, nil)
 	})
+	mux.HandleFunc("POST /__devshell/drop", func(w http.ResponseWriter, r *http.Request) {
+		if !sameOrigin(r) {
+			http.Error(w, "只给本页面用", http.StatusForbidden)
+			return
+		}
+		var a struct {
+			Paths []string `json:"paths"`
+		}
+		if json.NewDecoder(r.Body).Decode(&a) != nil {
+			http.Error(w, "参数不对", http.StatusBadRequest)
+			return
+		}
+		currentBridge().Drop(a.Paths)
+		writeJSON(w, http.StatusOK, nil)
+	})
 	mux.HandleFunc("POST /__devshell/bridge_reset", func(w http.ResponseWriter, r *http.Request) {
 		if !sameOrigin(r) {
 			http.Error(w, "只给本页面用", http.StatusForbidden)

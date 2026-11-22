@@ -997,3 +997,14 @@
   2. web `app.config.errorHandler`：组件里没接住的异常写控制台后异步抛到 window（Vue 正式构建里本来只写控制台）；`--smoke` 的 pages 一步靠 window 的 error 事件，以后能发现打不开的页面。
   - 先在没修的客户端上加第 2 条复现出 `/image：TypeError … counts.done`，修后打包的客户端 `--smoke`（含 pages 14 页）通过；client gofmt、vet（含 windows）、`go test ./...`，web build 过；m12-image-batch 8/8、m12-image-edit 13/13。
   - 没验证：别的页面在打包的客户端里点进具体操作后有没有同类问题（pages 一步只打开每页的初始状态）。
+
+## M17-9、M17-10 用户试用时提的两处（2026-11-22）
+
+### [x] M17-9 web：角度、亮度、对比度的滑杆两头加 − / +
+- **结果**（39b780e）：每点一下走一格（角度 0.1°，亮度、对比度 1），到头置灰；连着点算一步，鼠标移出这一行后再点是新的一步。m12-image-edit 13/13（加了断言）。
+
+### [x] M17-10 client + web：本机图片、文件夹可以拖进图像处理页
+- **结果**：窗口 `EnableFileDrop: true`，`WindowFilesDropped` 只收落点是 `data-file-drop-target="image-local"` 的；新命令 `imageops_take_drop`、事件 `imageops:drop`；运行时白名单放行 `Window.FilesDropped`；页面确认后取走、切到本机来源，拖动时描一圈提示。requirements 5.12、第 10 节，BRIDGE.md 同步。
+  - client gofmt、vet（含 windows）、`go test ./...`，web build 过；m12-image-batch 8/8（devshell 的 `/__devshell/drop` 模拟拖放）；打包的客户端 `--smoke`（含 pages）通过。
+  - **没验证**：真的从访达拖文件进打包的客户端（脚本只能模拟到"壳收到路径"这一步之后）；Windows 上打开文件拖放后归类页拖文件夹是否照常（Wails 3.1.0 的说明是不影响，以前的结论是会失效）。
+  - 页面能自己发 `Window.FilesDropped`（等于给路径），是"页面给不了路径"的例外，见 BRIDGE.md。

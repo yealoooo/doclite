@@ -340,6 +340,11 @@ export function setDevshellPicks(base, picks) {
   return devshellPost(base, 'picks', picks)
 }
 
+/** 模拟从系统把这些路径（文件、文件夹）拖进图像处理页（正式运行时是壳的文件拖放，M17-10）。 */
+export function dropOnDevshell(base, paths) {
+  return devshellPost(base, 'drop', { paths })
+}
+
 /** 修图桥换一个空的数据目录（批次记录清空）：每个脚本开头调一次，不受上一次跑剩下的批次影响。 */
 export function resetDevshellBridge(base) {
   return devshellPost(base, 'bridge_reset')
@@ -404,7 +409,7 @@ export async function installImageOpsBridge(page) {
 
     for (const cmd of [
       'imageedit_preview', 'imageedit_save', 'imageedit_detect', 'imageops_pick_local', 'imageops_local_clear', 'imageops_preview', 'imageops_save',
-      'imageops_pick_output_dir', 'imageops_batch_start', 'imageedit_batch_status', 'imageedit_batch_pause', 'imageedit_batch_resume', 'imageedit_batch_undo',
+      'imageops_pick_output_dir', 'imageops_take_drop', 'imageops_batch_start', 'imageedit_batch_status', 'imageedit_batch_pause', 'imageedit_batch_resume', 'imageedit_batch_undo',
     ]) {
       shell.commands[cmd] = (args) => real(cmd, args)
     }

@@ -207,6 +207,16 @@ export function pickLocal(mode: 'files' | 'folder') {
   return invoke<LocalPick>('imageops_pick_local', { mode })
 }
 
+/** 取走拖进图像处理页的本机图片（事件 `imageops:drop` 之后调；文件夹换成直接放在里面的文件）。没有时 `cancelled`。 */
+export function takeDrop() {
+  return invoke<LocalPick>('imageops_take_drop')
+}
+
+/** 有文件从系统拖进了图像处理页（落点是写了 `data-file-drop-target="image-local"` 的元素）。返回取消订阅的函数。 */
+export function onLocalDrop(handler: () => void) {
+  return listen<{ count: number }>('imageops:drop', () => handler())
+}
+
 export function clearLocal() {
   return invoke<null>('imageops_local_clear')
 }

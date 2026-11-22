@@ -53,6 +53,7 @@ func TestRuntimeGuard(t *testing.T) {
 		{"Application.Quit", runtimeReq("POST", "/wails/runtime", "application/json", `{"object":2,"method":2}`), 403},
 		{"Dialog", runtimeReq("POST", "/wails/runtime", "application/json", `{"object":5,"method":4,"args":{}}`), 403},
 		{"Window", runtimeReq("POST", "/wails/runtime", "application/json", `{"object":6,"method":0}`), 403},
+		{"Window.FilesDropped", runtimeReq("POST", "/wails/runtime", "application/json", `{"object":6,"method":50,"args":{"filenames":["/a.jpg"],"x":1,"y":2,"elementDetails":{}}}`), 200},
 		{"Events.Emit", runtimeReq("POST", "/wails/runtime", "application/json", `{"object":3,"method":0,"args":{"name":"x"}}`), 403},
 		{"Call 别的方法", runtimeReq("POST", "/wails/runtime", "application/json", `{"object":0,"method":1,"args":{"call-id":"c","methodName":"doclite/client/internal/shell.Bridge.Invoke"}}`), 403},
 		{"别的绑定方法", runtimeReq("POST", "/wails/runtime", "application/json", `{"object":0,"method":0,"args":{"call-id":"c","methodName":"x.Y.Z"}}`), 403},

@@ -196,8 +196,16 @@ func Run(cfg Config) (int, error) {
 		Hidden:           cfg.Smoke != nil || cfg.Background,
 		InitialPosition:  application.WindowCentered,
 		BackgroundColour: application.NewRGB(255, 255, 255),
-		// 壳不接管文件拖放：页面里的 HTML5 拖放（归类页拖页序）照常工作。往壳里传文件走热文件夹和上传按钮。
-		EnableFileDrop: false,
+		// 文件拖放（M17-10）：只接从系统拖进来的文件，而且只在页面标了 data-file-drop-target 的地方（图像处理页）；
+		// 页面里的 HTML5 拖放（归类页拖文件夹）不受影响。往壳里传文件上传仍走热文件夹和上传按钮。
+		EnableFileDrop: true,
+	})
+	s.window.OnWindowEvent(events.Common.WindowFilesDropped, func(e *application.WindowEvent) {
+		ctx := e.Context()
+		if t := ctx.DropTargetDetails(); t == nil || t.Attributes[dropTargetAttr] != dropTargetImage {
+			return
+		}
+		s.dropLocalImages(ctx.DroppedFiles())
 	})
 	s.window.RegisterHook(events.Common.WindowClosing, s.onWindowClosing)
 	s.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {

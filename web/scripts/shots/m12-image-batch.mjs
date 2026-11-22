@@ -62,7 +62,7 @@ import {
   uploadPage,
   waitCanvas,
 } from '../lib/imageops-shots.mjs'
-import { ALL_CAPABILITIES, resetDevshellBridge, setDevshellPicks } from '../lib/wails-mock.mjs'
+import { ALL_CAPABILITIES, dropOnDevshell, resetDevshellBridge, setDevshellPicks } from '../lib/wails-mock.mjs'
 
 const TMP = process.env.SHOTS_TMP ?? tmpdir()
 // 加选的键：Mac 上 Ctrl 点是右键菜单，用 ⌘。
@@ -529,6 +529,29 @@ const shots = [
     assert(start.args.dest.type === 'local' && start.args.sources.every((s) => s.localId) && existsSync(path.join(ctx.outDir, '扫描_001.jpg')), `batch_start：${JSON.stringify(start.args.dest)}`)
     await page.screenshot({ path: `${OUT}/m17-img-local-saved.png` })
     console.log(`  ✓ 保存… → 下载到本机：输出文件夹里 ${out.length} 个文件（${out[0]} …），不进项目`)
+
+    // 从系统拖进来（M17-10）：两个文件 → 换成这两张；在项目来源时拖一个文件夹 → 切到本机、放进里面的 4 张。
+    await dropOnDevshell(BASE, [path.join(ctx.localDir, '扫描_002.jpg'), path.join(ctx.localDir, '扫描_003.jpg')])
+    // 这一串操作还在：先确认放弃（同点"选择文件…"）。
+    await page.waitForFunction(() => [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].some((e) => e.textContent.includes('放弃这次的操作')), { timeout: 5000 })
+    await page.evaluate(() => {
+      const dlg = [...document.querySelectorAll('[role=dialog],[role=alertdialog]')].find((e) => e.textContent.includes('放弃这次的操作'))
+      ;[...dlg.querySelectorAll('button')].find((b) => b.textContent.trim() === '放弃').click()
+    })
+    await waitList(page, 2)
+    await waitCanvas(page)
+    d = await pageData(page)
+    assert(d.source === 'local' && d.names.join() === '扫描_002.jpg,扫描_003.jpg', `拖进两个文件：${JSON.stringify(d)}`)
+    await click(page, '[data-testid=image-source-kind][data-kind=project]')
+    await page.waitForSelector('[data-testid=image-page][data-source=project]', { timeout: 5000 })
+    await dropOnDevshell(BASE, [ctx.localDir])
+    await page.waitForSelector('[data-testid=image-page][data-source=local]', { timeout: 5000 })
+    await waitList(page, 4)
+    await waitCanvas(page)
+    d = await pageData(page)
+    assert(d.path === '本机 · 4 张' && d.names[0] === '扫描_001.jpg', `在项目来源时拖进一个文件夹：${JSON.stringify(d)}`)
+    assert((await opsCalls(page, 'imageops_take_drop')).length === 2, '每次拖放取一次')
+    console.log('  ✓ 拖进来：两个文件换成这两张；项目来源时拖一个文件夹，切到本机、放进 4 张')
   }),
 
   shell('m17-image-failed', async (page) => {
