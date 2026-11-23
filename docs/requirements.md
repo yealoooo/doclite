@@ -591,7 +591,12 @@
 - 找印章用版面模型（官方 ONNX 约 130 MB，放不进客户端），只放服务端。章框记进参数的 `seals`（原图坐标，一张原图测一次，重新生成不再调服务端；M19-3）；客户端的印章增强、文字增强调检测接口拿章框（M19-6）；客户端编辑器的预览、生成仍在本地算。
 - 硬性规则 11 已改（M19-2）：server 可以解码、检测、处理图片，只在图像接口（以后还有识别、处理流程）里；图像接口不改存着的版本。1.4 的"server 内存不随文件大小增长"同时加了"图像接口的内存有上限"。
 - **已做（M19-2）**：server 引用 `imaging`（读文件头只剩 `imaging/imagehdr` 一份）；推理库加了 Linux x64 一份；找印章用 PP-DocLayoutV3（和 PP-DocLayout_plus-L 比过，见设计 3.3），模型文件约 130 MB 只放本地（`server/models/`，用户 2026-11-23），缺了或对不上只记日志、印章检测不可用；server 的 `internal/imaging` 启动时在后台加载推理库、修图模型（和客户端同一组）和版面模型，报每项能不能用，同时处理的个数和内存预算不等待（503 busy）。还没有接口（M19-4、M19-5）。
-- 接口约定（路径、字段、错误码、上限）在 M19-4、M19-5 动手前写进第 8 节给用户看。
+- **接口约定（草案，2026-11-23 写，等用户确认后做 M19-4、M19-5）**：都要登录，菜单同修图（image、files、scan、review 任一）；不分项目、不存图、不写库、不记审计。
+  - `GET imaging/capabilities` → `{engine, edit_models: {available, reason?}, detectors: [{name: "seals", available, reason?, model?}]}`。`edit_models` 是和客户端同一组的修图模型（自动摆正、纠斜、去黑边、文字增强用），`detectors` 是服务端独有的检测（现在只有 `seals`）。还在加载时等加载完（最多 30 秒）。客户端登录后、换服务器后查；旧服务端 404 = 都不能用。
+  - `POST imaging/detect`：multipart，字段按序各一次：`what`（逗号隔开，现在只认 `seals`）、`image`（最后；格式同上传：JPEG、PNG、TIFF、BMP、GIF、WebP 的单页图）。→ `{width, height, results: {seals: {status: "ok" | "unavailable", reason?, model?, items: [{x, y, w, h, score}]}}}`：坐标是这张图按文件里的方向转正后的像素，`width`、`height` 也是转正后的；只返回问了的项，一项用不了不影响别的项。
+  - `POST imaging/process`：multipart，字段按序：`settings`（可选，JSON，同 `edit_ops.settings`，≤ 4 KiB）、`ops`（JSON 数组，同客户端的操作列表 `client/BRIDGE.md`"操作 Op"）、`image`（最后，原图）。→ `multipart/mixed` 两段：先是 JSON `{edit_ops: {engine, settings}, results: [{status, reason?, value?}], output: {mime, width, height}}`（`results` 和 `ops` 一一对应，状态 `applied`、`nothing`、`not_applicable`、`unavailable`），后是图（格式、ICC、EXIF、DPI 同客户端保存）。传进来的 `engine` 不看，总按当前的算。
+  - 错误：400 `invalid_input`（字段缺、顺序错、`what` 不认识、`settings`、`ops` 不对，`details` 写哪里不对）、400 `invalid_image`（解不了、多页、像素超过 `MAX_IMAGE_PIXELS`）、413 `payload_too_large`（超过 `MAX_UPLOAD_BYTES`，或处理要的内存超过整个预算）、503 `busy`（同时在处理的满了或内存预算不够，带 `Retry-After`，稍后重试）；401、403 照常。
+  - 上限：同时处理 `IMAGING_CONCURRENCY` 个（默认 CPU 核数的一半），内存 `IMAGING_MEMORY_MB`（默认 1536）。找印章一次一个（模型大，约 0.6～2 秒一页）。
 
 **服务端文字识别（M19-7 起）**
 
@@ -663,6 +668,7 @@
 | POST folders/{id}/files · files:check · files/{fid}/rescan · GET projects/{pid}/rescans | scan 或 files | 上传、预检、重扫、待重扫 |
 | POST files/{fid}/edit · files/{fid}/restore（M12） | image、files、scan、review 任一 | 修图出新版本、恢复旧版本（5.12） |
 | POST files/batch · GET files/{fid}/snapshots | 登录 | 图片、版本（M12 加字段，见 5.12；batch 每项的 `edited` 是 M12-4c 加的） |
+| GET imaging/capabilities · POST imaging/detect · imaging/process（M19-4、M19-5，草案） | image、files、scan、review 任一 | 服务端图像接口：能力、检测、处理（5.14） |
 | GET files/{fid}/logs | files | 日志 |
 | POST projects/{pid}/review-assignments · review-assignments/{id}/reassign · projects/{pid}/review-assignments:reassign · GET …/reviewers · …/review-summary · …/review-assignments | review_assign | 分配、改派、查询 |
 | GET me/reviews · POST files/{fid}/review · projects/{pid}/reviews:approve | review | 我的审核、审、批量通过（M12 起可带 snapshot_ids） |
