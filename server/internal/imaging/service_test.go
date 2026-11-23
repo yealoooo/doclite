@@ -3,12 +3,16 @@ package imaging
 import (
 	"context"
 	"errors"
+	"image"
+	"image/png"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
 	"doclite/imaging/layout"
 )
 
@@ -105,4 +109,50 @@ func TestCapabilitiesNoLayoutModel(t *testing.T) {
 	if caps[0].Name != CapSeals || caps[0].Available || caps[0].Reason != layout.ReasonMissing || caps[0].Model != layout.ModelName {
 		t.Fatalf("印章检测：%+v", caps[0])
 	}
+}
+
+// 处理的时限（Options.ProcessTimeout）：到了是 ErrTimeout（接口回 503 busy），名额和预算还回去；客户端断开（ctx 取消）不是超时。
+// 能做完的照常交给 deliver，deliver 返回之前名额一直占着。
+func TestProcessTimeout(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "page.png")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(f, image.NewGray(image.Rect(0, 0, 300, 400))); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	ops := []imageops.Op{}
+	s := NewService(Options{Concurrency: 1, ProcessTimeout: time.Nanosecond}, nil)
+	s.Start()
+	if err := s.Process(context.Background(), path, imageedit.Settings{}, ops, func(*imageops.Processed) error { return nil }); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("超时：%v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var ee *imageedit.Error
+	if err := s.Process(ctx, path, imageedit.Settings{}, ops, func(*imageops.Processed) error { return nil }); errors.Is(err, ErrTimeout) ||
+		!errors.As(err, &ee) || ee.Code != imageedit.CodeCanceled {
+		t.Fatalf("客户端断开：%v", err)
+	}
+	s = NewService(Options{Concurrency: 1}, nil)
+	s.Start()
+	err = s.Process(context.Background(), path, imageedit.Settings{}, ops, func(p *imageops.Processed) error {
+		if _, err := s.Acquire(0); !errors.Is(err, ErrBusy) {
+			t.Errorf("deliver 时名额应当还占着：%v", err)
+		}
+		if p.Width != 300 || p.Height != 400 || len(p.Data) == 0 {
+			t.Errorf("结果：%d×%d", p.Width, p.Height)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := s.Acquire(0)
+	if err != nil {
+		t.Fatalf("做完之后名额应当还回来：%v", err)
+	}
+	l.Release()
 }

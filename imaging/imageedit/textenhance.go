@@ -227,15 +227,32 @@ func textModelScale(scale float64, info imagehdr.Info) float64 {
 	return min(1, float64(PreviewLongEdge)/float64(long)) / scale
 }
 
-// textLines 是 r 上的文字行（坐标是 r 的像素）：模型用不了、出错时是 model_unavailable。
-func (e *Env) textLines(r *Raster, scale float64, info imagehdr.Info) ([]TextBox, error) {
+// TextEnhanceAvailable 是这个 Env 能不能做文字增强（要文字检测模型；等模型加载完）：不能时 reason 是给人看的原因，和生成时报的
+// model_unavailable 的话一样。调用方要在生成之前先知道时用（服务端的处理接口把这一步记 unavailable、照常出图，M19-5）。
+func (e *Env) TextEnhanceAvailable() (ok bool, reason string) {
+	if err := e.textModelError(); err != nil {
+		return false, err.Msg
+	}
+	return true, ""
+}
+
+// textModelError 是文字检测模型用不了时的 model_unavailable（能用时为 nil）。
+func (e *Env) textModelError() *Error {
 	if e.models == nil {
 		err := errorf(CodeModelUnavailable, "没有文字检测模型，不能做文字增强")
 		err.NoModels = true
-		return nil, err
+		return err
 	}
 	if ok, reason := e.models.Available(); !ok {
-		return nil, errorf(CodeModelUnavailable, "文字检测模型用不了：%s，不能做文字增强", reason)
+		return errorf(CodeModelUnavailable, "文字检测模型用不了：%s，不能做文字增强", reason)
+	}
+	return nil
+}
+
+// textLines 是 r 上的文字行（坐标是 r 的像素）：模型用不了、出错时是 model_unavailable。
+func (e *Env) textLines(r *Raster, scale float64, info imagehdr.Info) ([]TextBox, error) {
+	if err := e.textModelError(); err != nil {
+		return nil, err
 	}
 	small := r
 	if f := textModelScale(scale, info); f < 0.99 {

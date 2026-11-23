@@ -90,6 +90,12 @@ const (
 	pairK = 2.5
 	// fillRing：填色取外接框外第几圈像素的平均。
 	fillRing = 3
+	// 去噪点的上限（M19-5 审查：密密麻麻的小点——网点、底纹、撒盐的噪点——每个点一条记录，检查范围按毫米放大，内存和时间都没有
+	// 上界）。正常的页（字、标点、零星的噪点）离它们很远（见 [despeckle]）：
+	//   - 墨块（分块时的临时块号）超过 像素数 / despeckleBlobArea 个：整页不去噪点；
+	//   - 检查候选（算芯、看孤立、成串、成对）扫过的像素和比较的次数超过 像素数 × despeckleWorkPerPx：停下，剩下的候选不去。
+	despeckleBlobArea  = 32
+	despeckleWorkPerPx = 64
 
 	// autoPaper：自动阈值不低于纸面亮度（亮度的中位数）× autoPaper/256（Otsu 在浅色字上切得太低）。
 	autoPaper = 192
@@ -144,12 +150,22 @@ func (st Settings) hasCleanup() bool {
 		st.Adjust != nil || st.Grayscale || st.Sharpen != nil
 }
 
-// pxPerMM 是图上每毫米的像素数：原图 DPI（没有按 300）× 缩小的比例（全尺寸是 1）。
+// pxPerMM 是图上每毫米的像素数：原图 DPI（没有按 300，超过 MaxAlgorithmDPI 的按它）× 缩小的比例（全尺寸是 1）。
 func pxPerMM(dpi int, scale float64) float64 {
+	return float64(algorithmDPI(dpi)) / 25.4 * scale
+}
+
+// MaxAlgorithmDPI 是算法按毫米换算像素时 DPI 的上限（M19-5 审查）：文件里写的 DPI 不可信（PNG 的 pHYs 能写到上亿 dpi），按毫米定的
+// 尺寸（锐化的 σ、去噪点的范围、文字增强的半径、纸色格子……）跟着放大，内存、时间都没有上界。真实的扫描件（档案 300–600 dpi，
+// 平板扫描仪的光学分辨率最高 4800）都不超过它，结果不变；写进输出的 DPI 照抄原图，不受它影响。
+const MaxAlgorithmDPI = 4800
+
+// algorithmDPI 是算法用的 DPI：没写（≤ 0）按 defaultDPI，超过 MaxAlgorithmDPI 的按它。
+func algorithmDPI(dpi int) int {
 	if dpi <= 0 {
-		dpi = defaultDPI
+		return defaultDPI
 	}
-	return float64(dpi) / 25.4 * scale
+	return min(dpi, MaxAlgorithmDPI)
 }
 
 // cleanup 按 st 在 r 上依次去噪点、背景白化、印章增强（M18-4a）、文字增强（M18-4b）、亮度对比度（M13）、灰度（M13）、
@@ -172,7 +188,9 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 	if st.Despeckle != nil || whiten {
 		bg := estimateBackground(r, mm)
 		if st.Despeckle != nil {
-			despeckle(r, bg, despeckleMM[*st.Despeckle]*mm, mm)
+			if why := despeckle(r, bg, despeckleMM[*st.Despeckle]*mm, mm); why != "" && e.log != nil {
+				e.log.Info("去噪点："+why, "w", r.W, "h", r.H)
+			}
 		}
 		if whiten {
 			whitenRaster(r, bg, whitenLUT[*st.Whiten], whitenCurve[*st.Whiten].white, seal, seals)
@@ -825,13 +843,18 @@ type component struct {
 }
 
 // despeckle 就地去噪点（算法见文件开头）。maxSize 是这一档的尺寸（像素，芯的外接框的长边不超过它的是候选），
-// mm 是每毫米的像素数。
-func despeckle(r *Raster, bg *background, maxSize, mm float64) {
+// mm 是每毫米的像素数。墨块太多、检查的量太大时（despeckleBlobArea、despeckleWorkPerPx）不做或只做了一部分，返回原因（记日志用）。
+func despeckle(r *Raster, bg *background, maxSize, mm float64) (skipped string) {
 	w, h := r.W, r.H
-	labels, comps := labelInk(r, bg)
-	if len(comps) <= 1 {
-		return
+	labels, comps, ok := labelInk(r, bg, max(1<<12, w*h/despeckleBlobArea))
+	if !ok {
+		return "墨块太多（网点、底纹或满是噪点），这一页不去噪点"
 	}
+	if len(comps) <= 1 {
+		return ""
+	}
+	// work 是检查候选扫过的像素和比较的次数，超过 budget 就停下。
+	work, budget := int64(0), int64(despeckleWorkPerPx)*int64(w)*int64(h)+1<<20
 	// 候选：芯（比纸色和块里最暗的中间还暗的像素，大致是肉眼看到的点）的外接框的长边不超过 maxSize（多给 1 像素，
 	// 像素取整）。整个块已经比 maxSize 大很多的不用算芯。
 	cand := make([]bool, len(comps))
@@ -841,6 +864,9 @@ func despeckle(r *Raster, bg *background, maxSize, mm float64) {
 		c := &comps[id]
 		if max(c.x1-c.x0, c.y1-c.y0)+1 > 2*limit+4 {
 			continue
+		}
+		if work += int64(c.x1-c.x0+1) * int64(c.y1-c.y0+1); work > budget {
+			return "要检查的小块太多，这一页不去噪点"
 		}
 		c.size = coreSize(r, labels, int32(id), c, bg)
 		if c.size <= limit {
@@ -858,6 +884,7 @@ func despeckle(r *Raster, bg *background, maxSize, mm float64) {
 		x0, y0 := max(0, c.x0-g), max(0, c.y0-g)
 		x1, y1 := min(int32(w-1), c.x1+g), min(int32(h-1), c.y1+g)
 		for y := y0; y <= y1; y++ {
+			work += int64(x1 - x0 + 1)
 			row := labels[int(y)*w : int(y+1)*w]
 			for x := x0; x <= x1; x++ {
 				if l := row[x]; l > 0 && !cand[l] {
@@ -883,6 +910,7 @@ func despeckle(r *Raster, bg *background, maxSize, mm float64) {
 		bx, by := int(a.x0+a.x1)/2/bucket, int(a.y0+a.y1)/2/bucket
 		for j := max(0, by-1); j <= min(bh-1, by+1); j++ {
 			for i := max(0, bx-1); i <= min(bw-1, bx+1); i++ {
+				work += int64(len(buckets[j*bw+i]))
 				for _, o := range buckets[j*bw+i] {
 					if o == id {
 						continue
@@ -909,6 +937,7 @@ func despeckle(r *Raster, bg *background, maxSize, mm float64) {
 		count := 0
 		for j := max(0, by-1); j <= min(bh-1, by+1); j++ {
 			for i := max(0, bx-1); i <= min(bw-1, bx+1); i++ {
+				work += int64(len(buckets[j*bw+i]))
 				for _, o := range buckets[j*bw+i] {
 					if o == id {
 						continue
@@ -935,11 +964,16 @@ func despeckle(r *Raster, bg *background, maxSize, mm float64) {
 		}
 		return false
 	}
+	// 先看成串、再看成对（结果和先看成对一样：两者都只读候选的记录；网点、底纹里成串的一下就找到，省得逐个比成对）。
 	for _, id := range list {
-		if isolated(id) && !paired(id) && !chained(id) {
+		if work > budget {
+			return "要检查的小块太多，只去了一部分噪点"
+		}
+		if isolated(id) && !chained(id) && !paired(id) {
 			fillComponent(r, labels, id, comps[id], bg)
 		}
 	}
+	return ""
 }
 
 func abs32(v int32) int32 {
@@ -950,10 +984,10 @@ func abs32(v int32) int32 {
 }
 
 // labelInk 给墨（亮度 < 纸色 × inkRatio/256）按 8 连通分块：labels 是每个像素的块号（0 不是墨），comps[id] 是块的
-// 外接框和像素数（comps[0] 不用）。两遍扫描加并查集，块号按第一次出现的顺序。
-func labelInk(r *Raster, bg *background) ([]int32, []component) {
+// 外接框和像素数（comps[0] 不用）。两遍扫描加并查集，块号按第一次出现的顺序。临时块号超过 maxBlobs 个时停下，ok 为 false。
+func labelInk(r *Raster, bg *background, maxBlobs int) (labels []int32, comps []component, ok bool) {
 	w, h := r.W, r.H
-	labels := make([]int32, w*h)
+	labels = make([]int32, w*h)
 	base := bg.rows(w, h)
 	nc := bg.nc
 	// 先并行标出墨（1），再顺序编号。
@@ -1022,6 +1056,9 @@ func labelInk(r *Raster, bg *background) ([]int32, []component) {
 				}
 			}
 			if l == 0 {
+				if len(parent) > maxBlobs {
+					return nil, nil, false
+				}
 				l = int32(len(parent))
 				parent = append(parent, l)
 			}
@@ -1030,7 +1067,7 @@ func labelInk(r *Raster, bg *background) ([]int32, []component) {
 	}
 	// 压成连续的块号，统计外接框和像素数。
 	remap := make([]int32, len(parent))
-	comps := []component{{}}
+	comps = []component{{}}
 	for i := 1; i < len(parent); i++ {
 		root := find(int32(i))
 		if remap[root] == 0 {
@@ -1053,7 +1090,7 @@ func labelInk(r *Raster, bg *background) ([]int32, []component) {
 			c.minL = min(c.minL, int32(pixLuma(r, y*w+x)))
 		}
 	}
-	return labels, comps
+	return labels, comps, true
 }
 
 // coreSize 是块 id 的"芯"的外接框的长边：块里亮度 ≤ （纸色 + 最暗的）/ 2 的像素。纸色取块中心所在格子的。

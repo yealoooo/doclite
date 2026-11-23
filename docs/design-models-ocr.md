@@ -354,7 +354,7 @@
       到位）。位深、颜色类型、tRNS、SOF 用 `imagehdr.ReadCoding` 读。常见的基线 JPEG、普通 PNG、WebP、BMP、普通 TIFF 的估算逐字节不变；这几类
       图在客户端的 too_large 门槛跟着变低（更保守）。
 
-### 5.5 图片处理接口（M19-5）
+### 5.5 图片处理接口（M19-5，已做）
 
 - `POST /api/imaging/process`，multipart：
   - `image`：原图（参数都是相对它说的）；
@@ -373,6 +373,77 @@
 - **两边一致**：同一台机器上，同样的原图、参数和操作，处理接口和客户端出的图逐字节一样（同一套 `imaging` 代码；API 测试对照 `imaging`
   直接生成的结果）。不同 CPU 上模型的结果可能有极细微差别（同 requirements 5.14）。
 - 不存、不建版本。限制同检测接口；全尺寸 A4 300 dpi 一张估计一两秒（要实测）。路径、字段动手前给用户看。
+- **M19-5 的做法**（约定用户 2026-11-23 确认过，细节写进 requirements 5.14）：
+  - imaging（只加导出，已有函数的行为不变）：`imageops.NewJob(env, 原图路径, 现在的参数, ops)` → `Job.Need()`（就是 `Env.Generate`
+    自己占预算的数）→ `Job.Run(ctx)` → `Processed{Product, Results}`。做法同客户端批量处理的 `generateAndDeliver`：`Prelim` 定初始参数
+    → `Env.Generate`，`Prepare` 里在缩小图上 `Compose`（`manual = true`，同单页编辑；检测器是 `Preview.Detector()`，不缓存；印章用 Env
+    的检测器）；`binarize` 的 `value` 填全尺寸生成实际用的阈值。为它加的导出：`Source.GenerateEstimate(st, withPrepare)`（`Generate`
+    改用它算，数不变）、`Env.TextEnhanceAvailable()`（和生成时报 `model_unavailable` 同一个判断、同样的话）、`imageedit.UnknownSettingsKeys`
+    （按 `Settings` 的 JSON 标签逐层找不认识的键，大小写同 encoding/json；`ParseSettings` 本来就拒绝未知键，只是说不出是哪个）。
+    `Compose` 的循环挪进内部的 `composeSkip`（多一个"这一步跳过、结果记什么"的参数；`Compose` 照旧只跳过批量里非 current 页的【手动】操作）。
+  - 模型用不了：`NewJob` 时原图不是 1 位黑白、ops 里有文字增强、`TextEnhanceAvailable` 说不能用 → 合成时跳过文字增强（结果
+    `unavailable`、原因同生成时的话，不写进参数、不为它找印章，`Prelim` 也不算它，所以输出格式、内存按没有它定）；模型说能用、
+    `Generate` 才报 `model_unavailable`（推理出错）时同样跳过、重做一次；起点参数里本来就有文字增强时生不成图（503 `model_unavailable`）。
+    合成出错的"第几个操作"按原来的 ops 数（跳过的也算）。
+  - server `internal/imaging`：`Service.Process(ctx, 路径, 参数, ops, deliver)` = `NewJob` → `Acquire(Job.Need())`（不等待）→ `Job.Run`
+    （最多 `ProcessTimeout` = 3 分钟，同客户端批量的 `generateTimeout`；超时是 `ErrTimeout`，接口回 503 busy）→ `Lease.Shrink(生成的图
+    的字节)` → `deliver`（写响应，写完才还名额）。M20 的任务可以直接调它（deliver 里存成新版本）。超时只在解码时、合成前后生效：
+    合成里的检测器、之后的生成和编码没有 ctx。
+  - handler（`process.go`）：字段读法和检测接口共用一个 `receive`（加了可选字段；文本字段太长、不是 UTF-8 也写 `details.field`），
+    `settings` 先用 `UnknownSettingsKeys` 查再 `ParseSettings`，`ops` 用 `imageops.Parse`，都在收图之前；`ops` 上限 16 KiB（50 个操作
+    加 30 个擦除框写满约 5 KB）。响应用 `mime/multipart` 写，开始写之后的错误（客户端断开）只记日志。错误分类和检测接口共用
+    `imagingError`，另加 `*imageops.Error` → 400 `details.field: ops`、`invalid_settings` → 400 `details.field: settings`、
+    `model_unavailable` → 503。
+  - 依赖对齐：server 的 `golang.org/x/image` 从 v0.44.0 升到 v0.45.0（同客户端；v0.45 改了无损 WebP 的解码 `vp8l`）。`golang.org/x/sys`
+    没升：v0.48.0 要 `go 1.26.0`，`go get` 会把 server 的 go 版本一起改成 1.26（server 要 Go 1.25，见 5.1）；而 x/sys 只有
+    `imaging/infer` 的 Windows 加载代码用，Linux、macOS 的 server 根本不编进去，不影响"同样的图、同样的参数结果一样"。
+  - 测试：imaging 的 `imageops/process_test.go`（假模型：和客户端做法逐字节一样、`Need` 正好是 `Generate` 占的数、模型用不了的几种、
+    1 位黑白、印章测不了、取消）、`imageedit` 加了 `UnknownSettingsKeys`、`TextEnhanceAvailable` 的用例；API 测试 4 个
+    （`imaging_process_test.go`）：彩色、灰度、1 位黑白 9 页各一组操作，和测试里直接用 imaging 生成的逐字节一样（图、`edit_ops`、
+    `results`），返回的参数原样再处理出同一张图；测不出 `nothing`；没配推理库时文字增强、印章增强 `unavailable`、照常出图；各种 400、
+    413、415、503；版面模型的用例要 `LAYOUT_MODEL_PATH`。审查后又加了：imaging 的 `imageedit/limits_test.go`（DPI 封顶、锐化和弯曲矫正的
+    缓冲不超过估算、章框按段、去噪点的两个上限、极宽的图整张生成分配的不超过估算）、server 的 `handler_test.go`（错误怎么换：超时
+    503、模型 503、客户端断开 499……）、`service_test.go` 的时限，API 测试 `TestImagingProcessHostile`（离谱 DPI、极宽带网格 413、
+    极高 20 个章框、慢读断开后名额还回来）。
+  - 实测（M3 Pro，29080，带模型）：1240×1754 的扫描页 0.15～1.1 秒（找印章的那张 1.1 秒），A4 300 dpi 彩色（摆正、纠斜、去黑边、去底色、
+    印章增强、文字增强）1.5 秒，都含上传。同时 8 张 A4：内存预算（1536 MB）只够 4 张，另 4 张马上 503；收下的 4 张 1.4～3.4 秒（版面
+    模型一次跑一个）。进程空闲约 0.5 GB，那一轮的峰值 RSS 约 1.49 GB。
+  - **独立审查后修的**（审查员用随机输入和极端样本实测 Need 和堆峰值）：
+    - DPI 没有上限：PNG 的 pHYs 能写到上亿 dpi，按毫米换算的尺寸（锐化的 σ、去噪点的检查范围和分桶、文字增强的半径……）跟着放大，
+      600×600 的图开锐化 15 秒没做完、峰值 1.7 GB 往上涨。改成算法用的 DPI 封顶 `imageedit.MaxAlgorithmDPI` = 4800（`pxPerMM` 一处，
+      客户端、服务端一起生效；写进结果的 DPI 照抄），同一张图 25 ms 做完。
+    - 估算没算到的和边长成正比的缓冲：锐化每段按 64 行分配（800 万×3 的图实际 1.2 GB、估算 347 MB）→ 段的缓冲按这一段的行数分配，
+      估算加 `sharpenBuffers`；弯曲矫正每列 88 字节、每行 40 字节（同图 778 MB）→ 估算加 `dewarpBuffers`（这张图现在 413）；两项都只加
+      超出 16 MB 余量的部分（`imgdecode.BeyondSlack`），正常的页估算不变。章框每行一个切片、每个框每行 append 一次（200 万行、20 个
+      一样的框 1.26 GB）→ `sealZones` 改成按框的上下边分段存（最多 41 段），每行查段。
+    - 去噪点：密密麻麻的小点（撒盐的 6000×6000：900 万块，峰值 1 GB、87 秒）。没有按最坏情况加进估算（那样每页开去噪点估算都要涨
+      一大截），选了两个上限：分块时临时块号超过像素数的 1/32 就整页不去（网点、底纹、满页噪点本来也不该当"孤立的小点"去；这时
+      除了块号表之外的记录不超过约 2.5 字节/像素，在原来的估算里）；检查候选（算芯、看孤立、成串、成对）扫过的像素和比较的次数
+      超过像素数的 64 倍就停下、剩下的不去。都记日志。样本上（扫描页、合成页，小、大两档）块数最密的是 1/280，检查的量最多是像素数
+      的 0.7 倍，离上限很远。另外先看成串、再看成对（结果一样：两者都只读候选的记录；网点里成串的一下就找到）。预览是缩小图，
+      块数和整张不一样：碰到上限的页（只有上面这种）预览里去了、保存时没去是可能的，正常的页不会。
+    - 写响应没有超时：客户端连着不读，Write 一直阻塞，名额和预约一直占着。响应改成带 `Content-Length`（分隔线、JSON 先拼好，图原样
+      接在中间），每写 256 KB 之前把写截止时间推到 60 秒后（`Options.WriteIdle`），写完 Flush 再清掉（同一个连接的下一个请求不受影响）。
+    - `Lease.Shrink` 按 `cap(Data)`（JPEG 编码先按像素数的一半分配，len 13.8 MB 时 cap 20 MB）；起点参数里有文字增强、修图模型没装或
+      加载不了时 `NewJob` 就报 `model_unavailable`（不占预约、不解码、不找印章）；`Job.Need()` 总是 `NewJob` 时的数（重做时 Generate
+      占的只会更少）；处理时限做成 `Options.ProcessTimeout`（默认 3 分钟），测试里改短。
+    - 改前改后（`imageops.Job`，1536 MB 预算；"峰值"是堆分配的峰值）：
+
+      | 图、操作 | 改前 Need / 峰值 / 耗时 | 改后 |
+      |---|---|---|
+      | 600×600 灰度、1016 万 dpi、锐化大 | 129 MB / 1.76 GB 还在涨 / 15 秒没做完 | 129 MB / 2 MB / 25 ms |
+      | 2400×2400 点阵、254 万 dpi、去噪点大 | — / — / 60 秒没做完 | 193 MB / 34 MB / 0.22 秒 |
+      | 800 万×3 灰度、锐化大 | 347 MB / 1.2 GB / 0.8 秒 | 775 MB / 274 MB / 0.8 秒 |
+      | 800 万×3 灰度、2×2 弯曲网格 | 347 MB / 778 MB / 0.6 秒 | 1782 MB：超过预算，413 |
+      | 3×200 万彩色、20 个一样的整图章框、印章增强 | 243 MB / 1.26 GB / 1.1 秒 | 243 MB / 55 MB / 0.27 秒 |
+      | 6000×6000 撒盐（900 万块）、去噪点 | 539 MB / 1.07 GB / 87 秒 | 539 MB / 192 MB / 0.35 秒（整页不去） |
+      | 9000×9000 撒盐、去噪点 | 1054 MB / 推算 2.1 GB / 推算 200 秒 | 1054 MB / 436 MB / 0.7 秒（整页不去） |
+      | 6000×6000、每 6 像素一个点（块数刚在上限以下）、去噪点大 | — | 539 MB / 336 MB / 3.3 秒 |
+      | 同上、4800 dpi | — | 539 MB / 340 MB / 1.9 秒（检查的量到上限停下） |
+
+      正常的页估算不变：A4 300 dpi 彩色（`jpeg-rgb.jpg`）各项开满 456.7 MB、A3 300 dpi 彩色 672.5 MB，改前改后一样；样本（扫描页、
+      各种格式）× 11 组参数一共 352 张，生成的图和估算改前改后逐字节一样。估算变了的只有极宽、极高的图开弯曲矫正、锐化（客户端的
+      too_large 门槛跟着变），以及很宽的图开锐化：宽约 6000 像素以上（看 DPI 和档位）才超出余量，A3 600 dpi（7016 宽）开大档锐化多 2.4 MB。
 
 ### 5.6 客户端改用章框（M19-6）
 

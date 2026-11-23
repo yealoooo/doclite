@@ -188,8 +188,8 @@ func TestSealZonesFollowGeometry(t *testing.T) {
 			t.Fatal(err)
 		}
 		z := tc.st.sealZonesAt(sealInfo, geo.W, geo.H)
-		if len(z.rows) != out.H {
-			t.Fatalf("%s：%d 行，图有 %d 行", tc.name, len(z.rows), out.H)
+		if z.h != out.H {
+			t.Fatalf("%s：%d 行，图有 %d 行", tc.name, z.h, out.H)
 		}
 		rx0, ry0, rx1, ry1 := out.W, out.H, -1, -1 // 红像素的外接框
 		for y := 0; y < out.H; y++ {
@@ -208,8 +208,8 @@ func TestSealZonesFollowGeometry(t *testing.T) {
 			t.Fatalf("%s：图上没有红章", tc.name)
 		}
 		zx0, zy0, zx1, zy1 := out.W, out.H, -1, -1
-		for y, s := range z.rows {
-			for _, sp := range s {
+		for y := range z.h {
+			for _, sp := range z.row(y) {
 				zx0, zy0, zx1, zy1 = min(zx0, sp[0]), min(zy0, y), max(zx1, sp[1]-1), max(zy1, y)
 			}
 		}
@@ -269,20 +269,22 @@ func TestSealEnhanceInsideBoxes(t *testing.T) {
 	}
 }
 
-// invert 是 z 以外的部分（w 宽）：diffOutside(…, invert(z)) 只看 z 里面。
+// invert 是 z 以外的部分（w 宽）：diffOutside(…, invert(z)) 只看 z 里面。每行一段。
 func invert(z *sealZones, w int) *sealZones {
-	out := &sealZones{rows: make([][][2]int, len(z.rows))}
-	for y, s := range z.rows {
+	out := &sealZones{h: z.h}
+	for y := range z.h {
+		var row [][2]int
 		x := 0
-		for _, sp := range s {
+		for _, sp := range z.row(y) {
 			if sp[0] > x {
-				out.rows[y] = append(out.rows[y], [2]int{x, sp[0]})
+				row = append(row, [2]int{x, sp[0]})
 			}
 			x = sp[1]
 		}
 		if x < w {
-			out.rows[y] = append(out.rows[y], [2]int{x, w})
+			row = append(row, [2]int{x, w})
 		}
+		out.ys, out.spans = append(out.ys, y), append(out.spans, row)
 	}
 	return out
 }

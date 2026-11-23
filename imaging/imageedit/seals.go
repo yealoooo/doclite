@@ -99,10 +99,25 @@ func sameSeals(a, b []SealBox) bool {
 
 // ---- 生成：章框换到印章增强这一步的图上 ----
 
-// sealZones 是章框在某一步的图上的位置：rows[y] 是第 y 行落在框里的区间 [x0, x1)（按 x 排、不重叠）。nil 表示参数里没有 seals
-// （按颜色、整张都算）。
+// sealZones 是章框在某一步的图上的位置：图的 h 行按框的上下边分成几段，同一段里各行落在框里的区间一样；spans[i] 是从第 ys[i] 行
+// 到下一段之前各行的区间 [x0, x1)（按 x 排、不重叠，ys 升序、ys[0] = 0）。不按行存（M19-5 审查：极高的图上每行一个切片、相同的
+// 20 个框每行 append 20 次，比图本身还大）：段数最多 2·MaxSeals + 1。nil 表示参数里没有 seals（按颜色、整张都算）。
 type sealZones struct {
-	rows [][][2]int
+	h     int
+	ys    []int
+	spans [][][2]int
+}
+
+// row 是第 y 行落在框里的区间（y 在图外时为空）。
+func (z *sealZones) row(y int) [][2]int {
+	if y < 0 || y >= z.h || len(z.ys) == 0 {
+		return nil
+	}
+	i, found := slices.BinarySearch(z.ys, y)
+	if !found {
+		i--
+	}
+	return z.spans[i]
 }
 
 // sealZonesAt 把 st.Seals 换到印章增强这一步的图上（算法见文件开头）。w×h 是 [Env.Render] 里旋转、纠斜、弯曲矫正之后、擦除和
@@ -117,7 +132,8 @@ func (st Settings) sealZonesAt(info imagehdr.Info, w, h int) *sealZones {
 		x0, y0, x1, y1 := scaleRect(c, w, h, gw, gh)
 		ox, oy, zw, zh = x0, y0, x1-x0, y1-y0
 	}
-	z := &sealZones{rows: make([][][2]int, zh)}
+	var boxes [][4]int // 换过去的框 [x0, y0, x1, y1)
+	cuts := []int{0, zh}
 	for _, b := range st.Seals {
 		fx0, fy0, fx1, fy1, ok := st.sealGeometry(b, info.Width, info.Height)
 		if !ok {
@@ -125,15 +141,25 @@ func (st Settings) sealZonesAt(info imagehdr.Info, w, h int) *sealZones {
 		}
 		x0, y0, x1, y1 := scaleBox(fx0, fy0, fx1-fx0, fy1-fy0, w, h, gw, gh)
 		x0, y0, x1, y1 = max(x0-ox, 0), max(y0-oy, 0), min(x1-ox, zw), min(y1-oy, zh)
-		if x0 >= x1 {
+		if x0 >= x1 || y0 >= y1 {
 			continue
 		}
-		for y := y0; y < y1; y++ {
-			z.rows[y] = append(z.rows[y], [2]int{x0, x1})
-		}
+		boxes = append(boxes, [4]int{x0, y0, x1, y1})
+		cuts = append(cuts, y0, y1)
 	}
-	for y, s := range z.rows {
-		z.rows[y] = mergeSpans(s)
+	slices.Sort(cuts)
+	cuts = slices.Compact(cuts)
+	z := &sealZones{h: zh}
+	for i := 0; i+1 < len(cuts); i++ {
+		y := cuts[i]
+		var s [][2]int
+		for _, b := range boxes {
+			if b[1] <= y && y < b[3] {
+				s = append(s, [2]int{b[0], b[2]})
+			}
+		}
+		z.ys = append(z.ys, y)
+		z.spans = append(z.spans, mergeSpans(s))
 	}
 	return z
 }
@@ -190,7 +216,7 @@ func (z *sealZones) empty() bool {
 	if z == nil {
 		return false
 	}
-	for _, s := range z.rows {
+	for _, s := range z.spans {
 		if len(s) > 0 {
 			return false
 		}
@@ -203,7 +229,7 @@ func (z *sealZones) cursor(y int) spanCursor {
 	if z == nil {
 		return spanCursor{all: true}
 	}
-	return spanCursor{sp: z.rows[y]}
+	return spanCursor{sp: z.row(y)}
 }
 
 // spanCursor 依次（x 不减小）回答 x 在不在一行的区间里；all 时都在。

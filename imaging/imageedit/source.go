@@ -48,7 +48,7 @@ func (e *Env) Open(path string) (*Source, error) {
 // 不 ×2）
 // → 编码：JPEG、PNG 彩色要一份
 // RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，封面的 RGBA 在编码之前用完）。取最大的
-// 那段 ×2（Go 的垃圾回收留的余量）+ 16 MB。
+// 那段 ×2（Go 的垃圾回收留的余量）+ 16 MB，和边长成正比的缓冲超出 16 MB 的部分另加（M19-5）。
 func (s *Source) Estimate(out Output, st Settings) int64 {
 	px := min(int64(s.Info.Width)*int64(s.Info.Height), 1<<40)
 	work := px * int64(workChannels(s.Info, st))
@@ -79,7 +79,17 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 			clean += px
 		}
 	}
-	return max(s.src.DecodeEstimate()+2*work, 2*max(geo, encode, clean)+16<<20+model)
+	// 和边长成正比的缓冲（弯曲矫正每行每列的插值记录、锐化每段的模糊缓冲；M19-5 审查）：正常的页只有几百 KB 到几 MB，在固定
+	// 余量里；极宽、极高的图超出余量的部分另加（同 ×2）。旋转之后的尺寸是上限（裁掉只会更小）。
+	gw, gh := GeometrySize(s.Info.Width, s.Info.Height, st.Rotate)
+	var lines int64
+	if d := st.Dewarp; d != nil {
+		lines = dewarpBuffers(gw, gh, d.Cols)
+	}
+	if st.Sharpen != nil && !isBilevelSource(s.Info) {
+		lines = max(lines, sharpenBuffers(gw, gh, *st.Sharpen, s.Info.DPI))
+	}
+	return max(s.src.DecodeEstimate()+2*work, 2*max(geo, encode, clean)+16<<20+model+imgdecode.BeyondSlack(2*lines))
 }
 
 // textSmallMax 是文字增强给模型的缩小图最多占的内存（长边 PreviewLongEdge，按正方形、3 通道算）；textModelMem 是文字检测模型
@@ -88,6 +98,17 @@ const (
 	textSmallMax = PreviewLongEdge * PreviewLongEdge * 3
 	textModelMem = 80 << 20
 )
+
+// GenerateEstimate 是 [Env.Generate] 按初始参数 st 生成这张图时占 [Env] 的内存预算用的数（字节）：[Source.Estimate]，withPrepare
+// 时（给了 GenerateOptions.Prepare）另加预览的缩小图和自动检测的临时数据。调用方另有自己的预算、要在生成之前先占好时用（服务端的
+// 处理接口，M19-5）。
+func (s *Source) GenerateEstimate(st Settings, withPrepare bool) int64 {
+	need := s.Estimate(OutputFor(s.Info, st), st)
+	if withPrepare {
+		need += prepareExtra + s.downscaleExtra(workChannels(s.Info, st))
+	}
+	return need
+}
 
 // PreviewEstimate 是 [Env.LoadPreview] 读这张图时内存峰值的估算（字节，就是它占 [Env] 的内存预算用的数）：调用方另有自己的预算、
 // 要在读图之前先占好时用（服务端的检测接口，M19-4）。
@@ -233,10 +254,7 @@ func (e *Env) Generate(ctx context.Context, path string, st Settings, opt Genera
 		return nil, err
 	}
 	out := OutputFor(s.Info, st)
-	need := s.Estimate(out, st)
-	if opt.Prepare != nil {
-		need += prepareExtra + s.downscaleExtra(workChannels(s.Info, st))
-	}
+	need := s.GenerateEstimate(st, opt.Prepare != nil)
 	if err := s.acquire(ctx, need); err != nil {
 		return nil, err
 	}

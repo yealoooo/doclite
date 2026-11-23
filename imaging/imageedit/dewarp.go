@@ -234,6 +234,14 @@ func dewarpTaps(n, nodes int) []dewarpTap {
 // node 是 base+j 限制在网格内的下标（权重为 0 的槽可能越界）。
 func (t *dewarpTap) node(j, nodes int) int { return min(t.base+j, nodes-1) }
 
+// dewarpBuffers 是 w×h 的图按 cols 列的网格弯曲矫正（[dewarp]）时除了输出的图以外的缓冲一共的字节，内存估算用（M19-5 审查：
+// 极宽、极高的图上它比图本身大得多）：每列一个插值记录（40 字节）和展平的网格点、权重（16 + 32 字节），每行一个插值记录（40 字节），
+// 每段（最多 8 段同时）一行源图位置（每列 8 字节）和各列的位移（每列网格 8 字节）。
+func dewarpBuffers(w, h, cols int) int64 {
+	workers := int64(min(8, (h+63)/64))
+	return 88*int64(w) + 40*int64(h) + workers*(8*int64(w)+8*int64(cols))
+}
+
 // dewarp 按网格 d 上下挪像素（见文件开头），画布尺寸不变，挪出图的地方补白。返回新的一张，不改 r。
 func dewarp(r *Raster, d *Dewarp) *Raster {
 	w, h, ch := r.W, r.H, r.Ch

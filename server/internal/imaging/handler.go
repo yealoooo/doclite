@@ -10,8 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
 	"doclite/imaging/imgdecode"
 	"doclite/imaging/layout"
 	"doclite/server/internal/auth"
@@ -19,11 +21,12 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// Handler 是图像接口（requirements 5.14、第 8 节；M19-4）。都要登录，菜单 image、files、scan、review 任一（同修图）；不分项目、
-// 不写库、不存图、不记审计。
+// Handler 是图像接口（requirements 5.14、第 8 节；M19-4、M19-5）。都要登录，菜单 image、files、scan、review 任一（同修图）；
+// 不分项目、不写库、不存图、不记审计。
 //
 //	GET  /api/imaging/capabilities  → 200 capabilitiesResponse（后台还在加载时最多等 capabilitiesWait）
 //	POST /api/imaging/detect        multipart（what、image）→ 200 detectResponse
+//	POST /api/imaging/process       multipart（settings?、ops、image）→ 200 multipart/mixed：processResponse 和生成的图（process.go）
 type Handler struct {
 	svc *Service
 	// files 收请求里的图：大小上限、临时文件、文件头校验和错误分类都同上传（file.Service.ReceiveImage、UploadBody）。
@@ -37,8 +40,9 @@ func NewHandler(svc *Service, files *file.Service) *Handler { return &Handler{sv
 func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	editors := g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview)
 	r.Handle("GET /api/imaging/capabilities", editors, h.capabilities)
-	// 检测：同上传，最外层是 UploadBody（出错时先读完请求体、请求体空闲超时），鉴权的错误也会先读完再返回。
+	// 检测、处理：同上传，最外层是 UploadBody（出错时先读完请求体、请求体空闲超时），鉴权的错误也会先读完再返回。
 	r.Handle("POST /api/imaging/detect", httpx.Chain(h.files.UploadBody(), editors), h.detect)
+	r.Handle("POST /api/imaging/process", httpx.Chain(h.files.UploadBody(), editors), h.process)
 }
 
 // capabilitiesWait 是能力查询最多等后台加载多久（启动后马上来的查询）。
@@ -119,7 +123,11 @@ type detectResponse struct {
 }
 
 func (h *Handler) detect(w http.ResponseWriter, r *http.Request) error {
-	what, u, err := h.receive(r)
+	var what []string
+	u, err := h.receive(r, detectForm, func(_, v string) (err error) {
+		what, err = parseWhat(v)
+		return err
+	})
 	if err != nil {
 		return err
 	}
@@ -127,7 +135,7 @@ func (h *Handler) detect(w http.ResponseWriter, r *http.Request) error {
 	d, err := h.svc.Detect(r.Context(), u.Path(), what)
 	u.Close() // 图用完了：回响应之前就删掉临时文件
 	if err != nil {
-		return detectError(w, r, err)
+		return imagingError(w, r, err)
 	}
 	res := detectResponse{Width: d.Width, Height: d.Height}
 	if s := d.Seals; s != nil {
@@ -147,22 +155,38 @@ func (h *Handler) detect(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// detectFields 是检测请求的字段，按这个顺序各一次（图在最后）。
-var detectFields = []string{"what", "image"}
+// imageField 是请求里图的字段名（总在最后、必填）。
+const imageField = "image"
 
-const detectHint = "字段应依次为 what、image，各一次"
+// textField 是图像接口请求里图前面的一个文本字段。
+type textField struct {
+	name     string
+	optional bool
+	max      int // 字节上限
+}
+
+// form 是一种图像接口请求的字段：fields 按顺序各最多一次（optional 的可以不带），最后是图（image）。
+type form struct {
+	what   string // 接口的中文名（错误里用）
+	fields []textField
+	hint   string
+}
+
+// detectForm 是检测请求：what（逗号隔开的检测名）、image。
+var detectForm = form{what: "检测", fields: []textField{{name: "what", max: 4 << 10}}, hint: "字段应依次为 what、image，各一次"}
 
 // fieldError 是 400 invalid_input，details.field 写是哪个字段。
 func fieldError(field, format string, args ...any) error {
 	return httpx.Invalid(format, args...).WithDetails(map[string]any{"field": field})
 }
 
-// receive 读检测请求：what（逗号隔开的检测名）、image（图，写进上传的临时目录）。出错（包括 panic）时临时文件已删；成功时
-// 调用方用完 u.Close()。
-func (h *Handler) receive(r *http.Request) (what []string, u *file.Upload, err error) {
+// receive 读图像接口的请求（字段见 f）：文本字段按顺序读出来交给 parse（字段名、值；返回错误就不再往下收），图写进上传的临时
+// 目录（file.Service.ReceiveImage）。不是 multipart、字段缺、顺序错、重复、多余、没有名字、文本太长或不是 UTF-8、请求体不完整
+// 都是 400 invalid_input（字段的错 details.field 写是哪个）。出错（包括 panic）时临时文件已删；成功时调用方用完 u.Close()。
+func (h *Handler) receive(r *http.Request, f form, parse func(name, value string) error) (u *file.Upload, err error) {
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return nil, nil, httpx.Invalid("检测要用 multipart/form-data（%s）", detectHint)
+		return nil, httpx.Invalid("%s要用 multipart/form-data（%s）", f.what, f.hint)
 	}
 	ok := false
 	defer func() {
@@ -171,52 +195,82 @@ func (h *Handler) receive(r *http.Request) (what []string, u *file.Upload, err e
 			u = nil
 		}
 	}()
-	next := 0 // detectFields 里下一个允许的位置
+	names := make([]string, 0, len(f.fields)+1)
+	for _, tf := range f.fields {
+		names = append(names, tf.name)
+	}
+	names = append(names, imageField)
+	// required 是 names[from:to] 里第一个必填的字段（没有是空的；图总是必填）。
+	required := func(from, to int) string {
+		for i := from; i < to; i++ {
+			if i == len(f.fields) || !f.fields[i].optional {
+				return names[i]
+			}
+		}
+		return ""
+	}
+	next := 0 // names 里下一个允许的位置
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
 			break
 		}
 		if err != nil {
-			return nil, u, file.BodyError(err)
+			return u, file.BodyError(err)
 		}
 		name := part.FormName()
-		idx := slices.Index(detectFields, name)
+		idx := slices.Index(names, name)
 		switch {
 		case name == "":
-			return nil, u, httpx.Invalid("multipart 里有一段没有字段名（Content-Disposition 要写 form-data; name=…）：%s", detectHint)
+			return u, httpx.Invalid("multipart 里有一段没有字段名（Content-Disposition 要写 form-data; name=…）：%s", f.hint)
 		case idx < 0:
-			return nil, u, fieldError(name, "不认识的字段 %q：%s", name, detectHint)
+			return u, fieldError(name, "不认识的字段 %q：%s", name, f.hint)
 		case idx < next:
-			return nil, u, fieldError(name, "字段 %s 重复或顺序不对：%s", name, detectHint)
-		case idx > next:
-			return nil, u, fieldError(detectFields[next], "缺少字段 %s：%s", detectFields[next], detectHint)
+			return u, fieldError(name, "字段 %s 重复或顺序不对：%s", name, f.hint)
+		}
+		if m := required(next, idx); m != "" {
+			return u, fieldError(m, "缺少字段 %s：%s", m, f.hint)
 		}
 		next = idx + 1
-		switch name {
-		case "what":
-			v, err := file.ReadText(part, name)
+		if name != imageField {
+			v, err := readText(part, name, f.fields[idx].max)
 			if err != nil {
-				return nil, u, err
+				return u, err
 			}
-			if what, err = parseWhat(v); err != nil {
-				return nil, u, err
+			if err := parse(name, v); err != nil {
+				return u, err
 			}
-		case "image":
-			if u, err = h.files.ReceiveImage(part); err != nil {
-				return nil, nil, err
-			}
-			if _, err := mr.NextPart(); err != io.EOF {
-				if err != nil {
-					return nil, u, file.BodyError(err)
-				}
-				return nil, u, fieldError("image", "image 后面不能再有字段：%s", detectHint)
-			}
-			ok = true
-			return what, u, nil
+			continue
 		}
+		if u, err = h.files.ReceiveImage(part); err != nil {
+			return nil, err
+		}
+		if _, err := mr.NextPart(); err != io.EOF {
+			if err != nil {
+				return u, file.BodyError(err)
+			}
+			return u, fieldError(imageField, "image 后面不能再有字段：%s", f.hint)
+		}
+		ok = true
+		return u, nil
 	}
-	return nil, u, fieldError(detectFields[next], "缺少字段 %s：%s", detectFields[next], detectHint)
+	m := required(next, len(names))
+	return u, fieldError(m, "缺少字段 %s：%s", m, f.hint)
+}
+
+// readText 读一个文本字段（≤ max 字节、UTF-8；太长、不是 UTF-8 时 details.field 写字段名）。
+func readText(part io.Reader, name string, max int) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(part, int64(max)+1))
+	if err != nil {
+		return "", file.BodyError(err)
+	}
+	if len(data) > max {
+		return "", fieldError(name, "字段 %s 太长（上限 %s）", name, file.HumanBytes(int64(max)))
+	}
+	if !utf8.Valid(data) {
+		return "", fieldError(name, "字段 %s 不是 UTF-8 文本", name)
+	}
+	return string(data), nil
 }
 
 // parseWhat 解析 what：逗号隔开（两边的空白不算，重复的算一次），都要在 Detectors 里，至少一项。不认识的列在 details.unknown
@@ -244,17 +298,29 @@ func parseWhat(v string) ([]string, error) {
 	return what, nil
 }
 
-// detectError 把检测的错误换成接口的错误：排不上 503 busy（带 Retry-After）；要的内存超过整个预算 413；读图、解码的错同上传
-// 的分类（格式不支持 415，坏图、像素超限 400 invalid_image）；客户端断开不算错误；其余 500。
-func detectError(w http.ResponseWriter, r *http.Request, err error) error {
+// CodeModelUnavailable 是处理接口的 503 model_unavailable：起点参数（settings）里有文字增强，服务端的文字检测模型又用不了，
+// 生不成图（M19-5；ops 里的文字增强用不了时只是那一步 unavailable）。
+const CodeModelUnavailable = "model_unavailable"
+
+// imagingError 把检测、处理的错误换成接口的错误：排不上、处理超时 503 busy（带 Retry-After）；要的内存超过整个预算 413；读图、
+// 解码的错同上传的分类（格式不支持 415，坏图、像素超限 400 invalid_image）；参数不对 400 invalid_input（details.field 是 settings，
+// 合成出错是 ops）；起点参数要的模型用不了 503 model_unavailable；客户端断开不算错误；其余 500。
+func imagingError(w http.ResponseWriter, r *http.Request, err error) error {
 	var tl *TooLargeError
 	var ee *imageedit.Error
+	var oe *imageops.Error
 	switch {
 	case errors.Is(err, ErrBusy):
 		w.Header().Set("Retry-After", strconv.Itoa(RetryAfterSeconds))
 		return httpx.NewError(http.StatusServiceUnavailable, httpx.CodeBusy, "图像接口正忙（同时处理的图满了或内存不够），请稍后重试")
+	case errors.Is(err, ErrTimeout):
+		w.Header().Set("Retry-After", strconv.Itoa(RetryAfterSeconds))
+		return httpx.NewError(http.StatusServiceUnavailable, httpx.CodeBusy,
+			"处理超时（超过时限没做完），服务器可能正忙，请稍后重试")
 	case errors.As(err, &tl):
 		return httpx.NewError(http.StatusRequestEntityTooLarge, httpx.CodePayloadTooLarge, tl.Error())
+	case errors.As(err, &oe):
+		return fieldError("ops", "%s", oe.Msg)
 	case errors.As(err, &ee):
 		switch ee.Code {
 		case imageedit.CodeCanceled:
@@ -270,6 +336,10 @@ func detectError(w http.ResponseWriter, r *http.Request, err error) error {
 			return httpx.NewError(http.StatusUnsupportedMediaType, httpx.CodeUnsupportedMedia, ee.Msg)
 		case string(imgdecode.KindUnsupported), string(imgdecode.KindCorrupt):
 			return httpx.NewError(http.StatusBadRequest, file.CodeInvalidImage, "图片解不了："+ee.Msg)
+		case imageedit.CodeInvalidSettings:
+			return fieldError("settings", "%s", ee.Msg)
+		case imageedit.CodeModelUnavailable:
+			return httpx.NewError(http.StatusServiceUnavailable, CodeModelUnavailable, "参数里有文字增强，但"+ee.Msg)
 		}
 	}
 	return err

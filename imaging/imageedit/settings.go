@@ -20,6 +20,9 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
+	"slices"
+	"strings"
 )
 
 // Engine 是算法版本（edit_ops 的 engine）。算法改了要换一个，旧版本照旧，下次保存按新算法算。
@@ -210,6 +213,68 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 		return Settings{}, err
 	}
 	return st.normalized(), nil
+}
+
+// UnknownSettingsKeys 列出 raw（settings 的 JSON 对象）里 [ParseSettings] 不认识的键（ParseSettings 照样拒绝它们，这里只是为了
+// 写明是哪几个；服务端的处理接口用，M19-5：比如更新的修图引擎写的参数）。顶层的写键名，里面的写路径（"crop.rotation"、
+// "erase[].z"），按字母排序、同一个只列一次；键名和字段名的对应同 encoding/json（不分大小写）。raw 不是合法的 JSON 时返回 nil
+// （格式错由 ParseSettings 报）。
+func UnknownSettingsKeys(raw json.RawMessage) []string {
+	var v any
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	var out []string
+	unknownKeys(v, reflect.TypeFor[Settings](), "", &out)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// unknownKeys 把 v（JSON 解出来的值）里 t（Settings 或它里面的类型）没有的键记进 out，path 是 v 的路径。类型对不上的不管
+// （ParseSettings 报）。
+func unknownKeys(v any, t reflect.Type, path string, out *[]string) {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	switch t.Kind() {
+	case reflect.Struct:
+		m, _ := v.(map[string]any)
+		for k, sub := range m {
+			name := k
+			if path != "" {
+				name = path + "." + k
+			}
+			f, ok := jsonField(t, k)
+			if !ok {
+				*out = append(*out, name)
+				continue
+			}
+			unknownKeys(sub, f.Type, name, out)
+		}
+	case reflect.Slice:
+		arr, _ := v.([]any)
+		for _, e := range arr {
+			unknownKeys(e, t.Elem(), path+"[]", out)
+		}
+	}
+}
+
+// jsonField 是结构 t 里 JSON 键名是 key 的字段（不分大小写，同 encoding/json）。
+func jsonField(t reflect.Type, key string) (reflect.StructField, bool) {
+	for i := range t.NumField() {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if !f.IsExported() || name == "-" {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		if strings.EqualFold(name, key) {
+			return f, true
+		}
+	}
+	return reflect.StructField{}, false
 }
 
 // normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust、位移全是 0 的 dewarp 是 nil（edit_ops 里不写）；空的 seals 不动

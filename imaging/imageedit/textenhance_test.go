@@ -108,6 +108,15 @@ func TestTextEnhanceModelUnavailable(t *testing.T) {
 			ie.NoModels != (tc.model == nil) {
 			t.Errorf("%s：%v，应是 model_unavailable（含 %q）", tc.name, err, tc.msg)
 		}
+		// TextEnhanceAvailable（M19-5）：生成之前就知道，话和生成时一样（"出错"的那种只有生成时才知道）。
+		ok, reason := env.TextEnhanceAvailable()
+		if tc.model != nil && tc.model.unavailable == "" {
+			if !ok || reason != "" {
+				t.Errorf("%s：TextEnhanceAvailable = %v %q", tc.name, ok, reason)
+			}
+		} else if ok || reason != ie.Msg {
+			t.Errorf("%s：TextEnhanceAvailable = %v %q，应为 false %q", tc.name, ok, reason, ie.Msg)
+		}
 		if _, _, err := (&Preview{env: env, Img: src, Info: info}).Render(st, false); !errors.As(err, &ie) || ie.Code != CodeModelUnavailable {
 			t.Errorf("%s（预览）：%v", tc.name, err)
 		}

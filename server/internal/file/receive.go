@@ -193,7 +193,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 		}
 		switch name {
 		case "file_name":
-			v, err := ReadText(part, name)
+			v, err := readText(part, name)
 			if err != nil {
 				return nil, err
 			}
@@ -202,7 +202,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 			}
 			u.FileName = v
 		case "content_sha256":
-			v, err := ReadText(part, name)
+			v, err := readText(part, name)
 			if err != nil {
 				return nil, err
 			}
@@ -230,7 +230,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 				return nil, httpx.Invalid("file 后面不能再有字段：%s", hint)
 			}
 		default:
-			v, err := ReadText(part, name)
+			v, err := readText(part, name)
 			if err != nil {
 				return nil, err
 			}
@@ -328,8 +328,8 @@ func (s *Service) spool(u *Upload, part io.Reader) error {
 	return nil
 }
 
-// ReadText 读 multipart 的一个文本字段（≤ 4 KiB、UTF-8；name 是字段名，写进错误里）。图像接口（internal/imaging）也用。
-func ReadText(part io.Reader, name string) (string, error) {
+// readText 读 multipart 的一个文本字段（≤ 4 KiB、UTF-8；name 是字段名，写进错误里）。
+func readText(part io.Reader, name string) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(part, maxTextBytes+1))
 	if err != nil {
 		return "", BodyError(err)

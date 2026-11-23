@@ -145,7 +145,7 @@ type sharpener struct {
 // 再逐行纵向模糊、按增量改像素（src 的像素 → dst）。
 func (s *sharpener) rows(src, dst *Raster, y0, y1 int) {
 	w, rad := s.w, len(s.kernel)/2
-	buf := make([]uint16, (sharpenBand+2*rad)*w)
+	buf := make([]uint16, (min(sharpenBand, y1-y0)+2*rad)*w) // 这一段不到 sharpenBand 行时只要这么多（极宽、很矮的图）
 	acc := make([]int32, w)
 	for b0 := y0; b0 < y1; b0 += sharpenBand {
 		b1 := min(y1, b0+sharpenBand)
@@ -258,6 +258,21 @@ func (s *sharpener) applyRow(src, dst *Raster, yy int, acc []int32) {
 			q[c] = byte(min(max(int32(p[c])+dd, 0), 255))
 		}
 	}
+}
+
+// sharpenBuffers 是 w×h 的图按 level 锐化（全尺寸，dpi 是原图的）时各段的缓冲（[sharpener.rows]：横向模糊的
+// (段的行数，最多 sharpenBand) + 2·半径 行，每个 2 字节，加一行累加，4 字节；最多 8 段同时）一共的字节，内存估算用（M19-5 审查：
+// 极宽、很矮的图上它比图本身大得多）。不锐化时是 0。
+func sharpenBuffers(w, h int, level string, dpi int) int64 {
+	lv, ok := sharpenLevels[level]
+	s16 := sharpenSigma16(lv, dpi, 1)
+	if !ok || w < 3 || h < 3 || s16 < sharpenMinSigma16 {
+		return 0
+	}
+	rad := int64(len(sharpenKernel(s16)) / 2)
+	workers := int64(min(8, (h+63)/64))
+	chunk := (int64(h) + workers - 1) / workers
+	return workers * ((min(sharpenBand, chunk)+2*rad)*int64(w)*2 + 4*int64(w))
 }
 
 // sharpenSigma16 是这一档在图上的 σ（像素的 1/16）：σ（毫米）× 原图 DPI（没写按 300，低于 sharpenMinDPI 的按它）× 缩小的

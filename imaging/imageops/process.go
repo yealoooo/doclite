@@ -1,0 +1,150 @@
+package imageops
+
+import (
+	"context"
+	"errors"
+	"slices"
+
+	"doclite/imaging/imageedit"
+	"doclite/imaging/imagehdr"
+)
+
+// 按操作列表从原图生成（服务端的处理接口 POST imaging/process，M19-5；以后 M20 的处理流程也走它；requirements 5.14，
+// docs/design-models-ocr.md 5.5）。做法同客户端的批量处理（client/internal/imagebatch 的 generateAndDeliver）：
+// [Prelim] 定初始参数（输出格式、内存预算按它）→ imageedit.Env.Generate：解码、转正，在预览的缩小图上 [Compose]（Prepare）→
+// 全尺寸生成、编码（格式、ICC、EXIF、DPI 同客户端保存）。差别：
+//   - 带【手动】的操作都生效（manual = true，同客户端单页编辑）；
+//   - 自动类的这张图自己测，检测器是缩小图的 Preview.Detector()（不缓存）；印章用 Env 的印章检测器；
+//   - 模型用不了时那一步记 unavailable、照常出图（见 [NewJob]）。
+//
+// 调用方先 [NewJob]（读文件头、定初始参数），按 [Job.Need] 占好自己的内存预算，再 [Job.Run]。
+
+// Job 是一次"按操作列表从原图生成"。不并发用。
+type Job struct {
+	env  *imageedit.Env
+	path string
+	src  *imageedit.Source
+	cur  imageedit.Settings
+	ops  []Op
+	// noText 不为空时文字增强做不了（原因）：合成时跳过文字增强的操作（当作没有这一步），结果记 unavailable。
+	noText string
+	// initial 是 Generate 的初始参数（[Prelim]，跳过的操作不算）；need 是 [NewJob] 时按它算的、Generate 占的内存预算（重做时
+	// 不变，见 [Job.Need]）。
+	initial imageedit.Settings
+	need    int64
+}
+
+// Processed 是 [Job.Run] 的结果：生成的图（Product.Data，Settings 是合成后的参数，可以直接当 edit_ops 的 settings 存）和每个
+// 操作的结果（和 ops 一一对应；binarize 的 Value 是实际用的阈值）。
+type Processed struct {
+	*imageedit.Product
+	Results []Result
+}
+
+// NewJob 读 path 这张原图的文件头（像素上限同 Env）、定初始参数：cur 是它现在的参数（ParseSettings 过的；从原图开始时是零值），
+// ops 是要做的操作（[Parse] 过的）。错误同 imageedit.Env.Open。
+//
+// 模型用不了时：
+//   - 文字增强要文字检测模型（Env 的 Models）：原图不是 1 位黑白、ops 里有文字增强、模型用不了（[imageedit.Env.TextEnhanceAvailable]）
+//     → 文字增强的操作跳过（合成时当作没有这一步：不写进参数、不为它找印章），结果记 unavailable、原因同生成时的
+//     model_unavailable；生成时模型才出错（"没有跑出结果"）也这样，去掉它重做一次（[Job.Run]）。cur 里本来就有文字增强时
+//     生不成图：模型用不了（没装、加载不了）的 NewJob 就报 imageedit 的 model_unavailable（不用先占内存、解码、找印章），生成时
+//     才出错的 [Job.Run] 报；
+//   - 印章增强要 Env 的印章检测器（只在合成时找，[Compose]）：测不了时记 unavailable（M19-3）；
+//   - 自动摆正、纠斜、去黑边用模型更准，用不了时用规则法（同客户端），照常 applied / nothing；去装订孔、展平书页、去书脊阴影、
+//     去噪点、背景白化、锐化等不用模型。
+func NewJob(env *imageedit.Env, path string, cur imageedit.Settings, ops []Op) (*Job, error) {
+	src, err := env.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	j := &Job{env: env, path: path, src: src, cur: cur, ops: ops}
+	if src.Info.ColorMode != imagehdr.ColorBW && (cur.TextEnhance != nil || slices.ContainsFunc(ops, isTextEnhance)) {
+		if ok, reason := env.TextEnhanceAvailable(); !ok {
+			if cur.TextEnhance != nil {
+				return nil, &imageedit.Error{Code: imageedit.CodeModelUnavailable, Msg: reason}
+			}
+			j.noText = reason
+		}
+	}
+	j.plan()
+	j.need = j.src.GenerateEstimate(j.initial, true)
+	return j, nil
+}
+
+func isTextEnhance(op Op) bool { return op.Type == TypeTextEnhance }
+
+// plan 按要做的操作（跳过的不算）定初始参数。
+func (j *Job) plan() {
+	ops := j.ops
+	if j.noText != "" {
+		ops = slices.DeleteFunc(slices.Clone(ops), isTextEnhance)
+	}
+	j.initial = Prelim(j.cur, ops)
+}
+
+// skip 是合成时跳过的操作：文字增强做不了时的文字增强（结果 unavailable）。带【手动】的操作都做（同单页编辑）。
+func (j *Job) skip(op Op) (Result, bool) {
+	return Result{Status: StatusUnavailable, Reason: j.noText}, j.noText != "" && isTextEnhance(op)
+}
+
+// Info 是原图的文件头（宽高是转正后的）。
+func (j *Job) Info() imagehdr.Info { return j.src.Info }
+
+// Need 是 [Job.Run] 占 Env 的内存预算用的数（字节；就是 Generate 自己占的那个）：调用方另有预算时先按它占好。总是 [NewJob] 时算的
+// 那个数：[Job.Run] 去掉文字增强重做时 Generate 占的只会更少（不再算文字增强的那份）。
+func (j *Job) Need() int64 { return j.need }
+
+// Run 生成。错误：参数不对（cur 的框出了图）是 imageedit 的 invalid_settings；合成出错（手画的框出了图、交集为空、擦除框太多）
+// 是 [*Error]；cur 里有文字增强而模型用不了是 model_unavailable；ctx 结束是 canceled（解码、转正时随时停；合成之前、之后各查
+// 一次——合成里的自动检测、找印章和之后的生成、编码中途不停）；其余同 imageedit.Env.Generate。
+func (j *Job) Run(ctx context.Context) (*Processed, error) {
+	p, err := j.generate(ctx)
+	var ie *imageedit.Error
+	if err != nil && errors.As(err, &ie) && ie.Code == imageedit.CodeModelUnavailable && j.noText == "" &&
+		j.cur.TextEnhance == nil && slices.ContainsFunc(j.ops, isTextEnhance) {
+		// 模型说能用、生成时才出错：去掉文字增强重做一次。
+		j.noText = ie.Msg
+		j.plan()
+		p, err = j.generate(ctx)
+	}
+	return p, err
+}
+
+func (j *Job) generate(ctx context.Context) (*Processed, error) {
+	var results []Result
+	canceled := func() error {
+		if ctx.Err() != nil {
+			return &imageedit.Error{Code: imageedit.CodeCanceled, Msg: "已取消或超时"}
+		}
+		return nil
+	}
+	prepare := func(pv *imageedit.Preview) (imageedit.Settings, error) {
+		if err := canceled(); err != nil {
+			return imageedit.Settings{}, err
+		}
+		st, res, err := composeSkip(j.cur, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv.Detector(), j.skip)
+		if err != nil {
+			return imageedit.Settings{}, err
+		}
+		if err := canceled(); err != nil {
+			return imageedit.Settings{}, err
+		}
+		results = res
+		return st, nil
+	}
+	p, err := j.env.Generate(ctx, j.path, j.initial, imageedit.GenerateOptions{Prepare: prepare})
+	if err != nil {
+		return nil, err
+	}
+	// binarize 的 value 是实际用的阈值（同客户端的预览；这里是全尺寸生成用的）。
+	if p.Settings.Binarize != nil {
+		for i, op := range j.ops {
+			if op.Type == TypeBinarize {
+				v := float64(p.Threshold)
+				results[i].Value = &v
+			}
+		}
+	}
+	return &Processed{Product: p, Results: results}, nil
+}

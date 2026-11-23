@@ -23,13 +23,15 @@ import (
 	"doclite/server/internal/imaging"
 )
 
-// 服务端图像接口（requirements 5.14、第 8 节；M19-4）：GET imaging/capabilities、POST imaging/detect。
+// 服务端图像接口（requirements 5.14、第 8 节；M19-4）：GET imaging/capabilities、POST imaging/detect。处理接口 POST imaging/process
+// （M19-5）在 imaging_process_test.go。
 //
 // 要版面模型的测试（TestImagingSeals）从环境变量 LAYOUT_MODEL_PATH 找模型（模型文件不在仓库里，见 server/models/README.md），
 // 没设或文件不在就跳过；其余的不要模型，总要跑（"找到了"的响应用假的检测器测：TestImagingDetectFound）。推理库解到各个测试自己的
 // 临时目录（一个进程只加载一次）。
 
-// TestPermsImaging 是图像接口的菜单权限：image、files、scan、review 任一（同修图），只有 catalog 的 403；不分项目。
+// TestPermsImaging 是图像接口的菜单权限：image、files、scan、review 任一（同修图），只有 catalog 的 403；不分项目；没登录 401
+// （CheckPerms 另用没登录的客户端查每一行）。
 func TestPermsImaging(t *testing.T) {
 	t.Parallel()
 	env := NewEnv(t)
@@ -37,6 +39,7 @@ func TestPermsImaging(t *testing.T) {
 	                                 admin manager scanner reviewer cataloger image files scan review catalog none
 	GET    /api/imaging/capabilities   Y     Y       Y       Y        Y        Y     Y     Y    Y      -       -
 	POST   /api/imaging/detect         Y     Y       Y       Y        Y        Y     Y     Y    Y      -       -
+	POST   /api/imaging/process        Y     Y       Y       Y        Y        Y     Y     Y    Y      -       -
 	`)
 }
 

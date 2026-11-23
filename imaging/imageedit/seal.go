@@ -120,7 +120,7 @@ func sealEnhance(r *Raster, level string, mm float64, zones *sealZones) {
 		for y := y0; y < y1; y++ {
 			spans := whole
 			if zones != nil {
-				if spans = zones.rows[y]; len(spans) == 0 {
+				if spans = zones.row(y); len(spans) == 0 {
 					continue
 				}
 			}

@@ -148,11 +148,20 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 // nothing 或丢掉多出的）。不改 cur。印章增强、文字增强和章框（settings.seals）的规则见 [withSeals]。
 func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode imagehdr.ColorMode,
 	d imageedit.Detector) (imageedit.Settings, []Result, error) {
+	return composeSkip(cur, ops, w, h, mode, d, func(op Op) (Result, bool) {
+		return Result{Status: StatusNotApplicable}, op.Manual() && !manual
+	})
+}
+
+// composeSkip 同 [Compose]；skip 说哪些操作这次不做（当作没有这一步，结果记它给的）：Compose 跳过的是批量里不是 current 的页上
+// 带【手动】的操作，[Job] 另跳过模型用不了时的文字增强（M19-5）。
+func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.ColorMode, d imageedit.Detector,
+	skip func(Op) (Result, bool)) (imageedit.Settings, []Result, error) {
 	st := cur.Clone()
 	results := make([]Result, len(ops))
 	for i, op := range ops {
-		if op.Manual() && !manual {
-			results[i] = Result{Status: StatusNotApplicable}
+		if res, ok := skip(op); ok {
+			results[i] = res
 			continue
 		}
 		if res, ok := tone(&st, op, mode); ok {

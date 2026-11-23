@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"doclite/imaging/imagehdr"
@@ -227,6 +228,23 @@ func TestSettings(t *testing.T) {
 		var e *Error
 		if !errors.As(err, &e) || e.Code != code {
 			t.Errorf("%s：%v，应为 %s", raw, err, code)
+		}
+	}
+	// UnknownSettingsKeys（M19-5）：列出 ParseSettings 不认识的键（顶层的、里面的带路径），排序、去重；大小写同 encoding/json；
+	// 认识的、不是合法 JSON 的是 nil。
+	for raw, want := range map[string]string{
+		`{"rotate":90,"Deskew":{"angle":1},"crop":{"x":1,"y":1,"w":2,"h":2,"mode":"cut"},"seals":[]}`:         "",
+		`{"rotate":90,"zoom":2,"blur":"x","crop":{"x":1,"y":1,"w":2,"h":2,"mode":"cut","rotation":3}}`:        "blur crop.rotation zoom",
+		`{"erase":[{"x":1,"y":1,"w":2,"h":2,"z":1},{"x":1,"y":1,"w":2,"h":2,"z":2}],"seals":[{"x":1,"r":2}]}`: "erase[].z seals[].r",
+		`{"binarize":{"t":0},"dewarp":{"cols":2,"rows":2,"dy":[0,0,0,0],"k":1},"adjust":5}`:                   "binarize.t dewarp.k",
+		`{"rotate":`: "",
+		`[1,2]`:      "",
+	} {
+		if got := strings.Join(UnknownSettingsKeys(json.RawMessage(raw)), " "); got != want {
+			t.Errorf("%s：不认识的键 %q，应为 %q", raw, got, want)
+		}
+		if _, err := ParseSettings(json.RawMessage(raw)); want != "" && err == nil {
+			t.Errorf("%s：ParseSettings 应当拒绝", raw)
 		}
 	}
 }

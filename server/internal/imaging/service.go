@@ -1,11 +1,11 @@
-// Package imaging 是服务端的图像接口（requirements 5.14，docs/design-models-ocr.md 5.0、5.2、5.4；M19-2 起）：检测接口、处理接口
-// 共用的 service（M19-5 加处理接口；M20 的处理流程也调它）和 handler。不碰表，不存图、不建版本、不缓存图片（硬性规则 11、12）。
+// Package imaging 是服务端的图像接口（requirements 5.14，docs/design-models-ocr.md 5.0、5.2、5.4、5.5；M19-2 起）：检测接口、处理
+// 接口共用的 service（M20 的处理流程也调它）和 handler。不碰表，不存图、不建版本、不缓存图片（硬性规则 11、12）。
 //
 // service：启动时在后台加载推理库（ONNX Runtime，解到 RUNTIME_DIR）、修图用的模型（imaging/docmodel：方向、文字检测
 // tiny，和客户端同一组）、版面模型（imaging/layout，找印章；文件不在仓库里，路径是 LAYOUT_MODEL_PATH），建引擎的运行环境
 // （[Service.Env]：像素上限、内存预算来自配置，印章检测器是版面模型）；报每项能力能不能用（[Service.Capabilities]）；同时处理
-// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy）；检测（[Service.Detect]，M19-4）。加载不了只记
-// 日志，那一项不可用，server 照常启动。
+// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy）；检测（[Service.Detect]，M19-4）；按操作列表
+// 生成（[Service.Process]，M19-5）。加载不了只记日志，那一项不可用，server 照常启动。
 //
 // 图像上的事（解码、转正、缩小、调检测器、框换回全尺寸）都在共用模块 imaging 里；这里只管接口、权限、上限、准入、临时文件
 // （设计 5.0）。
@@ -22,6 +22,7 @@ import (
 
 	"doclite/imaging/docmodel"
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
 	"doclite/imaging/infer"
 	"doclite/imaging/layout"
 	"doclite/imaging/membudget"
@@ -40,10 +41,18 @@ type Options struct {
 	MemoryBytes int64
 	// MaxPixels 是原图像素总数的上限（MAX_IMAGE_PIXELS；<= 0 不限）。
 	MaxPixels int64
+	// ProcessTimeout 是处理一张图的时限（<= 0：DefaultProcessTimeout）。测试里改短。
+	ProcessTimeout time.Duration
+	// WriteIdle 是处理接口写响应时多久写不出去就断开（<= 0：DefaultWriteIdle；M19-5 审查：客户端连着不读，名额和内存预约一直占着）。
+	// 测试里改短。
+	WriteIdle time.Duration
 	// Seals 只给测试用（nil：版面模型）：装上它就不加载版面模型，印章检测直接调它，能力查询报能用（model 照样写版面模型的名字）。
 	// API 测试用假的检测器测检测接口"找到了"的响应，不用 130 MB 的模型。
 	Seals imageedit.SealDetector
 }
+
+// DefaultWriteIdle 是 [Options.WriteIdle] 的默认值（同上传的请求体空闲超时）。
+const DefaultWriteIdle = 60 * time.Second
 
 // DefaultMemoryBytes 是默认的内存预算（同客户端的修图预算，客户端能修的图服务端也能处理）。
 const DefaultMemoryBytes = 1536 << 20
@@ -119,6 +128,12 @@ func NewService(opts Options, log *slog.Logger) *Service {
 	}
 	if opts.MemoryBytes <= 0 {
 		opts.MemoryBytes = DefaultMemoryBytes
+	}
+	if opts.WriteIdle <= 0 {
+		opts.WriteIdle = DefaultWriteIdle
+	}
+	if opts.ProcessTimeout <= 0 {
+		opts.ProcessTimeout = DefaultProcessTimeout
 	}
 	s := &Service{
 		opts:   opts,
@@ -308,6 +323,49 @@ func (s *Service) Detect(ctx context.Context, path string, what []string) (*Dete
 		}
 	}
 	return d, nil
+}
+
+// DefaultProcessTimeout 是处理一张图（[Service.Process]）的默认时限（[Options.ProcessTimeout]），同客户端批量处理的 generateTimeout。
+const DefaultProcessTimeout = 3 * time.Minute
+
+// ErrTimeout：处理超过时限没做完（[Options.ProcessTimeout]；接口回 503 busy，同"忙"：多半是服务器太忙）。
+var ErrTimeout = errors.New("处理超时")
+
+// Process 按操作列表从 path 这张原图生成（处理接口，M19-5；M20 的处理流程也调它）：cur 是原图现在的参数（ParseSettings 过的），
+// ops 是要做的操作（imageops.Parse 过的）。读文件头（像素上限）、定初始参数（imageops.NewJob）→ 按生成要的内存不等待地占
+// 名额和预算（[Service.Acquire]，和 Generate 自己占的是同一个数）→ 生成（带【手动】的操作都做，自动的这张图自己测，印章用版面
+// 模型；模型用不了的那一步记 unavailable、照常出图，见 imageops.NewJob），最多 [Options.ProcessTimeout] → 内存预约减到生成的图那么大
+// （名额留着）→ deliver（写响应；它返回之后才还名额，所以 deliver 不能无限期地等客户端）。
+//
+// 错误：读图、解码不了、参数不对、cur 里有文字增强而模型用不了是 *imageedit.Error；合成出错（手画的框出了图……）是
+// *imageops.Error；排不上是 [ErrBusy]，太大是 [*TooLargeError]，超时是 [ErrTimeout]；deliver 的错误原样返回。解码、转正时随时
+// 能停，合成（自动检测、找印章）和之后的生成、编码中途不停（客户端断开也做完这一步）。
+func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settings, ops []imageops.Op,
+	deliver func(*imageops.Processed) error) error {
+	job, err := imageops.NewJob(s.env, path, cur, ops)
+	if err != nil {
+		return err
+	}
+	lease, err := s.Acquire(job.Need())
+	if err != nil {
+		return err
+	}
+	defer lease.Release()
+	runCtx, cancel := context.WithTimeout(ctx, s.opts.ProcessTimeout)
+	defer cancel()
+	p, err := job.Run(runCtx)
+	if err != nil {
+		var ee *imageedit.Error
+		if errors.As(err, &ee) && ee.Code == imageedit.CodeCanceled && ctx.Err() == nil &&
+			errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+			return ErrTimeout
+		}
+		return err
+	}
+	// 生成完了：只留生成的图那么多的内存预约（按 cap：编码时先按估计的大小分配），名额留到写完响应（deliver 自己要有写超时，
+	// 见 Handler 的 writeProcessed）。
+	lease.Shrink(int64(cap(p.Data)))
+	return deliver(p)
 }
 
 // sealDetector 是 Env 里的印章检测器：等后台加载结束，版面模型能用就用它（一次跑一个），不能用时报不可用和原因。
