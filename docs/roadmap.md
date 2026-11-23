@@ -1090,7 +1090,7 @@
   - 逐字节对照（不提交的临时程序）：客户端 21 张、服务端扫描件 13 张、0068（原地读）× 33 种操作组合（每种出合成的参数、预览、裁剪前预览、整张生成、批量式生成），加封面、缩略图、切块、检测结果、旧的 Merge：每轮 5519 条，有模型、没模型各一轮，挪前挪后**全部一样**（报错的话也一样）；挪前跑两次也一样（引擎是确定的）。总控复核了对照结果文件。
 - **验证**：imaging gofmt、vet（含 windows、linux）、`go test ./...`（Go 1.25.5）过；client gofmt、vet（含 windows）、`go test ./...` 过（总控复跑）；`wails3 package` 能编（`../imaging` 的 replace 没问题）；截图 m12-image-edit 16/16、m12-image-batch 10/10；打包的客户端 `--smoke` 过（29080、doclite_dev、JOB_CONCURRENCY=0，models 一步过）。
 - **遗留 / M19-2 要知道的**：服务端在 `app` 里建自己的 `membudget`、`imageedit.Env`（像素上限、预算来自配置，`TryAcquire` 给 503 `busy`，话按错误字段自己写）；`server/internal/platform/imagehdr` 还在（比对后删）；Docker 构建要带上 `imaging/`；客户端编进来的是 x/image v0.45、x/sys v0.48，服务端会是 v0.44：两边"结果一样"要在 M19-5 的逐字节测试里核对（必要时服务端升到同一版）。`upload`、`tiles` 各带了几个夹具副本（不再读 imagehdr 的目录）。截图时 vite 另用了 25173 端口。
-#### [ ] M19-2 imaging + server：服务端推理和模型（设计 5.2）
+#### [x] M19-2 imaging + server：服务端推理和模型（设计 5.2）
 - 版面模型文件约 130 MB：**用户 2026-11-23 定只放本地、先不提交**（设计 5.2）。放在 server 下一个不提交的目录（路径可配置），启动时核对大小和 SHA-256 后从文件加载；README 写来源、校验值、放哪。
 - `infer` 扩展（多输入、多输出、非 float32、每个会话的线程数；客户端结果不变）；Linux x64 推理库（同一个 NuGet 包，核对 SHA-512）；推理库目录的配置项。
 - 版面模型 PP-DocLayout_plus-L 和 PP-DocLayoutV3 在样本上比（找章：大、小、淡、章压字、蓝、椭圆、方；红头、红笔字、红表格线不能当成章；每页耗时、内存），选一个，放 `imaging/layout`（客户端不引用）。
@@ -1098,6 +1098,16 @@
 - 上传的文件头校验改用 `imaging/imagehdr`，删掉 `platform/imagehdr`（先比对两份一致；上传拒收规则不变，upload 相关 API 测试过）。
 - 改硬性规则 11（requirements 第 2 节、CLAUDE.md）：server 可以解码、检测、处理图片，只在图像接口里；不改存着的版本。改 requirements 1.4 的内存目标（图像接口的内存有上限）。
 - Docker 基础镜像要 glibc：在 Linux 上验证 purego 加载推理库（能做就在开发机的 Docker 里试，不行写进遗留）。
+- **结果**（f206c82）：
+  - `infer`：`NewSessionWith(model, {Threads, LowMemory})`、`RunNamed`（按名字多个输入、多个输出，float32/int32/int64）、`Inputs/Outputs`、`Close`；旧的 `NewSession`/`Run` 照旧（客户端一个线程）。Linux x64 推理库（同一个 NuGet 包，核对了 SHA-512；gzip 后 13.1 MB；要 glibc ≥ 2.28）。
+  - 版面模型比过选 **PP-DocLayoutV3**（合成的 27 页 23 个章找到 20 个，章压字、淡章、16 mm 小章都在 0.59～0.94；plus-L 只找到 5 个、章压字基本找不到；红头、红笔字、红表格线、红色标志、0068 最高 0.09）。门槛 0.3。漏的是密度 0.18～0.28 的极淡章、12 mm 压字的小章。M3 Pro 每页 2.0 / 1.1 / 0.6 秒（1 / 2 / 4 线程）；加载后常驻约 0.4 GB，跑一次峰值再多约 0.5 GB（LowMemory），所以一次只跑一个。
+  - `imaging/layout`（只有服务端引用）：`Open` 先核对大小和 SHA-256，`DetectSeals` 实现 `imageedit.SealDetector`；错误带不含路径的原因。
+  - `server/internal/imaging`（只有 service，还没有接口）：启动时后台加载推理库、修图模型（和客户端同一组）、版面模型；`Env()`（印章检测器总在，模型用不了时报 unavailable 和原因）、`Capabilities`、`Acquire`（不等待：没名额或预算不够 `ErrBusy`、超过整个预算 `TooLargeError`）。配置 `RUNTIME_DIR`（默认 `TMP_DIR/runtime`）、`LAYOUT_MODEL_PATH`（默认 `models/PP-DocLayoutV3.onnx`，相对 server 的工作目录）、`IMAGING_CONCURRENCY`、`IMAGING_MEMORY_MB`（默认 1536）。
+  - 上传改用 `imaging/imagehdr`（两份代码本来一样），删掉 `platform/imagehdr`；夹具挪到 `server/testdata/encoding`。
+  - 改了硬性规则 11（requirements 第 2 节、CLAUDE.md）、requirements 1.4（图像接口的内存有上限，写了实测数）。
+  - 模型文件按用户的决定只放本地（不提交）：`server/models/PP-DocLayoutV3.onnx`，取法见 `server/models/README.md`（总控已放到主目录）。
+- **验证**：imaging、client、server 的 gofmt、vet（含 windows、linux）、单元测试过（总控复跑；带模型时 layout 的测试也过）；M19-1 的逐字节对照 5519 条全部一样（总控复核）；上传相关的 API 测试 19 个过；server 在 29080 有模型、没模型各起一次：都正常服务，没模型时只是 seals 不可用（RSS 192 MB / 494 MB）。
+- **遗留 / 后面要知道的**：Linux 版 server 因为 purego 变成动态链接（33 → 56 MB），Docker 要用带 glibc 的基础镜像，Linux 上真正加载推理库没验证（M8）；检测器没有 ctx，一次约 0.6 秒取消不了，并发的检测在版面模型的锁上排队；`imageedit` 的预览内存估算没导出，M19-4 的 `Acquire` 要用；"模型能用"的 API 测试要本地模型，没有时跳过；门槛 0.3 拿真实的盖章页、红头文件再调（M19-6）；服务端 x/image v0.44、客户端 v0.45，M19-5 的逐字节测试核对。用户的 9080 重启后会多占约 0.3～0.9 GB 内存（有模型时）。
 #### [x] M19-3 imaging：参数加 `seals`，印章增强、文字增强按章框做（设计 5.3）
 - 先定约定：`seals` 的写法（没有这个键 / `[]` / 框，原图坐标，最多 20 个）写进 requirements 5.12 和 `client/BRIDGE.md`。
 - 引擎：章框从原图坐标换到印章增强这一步（旋转、纠斜、弯曲矫正、裁剪）；印章增强只加深框里的，文字增强框外的红字照常加深；没有 `seals` 时结果和现在逐字节一样。
