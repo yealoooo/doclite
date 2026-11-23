@@ -1129,9 +1129,16 @@
   - 测试：API 测试 5 个（`-run 'Imaging'`，`TestImagingSeals` 要 `LAYOUT_MODEL_PATH`，没有就跳过）：权限表、字段和错误码、像素和大小、预算 413、忙 503、TIFF 炸弹 400、假检测器的 ok 响应、版面模型找到合成盖章页的章、只剩红头时没有章、EXIF 方向 6。
 - **验证**（总控复跑）：imaging、client、server 的 gofmt、vet（含 windows、linux）、单元测试过（imaging 带模型）；`-run 'Imaging'` 带模型 5 过、不带 4 过 1 跳过；上传相关 `-run 'Folder|Upload|TestPermsFiles|Image|Rescan'` 过；M19-1 的逐字节对照有模型、没模型各 5519 条，改前改后**全部一样**（改前的主线也和 M19-1 当时一样）。29080 实测（带模型）：找一页 0.56～0.83 秒；同时 8 个时 6 个排队、2 个立刻 503；空闲 RSS 约 0.5 GB，检测后约 1.05 GB，4 张大渐进式图压测峰值约 1.38 GB。
 - **遗留 / 后面要知道的**：客户端用同一份估算，渐进式 JPEG、带 tRNS 的灰度 PNG 的大图 too_large 门槛更保守（渐进式彩色约 1.3 亿 → 4400 万像素，A4、A3 300 dpi 不受影响）；客户端切块用 `DecodeBytes`，拿不到极宽图行缓冲那一项。整张图收完才查准入（忙时要传完才拿到 503，同上传）；检测器没有 ctx，取消不了；LZW 炸弹没有单元测试（Go 没有 TIFF 的 LZW 编码器，和 Deflate 同一段检查）；渐进式 4:2:0 按不抽样估、多估约一倍；简笔画的"章"（红圈加一道杠、没有字）模型不当成章，门槛在 M19-6 拿真实盖章页再调。
-#### [ ] M19-5 server：图片处理接口（设计 5.5）
+#### [x] M19-5 server：图片处理接口（设计 5.5）
 - 接口约定同 M19-4，先给用户看。
 - API 测试：几组操作的结果和 `imaging` 直接生成的逐字节一样；返回的 `edit_ops` 能原样当参数再生成出同一张图；自动类测不出时写 `nothing`；模型用不了时 `unavailable`、照常出图；不认识的参数键 400；坏图、太大、权限。
+- **结果**（11ee1d5；约定用户 2026-11-23 确认）：`POST /api/imaging/process`（`server/internal/imaging/process.go`）：字段依次 `settings`（可选，≤ 4 KiB）、`ops`（≤ 16 KiB、最多 50 个）、`image`；200 `multipart/mixed`（带 `Content-Length`）：JSON `{edit_ops, results, output}` + 图（Content-Type 同 `output.mime`）。"按操作列表从原图生成"在 `imaging/imageops/process.go`（`NewJob`/`Need`/`Run`：Prelim → Generate，Prepare 里 `Compose(manual=true)`，和客户端批量同一条路）；server 只管 HTTP、权限、上限、准入、临时文件、写响应。
+  - 和约定不同或补的：`results` 的 `value` 总有（没有是 null，同客户端 OpsPreview）；不认识的参数键在 `details.unknown`（嵌套写路径，如 `crop.r`）；**新错误码 503 `model_unavailable`**（`settings` 里本来就有文字增强、修图模型用不了时，读完文件头就报，不带 Retry-After）；处理最多 3 分钟（`Options.ProcessTimeout`），超时 503 `busy`；模型用不了时：ops 里的文字增强记 `unavailable`、不写进参数、照常出图，印章增强 `unavailable`（M19-3），摆正、纠斜、去黑边退回规则法。
+  - 依赖：server 的 x/image 升到 v0.45.0（同客户端；v0.45 改了无损 WebP 的解码）；x/sys 没升（v0.48 要 Go 1.26，server 在 linux、darwin 上不编进 x/sys）。
+  - **独立审查后修的**（审查员实测）：①原图 DPI 没上限，按毫米换算的半径跟着涨（几 KB 的 PNG 写 1016 万 dpi 开锐化，峰值 1.76 GB 还在涨，推到最大约 20 GB 进程挂掉；去噪点 60 秒做不完）→ 算法用的 DPI 封顶 4800（`imageedit.MaxAlgorithmDPI`，写进结果的 DPI 照抄原图）；②估算没覆盖跟边长、章框数、块数成正比的缓冲（极端长宽比、密集小点，实际是估算的 2～5 倍）→ 锐化按段的实际行数分配、估算加锐化和弯曲矫正的缓冲（只加超出 16 MB 余量的部分，正常页不变），章框改成按框的上下边分段（不再每行一个切片），去噪点加两个上限（临时块号超过像素数 1/32 整页不去，检查量超过像素数 64 倍停下，都记日志）；③写响应没有写超时（客户端连上不读就一直占着名额）→ 每 256 KB 续 60 秒写截止时间。另：`Shrink` 按 `cap`、`Job.Need()` 总是当初占预算的数。
+  - 测试：API 测试 `TestImagingProcess*`（对照、原样再处理、`nothing`、`unavailable`、错误码、权限、离谱 DPI、800 万×3 带网格 413、200 万行 20 个章框、慢读断开名额还回来），imaging、server 的单元测试；README 的 API 测试数 104。
+- **验证**（总控复跑）：imaging（带模型）、client、server 的 gofmt、vet（含 windows、linux）、单元测试过；`-run 'Imaging'` 带模型 10 过、不带模型 8 过 2 跳过；上传相关 `-run 'Folder|Upload|TestPermsFiles|Image|Rescan'` 过；M19-1 的逐字节对照有模型、没模型各 5519 条，审查前、审查修改后都和主线**全部一样**。子任务 29080 实测：盖章页 1.05 秒；同时 8 张 A4 收 4 张（1536 MB 预算）、另外 4 张立刻 503；峰值 RSS 约 1.49 GB。审查员的随机输入 6000 轮 0 panic、再生成全一致。
+- **遗留 / 后面要知道的**：处理接口里找印章在整张解码之后，排版面模型的锁时占着整份预约（检测接口是先缩再排）；时限管不到合成里的检测器、生成和编码（没有 ctx）；整张图收完才查准入；"逐字节一样"的 API 测试是在测试里重写同一流程对照，对规则本身不独立（客户端一侧靠 M19-1 的对照程序）；默认预算同时约 4 张 A4 彩色，要多调 `IMAGING_MEMORY_MB`；客户端用同一份估算：极宽极高的图开弯曲矫正、锐化可能 too_large（800 万×3 带网格），宽 6000 以上开锐化估算略多；去噪点碰到块数上限的极端页可能预览里去了、保存时没去（正常页不会）；书脊阴影的缓冲没单独进估算（最多约 2 字节/像素，没测出超）。
 #### [x] M19-6 client + web：印章增强、文字增强改用服务端的章框（设计 5.6）
 - 先定约定（`client/BRIDGE.md`：服务端能力怎么给界面、置灰的原因），再分头做 client、web。
 - 壳实现 `SealDetector`（带会话调检测接口、按原图缓存）；本地图片、没登录、服务端不支持时印章增强置灰；批量里某页测失败只记 `unavailable`；以前存的印章增强照旧按颜色重放。
