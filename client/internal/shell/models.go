@@ -6,26 +6,30 @@ import (
 	"fmt"
 
 	"doclite/client/internal/appdata"
-	"doclite/client/internal/docmodel"
-	"doclite/client/internal/imageedit"
-	"doclite/client/internal/imagehdr"
-	"doclite/client/internal/infer"
+	"doclite/client/internal/editenv"
+	"doclite/imaging/docmodel"
+	"doclite/imaging/imageedit"
+	"doclite/imaging/imagehdr"
+	"doclite/imaging/infer"
+	"doclite/imaging/membudget"
 )
 
-// startModels 装上修图用的模型（M18-1，internal/docmodel）并在后台先加载（第一次要把推理库解到数据目录）。加载不了时只记
-// 日志，自动类的检测用规则法。
-func (s *Shell) startModels() {
+// initEngine 建修图的进程级默认（M19-1，internal/editenv）：memory 是整个进程共用的内存预算（封面、切块、修图），修图用的
+// 模型（M18-1，imaging/docmodel；推理库解到数据目录的 runtime/，这时还不加载），装着它们的引擎环境。要在登记命令之前建。
+func (s *Shell) initEngine(memory *membudget.Budget) {
+	s.memory = memory
 	s.models = docmodel.New(appdata.RuntimeDir(s.cfg.DataDir), s.log)
-	imageedit.SetModels(s.models, s.log)
+	s.engine = editenv.NewEnv(memory, s.models, s.log)
+}
+
+// startModels 在后台先加载修图用的模型（第一次要把推理库解到数据目录）。加载不了时只记日志，自动类的检测用规则法。
+func (s *Shell) startModels() {
 	go s.models.Warm()
 }
 
 // modelsAvailable 是 imageops_models（M18-4b）：模型能不能用（等加载完），不能用时的原因（不带路径）。
 func (s *Shell) modelsAvailable() (bool, string) {
-	if s.models == nil {
-		return false, "这个客户端没有装修图用的模型"
-	}
-	return s.models.Available()
+	return editenv.Available(s.models)
 }
 
 // checkModels（自检的 models 一步）：推理库能加载、方向模型和文字检测模型（M18-2）能跑出结果，文字增强（M18-4b）在一张合成的
@@ -58,7 +62,7 @@ func (r *smokeRun) checkModels() (any, error) {
 		}
 	}
 	level := "medium"
-	if _, _, err := imageedit.Render(page, imageedit.Settings{TextEnhance: &level},
+	if _, _, err := r.s.engine.Render(page, imageedit.Settings{TextEnhance: &level},
 		imagehdr.Info{Width: page.W, Height: page.H, ColorMode: imagehdr.ColorGray}, false); err != nil {
 		return nil, fmt.Errorf("文字增强：%w", err)
 	}

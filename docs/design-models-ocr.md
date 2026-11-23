@@ -24,10 +24,10 @@
 
 | 东西 | 用在 | 大小 | 状态 |
 |---|---|---|---|
-| ONNX Runtime 1.32.0 | 两边 | 库文件 47.6 MB（macOS arm64）、20.6 MB（Windows x64），gzip 后 13.4 MB、7.2 MB；嵌进客户端后可执行文件多约 20 MB（连模型） | **M18-1 已用**，来源和校验值见 `client/internal/infer/lib/README.md` |
-| Go 对接层 | 两边 | 很小 | **M18-1 已做**：自己写的，purego，`client/internal/infer` |
-| 文档方向模型 `PP-LCNet_x1_0_doc_ori` | 两边 | 6,788,069 字节 | **M18-1 已用**，见 3.1、`client/internal/docmodel/models/README.md` |
-| 文字检测 PP-OCRv6 det（客户端 tiny，服务端 medium） | 两边 | tiny 1,780,590 字节（约 43 万参数） | **M18-2 已用 tiny**，见 3.2、`client/internal/docmodel/models/README.md`；medium 的官方 ONNX 到 M19 再核实 |
+| ONNX Runtime 1.32.0 | 两边 | 库文件 47.6 MB（macOS arm64）、20.6 MB（Windows x64），gzip 后 13.4 MB、7.2 MB；嵌进客户端后可执行文件多约 20 MB（连模型） | **M18-1 已用**，来源和校验值见 `imaging/infer/lib/README.md` |
+| Go 对接层 | 两边 | 很小 | **M18-1 已做**：自己写的，purego，`imaging/infer`（M19-1 从 `client/internal/infer` 挪过去） |
+| 文档方向模型 `PP-LCNet_x1_0_doc_ori` | 两边 | 6,788,069 字节 | **M18-1 已用**，见 3.1、`imaging/docmodel/models/README.md` |
+| 文字检测 PP-OCRv6 det（客户端 tiny，服务端 medium） | 两边 | tiny 1,780,590 字节（约 43 万参数） | **M18-2 已用 tiny**，见 3.2、`imaging/docmodel/models/README.md`；medium 的官方 ONNX 到 M19 再核实 |
 | 文字识别 PP-OCRv6 rec medium 加字典 | 服务端 | 未核实 | |
 | 文档展平 UVDoc | 客户端 | 未核实（印象几十 MB） | 授权、大小、效果都要查 |
 | 印章文字检测 | 服务端 | 未核实 | M19 靠后（印章上的单位名） |
@@ -79,7 +79,7 @@
 
 ### 4.1 推理层
 
-新包 `client/internal/infer`（名字可调），只做三件事：找到并加载推理库、加载模型、跑一次（输入 float32 张量，输出 float32 张量）。上层不知道 ONNX 的存在。
+新包 `client/internal/infer`（名字可调；M19-1 起是 `imaging/infer`），只做三件事：找到并加载推理库、加载模型、跑一次（输入 float32 张量，输出 float32 张量）。上层不知道 ONNX 的存在。
 
 **对接方式，建议自己写一层薄的，用 purego**（`github.com/ebitengine/purego` 已经是 Wails 带进来的间接依赖，变成直接依赖，不算新增第三方库）：
 
@@ -175,14 +175,24 @@
   - `imageedit`（引擎）；`imageops` 里把操作列表合成参数的部分（`ops.go`、`compose.go`）；
   - `infer`（推理层，连 `lib/`）、`docmodel`（方向、文字检测 tiny，连 `models/`）。
   - 留在客户端：`tiles`（看图的切块）、`imagecache`、`upload`、`imagebatch`、`imageops` 的 `cache.go`（按原图缓存检测结果）和 `names.go`、壳。
+    **M19-1 的做法**：`cache.go` 成了 `client/internal/detectcache`，`names.go` 并进 `imagebatch`（只有它用），免得两边有同名的包；读像素、
+    转正、铺白（原来的 `tiles.Pixels`）和解码的内存估算挪进 `imgdecode`（`Pixels`、`RowReader`、`PlaceRows`、`Source.DecodeEstimate`），
+    客户端的切块、封面照旧用同一套。
 - client、server 的 `go.mod` 用 `replace doclite/imaging => ../imaging` 引用；没有 Go 工作区，各自在自己的目录下编译、测试。以后拆仓库时它
   单独成一个仓库。`imaging` 带自己的测试样本（从 client 复制要用的几张），不读别的模块的目录。
 - 挪的同时把全局状态改成传入的对象（5.0）：`imageedit.SetModels`、内存预算、文字框缓存。`infer.Open` 一个进程只加载一次推理库（库只能加载
   一份），这一点保留；会话由调用方持有。引擎里给人看的话不再写死客户端的说法（比如"不能在本机修"），客户端界面照旧按错误码显示自己的话。
   像素上限改成参数（客户端照旧，服务端用自己的配置）。
+  **M19-1 的做法**：内存预算 `membudget.New(上限)`（`Limit`、`Acquire`、不等待的 `TryAcquire`、`Release`）；引擎环境
+  `imageedit.NewEnv(EnvConfig{Models, Log, Memory, MaxPixels})`，入口都是它的方法（`Open`、`LoadPreview`、`Generate`、`Render`），预览
+  （`Preview.Detector`、`Preview.Render`）用建它的 Env，文字框缓存在 Env 里。超过内存预算的 too_large 在 `imageedit.Error` 里带 `Width`、
+  `Height`、`Need`、`Limit`，没给模型的 model_unavailable 带 `NoModels`，`docmodel` 加载不了模型的原因是 `docmodel.ReasonLoadFailed`；客户端在
+  `client/internal/editenv` 建进程级的一份（1.5 GiB 预算，封面、切块、修图共用；装着 docmodel），并按这些换回原来的说法。
 - 模块规则改成：server、client 都可以引用 `imaging`，server 和 client 之间仍互不引用，web 不变。
 - `go` 版本尽量写 1.25（server 是 1.25）：引擎的第三方依赖只有 purego（要 1.25）、`golang.org/x/image`；Windows 上加载推理库用到的
   `golang.org/x/sys` v0.48 要 1.26，换成低一点的版本或标准库 `syscall`。做不到就让 server 也升到 1.26（M19-1 定，告诉用户）。
+  **M19-1 定了**：`imaging/go.mod` 写 `go 1.25.0`，依赖 purego v0.11.1、`golang.org/x/image` v0.44.0（同 server）、`golang.org/x/sys`
+  v0.47.0（要 1.25，有 `LoadLibraryEx`），server 不用升级；client 编译时按 MVS 用它自己的 x/image v0.45、x/sys v0.48。
 - 挪的时候客户端行为不变：client 全部测试、修图的截图脚本、`--smoke` 照旧过；同一组样本挪前、挪后生成的图逐字节一样；`imaging` 在
   `GOOS=windows`、`GOOS=linux` 下 vet 也过。
 - 服务端的 `platform/imagehdr` 在 M19-2 改用 `imaging/imagehdr`（先比对两份一致；上传拒收的规则不变，API 测试照旧过），之后只剩一份。

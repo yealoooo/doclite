@@ -45,11 +45,13 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/shell"
 	"doclite/client/internal/shellpages"
 	"doclite/client/internal/webcsp"
+	"doclite/imaging/membudget"
 )
 
 // shellHost 是"壳模式"页面的主机名（Windows 上 WebView2 里页面的地址 http://wails.localhost）。
@@ -77,7 +79,10 @@ func main() {
 	}
 	target, _ := url.Parse(origin)
 
-	images := imagecache.New(imagecache.Config{Dir: *cacheDir, Log: log, Server: func() string { return origin }})
+	// 进程共用的内存预算（切块、修图共用，同打包的壳）。
+	memory := membudget.New(editenv.MemoryLimit)
+	images := imagecache.New(imagecache.Config{Dir: *cacheDir, Log: log, Server: func() string { return origin },
+		Memory: memory})
 	defer images.Close()
 	// Wails 的前端运行时（打包的壳由 Wails 自己在 /wails/runtime.js 提供）。
 	runtimeJS := application.BundledAssetFileServer(fstest.MapFS{})
@@ -97,7 +102,7 @@ func main() {
 		}
 		bridgeNo++
 		dir := filepath.Join(*cacheDir, "devshell-data", "run-"+itoa(bridgeNo)+"-"+itoa(os.Getpid()))
-		bridge = shell.NewDevBridge(clientVersion, origin, dir, images, log, hub.emit)
+		bridge = shell.NewDevBridge(clientVersion, origin, dir, images, memory, log, hub.emit)
 	}
 	currentBridge := func() *shell.DevBridge {
 		bridgeMu.Lock()

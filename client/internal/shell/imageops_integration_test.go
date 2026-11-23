@@ -67,8 +67,10 @@ func TestIntegrationImageOps(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), server), log)
 	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
-	s.uploads = &uploadState{api: upload.NewClient(sess)}
-	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server})
+	mem := withEngine(s)
+	s.uploads = &uploadState{api: upload.NewClient(sess, mem)}
+	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server,
+		Memory: mem})
 	defer s.images.Close()
 	sess.Observe(func(req *proxy.Request, status int, body []byte) { // 同 images.go：登录、退出时清来源记录
 		s.images.Observe(sess.Server(), req.Method, req.Path, status, body)

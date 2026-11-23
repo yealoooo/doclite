@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"doclite/client/internal/imageops"
+	"doclite/imaging/imageops"
 )
 
 func opList(t *testing.T, s string) []imageops.Op {

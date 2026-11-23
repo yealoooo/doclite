@@ -1,7 +1,7 @@
 package shell
 
 // M17-2：图像处理的操作（能力 imageops；约定见 client/BRIDGE.md 的"图像处理的操作"）：
-//   - 界面给一串操作，壳把它们叠到这一页当前的参数上（internal/imageops，单页预览、单页保存、批量同一份），自动的自己测；
+//   - 界面给一串操作，壳把它们叠到这一页当前的参数上（imaging/imageops，单页预览、单页保存、批量同一份），自动的自己测；
 //   - 来源除了项目里的页，还可以是用户在系统对话框里选的本机图片（"这一组本机图片"，页面只拿到不透明的编号）；
 //   - 批量的去向：原位置、当新文件传到一个文件夹、写到用户选的本机文件夹（执行器在 internal/imagebatch）。
 
@@ -23,14 +23,14 @@ import (
 
 	"github.com/google/uuid"
 
+	"doclite/client/internal/detectcache"
 	"doclite/client/internal/imagebatch"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/imageedit"
-	"doclite/client/internal/imagehdr"
-	"doclite/client/internal/imageops"
 	"doclite/client/internal/proxy"
-	"doclite/client/internal/tiles"
 	"doclite/client/internal/upload"
+	"doclite/imaging/imageedit"
+	"doclite/imaging/imagehdr"
+	"doclite/imaging/imageops"
 )
 
 const (
@@ -50,7 +50,7 @@ const (
 
 // opsState 是 imageops 的状态：这一组本机图片、选过的输出文件夹、自动检测结果的缓存。
 type opsState struct {
-	detect *imageops.Cache
+	detect *detectcache.Cache
 
 	mu         sync.Mutex
 	local      map[string]*localImage
@@ -212,7 +212,7 @@ func (s *Shell) registerImageOpsCommands() {
 				return nil, proxy.InternalDetail("读不了选的文件夹", err)
 			}
 		}
-		res, images := collectLocal(paths)
+		res, images := collectLocal(s.engine, paths)
 		s.ops.setLocal(images)
 		s.log.Info("图像处理：选了本机图片", "mode", a.Mode, "items", len(res.Items), "skipped", len(res.Skipped))
 		return res, nil
@@ -223,7 +223,7 @@ func (s *Shell) registerImageOpsCommands() {
 		if len(paths) == 0 {
 			return LocalPick{Cancelled: true, Items: []LocalItem{}, Skipped: []LocalSkipped{}}, nil
 		}
-		res, images := collectLocal(expandDropped(paths))
+		res, images := collectLocal(s.engine, expandDropped(paths))
 		s.ops.setLocal(images)
 		s.log.Info("图像处理：拖进来的本机图片", "items", len(res.Items), "skipped", len(res.Skipped))
 		return res, nil
@@ -380,7 +380,7 @@ func listLocalFolder(dir string) ([]string, error) {
 
 // collectLocal 把选中的文件按文件名自然排序、最多留 maxLocalImages 个，逐个按上传的规则看读不读得了（文件头、文件尾、
 // 壳解码的内存预算）。
-func collectLocal(paths []string) (LocalPick, []*localImage) {
+func collectLocal(env *imageedit.Env, paths []string) (LocalPick, []*localImage) {
 	res := LocalPick{Items: []LocalItem{}, Skipped: []LocalSkipped{}}
 	paths = slices.Clone(paths)
 	slices.SortStableFunc(paths, func(a, b string) int {
@@ -394,7 +394,7 @@ func collectLocal(paths []string) (LocalPick, []*localImage) {
 	var images []*localImage
 	for _, p := range paths {
 		name := filepath.Base(p)
-		item, reason := inspectLocal(p)
+		item, reason := inspectLocal(env, p)
 		if reason != "" {
 			res.Skipped = append(res.Skipped, LocalSkipped{Name: name, Reason: reason})
 			continue
@@ -407,8 +407,8 @@ func collectLocal(paths []string) (LocalPick, []*localImage) {
 	return res, images
 }
 
-// inspectLocal 看一张本机图片读不读得了；读不了时 reason 是原因。
-func inspectLocal(path string) (item LocalItem, reason string) {
+// inspectLocal 看一张本机图片读不读得了（env 是修图引擎的环境：像素上限、内存预算）；读不了时 reason 是原因。
+func inspectLocal(env *imageedit.Env, path string) (item LocalItem, reason string) {
 	if !upload.SupportedImage(path) {
 		return item, "not_image"
 	}
@@ -435,7 +435,7 @@ func inspectLocal(path string) (item LocalItem, reason string) {
 	if ok, err := upload.TailComplete(f, st.Size()); err != nil || !ok {
 		return item, "corrupt"
 	}
-	src, err := imageedit.Open(path)
+	src, err := env.Open(path)
 	if err != nil {
 		var ie *imageedit.Error
 		if errors.As(err, &ie) && (ie.Code == "unsupported_format" || ie.Code == "unsupported") {
@@ -443,7 +443,7 @@ func inspectLocal(path string) (item LocalItem, reason string) {
 		}
 		return item, "corrupt"
 	}
-	if src.Estimate(imageedit.OutputFor(src.Info, imageedit.Settings{}), imageedit.Settings{}) > tiles.MemoryBudget {
+	if src.Estimate(imageedit.OutputFor(src.Info, imageedit.Settings{}), imageedit.Settings{}) > env.MemoryLimit() {
 		return item, "too_large"
 	}
 	info := src.Info
@@ -580,7 +580,7 @@ func (s *Shell) serveLocalThumb(w http.ResponseWriter, r *http.Request) {
 			fail(http.StatusNotFound, "not_found", "这张本机图片不在了或读不了")
 			return
 		}
-		cv := upload.MakeThumb(r.Context(), img.path, localThumbEdge)
+		cv := upload.MakeThumb(r.Context(), s.memory, img.path, localThumbEdge)
 		if cv.Data == nil {
 			s.log.Info("本机图片的缩略图做不了", "path", img.path, "reason", cv.Reason)
 			fail(http.StatusUnprocessableEntity, "unsupported", "这张图做不了缩略图")

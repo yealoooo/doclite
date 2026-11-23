@@ -26,6 +26,7 @@ import (
 
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/membudget"
 )
 
 const samples = "../../testdata/samples"
@@ -180,7 +181,7 @@ func TestIntegrationUpload(t *testing.T) {
 	}
 	defer store.Close()
 	rec := &recorder{progress: map[int64]int64{}}
-	e := upload.NewEngine(store, upload.NewClient(p), log, rec)
+	e := upload.NewEngine(store, upload.NewClient(p, membudget.New(1<<30)), log, rec)
 	added, skipped, err := e.Enqueue(context.Background(), local, target.ID)
 	if err != nil || len(added) != len(files) || len(skipped) != 0 {
 		t.Fatalf("加入队列：%v %v %v", added, skipped, err)

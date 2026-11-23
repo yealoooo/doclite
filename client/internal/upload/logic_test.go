@@ -248,9 +248,10 @@ func TestClassifyLicenseBlocked(t *testing.T) {
 	}
 }
 
-// 上传前查编码方式：导出不了的罕见编码（internal/imagehdr 的夹具）记成和 server 一样的 invalid_image，常见样本放过。
+// 上传前查编码方式：导出不了的罕见编码记成和 server 一样的 invalid_image，常见样本放过。夹具 testdata/encoding 是
+// imaging/imagehdr/testdata/encoding 里几个文件的副本（各模块各带各的夹具）。
 func TestCheckEncoding(t *testing.T) {
-	enc := "../imagehdr/testdata/encoding/"
+	enc := "testdata/encoding/"
 	for _, c := range []struct {
 		path string
 		want string

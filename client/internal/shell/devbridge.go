@@ -23,6 +23,7 @@ import (
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/membudget"
 )
 
 // DevBridge 是 devshell 里的修图桥。
@@ -38,14 +39,17 @@ type DevBridge struct {
 }
 
 // NewDevBridge 搭一个只有修图命令的壳。server 是接口的入口（devshell 的 -web），dataDir 放批次记录，images 是 devshell
-// 的图片缓存（和页面取图用的同一个，来源记录共用）。emit 收修图的事件（名字、数据；可为 nil），可能在别的协程里调用。
-func NewDevBridge(version, server, dataDir string, images *imagecache.Service, log *slog.Logger,
+// 的图片缓存（和页面取图用的同一个，来源记录共用），memory 是 devshell 进程共用的内存预算（切块和修图共用，同打包的壳）。
+// emit 收修图的事件（名字、数据；可为 nil），可能在别的协程里调用。
+func NewDevBridge(version, server, dataDir string, images *imagecache.Service, memory *membudget.Budget, log *slog.Logger,
 	emit func(name string, data any)) *DevBridge {
 	jar := proxy.OpenJar("", server)
 	sess := proxy.New(version, jar, log)
 	s := &Shell{cfg: Config{DataDir: dataDir}, log: log, proxy: sess, commands: map[string]command{}, images: images,
 		emitHook: emit}
-	s.uploads = &uploadState{api: upload.NewClient(sess)}
+	// 和打包的壳一样用模型（M18-1；推理库解到 dataDir 下）。
+	s.initEngine(memory)
+	s.uploads = &uploadState{api: upload.NewClient(sess, memory)}
 	// 壳这边读到的 batch、snapshots 也记来源（原图才取得到）。
 	sess.Observe(func(req *proxy.Request, status int, body []byte) {
 		images.Observe(sess.Server(), req.Method, req.Path, status, body)
@@ -62,7 +66,6 @@ func NewDevBridge(version, server, dataDir string, images *imagecache.Service, l
 		return d.outDir, nil
 	}
 	s.registerImageEditCommands()
-	// 和打包的壳一样用模型（M18-1；推理库解到 dataDir 下）。
 	s.startModels()
 	return d
 }

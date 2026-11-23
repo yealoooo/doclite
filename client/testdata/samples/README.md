@@ -2,8 +2,9 @@
 
 `server/testdata/samples` 的完整副本（文件、表格都一样；M7-5 起三个模块代码上互不依赖，各带各的样本），客户端的这些测试用：
 
-- `internal/imagehdr` 的单元测试：逐个解析，结果要和下表一致（表格就是期望值，测试会读这个文件）；
-- `internal/upload` 的封面测试、上传前检查和上传的集成测试，`internal/imgdecode` 的解码测试。
+- `internal/upload` 的封面测试、上传前检查和上传的集成测试，`internal/tiles` 的切块测试，`internal/shell` 的本机图片测试；
+- 读文件头、解码、修图的测试在共用模块 imaging 里，用它自己的副本（`imaging/testdata/samples`，表格就是那边 `imagehdr`
+  测试的期望值）。
 
 内容是合成的 A4 页面（页码、标题、模拟文字行、纸张噪点，左上角有一块深色"方向块"），彩色页另有蓝色页眉、黄色高亮和红色印章。
 
@@ -81,4 +82,4 @@ img2webp -loop 0 -lossy base.png base2.png -o webp-multipage-anim.webp
 
 ## 改动时
 
-和 `server/testdata/samples` 一起改：增删、替换文件后同步改上面的表格，再跑 `cd client && go test ./internal/imagehdr/`（server 那边跑 `cd server && go test ./internal/platform/imagehdr/`）：测试会核对目录里的每个文件都在表里、解析结果和表里一致。
+和 `server/testdata/samples`、`imaging/testdata/samples` 一起改：增删、替换文件后同步改上面的表格，再跑 `cd imaging && go test ./imagehdr/`（server 那边跑 `cd server && go test ./internal/platform/imagehdr/`）：测试会核对目录里的每个文件都在表里、解析结果和表里一致。

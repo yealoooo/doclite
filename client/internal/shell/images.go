@@ -11,7 +11,8 @@ import (
 	"doclite/client/internal/proxy"
 )
 
-// 取图协议、本机图片缓存、大图切块（M6-3，实现在 internal/imagecache、internal/tiles）在壳里的接线：
+// 取图协议、本机图片缓存、大图切块（M6-3，实现在 internal/imagecache、internal/tiles）在壳里的接线（切块和封面、修图共用
+// s.memory 的内存预算）：
 //   - 取图挂在资产服务器上（imagecache.Prefix，和页面同源，见 assets.go）；
 //   - 会话代理的每个响应交给缓存记来源（batch、snapshots；登录、退出、换服务器清空）；
 //   - 命令 cache_stats、cache_clear、cache_set_limit、prepare_tiles。
@@ -22,6 +23,7 @@ func (s *Shell) registerImageCommands() {
 		Dir:    appdata.ImageCacheDir(s.cfg.DataDir),
 		Log:    s.log,
 		Server: s.proxy.Server,
+		Memory: s.memory,
 	})
 	s.proxy.Observe(func(req *proxy.Request, status int, body []byte) {
 		s.images.Observe(s.proxy.Server(), req.Method, req.Path, status, body)

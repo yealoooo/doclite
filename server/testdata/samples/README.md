@@ -85,4 +85,4 @@ img2webp -loop 0 -lossy base.png base2.png -o webp-multipage-anim.webp
 
 ## 改动时
 
-增删、替换文件后同步改上面的表格，再跑 `cd server && go test ./internal/platform/imagehdr/`：测试会核对目录里的每个文件都在表里、解析结果和表里一致。客户端、web 的副本要一起改（客户端的副本连表格一起换，再跑 `cd client && go test ./internal/imagehdr/`）。
+增删、替换文件后同步改上面的表格，再跑 `cd server && go test ./internal/platform/imagehdr/`：测试会核对目录里的每个文件都在表里、解析结果和表里一致。共用模块 imaging、客户端、web 的副本要一起改（imaging、客户端的副本连表格一起换，再跑 `cd imaging && go test ./imagehdr/`）。

@@ -16,7 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"doclite/client/internal/imgdecode"
+	"doclite/imaging/imgdecode"
 )
 
 // Options 是一次切块的上限。

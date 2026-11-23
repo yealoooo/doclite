@@ -13,12 +13,20 @@ import (
 	"strings"
 	"testing"
 
-	"doclite/client/internal/docmodel"
+	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/imageedit"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/docmodel"
+	"doclite/imaging/membudget"
 )
+
+// withEngine 给测试用的壳装上进程级的默认（M19-1）：内存预算、没有模型的引擎环境。返回预算。
+func withEngine(s *Shell) *membudget.Budget {
+	s.memory = membudget.New(editenv.MemoryLimit)
+	s.engine = editenv.NewEnv(s.memory, nil, s.log)
+	return s.memory
+}
 
 // 本机图片：选一个文件夹（只取直接放在里面的，按文件名排序，读不了的写原因）→ 缩略图（长边 360）→ 按操作预览（不连 server）→
 // 清掉以后编号不再有效。
@@ -26,8 +34,10 @@ func TestImageOpsLocal(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), ""), log)
 	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
-	s.uploads = &uploadState{api: upload.NewClient(sess)}
-	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server})
+	mem := withEngine(s)
+	s.uploads = &uploadState{api: upload.NewClient(sess, mem)}
+	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server,
+		Memory: mem})
 	defer s.images.Close()
 	samples, err := filepath.Abs("../../testdata/samples")
 	if err != nil {
@@ -101,10 +111,10 @@ func TestImageOpsLocal(t *testing.T) {
 	if _, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[{"type":"crop","x":0,"y":0,"w":99999,"h":1,"mode":"cut"}]}`); codeOf(err) != "invalid_ops" {
 		t.Fatalf("框出了图应 invalid_ops：%v", err)
 	}
-	// 文字增强（M18-4b）：没有文字检测模型时 invalid_request、model_unavailable。
-	imageedit.SetModels(nil, nil)
+	// 文字增强（M18-4b）：没有文字检测模型时 invalid_request、model_unavailable（客户端的说法）。
 	_, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[{"type":"text_enhance","level":"medium"}]}`)
-	if pe := (*proxy.Error)(nil); !errors.As(err, &pe) || pe.Kind != proxy.KindInvalidRequest || pe.Code != "model_unavailable" {
+	if pe := (*proxy.Error)(nil); !errors.As(err, &pe) || pe.Kind != proxy.KindInvalidRequest || pe.Code != "model_unavailable" ||
+		pe.Message != "这台电脑上没有文字检测模型，不能做文字增强" {
 		t.Fatalf("没有模型时的文字增强应 model_unavailable：%v", err)
 	}
 	// 输出文件夹：取消、选了一个；不认识的编号 not_found。

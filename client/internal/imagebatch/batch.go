@@ -4,7 +4,7 @@
 //   - 一批是项目里的一组页（≤ 2000）和一组批量参数（imageedit.Ops）。同一时间只跑一批（处理或撤销），一批里同时最多
 //     处理 [Workers] 页；每页：取当前版本（壳自己带会话发 GET snapshots，同时记进图片的来源记录）→ 合并参数、在缩小图上
 //     自动测（imageedit.Merge）→ 从原图全尺寸生成、编码、封面 → POST edit（带 batch_id 和开始时读到的版本号）。
-//   - 内存和修图窗口的保存、封面、切块共用 tiles.MemoryBudget（imageedit.Generate 里排队等），一页单独就超预算才算
+//   - 内存和修图窗口的保存、封面、切块共用一个预算（[Config.Engine] 的，Generate 里排队等），一页单独就超预算才算
 //     too_large。修图窗口的保存不受批量影响。
 //   - 批次记录存客户端数据目录（[Config.Dir]，一批一个 JSON 文件，写临时文件再改名），最多留最近 [MaxBatches] 批。
 //     启动时 running → paused（closed）、处理中的页 → pending、undoing → undo_paused。
@@ -19,8 +19,8 @@ package imagebatch
 import (
 	"encoding/json"
 
-	"doclite/client/internal/imageedit"
-	"doclite/client/internal/imageops"
+	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
 )
 
 // 批次的状态。

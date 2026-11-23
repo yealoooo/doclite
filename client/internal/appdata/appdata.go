@@ -89,7 +89,7 @@ func LogsDir(dir string) string { return filepath.Join(dir, "logs") }
 // ImageCacheDir 是本机图片缓存的目录（internal/imagecache）。
 func ImageCacheDir(dir string) string { return filepath.Join(dir, "image-cache") }
 
-// RuntimeDir 是推理库解到的目录（internal/infer，M18-1）。
+// RuntimeDir 是推理库解到的目录（imaging/infer，M18-1）。
 func RuntimeDir(dir string) string { return filepath.Join(dir, "runtime") }
 
 // WriteFileAtomic 先写同目录下的临时文件再改名，避免写到一半断电留下坏文件。

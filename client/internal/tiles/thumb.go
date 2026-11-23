@@ -4,7 +4,7 @@ import (
 	"context"
 	"image"
 
-	"doclite/client/internal/imgdecode"
+	"doclite/imaging/imgdecode"
 )
 
 // Shrink 把解码出来的图（文件里存的方向）缩小到转正后宽高仍不小于 minW×minH 的最小的 1/2ⁿ，再按方向转正、合成到
@@ -27,7 +27,7 @@ func Shrink(ctx context.Context, img image.Image, orientation, minW, minH int) (
 	f := 1 << shift
 	sw, sh := (w+f-1)/f, (h+f-1)/f
 	small := make([]byte, sw*sh*ch)
-	read := rowReader(img, ch)
+	read := imgdecode.RowReader(img, ch)
 	row := make([]byte, w*ch)
 	acc := make([]uint32, sw*ch)
 	for oy := 0; oy < sh; oy++ {
@@ -52,13 +52,13 @@ func Shrink(ctx context.Context, img image.Image, orientation, minW, minH int) (
 			}
 		}
 	}
-	lv, err := placeRows(ctx, sw, sh, ch, orientation, func(y int, dst []byte) {
+	ow, oh, pix, err := imgdecode.PlaceRows(ctx, sw, sh, ch, orientation, func(y int, dst []byte) {
 		copy(dst, small[y*sw*ch:(y+1)*sw*ch])
 	})
 	if err != nil {
-		return nil, err
+		return nil, decodeError(err)
 	}
-	return lv.image(), nil
+	return (&level{w: ow, h: oh, ch: ch, pix: pix}).image(), nil
 }
 
 // image 把一级换成 image.Image：1 个通道是 *image.Gray（共用像素），3 个通道是 *image.RGBA。

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"doclite/client/internal/proxy"
+	"doclite/imaging/membudget"
 )
 
 // APIError 是 server 返回的错误（错误体 `{code, message, details?}`）。
@@ -46,11 +47,13 @@ var errNoServer = errors.New("还没有配置服务器地址")
 type Client struct {
 	sess *proxy.Proxy
 	http *http.Client
+	// mem 是生成封面时整张解码占的内存预算（[MakeCover]；和切块、修图共用进程的那一个）。
+	mem *membudget.Budget
 }
 
 // NewClient 建客户端。上传原图可能要很久，不设总时限：等响应头最多 10 分钟（server 收完还要传 S3），发送时
-// 60 秒没有进展算中断（见 [Client.Upload]）。
-func NewClient(sess *proxy.Proxy) *Client {
+// 60 秒没有进展算中断（见 [Client.Upload]）。mem 是生成封面用的内存预算。
+func NewClient(sess *proxy.Proxy, mem *membudget.Budget) *Client {
 	tr := &http.Transport{
 		Proxy:                 nil, // 内网直连 server，不走系统代理（和会话代理一样）
 		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
@@ -63,6 +66,7 @@ func NewClient(sess *proxy.Proxy) *Client {
 	return &Client{
 		sess: sess,
 		http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		mem:  mem,
 	}
 }
 

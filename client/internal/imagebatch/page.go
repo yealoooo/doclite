@@ -11,11 +11,12 @@ import (
 	"net/http"
 	"time"
 
+	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/imageedit"
-	"doclite/client/internal/imagehdr"
-	"doclite/client/internal/imageops"
 	"doclite/client/internal/upload"
+	"doclite/imaging/imageedit"
+	"doclite/imaging/imagehdr"
+	"doclite/imaging/imageops"
 )
 
 const (
@@ -302,7 +303,7 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 		return st, nil
 	}
 	if j.opList != nil {
-		// M17：按操作列表合成（internal/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
+		// M17：按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
 		key := "local/" + j.localID
 		if cur != nil {
 			key = j.fileID + "/" + cur.Base()
@@ -326,7 +327,7 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 	if j.dest.Type != DestLocal {
 		opt.Cover = func(img image.Image) { cover, _ = upload.EncodeCover(img, 1) }
 	}
-	p, err := imageedit.Generate(ctx, path, initial, opt)
+	p, err := e.cfg.Engine.Generate(ctx, path, initial, opt)
 	cancel()
 	if err != nil {
 		var ie *imageedit.Error
@@ -353,7 +354,7 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 			e.cfg.Log.Warn("批量修图：读原图出错", "file_id", j.fileID, "err", ie.Msg)
 			return failed("io", "读原图时本机读写出错")
 		}
-		return failed(ie.Code, ie.Msg)
+		return failed(ie.Code, editenv.Message(ie))
 	}
 	switch j.dest.Type {
 	case DestFolder:

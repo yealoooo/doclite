@@ -21,7 +21,7 @@ import (
 //
 //	cd server && go test ./internal/platform/imagehdr/ -run TestEncodingFixtures -update
 //
-// 客户端那份（client/internal/imagehdr/testdata/encoding）是同样的文件，重新生成后复制过去。server 的导出
+// 共用模块那份（imaging/imagehdr/testdata/encoding）是同样的文件，重新生成后复制过去。server 的导出
 // （internal/export/bundle 的 TestUploadCheckMatchesExport）和上传的 API 测试也读这个目录：导出判为"不支持"的正好是
 // 这里拒绝的。
 var update = flag.Bool("update", false, "重新生成 testdata/encoding 里的夹具")

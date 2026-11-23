@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"doclite/client/internal/proxy"
+	"doclite/imaging/membudget"
 )
 
 // 修图上传：multipart 的字段按序各一次（expected_version_no、edit_ops、content_sha256、cover、file），
@@ -65,7 +66,7 @@ func TestEditUpload(t *testing.T) {
 	}))
 	defer srv.Close()
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), srv.URL), slog.New(slog.DiscardHandler))
-	c := NewClient(sess)
+	c := NewClient(sess, membudget.New(1<<30))
 	in := EditInput{ExpectedVersionNo: 3, EditOps: []byte(`{"engine":"e","settings":{"rotate":90}}`), SHA256: "abc",
 		Cover: []byte("BADCOVER"), FileName: "v.jpg", Data: []byte("IMAGE")}
 	var last int64

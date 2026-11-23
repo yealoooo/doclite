@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"sync"
 	"sync/atomic"
+
+	"doclite/imaging/membudget"
 )
 
 // Config 是缓存的参数。
@@ -23,6 +25,8 @@ type Config struct {
 	Log *slog.Logger
 	// Server 返回当前配置的服务器（来源记录按服务器隔离：换了服务器就清空）。
 	Server func() string
+	// Memory 是切块时整张解码占的内存预算（必填；和封面、修图共用进程的那一个）。
+	Memory *membudget.Budget
 }
 
 // Service 是取图和缓存。
@@ -30,6 +34,7 @@ type Service struct {
 	dir    string
 	log    *slog.Logger
 	server func() string
+	memory *membudget.Budget
 
 	sources Sources
 	// store 为 nil 时缓存不可用（目录建不了、索引写不了）：图片照常下载显示，只是不存。
@@ -57,6 +62,7 @@ func New(cfg Config) *Service {
 		dir:     cfg.Dir,
 		log:     cfg.Log,
 		server:  cfg.Server,
+		memory:  cfg.Memory,
 		client:  newDownloadClient(),
 		dlSem:   make(chan struct{}, maxDownloads),
 		flights: map[string]*flight{},

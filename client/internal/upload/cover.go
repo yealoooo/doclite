@@ -12,9 +12,10 @@ import (
 
 	"golang.org/x/image/draw"
 
-	"doclite/client/internal/imagehdr"
-	"doclite/client/internal/imgdecode"
 	"doclite/client/internal/tiles"
+	"doclite/imaging/imagehdr"
+	"doclite/imaging/imgdecode"
+	"doclite/imaging/membudget"
 )
 
 // 封面的规格（requirements 5.6"封面"，用户决定 2026-09-28；server 的校验在 server/internal/file/cover.go）：
@@ -45,16 +46,16 @@ var coverSlot = make(chan struct{}, 1)
 var errCoverCanceled = errors.New("已取消，没有生成封面")
 
 // MakeCover 给本机图片生成封面。生成不了（格式解不了、超过内存上限、文件读不了、ctx 取消了）时 Data 为 nil，
-// 不报错：封面可以缺，不能因封面丢页。整张解码的内存按 tiles.DecodeEstimate 估，和切块共用 tiles.MemoryBudget：
-// 单张超过预算的不生成，预算不够时等别的解码做完。
-func MakeCover(ctx context.Context, path string) Cover {
-	return MakeThumb(ctx, path, CoverLongEdge)
+// 不报错：封面可以缺，不能因封面丢页。整张解码的内存按 imgdecode 的 DecodeEstimate 估，占 mem（和切块、修图共用进程的
+// 那一个预算）：单张超过预算的不生成，预算不够时等别的解码做完。
+func MakeCover(ctx context.Context, mem *membudget.Budget, path string) Cover {
+	return MakeThumb(ctx, mem, path, CoverLongEdge)
 }
 
 // MakeThumb 同 [MakeCover]，长边是 longEdge（M17：本机图片的缩略图，长边 360）。
-func MakeThumb(ctx context.Context, path string, longEdge int) Cover {
+func MakeThumb(ctx context.Context, mem *membudget.Budget, path string, longEdge int) Cover {
 	started := time.Now()
-	data, err := makeCover(ctx, path, longEdge)
+	data, err := makeCover(ctx, mem, path, longEdge)
 	ms := time.Since(started).Milliseconds()
 	if err != nil {
 		return Cover{Reason: err.Error(), MS: ms}
@@ -62,7 +63,7 @@ func MakeThumb(ctx context.Context, path string, longEdge int) Cover {
 	return Cover{Data: data, MS: ms}
 }
 
-func makeCover(ctx context.Context, path string, longEdge int) (data []byte, err error) {
+func makeCover(ctx context.Context, mem *membudget.Budget, path string, longEdge int) (data []byte, err error) {
 	defer func() {
 		// 编码器碰到意外时不应该把壳带崩（解码的 panic 由 imgdecode 兜住）。
 		if r := recover(); r != nil {
@@ -73,11 +74,11 @@ func makeCover(ctx context.Context, path string, longEdge int) (data []byte, err
 	if err != nil {
 		return nil, err
 	}
-	need := tiles.DecodeEstimate(src)
-	if need > tiles.MemoryBudget {
+	need := src.DecodeEstimate()
+	if need > mem.Limit() {
 		sw, sh := src.Info.StoredSize()
 		return nil, fmt.Errorf("图片太大（%d×%d），整张解码约要 %d MB，超过生成封面的内存上限 %d MB", sw, sh, need>>20,
-			tiles.MemoryBudget>>20)
+			mem.Limit()>>20)
 	}
 	select {
 	case coverSlot <- struct{}{}:
@@ -85,10 +86,10 @@ func makeCover(ctx context.Context, path string, longEdge int) (data []byte, err
 		return nil, errCoverCanceled
 	}
 	defer func() { <-coverSlot }()
-	if tiles.AcquireMemory(ctx, need) != nil {
+	if mem.Acquire(ctx, need) != nil {
 		return nil, errCoverCanceled
 	}
-	defer tiles.ReleaseMemory(need)
+	defer mem.Release(need)
 	img, err := src.Decode(ctx)
 	if err != nil {
 		return nil, err

@@ -11,14 +11,15 @@ import (
 	"sync"
 	"time"
 
-	"doclite/client/internal/imgdecode"
 	"doclite/client/internal/tiles"
+	"doclite/imaging/imgdecode"
 )
 
 // 原图分块（requirements 第 6 节"大图切块"）：切块本身在 internal/tiles；这里管什么时候切、切好放哪：
 //   - 只对来源记录里的快照切（和封面、原图一样）；原图先从缓存取，没有就用记录里的 URL 下载（和取原图共用一次）；
 //   - 同一个快照同时只切一次（并发请求等同一个结果）；不同的图同时最多切 2 张，另有内存预算：同时在解码的图的估算
-//     （tiles.Plan.Estimate，进程峰值的估算；上传生成封面也算在里面）加起来不超过 tiles.MemoryBudget（1.5 GiB），
+//     （tiles.Plan.Estimate，进程峰值的估算；上传生成封面、修图也算在里面）加起来不超过内存预算（[Config.Memory]，
+//     进程共用的那一个，1.5 GiB），
 //     单张超过它的不切（too_large）。A3 600 DPI 的无压缩彩色 TIFF（200 MB，7016×9921）估算约 1 GB、实测峰值约
 //     950 MB，能切；更大的彩色图（例如 A2 600 DPI）、16 位的彩色 TIFF 超出预算，页面只显示封面；
 //   - 等结果的请求都走了（看图的人翻到别的页），还没开始切（在下载原图、排队等名额）的就放弃，不记失败；已经开始
@@ -234,9 +235,9 @@ func (t *tiler) generate(src Source, f *tileFlight) (*tiles.Result, string, *htt
 	if err != nil {
 		return nil, "", t.tileError(src.SnapshotID, err)
 	}
-	if plan.Estimate > tiles.MemoryBudget {
+	if limit := t.s.memory.Limit(); plan.Estimate > limit {
 		return nil, "", t.remember(src.SnapshotID, &tiles.Error{Code: imgdecode.KindTooLarge,
-			Message: "原图太大，整张解码约要 " + mb(plan.Estimate) + "，超过客户端切块的内存上限 " + mb(tiles.MemoryBudget)})
+			Message: "原图太大，整张解码约要 " + mb(plan.Estimate) + "，超过客户端切块的内存上限 " + mb(limit)})
 	}
 	if !t.acquire(f.ctx, plan.Estimate) {
 		return nil, "", errTileAbandoned
@@ -292,14 +293,14 @@ func (t *tiler) tileError(sid string, err error) *httpError {
 	return ioError(err)
 }
 
-// acquire 等一个切块名额和内存预算（和封面共用的 tiles.MemoryBudget）；ctx 先取消时返回 false，什么也不占。
+// acquire 等一个切块名额和内存预算（和封面、修图共用的那一个）；ctx 先取消时返回 false，什么也不占。
 func (t *tiler) acquire(ctx context.Context, bytes int64) bool {
 	select {
 	case t.slots <- struct{}{}:
 	case <-ctx.Done():
 		return false
 	}
-	if tiles.AcquireMemory(ctx, bytes) != nil {
+	if t.s.memory.Acquire(ctx, bytes) != nil {
 		<-t.slots
 		return false
 	}
@@ -307,7 +308,7 @@ func (t *tiler) acquire(ctx context.Context, bytes int64) bool {
 }
 
 func (t *tiler) releaseSlot(bytes int64) {
-	tiles.ReleaseMemory(bytes)
+	t.s.memory.Release(bytes)
 	<-t.slots
 }
 

@@ -41,7 +41,7 @@ type uploadState struct {
 
 // initUploads 打开队列库、登记命令（registerCommands 调用；还没有开始调度，见 startUploads）。
 func (s *Shell) initUploads() {
-	u := &uploadState{api: upload.NewClient(s.proxy), picked: map[string]bool{}}
+	u := &uploadState{api: upload.NewClient(s.proxy, s.memory), picked: map[string]bool{}}
 	s.uploads = u
 	if store, err := upload.OpenStore(s.cfg.DataDir); err != nil {
 		u.openErr = err.Error()

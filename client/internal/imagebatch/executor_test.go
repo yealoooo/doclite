@@ -24,10 +24,12 @@ import (
 	"testing"
 	"time"
 
+	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/imagehdr"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/imagehdr"
+	"doclite/imaging/membudget"
 )
 
 const projectID = "0190a5b2-0000-7000-8000-0000000000a1"
@@ -379,9 +381,12 @@ func newExecutor(t *testing.T, f *fakeServer, dir string, events *[]Event, mu *s
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), f.srv.URL), log)
-	images := imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: f.server})
+	mem := membudget.New(editenv.MemoryLimit)
+	images := imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: f.server,
+		Memory: mem})
 	t.Cleanup(images.Close)
-	e, err := New(Config{Dir: dir, Log: log, API: upload.NewClient(sess), Images: images, Server: f.server,
+	e, err := New(Config{Dir: dir, Log: log, API: upload.NewClient(sess, mem), Images: images, Server: f.server,
+		Engine: editenv.NewEnv(mem, nil, log),
 		Emit: func(ev Event) {
 			if events != nil {
 				mu.Lock()

@@ -1,13 +1,13 @@
 package shell
 
-// M12-2：修图（requirements 5.12、第 6 节"修图引擎"；算法在 internal/imageedit，约定见 client/BRIDGE.md 的
+// M12-2：修图（requirements 5.12、第 6 节"修图引擎"；算法在 imaging/imageedit，约定见 client/BRIDGE.md 的
 // "修图（能力 imageedit）"）：
 //   - imageedit_preview：从原图快照（只认来源记录，原图走本机图片缓存）解码一次，缩到长边约 2400 留在内存里（最近
 //     两张），每次在缩小图上按同一套算法算，编成 JPEG，经取图协议给页面（/shell/img/edit/<n>.jpg）。连续请求时只保证
 //     最后一个：新请求来了，旧的不再等（superseded）；解码不跟着取消，做完照样留下。
 //   - imageedit_save：从原图全尺寸生成、编码、算 sha、生成封面，带会话上传 POST /api/files/{fid}/edit（同重扫件，
 //     server 的拒绝原样交回）。同时只做一个；期间发 imageedit:progress。
-//   - 解码和封面、切块同一套（imgdecode、tiles），共用内存预算 tiles.MemoryBudget：超了 too_large。
+//   - 解码和封面、切块同一套（imgdecode），共用进程的内存预算（s.memory，引擎环境 s.engine 里也是它）：超了 too_large。
 
 import (
 	"context"
@@ -25,12 +25,13 @@ import (
 
 	"github.com/google/uuid"
 
+	"doclite/client/internal/detectcache"
+	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagebatch"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/imageedit"
-	"doclite/client/internal/imageops"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/imageedit"
 )
 
 const (
@@ -163,7 +164,7 @@ func editError(err error) error {
 		case imageedit.CodeCanceled:
 			return editErr(proxy.KindInvalidRequest, "canceled", "已取消或超时")
 		}
-		return editErr(proxy.KindInvalidRequest, ie.Code, ie.Msg)
+		return editErr(proxy.KindInvalidRequest, ie.Code, editenv.Message(ie))
 	case errors.As(err, &oe):
 		switch {
 		case oe.Code == "too_large":
@@ -197,7 +198,7 @@ func dpiPtr(dpi int) *int {
 
 func (s *Shell) registerImageEditCommands() {
 	s.edit = &editState{flights: map[string]*editFlight{}}
-	s.ops = &opsState{detect: imageops.NewCache(detectSources), local: map[string]*localImage{}, dirs: map[string]string{}}
+	s.ops = &opsState{detect: detectcache.NewCache(detectSources), local: map[string]*localImage{}, dirs: map[string]string{}}
 	s.registerImageBatchCommands()
 	// M17-2：操作列表、本机图片、存成新文件、写到本机（imageops.go）。
 	s.registerImageOpsCommands()
@@ -434,7 +435,7 @@ func (s *Shell) loadEditWork(key string, open func() (string, func(), error), f 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
 	defer cancel()
-	f.pv, f.err = imageedit.LoadPreview(ctx, path, imageedit.PreviewLongEdge)
+	f.pv, f.err = s.engine.LoadPreview(ctx, path, imageedit.PreviewLongEdge)
 	if f.err == nil {
 		s.log.Debug("修图预览：解码原图", "source", key, "size", strconv.Itoa(f.pv.Img.W)+"×"+strconv.Itoa(f.pv.Img.H),
 			"ms", f.pv.LoadMS)
@@ -519,7 +520,7 @@ func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.S
 	defer cancel()
 	var cover []byte
 	out.Cover = upload.RescanCover{Status: upload.CoverNotGenerated}
-	p, err := imageedit.Generate(ctx, orig.Path, st, imageedit.GenerateOptions{
+	p, err := s.engine.Generate(ctx, orig.Path, st, imageedit.GenerateOptions{
 		Progress: func(phase string) { progress(phase, 0, 0) },
 		Cover: func(img image.Image) {
 			t := time.Now()

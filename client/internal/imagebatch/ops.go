@@ -17,10 +17,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"doclite/client/internal/imageedit"
-	"doclite/client/internal/imageops"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
 )
 
 // Source 是一批里的一页的来源：项目里的页（FileID；Name 是它的文件名，存成新文件时用），或本机图片（LocalID 是壳给的编号，
@@ -138,7 +138,7 @@ func (e *Executor) deliverFolder(j pageJob, p *imageedit.Product, cover []byte) 
 	if j.uploadTurn != nil && !j.uploadTurn() {
 		return outcome{requeue: true}
 	}
-	name := imageops.OutputName(j.name, p.Output.Format.Ext())
+	name := OutputName(j.name, p.Output.Format.Ext())
 	sum := sha256.Sum256(p.Data)
 	sha := hex.EncodeToString(sum[:])
 	st := p.Settings
@@ -183,7 +183,7 @@ func (e *Executor) destFailed(err error) outcome {
 // 不覆盖任何已有文件。先写临时文件，再用排他创建（O_EXCL）占一个名字——已经有了就换下一个，和别的页、别的程序同时写也不会
 // 撞——占到后把临时文件改名到它上面。出错时临时文件、占的名字都删掉。
 func (e *Executor) deliverLocal(j pageJob, p *imageedit.Product) outcome {
-	path, err := writeLocal(j.dest.Path, imageops.OutputName(j.name, p.Output.Format.Ext()), p.Data)
+	path, err := writeLocal(j.dest.Path, OutputName(j.name, p.Output.Format.Ext()), p.Data)
 	if err != nil {
 		e.cfg.Log.Warn("批量修图：写本机文件失败", "dir", j.dest.Path, "err", err)
 		return failed("io", "写不了选的本机文件夹（文件夹不在了、没有权限或磁盘满了）")
@@ -213,7 +213,7 @@ func writeLocal(dir, name string, data []byte) (string, error) {
 	}
 	// 占名字：排他创建成功的那个就是我们的；已经有了（文件、文件夹都算）换下一个，别的错误停下。
 	var claimErr error
-	name = imageops.FreeName(name, func(n string) bool {
+	name = FreeName(name, func(n string) bool {
 		f, err := os.OpenFile(filepath.Join(dir, n), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err == nil {
 			_ = f.Close()

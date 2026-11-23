@@ -9,7 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"doclite/client/internal/imagehdr"
+	"doclite/imaging/imagehdr"
+	"doclite/imaging/membudget"
 )
 
 // 样本目录（client/testdata/samples，清单见它的 README.md）。
@@ -87,7 +88,7 @@ func TestCoverSamples(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {
-			cv := MakeCover(context.Background(), filepath.Join(samplesDir, c.file))
+			cv := MakeCover(context.Background(), membudget.New(1<<30), filepath.Join(samplesDir, c.file))
 			if !c.ok {
 				if cv.Data != nil || cv.Reason == "" {
 					t.Fatalf("应该生成不了并给出原因：%d 字节，%q", len(cv.Data), cv.Reason)

@@ -1,6 +1,6 @@
 # Doclite
 
-纸质档案数字化系统：扫描上传 → 分配审核 → 审核（驳回重扫）→ 归类挂接 → 导出。服务端 Go（`server/`，只提供 `/api`），网页 Vue 3（`web/`，单独启动），桌面客户端 Wails v3（`client/`）。三个模块代码上互不依赖，只靠 HTTP 接口和壳的桥命令约定（见 `CLAUDE.md` 的"三个模块"）。需求见 `docs/requirements.md`，进度见 `docs/roadmap.md`，开发约定见 `CLAUDE.md`。
+纸质档案数字化系统：扫描上传 → 分配审核 → 审核（驳回重扫）→ 归类挂接 → 导出。服务端 Go（`server/`，只提供 `/api`），网页 Vue 3（`web/`，单独启动），桌面客户端 Wails v3（`client/`）。三个模块代码上互不依赖，只靠 HTTP 接口和壳的桥命令约定（见 `CLAUDE.md` 的"三个模块"）；读图、修图、模型这类纯算法放在共用模块 `imaging/`，server、client 都可以引用它（见[共用模块 imaging](#共用模块-imaging)）。需求见 `docs/requirements.md`，进度见 `docs/roadmap.md`，开发约定见 `CLAUDE.md`。
 
 ## 目录
 
@@ -9,6 +9,7 @@
 - [跑测试](#跑测试)
 - [跑截图脚本](#跑截图脚本)
 - [桌面客户端](#桌面客户端)
+- [共用模块 imaging](#共用模块-imaging)
 - [后台任务（导出、存储迁移）](#后台任务导出存储迁移)
 - [演示账号](#演示账号)
 - [许可证](#许可证)
@@ -117,13 +118,14 @@ cd web && npm ci && npm run dev            # 另一个终端；浏览器打开 h
 
 ## 跑测试
 
-API 测试连远程的数据库和 S3，一个请求要几次网络往返，全部跑一遍要 8–11 分钟。所以**平时只跑改到的模块，定版本前再跑一遍完整的**（用户决定 2026-10-16）。每个 Go 模块在自己的目录下跑（没有 Go 工作区，server、client 各自独立）：
+API 测试连远程的数据库和 S3，一个请求要几次网络往返，全部跑一遍要 8–11 分钟。所以**平时只跑改到的模块，定版本前再跑一遍完整的**（用户决定 2026-10-16）。每个 Go 模块在自己的目录下跑（没有 Go 工作区，server、client、imaging 各自独立）：
 
 ```sh
 cd server && gofmt -l . && go vet ./... && go test ./internal/...   # 格式、vet、单元测试（不连远程，几秒）
 cd server && go test -run 'Review|Rescan' ./apitest/               # 改到的模块的 API 测试（写法见下面）
 cd server && go test -timeout 60m ./...                            # 定版本前：全部（API 测试 92 个 + 单元测试）
 cd client && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && go test ./...   # 客户端的纯逻辑（Mac 上要 cgo，Wails 需要）
+cd imaging && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./... && go test ./...   # 共用模块（本机的 Go 1.25）
 cd web && npm run build                                            # vue-tsc 类型检查 + 构建
 ```
 
@@ -144,7 +146,7 @@ cd web && npm run build                                            # vue-tsc 类
 
 `go test -list '.*' ./apitest/` 列出全部测试名（不连远程）。
 
-- 读图片文件头的 `imagehdr` 有两份（`server/internal/platform/imagehdr`、`client/internal/imagehdr`），改了一份要同步另一份（连同测试和 `testdata/encoding`），两边的测试都跑；上传是否拒收以 server 为准。测试样本各带各的：`server/testdata/samples`、`client/testdata/samples`（完整副本）、`web/scripts/samples`（截图脚本要的几个）。
+- 读图片文件头的 `imagehdr` 有两份（`server/internal/platform/imagehdr`、`imaging/imagehdr`；M19-2 起只留 imaging 的），改了一份要同步另一份（连同测试和 `testdata/encoding`；`client/internal/upload/testdata/encoding` 是其中几个的副本），两边的测试都跑；上传是否拒收以 server 为准。测试样本各带各的：`server/testdata/samples`、`imaging/testdata/samples`、`client/testdata/samples`（完整副本）、`web/scripts/samples`（截图脚本要的几个）。
 - **API 测试**（`server/apitest/`）连真实的 PostgreSQL 和 S3，启动时读 `server/.env`（已经设了的环境变量优先）。连接参数：`TEST_DATABASE_URL`（只拿它建库删库）、`TEST_S3_ENDPOINT`、`TEST_S3_ACCESS_KEY`、`TEST_S3_SECRET_KEY`、`TEST_S3_BUCKET`，存储迁移的第二个桶 `TEST_S3_BUCKET2`（默认 `doclite-migrate-test`，不存在时测试自己建）。连不上 S3 时测试直接报错。`TEST_LOG=1` 打出 server 日志。
 - **隔离**：第一次运行时建模板库 `doclite_test_tpl_<迁移哈希>`，每个测试从它克隆一个库（`doclite_test_<建库时间><随机>`）、用自己的 S3 前缀（`apitest/<日期>/<测试名>-<随机>/`），结束时删掉。几个 worktree 同时跑互不影响。
 - **同时跑几个**：没给 `-parallel` 时同时跑 `TEST_PARALLEL` 个（默认 4），给了 `-parallel` 以命令行为准；连远程时不要超过 4（数据库连接数、本机临时端口）。每个测试的连接池最多 10 个连接（用到时才建），建库删库的最多 4 个。
@@ -207,7 +209,7 @@ cd web && INIT_ADMIN_PASSWORD=<管理员密码> npm run screenshots -- --spec sc
 
 ## 桌面客户端
 
-Wails v3.1.0（锁死这个版本；命令行工具 `wails3`，`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`）。client 要 Go 1.26：`client/go.mod` 写了 `go 1.26.0`、`toolchain go1.26.10`，本机的 Go 是 1.25 时 `go`、`wails3` 在 `client/` 下自动下载并切换到 1.26.10（`GOTOOLCHAIN=auto`，默认就是；设了 `GOTOOLCHAIN=local` 会编译不了），不用升级本机的 Go，server 照旧用 Go 1.25。目前只有 Mac 的构建；Windows 的构建和安装包在 M8（打包交付）做。
+Wails v3.1.0（锁死这个版本；命令行工具 `wails3`，`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`）。client 要 Go 1.26：`client/go.mod` 写了 `go 1.26.0`、`toolchain go1.26.10`，本机的 Go 是 1.25 时 `go`、`wails3` 在 `client/` 下自动下载并切换到 1.26.10（`GOTOOLCHAIN=auto`，默认就是；设了 `GOTOOLCHAIN=local` 会编译不了），不用升级本机的 Go，server、imaging 照旧用 Go 1.25。客户端引用共用模块 `imaging`（`replace doclite/imaging => ../imaging`），编译时 `imaging/` 要在 `client/` 旁边。目前只有 Mac 的构建；Windows 的构建和安装包在 M8（打包交付）做。
 
 **界面随客户端打包，版本跟客户端走**（M7-6，参照 Element：网页版和桌面版共用界面，桌面版打包指定版本的网页产物）。客户端不依赖 web 的源码，只要 web 的产物包：
 
@@ -255,6 +257,20 @@ DOCLITE_BACKGROUND=1 client/bin/Doclite.app/Contents/MacOS/Doclite --smoke
 | `DOCLITE_SMOKE_FLOW_PROJECT`、`_FOLDER`、`_COUNT`、`_FORMAT` | 主流程的项目（默认第一个能进的）、上级文件夹（默认「客户端自检」）、两种上传各几个（默认 3）、导出格式（`pdf` 默认或 `images`）。归类节点按档号模板用到的层级找或建：全宗 `ZJ`「客户端自检」/ `WS` / `2026` / `Y` / `ZJ` |
 
 其他环境变量：`DOCLITE_DATA_DIR` 换数据目录（默认 `~/Library/Application Support/Doclite/`、`%LOCALAPPDATA%\Doclite\`；自检用其中的 `smoke/`）；`DOCLITE_BACKGROUND=1` 不抢焦点（开发、测试用）；`DOCLITE_LOG_LEVEL=debug`；`DOCLITE_LOG_STDERR=1` 日志同时写到标准错误。删掉数据目录里的 `upload-queue.db` 就是重置上传队列。
+
+## 共用模块 imaging
+
+`imaging/`（Go 模块 `doclite/imaging`，M19-1）是纯库，图进、图或数据出：读图片文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、推理层（`infer`，连嵌入的推理库）、修图用的模型（`docmodel`，连模型文件）。不管 HTTP、会话、数据库、存储、读配置。client 引用它（`client/go.mod`：`require doclite/imaging v0.0.0` 加 `replace doclite/imaging => ../imaging`，所以编译客户端时 `imaging/` 要在 `client/` 旁边），M19-2 起 server 也引用；server 和 client 之间仍互不引用。没有 Go 工作区，在 `imaging/` 下单独编译、测试：
+
+```sh
+cd imaging && go build ./... && go test ./...
+cd imaging && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./...
+```
+
+- `imaging/go.mod` 写 `go 1.25.0`（server 是 1.25），在 `imaging/` 下用本机的 Go 1.25 跑（没有 `toolchain` 行，不会切到 1.26）。依赖锁在支持 Go 1.25 的版本（purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0）；client 编译时按 MVS 用它自己更高的版本，结果不变。
+- 没有全局状态：模型、内存预算、像素上限由调用方建 `imageedit.Env`（`imageedit.NewEnv`）传进去，内存预算是 `membudget.New(上限)`。客户端在 `client/internal/editenv` 建进程级的一份（预算 1.5 GiB，封面、切块、修图共用；装着 `docmodel` 的模型），测试各建各的。推理库一个进程只能加载一次（`infer.Open`）。
+- 引擎给人看的话是中性的（不写"本机""客户端"），超过内存预算的 `too_large` 带上宽高、要的和上限；客户端按错误码换成自己一直用的说法（`editenv.Message`）。
+- 测试样本带自己的一份（`imaging/testdata/samples`，`server/testdata/samples` 的完整副本），不读别的模块的目录。推理库、模型文件的来源和校验值见 `imaging/infer/lib/README.md`、`imaging/docmodel/models/README.md`。
 
 ## 后台任务（导出、存储迁移）
 

@@ -59,8 +59,10 @@ func TestBatchPreviewSettingsBefore(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.2.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), srv.URL), log)
 	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
-	s.uploads = &uploadState{api: upload.NewClient(sess)}
-	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server})
+	mem := withEngine(s)
+	s.uploads = &uploadState{api: upload.NewClient(sess, mem)}
+	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server,
+		Memory: mem})
 	defer s.images.Close()
 	s.registerImageEditCommands()
 	defer s.stopImageBatch()
@@ -165,8 +167,10 @@ func TestEditDetectDewarp(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.2.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), srv.URL), log)
 	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
-	s.uploads = &uploadState{api: upload.NewClient(sess)}
-	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server})
+	mem := withEngine(s)
+	s.uploads = &uploadState{api: upload.NewClient(sess, mem)}
+	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server,
+		Memory: mem})
 	defer s.images.Close()
 	s.registerImageEditCommands()
 	defer s.stopImageBatch()

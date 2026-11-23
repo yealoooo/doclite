@@ -18,9 +18,9 @@ import (
 	"github.com/google/uuid"
 
 	"doclite/client/internal/imagebatch"
-	"doclite/client/internal/imageedit"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/imageedit"
 )
 
 // EditDetect 是 imageedit_detect 的结果（BRIDGE.md）。Holes 没测时为 nil（null），没找到是空的（[]）。
@@ -77,7 +77,7 @@ func (s *Shell) registerImageBatchCommands() {
 	e := s.edit
 	e.batch, e.batchErr = imagebatch.New(imagebatch.Config{
 		Dir: batchesDir(s.cfg.DataDir), Log: s.log, API: s.uploads.api, Images: s.images, Server: s.proxy.Server,
-		Detect: s.ops.detect, Changed: s.ops.forgetCurrent,
+		Detect: s.ops.detect, Changed: s.ops.forgetCurrent, Engine: s.engine,
 		Emit: func(ev imagebatch.Event) { s.emitEdit("imageedit:batch", ev) },
 	})
 	if e.batchErr != nil {

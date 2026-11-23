@@ -20,9 +20,12 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"doclite/client/internal/appdata"
-	"doclite/client/internal/docmodel"
+	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
+	"doclite/imaging/docmodel"
+	"doclite/imaging/imageedit"
+	"doclite/imaging/membudget"
 )
 
 // Identifier、ProductName 是用户定的标识（requirements 第 6 节"标识"，不再改）。
@@ -71,8 +74,11 @@ type Shell struct {
 	edit *editState
 	// ops 是图像处理的操作：这一组本机图片、输出文件夹、检测结果的缓存（M17-2，imageops.go）。
 	ops *opsState
-	// models 是修图用的模型（M18-1，models.go）。
+	// memory 是进程共用的内存预算（封面、切块、修图；M19-1，models.go 的 initEngine）；models 是修图用的模型（M18-1）；
+	// engine 是修图引擎的环境（装着 models 和 memory）。
+	memory *membudget.Budget
 	models *docmodel.Models
+	engine *imageedit.Env
 
 	// navGuard：导航保护装上了（macOS）。navBlocked：这个平台必须有导航保护却没装上，界面不开（assets.go）。
 	navGuard   bool
@@ -123,6 +129,7 @@ func Run(cfg Config) (int, error) {
 		s.smoke = newSmokeRun(s, cfg.Smoke)
 		s.smoke.install()
 	}
+	s.initEngine(membudget.New(editenv.MemoryLimit))
 	s.registerCommands()
 	s.startModels()
 	s.proxy.Observe(s.observeResponse)

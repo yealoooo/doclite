@@ -17,11 +17,11 @@ import (
 	"github.com/google/uuid"
 
 	"doclite/client/internal/appdata"
+	"doclite/client/internal/detectcache"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/imageedit"
-	"doclite/client/internal/imageops"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/imageedit"
 )
 
 const (
@@ -61,7 +61,9 @@ type Config struct {
 	// Changed（可为 nil）：项目里的一页处理完或撤销完了（它的当前版本可能变了；壳用它作废读到的当前版本的缓存）。
 	Changed func(fileID string)
 	// Detect 是自动检测结果的缓存（M17 的操作列表用，和单页预览共用；可为 nil）。
-	Detect *imageops.Cache
+	Detect *detectcache.Cache
+	// Engine 是修图引擎的环境（和修图窗口共用进程的那一个：模型、内存预算）。
+	Engine *imageedit.Env
 }
 
 // Executor 是批量修图的执行器。
