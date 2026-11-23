@@ -260,14 +260,57 @@ func (d *previewDetector) DetectSeals(deg int) SealResult {
 	return SealResult{Status: SealsDetected, Boxes: sealsToOriginal(found, deg, d.p.Img.W, d.p.Img.H, d.p.Info.Width, d.p.Info.Height)}
 }
 
-// sealsToOriginal 把在 pw×ph 的缩小图按 deg 转过之后的图上找到的框换回 w×h（原图转正后的全尺寸）：先转回去（旋转的逆），再按
-// 两个方向各自的比例放大，左上取下整、右下取上整，超出图的部分不要；宽高不是正数、不是有限数的不要。按分数从高到低（一样的按原来
-// 的先后）取前 MaxSeals 个。结果不是 nil（没有章时是空的）。
-func sealsToOriginal(found []FoundSeal, deg, pw, ph, w, h int) []SealBox {
-	type scored struct {
-		box   SealBox
-		score float64
+// ---- 检测接口：只找印章（M19-4） ----
+
+// ScoredSeal 是 [Preview.DetectSeals] 找到的一个印章：框（原图按文件里的方向转正后的全尺寸整数像素，同 settings.seals 的坐标系）
+// 和检测器给的分数。
+type ScoredSeal struct {
+	SealBox
+	Score float64
+}
+
+// SealDetection 是 [Preview.DetectSeals] 的结果。
+type SealDetection struct {
+	// Status 同 [SealResult.Status]：SealsNoDetector、SealsUnavailable 或 SealsDetected。
+	Status string
+	// Seals：SealsDetected 时找到的章，分数高的在前，最多 MaxSeals 个；没有章时是空的（不是 nil）。
+	Seals []ScoredSeal
+	// Reason：SealsUnavailable 时给人看的原因。
+	Reason string
+}
+
+// DetectSeals 用 [Env] 的印章检测器在这张预览图上找印章（服务端的检测接口用，M19-4）：图只按文件里的方向转正（不再按参数转），
+// 框换回原图转正后的全尺寸坐标、带分数（换算、取前 MaxSeals 个同合成时的 [Detector.DetectSeals]）。没给检测器时是
+// SealsNoDetector，测不了时是 SealsUnavailable（带原因）。
+func (p *Preview) DetectSeals() SealDetection {
+	sd := p.env.seals
+	if sd == nil {
+		return SealDetection{Status: SealsNoDetector}
 	}
+	found, ok, reason := sd.DetectSeals(p.Img)
+	if !ok {
+		if reason == "" {
+			reason = "印章检测没有给出结果"
+		}
+		return SealDetection{Status: SealsUnavailable, Reason: reason}
+	}
+	return SealDetection{Status: SealsDetected, Seals: scoredSealsToOriginal(found, 0, p.Img.W, p.Img.H, p.Info.Width, p.Info.Height)}
+}
+
+// sealsToOriginal 是 [scoredSealsToOriginal] 去掉分数（结果不是 nil，没有章时是空的）。
+func sealsToOriginal(found []FoundSeal, deg, pw, ph, w, h int) []SealBox {
+	scored := scoredSealsToOriginal(found, deg, pw, ph, w, h)
+	out := make([]SealBox, len(scored))
+	for i, s := range scored {
+		out[i] = s.SealBox
+	}
+	return out
+}
+
+// scoredSealsToOriginal 把在 pw×ph 的缩小图按 deg 转过之后的图上找到的框换回 w×h（原图转正后的全尺寸）：先转回去（旋转的逆），
+// 再按两个方向各自的比例放大，左上取下整、右下取上整，超出图的部分不要；宽高不是正数、不是有限数的不要。按分数从高到低（一样的按
+// 原来的先后）取前 MaxSeals 个，带着分数。结果不是 nil（没有章时是空的）。
+func scoredSealsToOriginal(found []FoundSeal, deg, pw, ph, w, h int) []ScoredSeal {
 	finite := func(v ...float64) bool {
 		for _, f := range v {
 			if math.IsNaN(f) || math.IsInf(f, 0) {
@@ -278,7 +321,7 @@ func sealsToOriginal(found []FoundSeal, deg, pw, ph, w, h int) []SealBox {
 	}
 	rw, rh := GeometrySize(pw, ph, deg)
 	fx, fy := float64(w)/float64(pw), float64(h)/float64(ph)
-	list := make([]scored, 0, len(found))
+	list := make([]ScoredSeal, 0, len(found))
 	for _, f := range found {
 		if !finite(f.X, f.Y, f.W, f.H, f.Score) || !(f.W > 0 && f.H > 0) {
 			continue
@@ -298,12 +341,8 @@ func sealsToOriginal(found []FoundSeal, deg, pw, ph, w, h int) []SealBox {
 		if bx0 >= bx1 || by0 >= by1 {
 			continue
 		}
-		list = append(list, scored{SealBox{X: bx0, Y: by0, W: bx1 - bx0, H: by1 - by0}, f.Score})
+		list = append(list, ScoredSeal{SealBox{X: bx0, Y: by0, W: bx1 - bx0, H: by1 - by0}, f.Score})
 	}
-	slices.SortStableFunc(list, func(a, b scored) int { return cmp.Compare(b.score, a.score) })
-	out := make([]SealBox, 0, min(len(list), MaxSeals))
-	for _, s := range list[:min(len(list), MaxSeals)] {
-		out = append(out, s.box)
-	}
-	return out
+	slices.SortStableFunc(list, func(a, b ScoredSeal) int { return cmp.Compare(b.Score, a.Score) })
+	return list[:min(len(list), MaxSeals)]
 }

@@ -325,13 +325,17 @@ type span struct {
 	w     []uint32
 }
 
-// spans：n 个像素缩成 m 个（m ≤ n）。原图第 i 个像素占 [i·m, (i+1)·m)，缩小后第 j 个占 [j·n, (j+1)·n)。
+// spanSize 是一个 span 本身占的字节（first 加切片头；内存估算用）。
+const spanSize = 32
+
+// spans：n 个像素缩成 m 个（m ≤ n）。原图第 i 个像素占 [i·m, (i+1)·m)，缩小后第 j 个占 [j·n, (j+1)·n)。权重一次分配到位
+// （一共约 n + m 个，每个 4 字节）。
 func spans(n, m int) []span {
 	out := make([]span, m)
 	for j := range out {
 		lo, hi := j*n, (j+1)*n
 		first := lo / m
-		sp := span{first: first}
+		sp := span{first: first, w: make([]uint32, 0, (hi+m-1)/m-first)}
 		for i := first; i*m < hi; i++ {
 			sp.w = append(sp.w, uint32(min(hi, (i+1)*m)-max(lo, i*m)))
 		}

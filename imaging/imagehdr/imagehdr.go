@@ -212,6 +212,33 @@ func ParseUpload(r io.ReaderAt, size int64, maxPixels int64) (Info, error) {
 	return info, nil
 }
 
+// Coding 是文件头里和整张解码要多少内存有关、[Info] 里没有的几项（imaging/imgdecode 估算内存用，M19-4）。
+type Coding struct {
+	// Progressive：JPEG 的第一个 SOF 是渐进式（SOF2；Go 的解码器把整张的系数按每个样本 4 字节留到最后）。
+	Progressive bool
+	// Components 是 JPEG 的分量数（SOF 里写的）。
+	Components int
+	// Depth、ColorType 是 PNG 的位深、颜色类型（IHDR）。
+	Depth, ColorType int
+	// Transparency：PNG 在 IDAT 之前有 tRNS（灰度图带它时 Go 解成 NRGBA、NRGBA64，每像素 4、8 字节）。
+	Transparency bool
+}
+
+// ReadCoding 读 r 的文件头里的 [Coding]（读法、出错同 [Parse]，不查像素上限）。JPEG、PNG 以外的格式是零值。
+func ReadCoding(r io.ReaderAt, size int64) (Coding, error) {
+	_, h, err := parse(r, size, 0)
+	if err != nil {
+		return Coding{}, err
+	}
+	switch h.format {
+	case JPEG:
+		return Coding{Progressive: h.sof == 0xC2, Components: h.comps}, nil
+	case PNG:
+		return Coding{Depth: h.bits, ColorType: h.pngColor, Transparency: h.trns}, nil
+	}
+	return Coding{}, nil
+}
+
 func parse(r io.ReaderAt, size int64, maxPixels int64) (Info, *header, error) {
 	s, err := newSource(r, size)
 	if err != nil {
@@ -269,6 +296,9 @@ type header struct {
 	ifd0  ifd
 	// reject 是 BMP、GIF、WebP 读文件头时顺便判断出的"Go 解码不了"的写法（给 [ParseUpload] 用，空串表示能解）。
 	reject string
+	// PNG 的颜色类型、IDAT 之前有没有 tRNS（给 [ReadCoding] 用）。
+	pngColor int
+	trns     bool
 }
 
 func judge(h header, maxPixels int64) (Info, error) {

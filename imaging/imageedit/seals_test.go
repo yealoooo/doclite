@@ -449,3 +449,49 @@ func TestDetectSealsMapsBack(t *testing.T) {
 		}
 	}
 }
+
+// 检测接口的入口（M19-4）：在预览图（只按文件里的方向转正，不再转）上找，框换回原图转正后的全尺寸坐标、带分数、分数高的在前，
+// 和合成时不转（deg 0）换回来的框一样；没有章是空的（不是 nil）；没有检测器、测不了时说清楚。
+func TestPreviewDetectSeals(t *testing.T) {
+	src := plain(600, 800, 255, 255, 255)
+	disk(src, 430, 610, 100, 210, 40, 40) // 全尺寸的外接框 [380, 480)×[560, 660)
+	small := downscale(src, 300, 400)
+	fs := &fakeSeals{extra: []FoundSeal{{X: 10, Y: 10, W: 4, H: 4, Score: 0.5}, {X: 1, Y: 1, W: 0, H: 5, Score: 1}}}
+	pv := &Preview{env: NewEnv(EnvConfig{Seals: fs, Memory: plainEnv.memory}), Img: small, Info: sealInfo}
+	res := pv.DetectSeals()
+	if fs.got != [2]int{300, 400} {
+		t.Errorf("给检测器的图 %v，应为缩小图本身 300×400", fs.got)
+	}
+	if res.Status != SealsDetected || res.Reason != "" || len(res.Seals) != 2 || res.Seals[0].Score != 0.9 ||
+		res.Seals[1] != (ScoredSeal{SealBox{X: 20, Y: 20, W: 8, H: 8}, 0.5}) {
+		t.Fatalf("%+v", res)
+	}
+	if b := res.Seals[0].SealBox; b.X > 380 || b.Y > 560 || b.X+b.W < 480 || b.Y+b.H < 660 || b.X < 376 || b.Y < 556 ||
+		b.X+b.W > 484 || b.Y+b.H > 664 {
+		t.Errorf("换回来的框 %+v，应包住 (380,560)–(480,660)、差不多一样大", b)
+	}
+	if want := pv.Detector().DetectSeals(0).Boxes; len(want) != 2 || want[0] != res.Seals[0].SealBox || want[1] != res.Seals[1].SealBox {
+		t.Errorf("和合成时不转的结果不一样：%+v，%+v", want, res.Seals)
+	}
+	fs.extra = nil
+	blank := &Preview{env: pv.env, Img: plain(300, 400, 255, 255, 255), Info: sealInfo}
+	if r := blank.DetectSeals(); r.Status != SealsDetected || r.Seals == nil || len(r.Seals) != 0 {
+		t.Errorf("没有章应当是空的、不是 nil：%#v", r)
+	}
+	for _, tc := range []struct {
+		name   string
+		sd     SealDetector
+		status string
+		reason string
+	}{
+		{"没有检测器", nil, SealsNoDetector, ""},
+		{"测不了", &fakeSeals{down: true, fail: "服务端没有版面模型"}, SealsUnavailable, "服务端没有版面模型"},
+		{"测不了、没说原因", &fakeSeals{down: true}, SealsUnavailable, "印章检测没有给出结果"},
+	} {
+		env := NewEnv(EnvConfig{Seals: tc.sd, Memory: plainEnv.memory})
+		if r := (&Preview{env: env, Img: small, Info: sealInfo}).DetectSeals(); r.Status != tc.status || r.Reason != tc.reason ||
+			r.Seals != nil {
+			t.Errorf("%s：%+v", tc.name, r)
+		}
+	}
+}

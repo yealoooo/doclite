@@ -124,7 +124,7 @@ API 测试连远程的数据库和 S3，一个请求要几次网络往返，全�
 ```sh
 cd server && gofmt -l . && go vet ./... && go test ./internal/...   # 格式、vet、单元测试（不连远程，几秒）
 cd server && go test -run 'Review|Rescan' ./apitest/               # 改到的模块的 API 测试（写法见下面）
-cd server && go test -timeout 60m ./...                            # 定版本前：全部（API 测试 92 个 + 单元测试）
+cd server && go test -timeout 60m ./...                            # 定版本前：全部（API 测试 97 个 + 单元测试）
 cd client && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && go test ./...   # 客户端的纯逻辑（Mac 上要 cgo，Wails 需要）
 cd imaging && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./... && go test ./...   # 共用模块（本机的 Go 1.25）
 cd web && npm run build                                            # vue-tsc 类型检查 + 构建
@@ -140,6 +140,7 @@ cd web && npm run build                                            # vue-tsc 类
 - 文件目录、上传：`go test -run 'Folder|Upload|TestPermsFiles' ./apitest/`
 - 审核（分配、审核、重扫）：`go test -run 'Review|Rescan' ./apitest/`
 - 修图、恢复旧版本：`go test -run 'Image' ./apitest/`
+- 服务端图像接口（能力查询、检测）：`go test -run 'Imaging' ./apitest/`。要版面模型的 `TestImagingSeals` 从环境变量 `LAYOUT_MODEL_PATH` 找模型（不在仓库里，见 `server/models/README.md`），没设或文件不在就跳过，其余的不要模型、总要跑：`LAYOUT_MODEL_PATH=$PWD/models/PP-DocLayoutV3.onnx go test -run 'Imaging' ./apitest/`（在 `server/` 下；worktree 里没有模型文件，写主目录 `server/models/` 的绝对路径）。`imaging/layout` 的单元测试同样读 `LAYOUT_MODEL_PATH`
 - 归类（分类、条目、档号、挂接、看板）：`go test -run 'Catalog|ArchiveNo|TestItem' ./apitest/`
 - 导出：`go test -run 'Export' ./apitest/`
 - 许可证：`go test -run 'License' ./apitest/`
@@ -276,7 +277,7 @@ cd imaging && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && GOOS=li
 
 ## 服务端的图像接口（M19-2 起）
 
-server 的 `internal/imaging` 是检测、处理两套图像接口共用的 service（接口在 M19-4、M19-5 加；docs/design-models-ocr.md 第 5 节）。启动时在后台加载推理库、修图用的模型（和客户端同一组）和版面模型（找印章）；加载不了只记日志（`图像接口：…`），那一项不可用，server 照常启动、别的功能不受影响。配置（`server/.env.example` 里有说明）：
+server 的 `internal/imaging` 是检测、处理两套图像接口共用的 service 和接口（能力查询 `GET /api/imaging/capabilities`、检测 `POST /api/imaging/detect` 是 M19-4 加的，处理接口在 M19-5 加；约定见 requirements 5.14，设计见 docs/design-models-ocr.md 第 5 节）。启动时在后台加载推理库、修图用的模型（和客户端同一组）和版面模型（找印章）；加载不了只记日志（`图像接口：…`），那一项不可用，server 照常启动、别的功能不受影响。配置（`server/.env.example` 里有说明）：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|

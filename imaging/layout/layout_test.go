@@ -197,3 +197,13 @@ func TestDetectSeals(t *testing.T) {
 		t.Fatal("太小的图应该报错")
 	}
 }
+
+// 宽或高不到 2 像素的图（1×N 的图缩成的预览）：不跑模型，当没有章（M19-4；原来报"印章检测出错"、每次记一条 Warn）。不要模型。
+func TestDetectSealsTiny(t *testing.T) {
+	var d Detector // 没有会话：要是跑了模型就会出错
+	for _, img := range []*imageedit.Raster{{W: 1, H: 2400, Ch: 3, Pix: make([]byte, 2400*3)}, {W: 2400, H: 1, Ch: 1, Pix: make([]byte, 2400)}} {
+		if seals, ok, reason := d.DetectSeals(img); !ok || len(seals) != 0 || reason != "" {
+			t.Errorf("%d×%d：%v %v %q", img.W, img.H, seals, ok, reason)
+		}
+	}
+}

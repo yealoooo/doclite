@@ -489,3 +489,36 @@ func TestFormatAndStoredSize(t *testing.T) {
 		t.Errorf("方向 1 不交换，得到 %d×%d", w, h)
 	}
 }
+
+// ReadCoding（M19-4，imgdecode 估算内存用）：JPEG 的 SOF 是不是渐进式、分量数；PNG 的位深、颜色类型、IDAT 之前有没有 tRNS
+// （IDAT 之后的不算）；别的格式是零值。
+func TestReadCoding(t *testing.T) {
+	read := func(b []byte) Coding {
+		t.Helper()
+		c, err := ReadCoding(bytes.NewReader(b), int64(len(b)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	for name, want := range map[string]Coding{
+		"jpeg-progressive.jpg": {Progressive: true, Components: 3},
+		"jpeg-gray.jpg":        {Components: 1},
+		"jpeg-cmyk.jpg":        {Components: 4},
+		"png-alpha.png":        {Depth: 8, ColorType: 6},
+		"png-1bit.png":         {Depth: 1, ColorType: 0},
+		"tiff-lzw-rgb.tif":     {},
+	} {
+		if got := read(readSample(t, name)); got != want {
+			t.Errorf("%s：%+v，应为 %+v", name, got, want)
+		}
+	}
+	trns := pngChunk("tRNS", []byte{0, 0})
+	if got := read(buildPNG(40, 30, 16, 0, trns)); got != (Coding{Depth: 16, ColorType: 0, Transparency: true}) {
+		t.Errorf("带 tRNS 的 16 位灰度：%+v", got)
+	}
+	late := append(buildPNG(40, 30, 8, 0), trns...) // IEND 之后的不读
+	if got := read(late); got.Transparency {
+		t.Errorf("IDAT 之后的 tRNS 不算：%+v", got)
+	}
+}

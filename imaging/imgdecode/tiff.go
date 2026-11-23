@@ -268,7 +268,8 @@ func (s *Source) TIFFSamples() (bits, samples int, ok bool) {
 	return int(min(b, 64)), int(min(n, 64)), true
 }
 
-// decodeTIFF：JPEG 压缩的自己解，其余交给 x/image/tiff。第一个 IFD 读不出来时也交给它（由它报错）。
+// decodeTIFF：JPEG 压缩的自己解，其余交给 x/image/tiff（LZW、Deflate、PackBits 先查每块解压出来超没超应有的大小，见
+// tiffinflate.go）。第一个 IFD 读不出来时也交给它（由它报错）。
 //
 // CCITT（G3、G4；MH 不支持）压缩：码里的白段解成 0 位、黑段解成 1 位，0 是白还是黑由 PhotometricInterpretation 定（libtiff、
 // 系统的解码、server 导出 PDF 的 BlackIs1 都这样）；x/image/tiff 不管它，总把白段解成白，所以 BlackIsZero（1，Pillow 等
@@ -289,6 +290,11 @@ func decodeTIFF(ctx context.Context, r *ctxFile, size int64) (image.Image, error
 		if err == nil && (comp == compG3 || comp == compG4) {
 			pi, err := d.uint(tagPhotometric, 0)
 			ccittBlackIsZero = err == nil && pi == 1
+		}
+		if err == nil {
+			if err := d.checkInflate(r, comp); err != nil { // 解压炸弹（tiffinflate.go）
+				return nil, err
+			}
 		}
 	}
 	img, err := tiff.Decode(r)

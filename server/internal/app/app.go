@@ -85,7 +85,7 @@ type App struct {
 	License *license.Service
 	// Migrations 是存储迁移（M7-2，后台任务 storage_migrate）。
 	Migrations *storage.Migrator
-	// Imaging 是图像接口（M19-2：推理库、模型、引擎的运行环境、同时处理的个数和内存预算；接口在 M19-4 起加）。
+	// Imaging 是图像接口（M19-2：推理库、模型、引擎的运行环境、同时处理的个数和内存预算；M19-4：能力查询、检测）。
 	Imaging *imaging.Service
 
 	cleanupEvery time.Duration
@@ -149,6 +149,7 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	license.NewHandler(licenseSvc).Routes(api, gate)
 	audit.NewHandler(audit.NewService(pool)).Routes(api, gate)
 	storage.NewMigrateHandler(migrator).Routes(api, gate)
+	imaging.NewHandler(imagingSvc, fileSvc).Routes(api, gate)
 
 	// /api 的最外层是客户端版本检查（先于鉴权）。server 只提供接口（M7-5，requirements 1.3：界面由 web 模块单独
 	// 提供），/api 以外的路径一律 JSON 404。

@@ -1,11 +1,14 @@
-// Package imaging 是服务端的图像接口（requirements 5.14，docs/design-models-ocr.md 5.0、5.2；M19-2 起）：检测接口、处理接口
-// 共用的 service（M19-4、M19-5 加 handler 和接口；M20 的处理流程也调它）。不碰表，不存图、不建版本、不缓存图片（硬性规则 11、12）。
+// Package imaging 是服务端的图像接口（requirements 5.14，docs/design-models-ocr.md 5.0、5.2、5.4；M19-2 起）：检测接口、处理接口
+// 共用的 service（M19-5 加处理接口；M20 的处理流程也调它）和 handler。不碰表，不存图、不建版本、不缓存图片（硬性规则 11、12）。
 //
-// M19-2 只有骨架：启动时在后台加载推理库（ONNX Runtime，解到 RUNTIME_DIR）、修图用的模型（imaging/docmodel：方向、文字检测
+// service：启动时在后台加载推理库（ONNX Runtime，解到 RUNTIME_DIR）、修图用的模型（imaging/docmodel：方向、文字检测
 // tiny，和客户端同一组）、版面模型（imaging/layout，找印章；文件不在仓库里，路径是 LAYOUT_MODEL_PATH），建引擎的运行环境
 // （[Service.Env]：像素上限、内存预算来自配置，印章检测器是版面模型）；报每项能力能不能用（[Service.Capabilities]）；同时处理
-// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，以后的接口回 503 busy）。加载不了只记日志，那一项不可用，
-// server 照常启动。
+// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy）；检测（[Service.Detect]，M19-4）。加载不了只记
+// 日志，那一项不可用，server 照常启动。
+//
+// 图像上的事（解码、转正、缩小、调检测器、框换回全尺寸）都在共用模块 imaging 里；这里只管接口、权限、上限、准入、临时文件
+// （设计 5.0）。
 package imaging
 
 import (
@@ -37,6 +40,9 @@ type Options struct {
 	MemoryBytes int64
 	// MaxPixels 是原图像素总数的上限（MAX_IMAGE_PIXELS；<= 0 不限）。
 	MaxPixels int64
+	// Seals 只给测试用（nil：版面模型）：装上它就不加载版面模型，印章检测直接调它，能力查询报能用（model 照样写版面模型的名字）。
+	// API 测试用假的检测器测检测接口"找到了"的响应，不用 130 MB 的模型。
+	Seals imageedit.SealDetector
 }
 
 // DefaultMemoryBytes 是默认的内存预算（同客户端的修图预算，客户端能修的图服务端也能处理）。
@@ -140,6 +146,9 @@ func (s *Service) load() {
 	t := time.Now()
 	if s.opts.RuntimeDir == "" {
 		s.editReason, s.sealReason = ReasonNoRuntimeDir, ReasonNoRuntimeDir
+		if s.opts.Seals != nil {
+			s.sealReason = ""
+		}
 		s.log.Warn("图像接口：没有配置推理库目录，修图模型、印章检测都不可用")
 		return
 	}
@@ -149,6 +158,7 @@ func (s *Service) load() {
 	}
 	rt, err := infer.Open(s.opts.RuntimeDir)
 	switch {
+	case s.opts.Seals != nil: // 测试装的检测器：不加载版面模型
 	case err != nil:
 		var ie *infer.Error
 		s.sealReason = layout.ReasonNoRuntime
@@ -205,9 +215,10 @@ func (s *Service) Capabilities(ctx context.Context) []Capability {
 // 合成时印章增强记 unavailable）、内存预算、像素上限。用它之前先 [Service.Acquire]。
 func (s *Service) Env() *imageedit.Env { return s.env }
 
-// Acquire 不等待地占一个处理名额和 need 字节的内存预算（need 用引擎的估算，比如 imageedit.Source.Estimate）：名额满了或预算
-// 现在不够是 [ErrBusy]，need 超过整个预算是 [*TooLargeError]。成功时用完调 release（只调一次）。
-func (s *Service) Acquire(need int64) (release func(), err error) {
+// Acquire 不等待地占一个处理名额和 need 字节的内存预算（need 用引擎的估算，比如 imageedit.Source.Estimate、PreviewEstimate）：
+// 名额满了或预算现在不够是 [ErrBusy]，need 超过整个预算是 [*TooLargeError]。成功时用完调 [Lease.Release]；大图解码完、只剩小图
+// 要处理时可以先 [Lease.Shrink] 还掉用不着的内存（名额留着），别的请求就不用为它 503。
+func (s *Service) Acquire(need int64) (*Lease, error) {
 	if need > s.budget.Limit() {
 		return nil, &TooLargeError{Need: need, Limit: s.budget.Limit()}
 	}
@@ -220,13 +231,83 @@ func (s *Service) Acquire(need int64) (release func(), err error) {
 		<-s.slots
 		return nil, ErrBusy
 	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			s.budget.Release(need)
-			<-s.slots
-		})
-	}, nil
+	return &Lease{s: s, mem: need}, nil
+}
+
+// Lease 是 [Service.Acquire] 占到的一个处理名额和一份内存预算。可以并发用；Shrink、Release 可以多次调。
+type Lease struct {
+	s    *Service
+	mu   sync.Mutex
+	mem  int64 // 还占着的内存预算
+	done bool  // 已经 Release
+}
+
+// Shrink 把占着的内存预算减到 keep 字节（不比现在的多；多出来的马上还给预算），名额留着。已经 Release 的不做事。
+func (l *Lease) Shrink(keep int64) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.done || keep >= l.mem {
+		return
+	}
+	keep = max(keep, 0)
+	l.s.budget.Release(l.mem - keep)
+	l.mem = keep
+}
+
+// Release 还掉剩下的内存预算和名额（只还一次）。
+func (l *Lease) Release() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.done {
+		return
+	}
+	l.done = true
+	l.s.budget.Release(l.mem)
+	l.mem = 0
+	<-l.s.slots
+}
+
+// Detectors 是检测接口认得的检测（POST imaging/detect 的 what；能力查询的 detectors 也按这个顺序列）。
+var Detectors = []string{CapSeals}
+
+// Detection 是 [Service.Detect] 的结果。
+type Detection struct {
+	// Width、Height 是传进来的这张图按文件里的方向转正后的尺寸（结果里的坐标都在这个坐标系里；传的是原图时就是参数 seals 的
+	// 坐标系，传缩小的预览时调用方自己按比例换回原图）。
+	Width, Height int
+	// Seals 是印章检测的结果（问了 CapSeals 才有）：框是这张图转正后的全尺寸像素、带分数，分数高的在前，最多
+	// imageedit.MaxSeals 个；版面模型用不了时 Status 是 imageedit.SealsUnavailable、Reason 是原因。
+	Seals *imageedit.SealDetection
+}
+
+// Detect 在 path 这张图上做 what 里的检测（名字见 [Detectors]，不认识的不做）：读文件头（像素上限）→ 按读预览的内存估算不等待地
+// 占名额和预算（[Service.Acquire]）→ 解码、按文件里的方向转正、缩到预览的大小（长边 imageedit.PreviewLongEdge）→ 各项检测。
+// 错误：读图、解码不了是 *imageedit.Error（码见 imageedit 的 Code*，解码的是 imgdecode 的 Kind；ctx 结束是 canceled）；排不上是
+// [ErrBusy]；太大是 [*TooLargeError]。一项检测用不了不算错误（那一项写不可用和原因）。检测器本身取消不了（一次约 0.6～2 秒）。
+func (s *Service) Detect(ctx context.Context, path string, what []string) (*Detection, error) {
+	src, err := s.env.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	lease, err := s.Acquire(src.PreviewEstimate())
+	if err != nil {
+		return nil, err
+	}
+	defer lease.Release()
+	pv, err := s.env.LoadPreview(ctx, path, imageedit.PreviewLongEdge)
+	if err != nil {
+		return nil, err
+	}
+	// 解码、缩小完了：只留预览图那么多的内存预约，名额留到检测完（版面模型一次跑一个，排队时不占着大图的预约）。
+	lease.Shrink(int64(len(pv.Img.Pix)))
+	d := &Detection{Width: pv.Info.Width, Height: pv.Info.Height}
+	for _, name := range what {
+		if name == CapSeals && d.Seals == nil {
+			r := pv.DetectSeals()
+			d.Seals = &r
+		}
+	}
+	return d, nil
 }
 
 // sealDetector 是 Env 里的印章检测器：等后台加载结束，版面模型能用就用它（一次跑一个），不能用时报不可用和原因。
@@ -243,6 +324,9 @@ func (d sealDetector) DetectSeals(img *imageedit.Raster) ([]imageedit.FoundSeal,
 	defer cancel()
 	if !s.wait(ctx) {
 		return nil, false, ReasonLoading
+	}
+	if s.opts.Seals != nil {
+		return s.opts.Seals.DetectSeals(img)
 	}
 	if s.layout == nil {
 		return nil, false, s.sealReason

@@ -12,26 +12,27 @@ import (
 	"doclite/imaging/layout"
 )
 
-// 不等待地占名额和内存：名额满了、预算不够是 ErrBusy，超过整个预算是 TooLargeError；还回去之后又能占；release 只算一次。
+// 不等待地占名额和内存：名额满了、预算不够是 ErrBusy，超过整个预算是 TooLargeError；还回去之后又能占；Release 只算一次；
+// Shrink 先还内存、名额留着（M19-4：检测排队等版面模型时不占着大图的预约）。
 func TestAcquire(t *testing.T) {
 	s := NewService(Options{Concurrency: 2, MemoryBytes: 100 << 20}, nil)
-	r1, err := s.Acquire(10 << 20)
+	l1, err := s.Acquire(10 << 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r2, err := s.Acquire(10 << 20)
+	l2, err := s.Acquire(10 << 20)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Acquire(1); !errors.Is(err, ErrBusy) {
 		t.Fatalf("名额满了：%v", err)
 	}
-	r2()
-	r2()
+	l2.Release()
+	l2.Release()
 	if _, err := s.Acquire(91 << 20); !errors.Is(err, ErrBusy) {
 		t.Fatalf("预算不够：%v", err)
 	}
-	r3, err := s.Acquire(90 << 20)
+	l3, err := s.Acquire(90 << 20)
 	if err != nil {
 		t.Fatalf("还回去之后：%v", err)
 	}
@@ -39,13 +40,25 @@ func TestAcquire(t *testing.T) {
 	if _, err := s.Acquire(101 << 20); !errors.As(err, &tl) || tl.Limit != 100<<20 {
 		t.Fatalf("超过整个预算：%v", err)
 	}
-	r1()
-	r3()
-	r4, err := s.Acquire(100 << 20)
+	// l1 10 MB、l3 90 MB：预算满了。l3 缩到 5 MB 后内存够了，但名额还是满的；l1 还掉以后才能占。
+	l3.Shrink(5 << 20)
+	l3.Shrink(50 << 20) // 不会变多
+	if _, err := s.Acquire(80 << 20); !errors.Is(err, ErrBusy) {
+		t.Fatalf("名额还占着：%v", err)
+	}
+	l1.Release()
+	l4, err := s.Acquire(95 << 20)
+	if err != nil {
+		t.Fatalf("Shrink 还掉的内存：%v", err)
+	}
+	l3.Release()
+	l3.Shrink(0)
+	l4.Release()
+	l5, err := s.Acquire(100 << 20)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r4()
+	l5.Release()
 }
 
 // 没配推理库目录：两项都不可用、写明原因；引擎照常能用，印章检测器报不可用。

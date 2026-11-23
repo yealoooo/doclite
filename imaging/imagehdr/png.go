@@ -10,7 +10,7 @@ const (
 	maxPNGChunkLen = 0x7FFFFFFF // 块长度的上限（PNG 规范）
 )
 
-// readPNG：签名后面第一个块必须是 IHDR（宽高、位深、颜色类型）；再逐块找 pHYs（按规范在 IDAT 之前），
+// readPNG：签名后面第一个块必须是 IHDR（宽高、位深、颜色类型）；再逐块找 pHYs、tRNS（按规范在 IDAT 之前），
 // 读到 IDAT 或 IEND 就停。块的内容只读 IHDR 和 pHYs，其余按块长跳过，不校验 CRC。PNG 不看方向。
 func readPNG(s *source) (header, error) {
 	be := binary.BigEndian
@@ -22,7 +22,7 @@ func readPNG(s *source) (header, error) {
 	if be.Uint32(b[0:4]) != 13 || string(b[4:8]) != "IHDR" {
 		return header{}, invalidf("第一个块不是 13 字节的 IHDR")
 	}
-	h := header{width: be.Uint32(b[8:12]), height: be.Uint32(b[12:16]), bits: int(b[16])}
+	h := header{width: be.Uint32(b[8:12]), height: be.Uint32(b[12:16]), bits: int(b[16]), pngColor: int(b[17])}
 	colorType := b[17]
 	// 颜色类型：0 灰度、2 RGB、3 调色板、4 灰度 + alpha、6 RGBA；各自允许的位深。
 	var depths []int
@@ -58,6 +58,8 @@ func readPNG(s *source) (header, error) {
 		switch string(c[4:8]) {
 		case "IDAT", "IEND":
 			return h, nil
+		case "tRNS":
+			h.trns = true
 		case "pHYs":
 			if !physSeen && n >= 9 {
 				physSeen = true

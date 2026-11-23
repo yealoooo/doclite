@@ -264,7 +264,7 @@
     `*layout.Error{Reason（给人看）, Err（详情）}`：没有文件、文件不对、推理库不可用、加载不了；`Detect(图, 最低分)` 给所有类别的框；
     `DetectSeals` 实现 `imageedit.SealDetector`（seal 类、分数 ≥ `SealMinScore` = 0.3，框是传进来那张图的像素）。不读配置、环境变量，
     路径和推理库由调用方给。测试：没有模型也跑的（文件不在、大小不对、内容不对；后处理；缩放）和要模型的（`LAYOUT_MODEL_PATH`，没设跳过）。
-  - server 新模块 `internal/imaging`（这一步只有 service，接口在 M19-4、M19-5）：`app` 建好就在后台加载推理库（`RUNTIME_DIR`，默认
+  - server 新模块 `internal/imaging`（这一步只有 service，接口在 M19-4、M19-5 加；M19-4 已加能力查询、检测）：`app` 建好就在后台加载推理库（`RUNTIME_DIR`，默认
     `TMP_DIR/runtime`；启动时只清 TMP_DIR 下的 uploads/、exports/、migrate/）、修图模型（`docmodel`，和客户端同一组、一个线程）、版面模型
     （`LAYOUT_MODEL_PATH`，默认运行目录下的 `models/PP-DocLayoutV3.onnx`；推理线程数 = CPU 核数的一半）。`Env()` 是引擎的运行环境：
     像素上限 `MAX_IMAGE_PIXELS`、内存预算、修图模型、印章检测器——**印章检测器总是装着**：版面模型能用时调它（一次只跑一个），用不了时
@@ -315,18 +315,44 @@
     （边长 ≥ 10000 像素）又都写满时会超过 4 KiB 一点，实际网格的位移远小于 ±1000，不会碰到。
   - 测试 `imageedit/seals_test.go`、`imageops/seals_test.go`；M19-1 的逐字节对照（5519 条，有模型、没模型各一轮）全部一样。
 
-### 5.4 能力查询和检测接口（M19-4）
+### 5.4 能力查询和检测接口（M19-4，已做）
 
-- **能力查询** `GET /api/imaging/capabilities` → `{engine, detectors: [{name: "seals", available, reason, model}]}`。客户端登录后、换服务器后查
-  （不在整个运行期间记死），用来决定按钮能不能点；旧服务端没有这个接口（404）= 都不能用。
-- **检测** `POST /api/imaging/detect`，multipart：`what`（列表，这次只认 `seals`，不认的 400）、`image`。
-  - 返回 `{width, height, results: {seals: {status: "ok" | "unavailable", reason, model, items: [{x, y, w, h, score}]}}}`：坐标是传进来那张图的
-    像素；一项用不了不影响别的项；只返回问了的项。
+约定（路径、字段、错误码）在 requirements 5.14"接口约定"，用户 2026-11-23 确认过；这里记做法。
+
+- **能力查询** `GET /api/imaging/capabilities` → `{engine, edit_models: {available, reason?}, detectors: [{name: "seals", available, reason?,
+  model}]}`。`engine` 是修图引擎的版本；`edit_models` 是和客户端同一组的修图模型（处理接口 M19-5 的自动类、文字增强要它们）；`detectors`
+  是服务端独有的检测，按名字列（现在只有 `seals`）。后台还在加载时最多等 30 秒。客户端登录后、换服务器后查（不在整个运行期间记死），用来
+  决定按钮能不能点；旧服务端没有这个接口（404）= 都不能用。
+- **检测** `POST /api/imaging/detect`，multipart：`what`（逗号隔开，这次只认 `seals`，不认的 400）、`image`（最后）。
+  - 返回 `{width, height, results: {seals: {status: "ok" | "unavailable", reason?, model?, items: [{x, y, w, h, score}]}}}`：坐标、宽高是**传进来
+    的那张图**按文件里的方向（EXIF）转正后的全尺寸像素。传原图时就是参数 `seals` 的坐标系，可以直接记进去；客户端送缩小的预览时自己按
+    比例换回原图（同合成代码的 `sealsToOriginal`）。一项用不了时那一项 `unavailable` 带原因、仍然 200，不影响别的项；只返回问了的项。
   - 只放快的检测（一页一两秒以内：印章，以后方向、歪斜、文字行、版面）。认字慢，走 M19-7 起的后台识别，结果另有接口读，不放这里（和
     第 6 节"识别在单独的进程里跑"一致）。
-- 要登录；菜单权限同"上传修图版本"。大小、像素上限同上传（`MAX_UPLOAD_BYTES`、`MAX_IMAGE_PIXELS`），再受 5.2 的内存预算限制。客户端只送
-  预览图（长边 2400）。不存结果。
-- 路径、字段、错误码动手前写进 requirements 第 8 节给用户看。
+- 要登录；菜单权限同"上传修图版本"（image、files、scan、review 任一），不分项目。大小、像素上限、文件头校验和错误分类同上传
+  （`MAX_UPLOAD_BYTES` 413、`MAX_IMAGE_PIXELS` 400、格式不支持 415），再受 5.2 的内存预算限制（排不上 503 busy，`Retry-After: 3`）。客户端
+  可以只送预览图（长边 2400，省流量），框按上一条自己换回原图。不存结果。
+- **M19-4 的做法**：
+  - imaging 加了两个导出（只加，已有函数的行为不变，M19-1 的逐字节对照不受影响）：`Source.PreviewEstimate()`（`Env.LoadPreview` 占预算用的
+    那个估算，M19-2 遗留）、`Preview.DetectSeals()`（在预览图上用 Env 的印章检测器找，框换回全尺寸、带分数；换算和取前 20 个同合成时的
+    `Detector.DetectSeals`，共用 `scoredSealsToOriginal`）。
+  - server `internal/imaging`：`Service.Detect(ctx, 路径, what)` = `Env.Open`（文件头、像素上限）→ `Acquire(PreviewEstimate)`（不等待，
+    返回 `Lease`）→ `Env.LoadPreview`（转正、缩到长边 2400）→ `Lease.Shrink(预览图的字节)`（大图的预约先还、名额留着；审查后加，M19-5 的
+    处理接口同样可以在整张处理完、只剩编码时缩）→ `Preview.DetectSeals`；handler 管权限、字段、错误码。测试可以在 `imaging.Options.Seals`
+    装假的检测器（不加载版面模型），测"找到了"的响应。收图复用上传的代码（`file.Service`
+    的 `UploadBody` 中间件、新加的 `ReceiveImage`，导出了 `ReadText`、`BodyError`）：图写进 `TMP_DIR/uploads/upload-*.part`（server 启动时
+    清上次留下的），回响应之前删掉，出错也删。
+  - 版面模型的检测器没有 ctx（一次约 0.6～2 秒，取消不了）：客户端断开后这一页照样跑完；多个请求在版面模型的锁上排队，排队的也占着处理名额
+    （内存预约已经缩到预览图那么大）。整张图收完才查准入（和上传一样）：忙时客户端要传完才拿到 503；先占名额再收图会让慢的上传占着名额，
+    更糟。宽或高不到 2 像素的预览（1×N 的图）不跑模型，当没有章。
+  - **审查后补的资源问题**（imaging，客户端也用同一份）：
+    - TIFF 解压炸弹：x/image/tiff 每个条带最多解到"块像素 × 8 字节"，1 位图能解出应有的 64 倍（280 KB 的文件估算 177 MiB、堆峰值 930 MiB）。
+      `imgdecode` 解 TIFF 之前把 LZW、Deflate、PackBits 的每块先流式解压一遍数字节，超过应有的（按块的完整尺寸，留 1/16 + 64 KiB）按坏图拒收；
+      正常的图交给 x/image 的不变。
+    - 内存估算偏小的几类补上：渐进式 JPEG（系数每样本 4 字节，按不抽样算；4 个分量的另加最后拼 CMYK 的每像素 5 字节）、带 tRNS 的灰度 PNG
+      （NRGBA、16 位 NRGBA64）、极宽极高的图（PNG 的两行、BMP 的一行、缩小时的累加行和权重超过 16 MB 余量的部分另加；缩小的权重改成一次分配
+      到位）。位深、颜色类型、tRNS、SOF 用 `imagehdr.ReadCoding` 读。常见的基线 JPEG、普通 PNG、WebP、BMP、普通 TIFF 的估算逐字节不变；这几类
+      图在客户端的 too_large 门槛跟着变低（更保守）。
 
 ### 5.5 图片处理接口（M19-5）
 

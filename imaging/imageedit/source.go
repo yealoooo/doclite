@@ -89,10 +89,33 @@ const (
 	textModelMem = 80 << 20
 )
 
-// previewEstimate 是解码后缩成预览用的缩小图时内存峰值的估算：解码、转正同 Estimate，缩小图很小。
+// PreviewEstimate 是 [Env.LoadPreview] 读这张图时内存峰值的估算（字节，就是它占 [Env] 的内存预算用的数）：调用方另有自己的预算、
+// 要在读图之前先占好时用（服务端的检测接口，M19-4）。
+func (s *Source) PreviewEstimate() int64 { return s.previewEstimate(workChannels(s.Info, Settings{})) }
+
+// previewEstimate 是解码后缩成预览用的缩小图时内存峰值的估算：解码、转正同 Estimate，缩小图很小；缩小时每行每列一份的缓冲
+// 超过余量的另加（[Source.downscaleExtra]）。
 func (s *Source) previewEstimate(ch int) int64 {
 	px := min(int64(s.Info.Width)*int64(s.Info.Height), 1<<40)
-	return s.src.DecodeEstimate() + 2*px*int64(ch) + 16<<20
+	return s.src.DecodeEstimate() + 2*px*int64(ch) + 16<<20 + s.downscaleExtra(ch)
+}
+
+// downscaleExtra 是缩到预览大小（长边 PreviewLongEdge）时和边长成正比的缓冲（[downscaleBuffers]）超出余量的部分（×2，同别的估算；
+// M19-4）。一般几百 KB，只有极宽、极高的图（边长上百万像素）才超出余量（[imgdecode.Slack]）。
+func (s *Source) downscaleExtra(ch int) int64 {
+	return imgdecode.BeyondSlack(2 * downscaleBuffers(s.Info.Width, s.Info.Height, ch))
+}
+
+// downscaleBuffers 是 w×h、ch 个通道的图缩到预览大小时（[downscale]）和边长成正比的缓冲：每个并行的分段一行累加（宽 × 通道 ×
+// 4 字节，同 parallelRows 最多 8 段）、两个方向的权重（一共约 w + h + tw + th 个，每个 4 字节，按缩小后的像素分成小块，分配时按
+// 大小档向上取整，多算 1/8）和每个缩小后像素的记录。不用缩小时是 0。
+func downscaleBuffers(w, h, ch int) int64 {
+	tw, th := PreviewSize(w, h, PreviewLongEdge)
+	if tw >= w && th >= h {
+		return 0
+	}
+	workers := int64(min(8, (th+63)/64))
+	return workers*int64(w)*int64(ch)*4 + 4*int64(w+h+tw+th)*9/8 + spanSize*int64(tw+th)
 }
 
 // tooLarge 是超过内存预算的错误（带上宽高、要的和上限，调用方可以换成自己的说法）。
@@ -212,7 +235,7 @@ func (e *Env) Generate(ctx context.Context, path string, st Settings, opt Genera
 	out := OutputFor(s.Info, st)
 	need := s.Estimate(out, st)
 	if opt.Prepare != nil {
-		need += prepareExtra
+		need += prepareExtra + s.downscaleExtra(workChannels(s.Info, st))
 	}
 	if err := s.acquire(ctx, need); err != nil {
 		return nil, err

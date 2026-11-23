@@ -118,6 +118,9 @@ func (u *Upload) Close() {
 // Original 是原图的内容（从头读）。
 func (u *Upload) Original() *io.SectionReader { return io.NewSectionReader(u.tmp, 0, u.Size) }
 
+// Path 是原图的临时文件（Close 之后就没有了）。
+func (u *Upload) Path() string { return u.tmp.Name() }
+
 // LowDPI 是"DPI 低于这个值给提示"（参照 DA/T 31）。
 const LowDPI = 200
 
@@ -169,7 +172,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 			break
 		}
 		if err != nil {
-			return nil, bodyError(err)
+			return nil, BodyError(err)
 		}
 		name := part.FormName()
 		idx := indexOf(order, name)
@@ -190,7 +193,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 		}
 		switch name {
 		case "file_name":
-			v, err := readText(part, name)
+			v, err := ReadText(part, name)
 			if err != nil {
 				return nil, err
 			}
@@ -199,7 +202,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 			}
 			u.FileName = v
 		case "content_sha256":
-			v, err := readText(part, name)
+			v, err := ReadText(part, name)
 			if err != nil {
 				return nil, err
 			}
@@ -210,7 +213,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 		case "cover":
 			data, err := io.ReadAll(io.LimitReader(part, MaxCoverBytes+1))
 			if err != nil {
-				return nil, bodyError(err)
+				return nil, BodyError(err)
 			}
 			if len(data) > MaxCoverBytes {
 				return nil, coverError("超过 %s", HumanBytes(MaxCoverBytes))
@@ -222,12 +225,12 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 			}
 			if _, err := mr.NextPart(); err != io.EOF {
 				if err != nil {
-					return nil, bodyError(err)
+					return nil, BodyError(err)
 				}
 				return nil, httpx.Invalid("file 后面不能再有字段：%s", hint)
 			}
 		default:
-			v, err := readText(part, name)
+			v, err := ReadText(part, name)
 			if err != nil {
 				return nil, err
 			}
@@ -258,6 +261,30 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 			return nil, err
 		}
 	}
+	ok = true
+	return u, nil
+}
+
+// ReceiveImage 收图像接口（internal/imaging，M19-4）请求里的图：part 是 multipart 里图的那个字段，规则同上传的原图——流式写进
+// 上传的临时目录（TMP_DIR/uploads/upload-*.part，server 启动时清上次留下的）、超过 MAX_UPLOAD_BYTES 413、读文件头（同
+// ParseUpload，像素上限 MAX_IMAGE_PIXELS），错误分类同上传（格式不支持 415，坏图、多页、像素超限、罕见编码 400 invalid_image）。
+// 出错时临时文件已删除；成功时调用方用完 Close（出错也要删）。路由同上传要套 [Service.UploadBody]。
+func (s *Service) ReceiveImage(part io.Reader) (*Upload, error) {
+	u := &Upload{}
+	ok := false
+	defer func() {
+		if !ok { // 出错、panic 都删临时文件
+			u.Close()
+		}
+	}()
+	if err := s.spool(u, part); err != nil {
+		return nil, err
+	}
+	info, err := imagehdr.ParseUpload(u.tmp, u.Size, s.opts.MaxImagePixels)
+	if err != nil {
+		return nil, imageError(err)
+	}
+	u.Info = info
 	ok = true
 	return u, nil
 }
@@ -293,7 +320,7 @@ func (s *Service) spool(u *Upload, part io.Reader) error {
 			break
 		}
 		if rerr != nil {
-			return bodyError(rerr)
+			return BodyError(rerr)
 		}
 	}
 	u.Size = n
@@ -301,10 +328,11 @@ func (s *Service) spool(u *Upload, part io.Reader) error {
 	return nil
 }
 
-func readText(part io.Reader, name string) (string, error) {
+// ReadText 读 multipart 的一个文本字段（≤ 4 KiB、UTF-8；name 是字段名，写进错误里）。图像接口（internal/imaging）也用。
+func ReadText(part io.Reader, name string) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(part, maxTextBytes+1))
 	if err != nil {
-		return "", bodyError(err)
+		return "", BodyError(err)
 	}
 	if len(data) > maxTextBytes {
 		return "", httpx.Invalid("字段 %s 太长（上限 4 KiB）", name)
@@ -315,8 +343,8 @@ func readText(part io.Reader, name string) (string, error) {
 	return string(data), nil
 }
 
-// bodyError：读请求体出错（客户端断开、格式不对、空闲超时）都按 400 invalid_input。
-func bodyError(err error) error {
+// BodyError：读请求体出错（客户端断开、格式不对、空闲超时）都按 400 invalid_input。图像接口（internal/imaging）也用。
+func BodyError(err error) error {
 	if errors.Is(err, errIdle) {
 		return httpx.Invalid("%s，请重传", errIdle.Error())
 	}

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"doclite/imaging/imagehdr"
@@ -364,4 +365,50 @@ func writeTemp(t *testing.T, data []byte) string {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// PreviewEstimate（M19-4，服务端在读图之前按它另占自己的预算）就是 LoadPreview 占内存预算的数：预算比它少一个字节时 too_large、
+// Need 是它；正好够时读得出来。彩色带方向、灰度、黑白、TIFF 的样本都试。
+func TestPreviewEstimate(t *testing.T) {
+	ctx := context.Background()
+	for _, name := range []string{"jpeg-exif6.jpg", "jpeg-gray.jpg", "png-1bit.png", "tiff-lzw-rgb.tif"} {
+		path := filepath.Join(samplesDir, name)
+		src, err := plainEnv.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		need := src.PreviewEstimate()
+		_, err = NewEnv(EnvConfig{Memory: membudget.New(need - 1)}).LoadPreview(ctx, path, PreviewLongEdge)
+		var ee *Error
+		if !errors.As(err, &ee) || ee.Code != CodeTooLarge || ee.Need != need {
+			t.Errorf("%s：预算少一个字节：%v，应为 too_large、要 %d", name, err, need)
+		}
+		if _, err := NewEnv(EnvConfig{Memory: membudget.New(need)}).LoadPreview(ctx, path, PreviewLongEdge); err != nil {
+			t.Errorf("%s：预算正好够：%v", name, err)
+		}
+	}
+}
+
+// 极宽、极高的图缩到预览大小（M19-4 审查：3000 万×1 的灰度 PNG 实测是估算的 2.46 倍）：缩小实际分配的（除了输出的图）不超过
+// 估算里算的和边长成正比的那份（downscaleBuffers）；普通大小的图那份只有几百 KB，在固定余量里（估算不变）。
+func TestDownscaleBuffers(t *testing.T) {
+	for _, c := range []struct{ w, h, ch int }{{2_000_000, 1, 1}, {1, 2_000_000, 1}, {1_000_000, 3, 3}, {4000, 6000, 3}} {
+		r := newRaster(c.w, c.h, c.ch)
+		tw, th := PreviewSize(c.w, c.h, PreviewLongEdge)
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		out := downscale(r, tw, th)
+		runtime.ReadMemStats(&m1)
+		got := int64(m1.TotalAlloc-m0.TotalAlloc) - int64(len(out.Pix))
+		want := downscaleBuffers(c.w, c.h, c.ch)
+		if got > want+64<<10 { // 64 KiB：goroutine 之类的零碎
+			t.Errorf("%d×%d×%d：缩小分配了 %d 字节，估算 %d", c.w, c.h, c.ch, got, want)
+		}
+	}
+	if b := downscaleBuffers(4000, 6000, 3); b > 1<<20 {
+		t.Errorf("普通的图：%d 字节", b)
+	}
+	if b := downscaleBuffers(2400, 1600, 3); b != 0 {
+		t.Errorf("不用缩小：%d", b)
+	}
 }

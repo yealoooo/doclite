@@ -14,8 +14,12 @@ const ReasonFailed = "印章检测出错（详情见日志）"
 var _ imageedit.SealDetector = (*Detector)(nil)
 
 // DetectSeals 找 img 上的印章（imageedit.SealDetector）：img 是转正的预览图（M19-3：预览的缩小图按这一页的旋转转过、没纠斜），
-// 返回分数不低于 [SealMinScore] 的 seal 框（img 的像素）和分数。推理出错时 ok 为 false。
+// 返回分数不低于 [SealMinScore] 的 seal 框（img 的像素）和分数。推理出错时 ok 为 false。宽或高不到 2 像素的图（1×N 的图缩成的
+// 预览）不可能有章，不跑模型，当没有章（M19-4）。
 func (d *Detector) DetectSeals(img *imageedit.Raster) ([]imageedit.FoundSeal, bool, string) {
+	if img != nil && (img.W < 2 || img.H < 2) {
+		return nil, true, ""
+	}
 	regs, err := d.Detect(img, SealMinScore)
 	if err != nil {
 		d.log.Warn("版面模型出错", "err", err)
