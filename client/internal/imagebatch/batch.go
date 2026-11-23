@@ -76,6 +76,12 @@ type Dest struct {
 	Path string `json:"path,omitempty"`
 }
 
+// OpNote 是一页上测不了、跳过的一种操作（M19-6，BRIDGE.md 的 BatchPage.unavailable：现在只有找不了印章时的 seal）。
+type OpNote struct {
+	Type   string `json:"type"`
+	Reason string `json:"reason"`
+}
+
 // Output 是一页存成的新文件（M17）：folder 是新文件的 id，local 是写出的路径。
 type Output struct {
 	FileID *string `json:"file_id"`
@@ -118,8 +124,10 @@ type Page struct {
 	Error *PageError `json:"error"`
 	Undo  *string    `json:"undo"`
 	// Output 是存成的新文件（去向是 folder、local 的 done）。
-	Output    *Output `json:"output"`
-	UpdatedAt int64   `json:"updated_at"`
+	Output *Output `json:"output"`
+	// Unavailable 是这一页上测不了、跳过的操作（M19-6；只在 done、skipped 的页上有，每种操作一项，没有为 nil）。
+	Unavailable []OpNote `json:"unavailable"`
+	UpdatedAt   int64    `json:"updated_at"`
 	// Attempted 只在记录里（给页面的 BatchPage 不带）：这一页派出去处理过。撤销时这样的页即使记录不是 done 也要查一次
 	// server 上有没有这一批的 edit（edit 传上去了、记录没记成 done：退出、被杀、响应丢了）。在发 edit 之前写盘
 	// （attemptedSaved：写盘的记录里已经有它）。

@@ -11,7 +11,8 @@
 // - 右：编辑器的操作栏（OpsPanel，和原地编辑器同一个）。
 // - 工具栏：收起来源、标题、来源名和页数、撤销、重做、原图、"保存…"（落下 SaveSheet：范围、保存到）。保存 = 开始一批
 //   （imageops_batch_start，状态在 useImageBatch）：按钮变成"12 / 38"，可以暂停、继续；缩略图上打 ✓、失败的标红；做完后
-//   一排缩略图上面写完成、跳过、失败各几页，失败的可以重试，"详情"里列出跳过的原因和失败的错误。
+//   一排缩略图上面写完成、跳过、失败各几页，失败的可以重试，"详情"里列出跳过的原因和失败的错误；某页找不了印章（M19-6）时
+//   这一页照常做完、印章增强那一步跳过，写"印章增强没做 n 页"，"详情"里写原因。
 //   保存到原位置的一批开始后这一串操作就算用掉了：当前页处理完（或整批做完、换了页）时重新读这一页、清空操作。
 // - 从 /files 多选后"修图"过来（history.state 带着选中的页）时预先选好那几页。
 // - 换文件夹、换来源、离开页面：有操作先确认放弃；本机的图离开、换来源时清掉（imageops_local_clear）。
@@ -21,7 +22,7 @@
 // image-source-panel、image-source-kind（data-kind）；tree-folder-count（data-folder-id）；local-pick-files、local-pick-folder、
 // local-skipped（local-skipped-item）、local-truncated；image-path；image-undo、image-redo、image-hold-original、image-save、
 // image-progress、image-pause、image-resume、image-paused-reason；film-bar：film-count、film-select-all、image-truncated、
-// image-result（data-done、data-skipped、data-failed）、image-retry、image-details；image-recent（data-state）、recent-undo、
+// image-result（data-done、data-skipped、data-failed；image-unavailable）、image-retry、image-details；image-recent（data-state）、recent-undo、
 // recent-resume、recent-details；batch-details（batch-detail-row：data-kind）；image-empty。
 import { LoaderCircleIcon, MonitorIcon, PanelLeftIcon, Redo2Icon, Undo2Icon } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
@@ -50,6 +51,8 @@ import {
   HANDOFF_STATE_KEY,
   pausedReasonText,
   skipReasonText,
+  unavailableSummary,
+  unavailableText,
 } from '@/lib/imagebatch'
 import {
   clearLocal,
@@ -504,12 +507,12 @@ async function undoRecent() {
   if (ok) await batchAct(batch.undo)
 }
 
-// 详情：跳过的原因、失败的错误、撤销时没动的页。
+// 详情：跳过的原因、失败的错误、测不了跳过的操作（M19-6：找不了印章时的印章增强）、撤销时没动的页。
 const details = reactive({ open: false, which: 'live' as 'live' | 'recent' })
 interface DetailRow {
   key: string
   name: string
-  kind: 'failed' | 'skipped' | 'undo_skipped' | 'undo_failed'
+  kind: 'failed' | 'skipped' | 'unavailable' | 'undo_skipped' | 'undo_failed'
   text: string
 }
 const detailRows = computed<DetailRow[]>(() => {
@@ -523,10 +526,15 @@ const detailRows = computed<DetailRow[]>(() => {
       if (p.undo === 'skipped') out.push({ key, name, kind: 'undo_skipped', text: '之后又改过，没动' })
       else if (p.undo === 'failed') out.push({ key, name, kind: 'undo_failed', text: p.error?.message ?? '撤销失败' })
     } else if (p.state === 'failed') out.push({ key, name, kind: 'failed', text: p.error?.message ?? '失败' })
-    else if (p.state === 'skipped') out.push({ key, name, kind: 'skipped', text: skipReasonText(p.reason) })
+    else if (p.state === 'skipped') {
+      const note = unavailableText(p)
+      out.push({ key, name, kind: 'skipped', text: note ? `${skipReasonText(p.reason)}（${note}）` : skipReasonText(p.reason) })
+    } else if (p.state === 'done' && p.unavailable?.length) out.push({ key, name, kind: 'unavailable', text: unavailableText(p) })
   }
   return out.sort((a, b) => (a.kind === b.kind ? 0 : a.kind.endsWith('failed') ? -1 : 1))
 })
+/** 这一批里测不了、跳过了操作的页（M19-6）。 */
+const liveUnavailable = computed(() => unavailableSummary(batch.live.pages.values()))
 function showDetails(which: 'live' | 'recent') {
   Object.assign(details, { open: true, which })
 }
@@ -799,10 +807,11 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
               >
                 完成 {{ live.counts.done }}<template v-if="live.counts.skipped"> · 跳过 {{ live.counts.skipped }}</template
                 ><template v-if="live.counts.failed"> · <span class="text-destructive">失败 {{ live.counts.failed }}</span></template>
+                <template v-if="liveUnavailable.count"> · <span data-testid="image-unavailable">{{ liveUnavailable.label }}没做 {{ liveUnavailable.count }} 页</span></template>
                 <template v-if="liveDestText"> · {{ liveDestText }}</template>
               </span>
               <button v-if="live.counts.failed" type="button" class="shrink-0 font-medium text-primary hover:opacity-70 disabled:opacity-40" :disabled="!!batch.acting.value" data-testid="image-retry" @click="batchAct(batch.retryFailed)">重试失败的</button>
-              <button v-if="live.counts.failed + live.counts.skipped" type="button" class="shrink-0 font-medium text-primary hover:opacity-70" data-testid="image-details" @click="showDetails('live')">详情</button>
+              <button v-if="live.counts.failed + live.counts.skipped + liveUnavailable.count" type="button" class="shrink-0 font-medium text-primary hover:opacity-70" data-testid="image-details" @click="showDetails('live')">详情</button>
             </template>
             <span class="flex-1" />
             <button type="button" class="shrink-0 font-medium text-primary hover:opacity-70" data-testid="film-select-all" @click="selectAll()">全选</button>
@@ -832,13 +841,13 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
     <Dialog v-model:open="details.open">
       <DialogContent class="grid-cols-[minmax(0,1fr)] gap-3 sm:max-w-[440px]" data-testid="batch-details">
         <DialogHeader>
-          <DialogTitle>{{ details.which === 'live' ? '跳过和失败的' : '撤销时没动的' }}</DialogTitle>
+          <DialogTitle>{{ details.which === 'live' ? (liveUnavailable.count ? '跳过、失败和没做完的' : '跳过和失败的') : '撤销时没动的' }}</DialogTitle>
           <DialogDescription class="sr-only">每页的原因</DialogDescription>
         </DialogHeader>
         <ul class="max-h-[50vh] overflow-y-auto">
           <li v-for="r in detailRows" :key="r.key" class="ui-row min-h-9!" data-testid="batch-detail-row" :data-kind="r.kind">
             <span class="min-w-0 flex-1 truncate" :title="r.name">{{ r.name }}</span>
-            <span class="shrink-0 text-xs" :class="r.kind.endsWith('failed') ? 'text-destructive' : 'text-muted-foreground'">{{ r.text }}</span>
+            <span class="max-w-[70%] shrink-0 text-right text-xs" :class="r.kind.endsWith('failed') ? 'text-destructive' : 'text-muted-foreground'">{{ r.text }}</span>
           </li>
         </ul>
       </DialogContent>

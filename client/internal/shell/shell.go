@@ -23,6 +23,7 @@ import (
 	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/sealdetect"
 	"doclite/imaging/docmodel"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
@@ -75,10 +76,12 @@ type Shell struct {
 	// ops 是图像处理的操作：这一组本机图片、输出文件夹、检测结果的缓存（M17-2，imageops.go）。
 	ops *opsState
 	// memory 是进程共用的内存预算（封面、切块、修图；M19-1，models.go 的 initEngine）；models 是修图用的模型（M18-1）；
-	// engine 是修图引擎的环境（装着 models 和 memory）。
+	// engine 是修图引擎的环境（装着 models、memory 和 seals）。
 	memory *membudget.Budget
 	models *docmodel.Models
 	engine *imageedit.Env
+	// seals 是印章检测器（M19-6，带会话调服务端；装在 engine 里，imageops_seals 也用它）。
+	seals *sealdetect.Detector
 
 	// navGuard：导航保护装上了（macOS）。navBlocked：这个平台必须有导航保护却没装上，界面不开（assets.go）。
 	navGuard   bool

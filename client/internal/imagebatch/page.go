@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"image"
 	"net/http"
+	"slices"
 	"time"
 
 	"doclite/client/internal/editenv"
@@ -159,6 +160,8 @@ type pageJob struct {
 // pending（批不暂停）。处理的结果看 state，撤销的
 // 看 undo；recovered（撤销时）是查到这一页其实已经有这一批的 edit，补成 done；notAttempted（撤销时）是查过了没有，不用撤销。
 type outcome struct {
+	// unavailable：这一页上测不了、跳过的操作（M19-6，done、skipped 时）。
+	unavailable  []OpNote
 	state        string
 	reason       string
 	err          *PageError
@@ -302,16 +305,20 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 		}
 		return st, nil
 	}
+	// unavailable：合成时测不了、跳过的操作（M19-6：找不了印章时的印章增强），这一页照常处理，记进 BatchPage.unavailable。
+	var unavailable []OpNote
 	if j.opList != nil {
-		// M17：按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
-		key := "local/" + j.localID
+		// M17：按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。本机图片
+		// 找印章不连服务端（M19-6）。
+		key, detector := "local/"+j.localID, e.cfg.Detect.LocalDetector
 		if cur != nil {
-			key = j.fileID + "/" + cur.Base()
+			key, detector = j.fileID+"/"+cur.Base(), e.cfg.Detect.Detector
 		}
 		initial = imageops.Prelim(cur0, j.opList)
 		prepare = func(pv *imageedit.Preview) (imageedit.Settings, error) {
-			st, _, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
-				e.cfg.Detect.Detector(key, pv.Detector()))
+			st, results, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
+				detector(key, pv.Detector()))
+			unavailable = unavailableOps(j.opList, results)
 			if err == nil && j.dest.Type == DestInplace && imageedit.Same(st, cur0) {
 				err = errUnchanged
 			}
@@ -329,6 +336,29 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 	}
 	p, err := e.cfg.Engine.Generate(ctx, path, initial, opt)
 	cancel()
+	out := e.deliver(j, cur, p, err, cover)
+	if out.state == PageDone || out.state == PageSkipped {
+		out.unavailable = unavailable
+	}
+	return out
+}
+
+// unavailableOps 是合成结果里测不了（unavailable）的操作，每种操作记一次（第一个的原因）；没有为 nil。
+func unavailableOps(ops []imageops.Op, results []imageops.Result) []OpNote {
+	var out []OpNote
+	for i, r := range results {
+		if r.Status != imageops.StatusUnavailable || i >= len(ops) {
+			continue
+		}
+		if !slices.ContainsFunc(out, func(n OpNote) bool { return n.Type == ops[i].Type }) {
+			out = append(out, OpNote{Type: ops[i].Type, Reason: r.Reason})
+		}
+	}
+	return out
+}
+
+// deliver 按生成的结果（err 是生成的错误）交出去：edit 新版本、新文件、本机文件。
+func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, err error, cover []byte) outcome {
 	if err != nil {
 		var ie *imageedit.Error
 		var oe *imageops.Error

@@ -8,6 +8,8 @@
 // - 有没保存的操作时进历史版本先确认放弃。
 // - 做不了的按钮置灰，说明气泡（title）写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
 //   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。印章增强、文字增强要能力 imageops2，没有就不显示。
+//   印章增强只加深服务器找到的章（M19-6，能力 imageops3）：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
+//   说不能时置灰、写原因；能点时说明气泡写"只加深印章"。文字增强照常能点。行上：印章增强没找到章标"这一页没找到章"，测不了标原因。
 // 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；op-btn（data-op）；op-slider（data-kind）、
 // slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status）、op-level（data-level）、
 // op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、op-nothing（这一页没有 / 用不上）、op-caution；
@@ -29,7 +31,9 @@ import {
   DESKEW_STEP,
   type EditTarget,
   editShellErrorText,
+  fetchSealsStatus,
   imageOps2Available,
+  imageOps3Available,
   isLevelOp,
   type Level,
   LEVEL_LABEL,
@@ -37,10 +41,16 @@ import {
   MODELS_UNAVAILABLE,
   type ModelsStatus,
   modelsStatus,
+  nothingText,
   type Op,
   OP_CAUTION,
   opLabel,
   previewSnapshot,
+  SEAL_TIP,
+  SEALS_CHECKING,
+  SEALS_LOCAL,
+  SEALS_UNAVAILABLE,
+  type SealsStatus,
   signedText,
   THRESHOLD_MAX,
   THRESHOLD_MIN,
@@ -83,6 +93,8 @@ interface Action {
   model?: boolean
   /** 要能力 imageops2（M18），没有就不显示。 */
   ops2?: boolean
+  /** 要服务器找章（M19-6；客户端有能力 imageops3 时）：本机图片、服务器说不能时做不了。 */
+  seals?: boolean
 }
 const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
   {
@@ -114,7 +126,7 @@ const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
       { key: 'grayscale', label: '灰度', op: { type: 'grayscale' } },
       { key: 'binarize', label: '黑白', op: { type: 'binarize', threshold: 0 } },
       { key: 'sharpen', label: '锐化', op: { type: 'sharpen', level: 'medium' }, noBw: true },
-      { key: 'seal', label: '印章增强', op: { type: 'seal', level: 'medium' }, colorOnly: true, ops2: true },
+      { key: 'seal', label: '印章增强', op: { type: 'seal', level: 'medium' }, colorOnly: true, ops2: true, seals: true },
       { key: 'text_enhance', label: '文字增强', op: { type: 'text_enhance', level: 'medium' }, noBw: true, model: true, ops2: true },
     ],
     slider: ['brightness', 'contrast'],
@@ -128,6 +140,13 @@ const GRAY_REASON = '灰度图做不了'
 const models = shallowRef<ModelsStatus | null>(null)
 if (imageOps2Available()) void modelsStatus().then((m) => (models.value = m))
 
+/** 印章增强找章要服务器（M19-6）：进来时问一次能不能找（壳现问服务器），还没回来时为 null。 */
+const sealsByServer = imageOps3Available()
+const seals = shallowRef<SealsStatus | null>(null)
+if (sealsByServer) void fetchSealsStatus().then((s) => (seals.value = s))
+/** 正在修的是本机图片（不连服务器找印章）。 */
+const localSource = computed(() => !!ed.source.value && 'localId' in ed.source.value)
+
 /** 这个按钮为什么做不了（null：能做）。 */
 function offReason(a: Action): string | null {
   if (a.noBw && ed.bwOriginal.value) return BW_REASON
@@ -137,7 +156,18 @@ function offReason(a: Action): string | null {
     if (!m) return '正在检查文字检测模型…'
     if (!m.available) return m.reason || MODELS_UNAVAILABLE
   }
+  if (a.seals && sealsByServer) {
+    if (localSource.value) return SEALS_LOCAL
+    const s = seals.value
+    if (!s) return SEALS_CHECKING
+    if (!s.available) return s.reason || SEALS_UNAVAILABLE
+  }
   return null
+}
+
+/** 按钮的说明气泡：做不了时写原因；印章增强能点时写它只加深印章（M19-6）。 */
+function tip(a: Action): string | undefined {
+  return offReason(a) ?? (a.seals && sealsByServer ? SEAL_TIP : undefined)
 }
 
 /** 因为原图的颜色做不了的按钮，操作栏底下写一句。 */
@@ -178,10 +208,13 @@ function rowValue(r: OpRow): string {
   if (op.type === 'erase') return `${op.boxes.length} 处`
   return ''
 }
-/** 这一行在眼前这张图上没起作用（/image 换了一页时）：写在行下面。 */
-function rowNote(index: number): string {
+/** 这一行在眼前这张图上没起作用（/image 换了一页时）：写在行下面。印章增强没找到章、找不了（M19-6）另说。 */
+function rowNote(r: OpRow, index: number): string {
   const st = ed.rowStatus(index)
-  return st === 'nothing' ? '这一页没有' : st === 'not_applicable' ? '这一页用不上' : ''
+  if (st === 'nothing') return r.op.type === 'seal' ? nothingText('seal', null) : '这一页没有'
+  if (st === 'not_applicable') return '这一页用不上'
+  if (st === 'unavailable') return `这一页测不了：${ed.rowReason(index) || SEALS_UNAVAILABLE}`
+  return ''
 }
 function rowLabel(r: OpRow): string {
   return r.op.type === 'adjust' ? (r.slot === 'contrast' ? '对比度' : '亮度') : opLabel(r.op)
@@ -389,7 +422,7 @@ async function doRestore(s: SnapshotItem) {
               type="button"
               class="h-[27px] rounded-[7px] bg-fill text-foreground enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
               :disabled="off || !!offReason(a)"
-              :title="offReason(a) ?? undefined"
+              :title="tip(a)"
               data-testid="op-btn"
               :data-op="a.key"
               @click="run(a)"
@@ -501,8 +534,8 @@ async function doRestore(s: SnapshotItem) {
                 @click="ed.removeRow(r.key)"
               ><XIcon class="size-3.5" /></button>
             </div>
-            <p v-if="rowNote(i) || OP_CAUTION[r.op.type]" class="-mt-0.5 flex gap-2 pb-1.5 text-xs">
-              <span v-if="rowNote(i)" class="text-faint" data-testid="op-nothing">{{ rowNote(i) }}</span>
+            <p v-if="rowNote(r, i) || OP_CAUTION[r.op.type]" class="-mt-0.5 flex gap-2 pb-1.5 text-xs">
+              <span v-if="rowNote(r, i)" class="text-faint" data-testid="op-nothing">{{ rowNote(r, i) }}</span>
               <span v-if="OP_CAUTION[r.op.type]" class="text-warn" data-testid="op-caution">{{ OP_CAUTION[r.op.type] }}</span>
             </p>
           </div>

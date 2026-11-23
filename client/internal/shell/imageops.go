@@ -27,6 +27,7 @@ import (
 	"doclite/client/internal/imagebatch"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/sealdetect"
 	"doclite/client/internal/upload"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
@@ -176,6 +177,9 @@ func (s *Shell) registerImageOpsCommands() {
 		if req.Method != http.MethodPost {
 			return
 		}
+		if (req.Path == proxy.LogoutPath || req.Path == proxy.LoginPath) && s.seals != nil {
+			s.seals.Forget() // 登录、退出之后重新问服务端能不能找印章（M19-6）
+		}
 		switch {
 		case req.Path == proxy.LogoutPath:
 			s.endImageOpsSession()
@@ -281,6 +285,19 @@ func (s *Shell) registerImageOpsCommands() {
 		res := map[string]any{"available": ok, "reason": nil}
 		if !ok {
 			res["reason"] = reason
+		}
+		return res, nil
+	})
+
+	// M19-6（能力 imageops3）：现在能不能找印章（现问服务端的能力查询；BRIDGE.md"找印章"）。
+	handle(s, "imageops_seals", func(ctx context.Context, _ noArgs) (any, error) {
+		res := map[string]any{"available": false, "reason": sealdetect.ReasonNoDetector}
+		if s.seals != nil {
+			ok, reason := s.seals.Status(ctx)
+			res["available"], res["reason"] = ok, nil
+			if !ok {
+				res["reason"] = reason
+			}
 		}
 		return res, nil
 	})
@@ -604,8 +621,9 @@ func (s *Shell) serveLocalThumb(w http.ResponseWriter, r *http.Request) {
 type opsPage struct {
 	versionNo  *int64
 	snapshotID *string
-	// base 是原图的快照（项目里的页）。
+	// base 是原图的快照（项目里的页）；local：来源是本机图片。
 	base     string
+	local    bool
 	before   imageedit.Settings
 	hasPrior bool // 当前版本有参数（settings_before 不是 {}）
 	pv       *imageedit.Preview
@@ -625,7 +643,7 @@ func (s *Shell) opsLoad(ctx context.Context, src opsSource, fresh bool) (*opsPag
 		if img == nil {
 			return nil, editErr(proxy.KindInvalidRequest, "not_found", "没有这张本机图片（这一组已经换掉或清掉了，要重新选）")
 		}
-		pg := &opsPage{key: "local/" + img.id}
+		pg := &opsPage{key: "local/" + img.id, local: true}
 		var err error
 		pg.pv, pg.cached, err = s.editWorkFrom(ctx, pg.key, func() (string, func(), error) { return img.path, nil, nil })
 		return pg, err
@@ -686,11 +704,14 @@ func (s *Shell) currentVersions(ctx context.Context, server, fid string, fresh b
 	return snaps, nil
 }
 
-// compose 在这一页上合成（单页：带【手动】的操作都生效）。
+// compose 在这一页上合成（单页：带【手动】的操作都生效）。本机图片找印章不连服务端（M19-6）。
 func (s *Shell) opsCompose(pg *opsPage, ops []imageops.Op) (imageedit.Settings, []imageops.Result, error) {
 	info := pg.pv.Info
-	return imageops.Compose(pg.before, ops, true, info.Width, info.Height, info.ColorMode,
-		s.ops.detect.Detector(pg.key, pg.pv.Detector()))
+	detector := s.ops.detect.Detector
+	if pg.local {
+		detector = s.ops.detect.LocalDetector
+	}
+	return imageops.Compose(pg.before, ops, true, info.Width, info.Height, info.ColorMode, detector(pg.key, pg.pv.Detector()))
 }
 
 // opsPreview 是 imageops_preview：合成 + 画预览（连续请求只保证最后一个）。fresh：重读这一页的当前版本（界面自己调接口出了

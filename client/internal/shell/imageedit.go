@@ -30,6 +30,7 @@ import (
 	"doclite/client/internal/imagebatch"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/sealdetect"
 	"doclite/client/internal/upload"
 	"doclite/imaging/imageedit"
 )
@@ -199,6 +200,9 @@ func dpiPtr(dpi int) *int {
 func (s *Shell) registerImageEditCommands() {
 	s.edit = &editState{flights: map[string]*editFlight{}}
 	s.ops = &opsState{detect: detectcache.NewCache(detectSources), local: map[string]*localImage{}, dirs: map[string]string{}}
+	if s.seals != nil {
+		s.ops.detect.SetLocalSeals(sealdetect.ReasonLocal) // 本机图片不连服务端找印章（M19-6）
+	}
 	s.registerImageBatchCommands()
 	// M17-2：操作列表、本机图片、存成新文件、写到本机（imageops.go）。
 	s.registerImageOpsCommands()

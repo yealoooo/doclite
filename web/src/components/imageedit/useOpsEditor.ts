@@ -2,8 +2,9 @@
 // 每次把完整的一串发给壳取预览（imageops_preview）；`ops: []` 是打开时的样子（"原图"）。
 //
 // - open(source)：打开一张图（项目里的页或本机图片），先取 `ops: []` 的预览；操作、撤销重做都清空。
-// - act(op)：动作按钮点一下。先带上这个操作取一次预览：自动的没测出东西（results 最后一项 nothing）、对这张图没有意义
-//   （not_applicable）、合成后的参数没变（已经是这样了）都不记行，toast 说明；否则记一行、预览换成这一张。
+// - act(op)：动作按钮点一下。先带上这个操作取一次预览：自动的没测出东西（results 最后一项 nothing；印章增强没找到章也是）、
+//   对这张图没有意义（not_applicable）、测不了（unavailable：找不了印章，M19-6）、合成后的参数没变（已经是这样了）都不记行，
+//   toast 说明；否则记一行、预览换成这一张。
 //   keepNothing（/image，要对别的页批量做）：自动的在这一页没测出东西也记一行，行上标"这一页没有"，不 toast。
 // - 滑杆（角度、亮度、对比度）：各自只记一行，值变回 0 这一行消失；一次拖动只算一步撤销。
 // - 改一行上的参数（轻中重、裁掉涂白、阈值）、删一行、全部还原、撤销、重做：改完按新的这一串取预览（停一小会儿再取，只取最新的）。
@@ -128,6 +129,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   /** 这一行在眼前这张图上的结果（预览还没到时为 null）。 */
   function rowStatus(index: number) {
     return stale.value ? null : (shown.value?.results[index]?.status ?? null)
+  }
+  /** 这一行在眼前这张图上测不了的原因（unavailable 时；M19-6）。 */
+  function rowReason(index: number): string | null {
+    return stale.value ? null : (shown.value?.results[index]?.reason ?? null)
   }
   /** 中间显示哪一张。 */
   const display = computed<EditPreview | null>(() => {
@@ -297,6 +302,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       }
       if (r?.status === 'not_applicable') {
         toast.info(`${opLabel(op)}：这张图用不上`, NOTE)
+        return false
+      }
+      if (r?.status === 'unavailable') {
+        toast.info(`${opLabel(op)}：${r.reason || '这一页测不了'}`, NOTE)
         return false
       }
       if (!stale.value && shown.value && stable(p.settings_after) === stable(shown.value.settings_after)) {
@@ -565,6 +574,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     bwOriginal,
     nonColorOriginal,
     rowStatus,
+    rowReason,
     display,
     holding,
     versionView,

@@ -9,7 +9,7 @@
 // 要先有 `npm run seed` 的 DEMO-A 和演示账号（demo_scanner、demo_manager、demo_reviewer，密码 demo123456）。脚本在 DEMO-A 根下建
 // 「截图验证 M17-3 编辑器 <时间>」传 9 页：P_01、P_02、P_06、P_07 是扫歪了带黑边的彩色页（scripts/lib/skewed-page.mjs；自动纠斜、
 // 去黑边测得出东西），P_03 同样、已驳回，P_04 是端正的灰度页（自动的没有可做的），P_05 是 1 位黑白的页，P_08 分给审核员待审，
-// P_09 是端正的彩色页、右下角有红色的圆章（印章增强看得出变化）。
+// P_09 是端正的彩色页：红头（红色的标题、一道红线），右下角有红色的圆章（印章增强看得出变化；M19-6 起只加深章，红头不变）。
 // 跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
 //
 // 截图（docs/screenshots/m17/，或 --out；每一张 m17-edit-* 是这一步做完后的画面，步骤中间的画面另存成 m17-editor-*）：
@@ -28,7 +28,12 @@
 // - m17-edit-bw：1 位黑白的页：去书脊阴影、去底色、锐化、印章增强、文字增强置灰，说明气泡写原因。
 // - m18-edit-seal（M18-4c）：彩色带章的页：进编辑器时问一次 imageops_models（这次会话里留着）；印章增强记一行、默认中、行上改重，
 //   行下"会改变原貌"，预览真的变了（章的像素）；文字增强：imageops_models 说能用时同样做一遍（M18-4b 合并后），调不通或说用不了时
-//   置灰、气泡写原因；完成后 edit_ops 里有 seal（和 text_enhance）。
+//   置灰、气泡写原因；完成后 edit_ops 里有 seal（和 text_enhance）。M19-6：进编辑器时问一次 imageops_seals（devshell 连的 server
+//   要带版面模型），印章增强能点、气泡写"只加深印章"；章框是服务端找的（settings 的 seals 一个框），只有章变了、红头一个像素不变
+//   （m19-editor-seal-box）；存下的参数里有 seals。
+// - m19-edit-seal-none（M19-6）：彩色、没有章的页（P_01）：印章增强提示"印章增强：这一页没找到章"，不记行。
+// - m19-edit-seal-off（M19-6）：服务器上找印章用不了（imageops_seals 回不能，页面里模拟）：印章增强置灰、气泡写它给的原因；文字增强
+//   不因此置灰。
 // - m18-edit-gray：灰度的页：印章增强置灰"灰度图做不了"，底下写一句；文字增强不因为灰度置灰。
 // - m18-edit-no-ops2：客户端没有能力 imageops2：不显示印章增强、文字增强，不问 imageops_models。
 // - m17-edit-rescan：/scan 待重扫的"修图"原地进入；操作栏底部写"保存后回到 … 那里重新审核（第 2 轮）"；完成后这一页离开待重扫。
@@ -61,6 +66,7 @@ import {
   opsEvents,
   OUT,
   pixelsChanged,
+  pixelsChangedIn,
   REV,
   SCANNER,
   sealBytes,
@@ -552,8 +558,12 @@ const shots = [
     const m = models[0]
     const teOk = m.result?.available === true
     const teReason = teOk ? null : m.result?.reason || '这台电脑上用不了文字检测模型'
+    // 进编辑器时问一次能不能找印章（M19-6，壳现问 server）；能点时气泡写"只加深印章"。
+    await page.waitForFunction(() => document.querySelector('[data-testid=op-btn][data-op=seal]')?.getAttribute('title') === '只加深印章', { timeout: 40000 })
+    const sealsCalls = await opsCalls(page, 'imageops_seals')
+    assert(sealsCalls.length === 1 && sealsCalls[0].result?.available === true, `进编辑器时问一次 imageops_seals（server 要带版面模型）：${JSON.stringify(sealsCalls)}`)
     let btn = await opButtons(page)
-    assert(!btn.seal.disabled && !btn.seal.title, `彩色的页上印章增强能点：${JSON.stringify(btn.seal)}`)
+    assert(!btn.seal.disabled && btn.seal.title === '只加深印章', `彩色的页上印章增强能点：${JSON.stringify(btn.seal)}`)
     assert(teOk ? !btn.text_enhance.disabled : btn.text_enhance.disabled && btn.text_enhance.title === teReason, `文字增强（imageops_models：${JSON.stringify(m.result ?? m.error)}）：${JSON.stringify(btn.text_enhance)}`)
 
     // 印章增强：记一行、默认中，行下"会改变原貌"；预览里章的像素变了。
@@ -563,9 +573,17 @@ const shots = [
     let pv = (await opsCalls(page, 'imageops_preview')).at(-1)
     assert(rows.length === 1 && rows[0].label === '印章增强' && rows[0].on.join() === '中' && rows[0].caution === '会改变原貌' && rows[0].status === 'applied', `印章增强记一行：${JSON.stringify(rows)}`)
     assert(pv.args.ops.at(-1).type === 'seal' && pv.args.ops.at(-1).level === 'medium' && pv.result.settings_after.seal === 'medium', `印章增强的操作和参数：${JSON.stringify({ ops: pv.args.ops, after: pv.result.settings_after })}`)
+    // 章框是服务端找的（M19-6）：一个框，在右下角的章上（原图 1654×2339，章的圆心约 (1224, 2012)、半径约 165）。
+    const box = pv.result.settings_after.seals?.[0]
+    assert(pv.result.settings_after.seals?.length === 1 && box.x < 1224 && box.x + box.w > 1224 && box.y < 2012 && box.y + box.h > 2012 && box.w > 200 && box.w < 500, `章框：${JSON.stringify(pv.result.settings_after.seals)}`)
     await keepPreview(page, 'medium')
     const changedMedium = await pixelsChanged(page, 'before', 'medium')
     assert(changedMedium > 500, `印章增强后预览变了：${changedMedium} 个像素`)
+    // 只有章变了：红头（标题和红线，图的上部）一个像素不变，章那一块变了。
+    const head = await pixelsChangedIn(page, 'before', 'medium', { x0: 0, y0: 0, x1: 1, y1: 0.2 })
+    const sealArea = await pixelsChangedIn(page, 'before', 'medium', { x0: 0.6, y0: 0.76, x1: 0.88, y1: 0.96 })
+    assert(head === 0 && sealArea > 500 && sealArea === changedMedium, `红头不加深、只加深章：红头 ${head}、章 ${sealArea}、整张 ${changedMedium}`)
+    await page.screenshot({ path: `${OUT}/m19-editor-seal-box.png` })
     // 行上改成重。
     await click(page, '[data-testid=op-row][data-type=seal] [data-testid=op-level][data-level=large]')
     await waitCanvas(page)
@@ -575,7 +593,7 @@ const shots = [
     await keepPreview(page, 'large')
     const changedLarge = await pixelsChanged(page, 'medium', 'large')
     assert(changedLarge > 100, `中 → 重 预览又变了：${changedLarge} 个像素`)
-    console.log(`  ✓ 印章增强：记一行（默认中，行下"会改变原貌"），预览 ${changedMedium} 个像素变了；行上改成重，又变了 ${changedLarge} 个`)
+    console.log(`  ✓ 印章增强：问了一次 imageops_seals（能找），记一行（默认中，行下"会改变原貌"），章框 ${JSON.stringify(box)}；预览 ${changedMedium} 个像素变了、都在章上，红头 0 个；行上改成重，又变了 ${changedLarge} 个`)
 
     // 文字增强。
     if (teOk) {
@@ -603,15 +621,49 @@ const shots = [
     await waitClosed(page)
     await waitToast(page, '已保存为新版本 v2')
     const s = (await snapshotsOf(ctx, fid)).at(-1).edit_ops?.settings
-    assert(s?.seal === 'large' && (teOk ? s.text_enhance === 'small' : !s.text_enhance), `server 上的新版本：${JSON.stringify(s)}`)
+    assert(s?.seal === 'large' && s.seals?.length === 1 && (teOk ? s.text_enhance === 'small' : !s.text_enhance), `server 上的新版本：${JSON.stringify(s)}`)
     // 再打开编辑器：模型的结果留着，不再问。
     await menuEdit(page, fid)
     await waitEditor(page, fid)
     models = await opsCalls(page, 'imageops_models')
     btn = await opButtons(page)
     assert(models.length === 1 && btn.text_enhance.disabled === !teOk, `再打开不再问 imageops_models：${models.length} 次`)
-    console.log(`  ✓ 完成：v2 的参数 seal=large${teOk ? '、text_enhance=small' : ''}；再打开编辑器不再问 imageops_models`)
+    console.log(`  ✓ 完成：v2 的参数 seal=large、seals 一个框${teOk ? '、text_enhance=small' : ''}；再打开编辑器不再问 imageops_models`)
   }),
+
+  shell('m19-edit-seal-none', SCANNER, async (page) => {
+    await openEditor(page, 'P_01')
+    await page.waitForFunction(() => document.querySelector('[data-testid=op-btn][data-op=seal]')?.getAttribute('title') === '只加深印章', { timeout: 40000 })
+    await act(page, 'seal')
+    await waitToast(page, '印章增强：这一页没找到章')
+    const rows = await opRows(page)
+    const pv = (await opsCalls(page, 'imageops_preview')).at(-1)
+    assert(rows.length === 0 && pv.result.results.at(-1).status === 'nothing' && !pv.result.settings_after.seal, `没找到章不记行：${JSON.stringify({ rows, results: pv.result.results })}`)
+    await page.screenshot({ path: `${OUT}/m19-editor-seal-none.png` })
+    console.log('  ✓ 没有章的彩色页：印章增强提示"印章增强：这一页没找到章"，不记行')
+  }),
+
+  shell(
+    'm19-edit-seal-off',
+    SCANNER,
+    async (page) => {
+      await openEditor(page, 'P_09')
+      const reason = '服务器上找印章用不了：没有版面模型文件'
+      await page.waitForFunction((r) => document.querySelector('[data-testid=op-btn][data-op=seal]')?.getAttribute('title') === r, { timeout: 10000 }, reason)
+      const btn = await opButtons(page)
+      const models = (await opsCalls(page, 'imageops_models'))[0]
+      assert(btn.seal.disabled && btn.seal.title === reason, `印章增强置灰：${JSON.stringify(btn.seal)}`)
+      assert(btn.text_enhance.disabled === (models?.result?.available !== true), `文字增强不因为找不了印章置灰：${JSON.stringify(btn.text_enhance)}`)
+      const tip = await hoverTip(page, '[data-testid=op-btn][data-op=seal]')
+      assert(tip === reason, `印章增强的说明气泡：${tip}`)
+      await page.hover('[data-testid=op-btn][data-op=seal]')
+      await sleep(500)
+      await page.screenshot({ path: `${OUT}/m19-editor-seal-off.png` })
+      await page.mouse.move(2, 2)
+      console.log(`  ✓ 服务器上找印章用不了（imageops_seals 说不能）：印章增强置灰、气泡「${tip}」；文字增强照常`)
+    },
+    { init: { seals: { available: false, reason: '服务器上找印章用不了：没有版面模型文件' } } },
+  ),
 
   shell('m18-edit-gray', SCANNER, async (page) => {
     await openEditor(page, 'P_04')

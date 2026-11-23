@@ -10,7 +10,7 @@
 import { isShellError } from '@/lib/shell'
 import { invoke, listen } from '@/lib/wails'
 
-import { editShellErrorText, type Op, shellErrorCode } from './imageedit'
+import { editShellErrorText, type Op, opTypeLabel, shellErrorCode } from './imageedit'
 
 /** 一批最多的页数（壳同样限制）。 */
 export const MAX_BATCH_PAGES = 2000
@@ -52,6 +52,8 @@ export interface BatchPage {
   reason: SkipReason | null
   /** failed 的原因；undo 是 failed 时是撤销的错误。 */
   error: { code: string; message: string } | null
+  /** 这一页上测不了、跳过的操作（M19-6，现在只有找不了印章时的 seal）；done、skipped 的页才有，旧客户端没有这个字段。 */
+  unavailable?: { type: string; reason: string }[] | null
   undo: 'done' | 'skipped' | 'failed' | null
   updated_at: number
 }
@@ -134,6 +136,23 @@ const SKIP_REASON_LABEL: Record<SkipReason, string> = {
 
 export function skipReasonText(r: string | null | undefined): string {
   return (r && SKIP_REASON_LABEL[r as SkipReason]) || r || '跳过'
+}
+
+/** 一页上测不了、跳过的操作（M19-6）：`印章增强没做：原因`；没有为空串。 */
+export function unavailableText(p: Pick<BatchPage, 'unavailable'>): string {
+  return (p.unavailable ?? []).map((n) => `${opTypeLabel(n.type)}没做：${n.reason}`).join('；')
+}
+
+/** 一批里有测不了、跳过的操作的页数和这些操作的名字（"印章增强"）。 */
+export function unavailableSummary(pages: Iterable<BatchPage>): { count: number; label: string } {
+  let count = 0
+  const types = new Set<string>()
+  for (const p of pages) {
+    if (!p.unavailable?.length) continue
+    count++
+    for (const n of p.unavailable) types.add(n.type)
+  }
+  return { count, label: [...types].map(opTypeLabel).join('、') }
 }
 
 /** 暂停的原因（状态）。 */

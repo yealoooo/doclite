@@ -67,9 +67,9 @@ export async function login(username, password) {
   return call
 }
 
-/** 一张扫歪了、带黑边的彩色页（JPEG）：自动纠斜、去黑边测得出东西。 */
-export function skewedBytes(seed, angle = -3) {
-  const p = makeSkewedPage({ seed, angle })
+/** 一张扫歪了、带黑边的彩色页（JPEG）：自动纠斜、去黑边测得出东西。seal：右下角盖一个红章（M19-6，服务端找得到）。 */
+export function skewedBytes(seed, angle = -3, { seal = false } = {}) {
+  const p = makeSkewedPage({ seed, angle, seal })
   return { data: p.jpeg, cover: p.cover, type: 'image/jpeg', ext: 'jpg' }
 }
 
@@ -79,7 +79,7 @@ export function cleanBytes(seed, pageNo) {
   return { data: Buffer.from(p.png), cover: Buffer.from(p.cover), type: 'image/png', ext: 'png' }
 }
 
-/** 一张端正的彩色页，右下角有一个红色的圆章（PNG）：印章增强在它上面看得出变化。 */
+/** 一张端正的彩色页：红头（红色的标题和一道红线），右下角有一个红色的圆章（PNG）：印章增强在它上面看得出变化，M19-6 起只加深章、红头不变。 */
 export function sealBytes(seed, pageNo) {
   const p = makeScanPage({ seed, pageNo, color: true })
   return { data: Buffer.from(p.png), cover: Buffer.from(p.cover), type: 'image/png', ext: 'png' }
@@ -134,11 +134,22 @@ export async function childrenOf(ctx, folderId) {
 
 // ---------- 壳模式的页面 ----------
 
-/** 壳模式的页面：用 user 的会话，装上桥的模拟，修图的命令转给 devshell 的真实现。capabilities 可以去掉 imageops（旧客户端）。 */
-export async function shellInit(page, ctx, user, { capabilities = ALL_CAPABILITIES } = {}) {
+/**
+ * 壳模式的页面：用 user 的会话，装上桥的模拟，修图的命令转给 devshell 的真实现。capabilities 可以去掉 imageops（旧客户端）。
+ * seals（M19-6）：给了就不问 devshell，imageops_seals 直接回它（模拟服务器上找印章用不了），照样记进 opsCalls。
+ */
+export async function shellInit(page, ctx, user, { capabilities = ALL_CAPABILITIES, seals = null } = {}) {
   await useShellSession(page, BASE, ctx[user].cookie())
   await installWailsMock(page, { serverUrl: SERVER, capabilities })
   await installImageOpsBridge(page)
+  if (seals) {
+    await page.evaluateOnNewDocument((answer) => {
+      window.__shell.commands.imageops_seals = async (args) => {
+        window.__shell.opsCalls.push({ cmd: 'imageops_seals', args, result: answer })
+        return answer
+      }
+    }, seals)
+  }
 }
 
 export async function click(page, sel) {
@@ -247,6 +258,28 @@ export function pixelsChanged(page, a, b) {
     },
     a,
     b,
+  )
+}
+
+/** 两张记下的预览图在一块地方（按图的宽高的比例 {x0, y0, x1, y1}）有几个像素不一样（同 pixelsChanged）；尺寸不同时为 -1。 */
+export function pixelsChangedIn(page, a, b, area) {
+  return page.evaluate(
+    (ka, kb, r) => {
+      const x = window.__px[ka]
+      const y = window.__px[kb]
+      if (x.width !== y.width || x.height !== y.height) return -1
+      let n = 0
+      for (let py = Math.floor(r.y0 * x.height); py < Math.ceil(r.y1 * x.height); py++) {
+        for (let px = Math.floor(r.x0 * x.width); px < Math.ceil(r.x1 * x.width); px++) {
+          const i = (py * x.width + px) * 4
+          if (Math.abs(x.data[i] - y.data[i]) > 8 || Math.abs(x.data[i + 1] - y.data[i + 1]) > 8 || Math.abs(x.data[i + 2] - y.data[i + 2]) > 8) n++
+        }
+      }
+      return n
+    },
+    a,
+    b,
+    area,
   )
 }
 

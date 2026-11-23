@@ -1,6 +1,7 @@
 // 合成"扫描页"：给 seed:files 和截图脚本造能真正解码的图片（M1-10）。
 //
-// - 原图是 PNG（Node 自带的 zlib 压缩），A4 竖版：灰度 8 位，每 10 页里有一页是 RGB 彩色（带红色印章）。
+// - 原图是 PNG（Node 自带的 zlib 压缩），A4 竖版：灰度 8 位，每 10 页里有一页是 RGB 彩色（红头，带红色印章：圈、五角星、
+//   一圈字，M19-6 起画得像章，服务端的版面模型认得出）。
 //   pHYs 写 DPI；页面上画页码、标题、正文行（长短由种子决定）、表格页、近乎空白的页。
 // - 封面按 design §4.3 直接画一张缩小的同一页面：长边 400、长宽比和原图一致，用纯 JS 的 jpeg-js 编成 JPEG
 //   （质量 75，不带 EXIF）。只在脚本里用，不进前端产物。
@@ -241,10 +242,11 @@ function drawPage(canvas, layout, pageNo, color) {
 
   if (layout.kind === 'blank') return
 
-  // 标题和副标题。
+  // 标题和副标题。彩色页是红头（红色的标题，下面一道红线；M19-6：印章增强只加深章，红头不加深）。
   const tw = layout.title
-  canvas.rect(sx(0.5 - tw / 2), sy(0.1), sx(0.5 + tw / 2), sy(0.118), INK)
+  canvas.rect(sx(0.5 - tw / 2), sy(0.1), sx(0.5 + tw / 2), sy(0.118), color ? SEAL : INK)
   canvas.rect(sx(0.38), sy(0.135), sx(0.62), sy(0.142), INK_LIGHT)
+  if (color) canvas.rect(sx(0.1), sy(0.152), sx(0.9), sy(0.155), SEAL)
 
   if (layout.kind === 'text') {
     const top = 0.18
@@ -272,16 +274,79 @@ function drawPage(canvas, layout, pageNo, color) {
     canvas.rect(sx(x0) + lw, sy(y0) + lw, sx(x1), sy(y0 + 0.045), [225, 226, 230])
   }
 
-  if (color) {
-    const r = sx(0.1)
-    const cx = sx(0.74)
-    const cy = sy(0.86)
-    canvas.ring(cx, cy, r, Math.max(1, r * 0.1), SEAL)
-    // 印章里的三行字。
-    for (const dy of [-0.3, 0, 0.3]) {
-      const half = dy === 0 ? 0.5 : 0.35
-      canvas.rect(cx - r * half, cy + r * (dy - 0.06), cx + r * half, cy + r * (dy + 0.06), SEAL)
+  if (color) drawSeal(canvas, sx(0.74), sy(0.86), sx(0.1), SEAL)
+}
+
+/**
+ * 圆章：外圈、中间的五角星、沿上半圈排的一圈"字"（每个字几笔横竖，跟着圈转）、星下面一行"字"。M19-6 起画得像章一些
+ * （原来是圆圈加三道横）：服务端的版面模型只认像章的东西，简笔画的圈它不当成章。
+ */
+function drawSeal(canvas, cx, cy, r, color) {
+  const on = sealMask(cx, cy, r)
+  for (let y = Math.max(0, Math.floor(cy - r)); y < Math.min(canvas.h, Math.ceil(cy + r)); y++) {
+    for (let x = Math.max(0, Math.floor(cx - r)); x < Math.min(canvas.w, Math.ceil(cx + r)); x++) {
+      if (on(x, y)) canvas.set(x, y, color)
     }
+  }
+}
+
+/** 圆章（见 drawSeal）的形状：圆心 (cx, cy)、半径 r，返回"(x, y) 在不在章的笔画上"。skewed-page.mjs 也用。 */
+export function sealMask(cx, cy, r) {
+  const star = []
+  for (let k = 0; k < 10; k++) {
+    const a = -Math.PI / 2 + (k * Math.PI) / 5
+    const rr = k % 2 ? r * 0.13 : r * 0.33
+    star.push([cx + rr * Math.cos(a), cy + rr * Math.sin(a)])
+  }
+  const inStar = (px, py) => {
+    let c = false
+    for (let i = 0, j = star.length - 1; i < star.length; j = i++) {
+      const [xi, yi] = star[i]
+      const [xj, yj] = star[j]
+      if (yi > py !== yj > py && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) c = !c
+    }
+    return c
+  }
+  // 一圈字：从左下绕过上面到右下，每个字在自己的坐标里（单位是字高）画几笔。
+  const STROKES = [
+    [-0.5, -0.45, 0.5, -0.33],
+    [-0.06, -0.5, 0.06, 0.5],
+    [-0.45, 0, 0.45, 0.1],
+    [-0.4, 0.3, -0.28, 0.5],
+    [0.25, 0.25, 0.45, 0.35],
+  ]
+  const glyphs = []
+  const n = 9
+  for (let g = 0; g < n; g++) {
+    const a = Math.PI * 1.12 + (g * Math.PI * 0.76) / (n - 1)
+    glyphs.push({
+      x: cx + r * 0.72 * Math.cos(a),
+      y: cy + r * 0.72 * Math.sin(a),
+      cos: Math.cos(-(a + Math.PI / 2)),
+      sin: Math.sin(-(a + Math.PI / 2)),
+      size: r * 0.2,
+      strokes: STROKES.filter((_, i) => i < 3 || (g + i) % 2),
+    })
+  }
+  const rowTop = cy + r * 0.42
+  const rowLeft = cx - r * 0.5
+  return (x, y) => {
+    const d = Math.hypot(x - cx, y - cy)
+    if (d > r) return false
+    if (d >= r * 0.93 || inStar(x, y)) return true
+    for (const g of glyphs) {
+      const dx = (x - g.x) / g.size
+      const dy = (y - g.y) / g.size
+      const lx = dx * g.cos - dy * g.sin
+      const ly = dx * g.sin + dy * g.cos
+      if (g.strokes.some(([x0, y0, x1, y1]) => lx >= x0 && lx <= x1 && ly >= y0 && ly <= y1)) return true
+    }
+    // 星下面一行字：每个字一竖三横。
+    if (y > rowTop && y < cy + r * 0.62 && x >= rowLeft && x < rowLeft + r) {
+      const k = (x - rowLeft) % (r * 0.2)
+      return k < r * 0.03 || ((y - rowTop) % (r * 0.09) < r * 0.025 && k < r * 0.16)
+    }
+    return false
   }
 }
 

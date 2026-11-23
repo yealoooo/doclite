@@ -679,7 +679,7 @@ func (e *Executor) work(r *run, p *Page) {
 		if out.before != nil {
 			p.Before = out.before
 		}
-		p.After, p.Output = out.after, out.output
+		p.After, p.Output, p.Unavailable = out.after, out.output, out.unavailable
 	}
 	p.UpdatedAt = now
 	if out.pause == "" {

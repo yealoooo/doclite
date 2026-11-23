@@ -10,6 +10,8 @@
 // - 框（裁剪、擦除）的坐标是做这个操作时看到的那张图上的全尺寸整数像素（预览给的 output_width × output_height）。
 // - 印章增强、文字增强（M18）要能力 imageops2（旧客户端不认这两个操作，不显示按钮）；文字增强要文字检测模型，能不能用问
 //   `imageops_models`（modelsStatus）。
+// - 印章增强只加深服务器找到的章（M19-6，能力 imageops3）：本机图片不连服务器找印章；项目里的页能不能找问 `imageops_seals`
+//   （fetchSealsStatus，打开编辑器、进 /image 时现问）。测出没有章是 nothing（"这一页没找到章"），测不了是 unavailable（带原因）。
 
 import type { ReviewStatus } from '@/api/types'
 import { CLIENT_TOO_OLD, isShell, SHELL_ONLY, shellHas } from '@/lib/client'
@@ -100,7 +102,14 @@ export interface EditPreview {
   binarize_threshold?: number | null
 }
 
-export type OpStatus = 'applied' | 'nothing' | 'not_applicable'
+export type OpStatus = 'applied' | 'nothing' | 'not_applicable' | 'unavailable'
+
+/** 预览里一个操作的结果：unavailable（M19-6，找不了印章时的印章增强）带 reason。 */
+export interface OpResult {
+  status: OpStatus
+  value: number | null
+  reason?: string
+}
 
 /** `imageops_preview` 的结果。 */
 export interface OpsPreview {
@@ -110,7 +119,7 @@ export interface OpsPreview {
   changed: boolean
   settings_before: Record<string, unknown>
   settings_after: Record<string, unknown>
-  results: { status: OpStatus; value: number | null }[]
+  results: OpResult[]
   preview: EditPreview
 }
 
@@ -179,6 +188,34 @@ export function modelsStatus(): Promise<ModelsStatus> {
     () => ({ available: false, reason: null }),
   )
   return models
+}
+
+/** 客户端的印章增强用服务器找的章框（能力 imageops3，M19-6）：要问 `imageops_seals`，本机图片做不了。 */
+export function imageOps3Available(): boolean {
+  return shellHas('imageops3')
+}
+
+/** `imageops_seals` 的结果：现在能不能找印章（服务器这一头），不能时 reason 是给人看的原因。 */
+export interface SealsStatus {
+  available: boolean
+  reason: string | null
+}
+
+/** 印章增强按钮的说明（M19-6）。 */
+export const SEAL_TIP = '只加深印章'
+/** 本机图片做不了印章增强时说什么（同壳的说法）。 */
+export const SEALS_LOCAL = '本机图片不连服务器找印章'
+/** 还没问到能不能找印章时说什么。 */
+export const SEALS_CHECKING = '正在问服务器能不能找印章…'
+/** 不能找印章、又没说原因（或问不了）时说什么。 */
+export const SEALS_UNAVAILABLE = '现在不能找印章'
+
+/** 问一次现在能不能找印章（壳每次都现问服务器，不在整个运行期记死）。调用失败（unsupported 等）当成不能。 */
+export function fetchSealsStatus(): Promise<SealsStatus> {
+  return invoke<SealsStatus>('imageops_seals').then(
+    (r) => ({ available: r?.available === true, reason: r?.reason || null }),
+    () => ({ available: false, reason: null }),
+  )
 }
 
 // ---------- 桥 ----------
@@ -319,6 +356,13 @@ const OP_LABEL: Record<Exclude<OpType, 'rotate' | 'adjust'>, string> = {
   binarize: '黑白',
 }
 
+/** 一种操作的名字（批量结果里写"印章增强没做"用）。 */
+export function opTypeLabel(type: string): string {
+  if (type === 'rotate') return '旋转'
+  if (type === 'adjust') return '亮度对比度'
+  return OP_LABEL[type as keyof typeof OP_LABEL] ?? type
+}
+
 /** "本次操作"里一行的名字。 */
 export function opLabel(op: Op): string {
   if (op.type === 'rotate') return op.by === 90 ? '右转' : '左转'
@@ -339,6 +383,8 @@ export function nothingText(type: OpType, value: number | null): string {
       return '没找到装订孔'
     case 'dewarp':
       return '没有成行的字，或本来就是平的'
+    case 'seal':
+      return '这一页没找到章'
     default:
       return '没有可做的'
   }

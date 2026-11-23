@@ -1,18 +1,20 @@
 // 合成一张"扫歪了、带黑边"的彩色扫描页（JPEG）：给修图的截图脚本用，让客户端真的检测得出东西（自动纠斜测得出角度、
 // 去黑边找得到纸边）。scan-pages.mjs 的页是端正、没有黑边的，自动的按钮在它们上面都是"没有可做的"。
 //
-// 黑色的底上一张发黄的纸（四周留黑边），整张纸连同上面的字行转 angle 度（正数顺时针）；字行是一段段深色的短横条。
+// 黑色的底上一张发黄的纸（四周留黑边），整张纸连同上面的字行转 angle 度（正数顺时针）；字行是一段段深色的短横条。seal 时
+// 右下角另盖一个红色的圆章（同 scan-pages.mjs 的章，跟着纸转；M19-6：服务端的版面模型认得出）。
 // 同一个种子总是生成同样的字节；种子不同内容（sha）不同。封面按上传的规则（长边 400）用同一张图缩小。
 //
 //   import { makeSkewedPage } from './lib/skewed-page.mjs'
 //   const p = makeSkewedPage({ seed: 'x#1', angle: -3 })   // → { jpeg: Buffer, cover: Buffer, width, height }
+//   const s = makeSkewedPage({ seed: 'x#3', angle: 2, seal: true })                  // 带一个红章
 //   const b = makeBwPage({ seed: 'x#2' })                  // → { png: Buffer, width, height }：1 位黑白的页
 
 import { crc32, deflateSync } from 'node:zlib'
 
 import jpeg from 'jpeg-js'
 
-import { coverSize } from './scan-pages.mjs'
+import { coverSize, sealMask } from './scan-pages.mjs'
 
 function rng(seed) {
   let h = 0x811c9dc5
@@ -31,7 +33,7 @@ function rng(seed) {
 }
 
 /** width × height 的 RGBA；border 是四周黑边占短边的比例。 */
-export function makeSkewedPage({ seed, angle = -3, width = 1240, height = 1754, border = 0.07 }) {
+export function makeSkewedPage({ seed, angle = -3, width = 1240, height = 1754, border = 0.07, seal = false }) {
   const rand = rng(seed)
   const data = Buffer.alloc(width * height * 4)
   const cx = width / 2
@@ -60,6 +62,7 @@ export function makeSkewedPage({ seed, angle = -3, width = 1240, height = 1754, 
     }
     words.push(list)
   }
+  const onSeal = seal ? sealMask(pw * 0.74, ph * 0.84, pw * 0.1) : () => false
   for (let y = 0; y < height; y++) {
     for (let x = 0; x < width; x++) {
       // 这一点在纸面坐标里的位置（纸转了 angle 度）。
@@ -82,6 +85,12 @@ export function makeSkewedPage({ seed, angle = -3, width = 1240, height = 1754, 
               break
             }
           }
+        }
+        if (onSeal(u, v)) {
+          // 章盖在字上：红色压不过黑字（取暗的）。
+          r = Math.min(r, 200)
+          g = Math.min(g, 45)
+          b = Math.min(b, 45)
         }
       }
       const i = (y * width + x) * 4

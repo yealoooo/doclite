@@ -9,7 +9,7 @@
 // 写本机真的写文件。两处和打包的客户端不一样：系统对话框（选本机图片、选输出文件夹）用 devshell 的替身，脚本事先给路径
 // （setDevshellPicks）；事件 imageedit:batch 是壳发的，经 devshell 的 /__devshell/events 推给页面。
 // 要先有 `npm run seed` 的 DEMO-A 和演示账号。脚本在 DEMO-A 根下建「截图验证 M17-3 图像处理 <时间>」：「盒 A」6 页（A_01…A_06 是
-// 扫歪了带黑边的彩色页，其中 A_04 是端正的灰度页、A_03 已驳回）、「盒 B」4 页、空的「另存」「本机传来的」「要删的」；本机图片放在
+// 扫歪了带黑边的彩色页，其中 A_01 右下角盖着红章（M19-6，服务端找得到）、A_04 是端正的灰度页、A_03 已驳回）、「盒 B」4 页、空的「另存」「本机传来的」「要删的」；本机图片放在
 // SHOTS_TMP（默认系统临时目录）下的 m17-local-<时间>（4 张 JPEG 和一个 .txt），下载到 m17-out-<时间>。跑完最后一张（含 --only
 // 选的）后删掉文件夹（软删除）和本机的两个目录，可以反复跑。
 //
@@ -27,7 +27,10 @@
 // - m17-image-failed：保存到一个刚被删掉的文件夹 → 全部失败，缩略图标红，"重试失败的"、"详情"列出错误。
 // - m18-image-seal（M18-4c）：盒 A，在 A_01 上印章增强（行上改重；imageops_models 说能用时再加文字增强）→ 换到灰度的 A_04：
 //   印章增强那一行标"这一页用不上"、按钮置灰 → 保存… → 全部 6 页、原位置：A_04 没有变化跳过（文字增强能用时 A_04 也处理），
-//   其余的新版本 edit_ops 里有 seal。
+//   其余的新版本 edit_ops 里有 seal。M19-6：章框是服务端找的，只有盖着章的 A_01 记 seal 和一个章框；换到没有章的 A_02 时这一行标
+//   "这一页没找到章"，批量里没有章的页不记 seal（文字增强能用时记 seals: []，不能用时没有变化跳过）；最后在页面里模拟一条
+//   "某页找不了印章"的批量事件，看结果里写"印章增强没做 1 页"、"详情"里写原因（m19-img-seal-unavailable）。
+// - m17-image-local 里另看（M19-6）：本机图片的印章增强置灰、气泡"本机图片不连服务器找印章"（m19-img-seal-local）。
 // - m17-image-from-files：/files 选两页 → 选择栏"修图"→ /image 带着文件夹，预先选好这两页。
 // - m17-image-browser：浏览器里"图像处理请在客户端中使用"；m17-image-old-client：客户端没有 imageops 时"请升级客户端"。
 
@@ -48,6 +51,7 @@ import {
   confirmAlert,
   demoPassword,
   dragOnImage,
+  hoverTip,
   IDLE,
   ONLY,
   opRows,
@@ -100,7 +104,7 @@ function context() {
         const k = `${prefix}_${String(i).padStart(2, '0')}`
         n++
         const clean = k === 'A_04'
-        const bytes = clean ? cleanBytes(seed, n) : skewedBytes(`${seed}#${n}`, [-3, 2, -2, 0, 3, -1.5, 2.5, -2.5, 1.5, 3][n - 1])
+        const bytes = clean ? cleanBytes(seed, n) : skewedBytes(`${seed}#${n}`, [-3, 2, -2, 0, 3, -1.5, 2.5, -2.5, 1.5, 3][n - 1], { seal: k === 'A_01' })
         const res = await uploadPage(ctx.scanner, box.id, `${k}.${bytes.ext}`, bytes)
         files[k] = { file_id: res.file_id, file_name: res.file_name, folder_id: box.id }
       }
@@ -491,10 +495,19 @@ const shots = [
     await page.waitForFunction(() => [...document.querySelectorAll('[data-testid=film-thumb] img')].every((i) => i.complete && i.naturalWidth > 0), { timeout: 10000 })
     const src = await page.$eval('[data-testid=film-thumb] img', (i) => i.getAttribute('src'))
     assert(/^\/shell\/img\/local\/[0-9a-f]{32}\.jpg$/.test(src), `缩略图地址：${src}`)
+    // 本机图片不连服务器找印章（M19-6）：印章增强置灰、气泡写原因。
+    const sealBtn = await page.$eval('[data-testid=op-btn][data-op=seal]', (b) => ({ disabled: b.disabled, title: b.getAttribute('title') }))
+    assert(sealBtn.disabled && sealBtn.title === '本机图片不连服务器找印章', `本机图片的印章增强：${JSON.stringify(sealBtn)}`)
+    const sealTip = await hoverTip(page, '[data-testid=op-btn][data-op=seal]')
+    assert(sealTip === '本机图片不连服务器找印章', `本机图片印章增强的气泡：${sealTip}`)
+    await page.hover('[data-testid=op-btn][data-op=seal]')
+    await sleep(500)
+    await page.screenshot({ path: `${OUT}/m19-img-seal-local.png` })
+    await page.mouse.move(2, 2)
     await act(page, 'deskew')
     await act(page, 'crop_auto')
     await page.screenshot({ path: `${OUT}/m17-img-local.png` })
-    console.log('  ✓ 本机来源："选择文件夹…"放进 4 张，.txt 列出来写"不是图片"；缩略图 /shell/img/local/…；在第一张上自动纠斜、去黑边')
+    console.log('  ✓ 本机来源："选择文件夹…"放进 4 张，.txt 列出来写"不是图片"；缩略图 /shell/img/local/…；印章增强置灰「本机图片不连服务器找印章」；在第一张上自动纠斜、去黑边')
 
     // 保存到项目文件夹。
     await openSheet(page)
@@ -600,12 +613,23 @@ const shots = [
     const models = await opsCalls(page, 'imageops_models')
     assert(models.length === 1, `进 /image 时问一次 imageops_models：${models.length} 次`)
     const teOk = models[0].result?.available === true
+    // M19-6：进来时问一次能不能找印章（devshell 连的 server 要带版面模型）。
+    await page.waitForFunction(() => document.querySelector('[data-testid=op-btn][data-op=seal]')?.getAttribute('title') === '只加深印章', { timeout: 40000 })
+    assert((await opsCalls(page, 'imageops_seals')).length === 1, '进 /image 时问一次 imageops_seals')
     await act(page, 'seal')
     await click(page, '[data-testid=op-row][data-type=seal] [data-testid=op-level][data-level=large]')
     await waitCanvas(page)
+    const box = (await opsCalls(page, 'imageops_preview')).at(-1).result.settings_after.seals
     if (teOk) await act(page, 'text_enhance')
     let rows = await opRows(page)
     assert(rows[0].label === '印章增强' && rows[0].on.join() === '重' && rows[0].caution === '会改变原貌' && rows[0].status === 'applied' && rows.length === (teOk ? 2 : 1), `印章增强（重）：${JSON.stringify(rows)}`)
+    assert(box?.length === 1, `A_01 上找到一个章：${JSON.stringify(box)}`)
+    // 没有章的 A_02：这一行标"这一页没找到章"（M19-6）。
+    await click(page, thumb('A_02.jpg'))
+    await waitCanvas(page)
+    rows = await opRows(page)
+    assert(rows[0].status === 'nothing' && rows[0].note === '这一页没找到章', `A_02 上：${JSON.stringify(rows)}`)
+    await page.screenshot({ path: `${OUT}/m19-img-seal-none.png` })
     // 灰度的 A_04：这一行在这一页上用不上，按钮置灰。
     await click(page, thumb('A_04.png'))
     await waitCanvas(page)
@@ -620,16 +644,42 @@ const shots = [
     await click(page, '[data-testid=save-scope][data-scope=all]')
     await click(page, '[data-testid=save-confirm]')
     await waitBatch(page, 'finished')
-    const d = await pageData(page)
+    let d = await pageData(page)
     const start = (await opsCalls(page, 'imageops_batch_start')).at(-1)
     assert(start.args.ops.map((o) => `${o.type}:${o.level}`).join() === (teOk ? 'seal:large,text_enhance:medium' : 'seal:large'), `batch_start 的操作：${JSON.stringify(start.args.ops)}`)
-    assert(d.result?.done === (teOk ? '6' : '5') && d.result.skipped === (teOk ? '0' : '1') && d.result.failed === '0', `做完：${JSON.stringify(d.result)}`)
+    // 文字增强能用时 6 页都做；不能用时只有盖着章的 A_01 有变化，别的没有变化跳过。
+    assert(d.result?.done === (teOk ? '6' : '1') && d.result.skipped === (teOk ? '0' : '5') && d.result.failed === '0', `做完：${JSON.stringify(d.result)}`)
     const s1 = (await snapshotsOf(ctx, F('A_01').file_id)).at(-1)
+    const s2 = (await snapshotsOf(ctx, F('A_02').file_id)).at(-1)
     const s4 = (await snapshotsOf(ctx, F('A_04').file_id)).at(-1)
-    assert(s1.edit_ops?.batch_id === start.result.batch_id && s1.edit_ops.settings.seal === 'large', `A_01 的新版本：${JSON.stringify(s1.edit_ops)}`)
+    assert(s1.edit_ops?.batch_id === start.result.batch_id && s1.edit_ops.settings.seal === 'large' && s1.edit_ops.settings.seals?.length === 1, `A_01 的新版本：${JSON.stringify(s1.edit_ops)}`)
+    assert(teOk ? s2.edit_ops?.settings.text_enhance === 'medium' && !s2.edit_ops.settings.seal && s2.edit_ops.settings.seals?.length === 0 : s2.edit_ops?.batch_id !== start.result.batch_id, `A_02（没有章）：${JSON.stringify(s2.edit_ops)}`)
     assert(teOk ? s4.edit_ops?.settings.text_enhance === 'medium' && !s4.edit_ops.settings.seal : s4.edit_ops?.batch_id !== start.result.batch_id, `A_04（灰度）：${JSON.stringify(s4.edit_ops)}`)
     await page.screenshot({ path: `${OUT}/m18-img-seal-done.png` })
-    console.log(`  ✓ /image：印章增强（重）${teOk ? '、文字增强' : ''}；换到灰度的 A_04 行上标"这一页用不上"、按钮置灰；保存到原位置 ${d.result.done} 页，${teOk ? '' : 'A_04 没有变化跳过，'}新版本的参数有 seal=large`)
+    console.log(`  ✓ /image：问了一次 imageops_seals；印章增强（重）${teOk ? '、文字增强' : ''}，A_01 上找到一个章；没有章的 A_02 行上标"这一页没找到章"；灰度的 A_04 标"这一页用不上"、按钮置灰；保存到原位置 ${d.result.done} 页，只有 A_01 记 seal 和章框${teOk ? '，没有章的页记 seals: []' : ''}`)
+
+    // 某页找不了印章（服务器正忙、模型用不了……）：这一页照常做完，结果里写"印章增强没做 1 页"，"详情"里写原因。真的服务端
+    // 这时找得到，这里在页面里模拟壳发的一条批量事件（同壳的 imageedit:batch；壳那边的记法有 Go 的测试）。
+    const target = F(teOk ? 'A_02' : 'A_01').file_id
+    await page.evaluate((fid, reason) => {
+      const events = [...window.__shell.opsEvents].filter((e) => e.name === 'imageedit:batch').reverse()
+      const last = events[0].data.batch // 批次现在的样子（做完了）
+      const ev = events.find((e) => e.data.page?.file_id === fid)
+      const pageEv = { ...ev.data.page, unavailable: [{ type: 'seal', reason }], updated_at: Date.now() + 1000 }
+      window.__shell.emit('imageedit:batch', { batch: last, page: pageEv })
+    }, target, '服务器正忙，这次没找印章（稍后再试）')
+    await page.waitForSelector('[data-testid=image-unavailable]', { timeout: 5000 })
+    d = await pageData(page)
+    assert((await text(page, '[data-testid=image-unavailable]')) === '印章增强没做 1 页', `结果里写没做的：${d.result?.text}`)
+    await click(page, '[data-testid=image-details]')
+    await page.waitForSelector('[data-testid=batch-detail-row][data-kind=unavailable]', { timeout: 5000 })
+    const detail = await page.$$eval('[data-testid=batch-detail-row][data-kind=unavailable]', (els) => els.map((e) => e.textContent.replace(/\s+/g, ' ').trim()))
+    assert(detail.length === 1 && detail[0].includes('印章增强没做：服务器正忙，这次没找印章（稍后再试）'), `详情：${detail.join('|')}`)
+    await sleep(300)
+    await page.screenshot({ path: `${OUT}/m19-img-seal-unavailable.png` })
+    await page.keyboard.press('Escape')
+    await sleep(300)
+    console.log(`  ✓ 某页找不了印章（模拟的批量事件）：结果「${d.result.text}」，详情「${detail[0]}」`)
   }),
 
   shell(

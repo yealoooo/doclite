@@ -107,11 +107,12 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `settings` | `local_dirs`、`open_local_dir` | `tray:open-settings` |
 | `imageops` | `imageops_*`（M17：操作列表、本机图片、存成新文件、写到本机） | 沿用 `imageedit` 的两个事件，缩略图地址 `/shell/img/local/` |
 | `imageops2` | `imageops_models`；`imageops` 的操作和 settings 多了 `seal`（印章增强）、`text_enhance`（文字增强）（M18） | |
+| `imageops3` | `imageops_seals`；印章增强、文字增强用服务端找的章框（M19-6：预览结果有 `unavailable`、`BatchPage` 有 `unavailable`，见"图像处理的操作"） | |
 | `imageedit` | `imageedit_preview`、`imageedit_save`、`imageedit_detect`、`imageedit_batch_*` | `imageedit:progress`、`imageedit:batch`，预览图地址 `/shell/img/edit/<n>.jpg` |
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
 0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
-`imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令，M13、M14 加了 settings、检测、BatchOps 的几项（同一项能力；M12、M13、M14 之间的客户端没发出去过，界面不为它们做兼容）。`imageops2` 是 M18 加的：没有这项能力的客户端不认 `seal`、`text_enhance`（`invalid_ops` / `invalid_settings`），界面不显示这两个按钮。`shell_info` 本身不属于任何能力，总是有。
+`imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令，M13、M14 加了 settings、检测、BatchOps 的几项（同一项能力；M12、M13、M14 之间的客户端没发出去过，界面不为它们做兼容）。`imageops2` 是 M18 加的：没有这项能力的客户端不认 `seal`、`text_enhance`（`invalid_ops` / `invalid_settings`），界面不显示这两个按钮。`imageops3` 是 M19-6 加的：有它的客户端找印章要连服务端（印章增强只加深服务端找到的章框里的），界面按 `imageops_seals` 和来源决定印章增强能不能点；没有它的客户端（M18、M19-1～M19-5）印章增强照 M18 按颜色，界面照 M18 显示。`shell_info` 本身不属于任何能力，总是有。
 
 ## 命令
 
@@ -445,7 +446,8 @@ EditSaveOutcome = {
 - 三项相乘是"是印章"的程度。增强：吸的墨（255 − 归一后的值）三个通道按同一个倍数加重（色相不变），倍数按最深的通道吸的墨 a 定：
   a → 255·(1 − (1 − a/255)^k)，`small` k = 2、`medium` 3、`large` 4——淡章约放大 k 倍，本来就深的章主要是更饱和，不压成黑红；
   按程度和原来混合，改的量按纸色换算回原像素，不是印章的像素一个字节都不变。只改已经有颜色的像素，不往外扩，不补画章的线条；
-- 按颜色分的必然结果：红头文件的红色标题、蓝色的签字、照片里红蓝紫的部分也会加深；
+- 按颜色分的必然结果：没有 `seals` 时红头文件的红色标题、蓝色的签字、照片里红蓝紫的部分也会加深（M19-6 起的客户端合成时找章框，
+  找到了就只加深框里的，见下一条和"图像处理的操作"的"找印章"）；
 - **章框**（M19-3，`imaging/imageedit/seals.go`）：有 `seals` 时只改框里的像素（纸色、色度起点仍在整张上估，所以框里的结果和按颜色时
   一模一样），框外一个字节都不变（红头、红笔字不动）；`seals: []` 时什么都不改。框从原图坐标换到这一步的图上：旋转精确换；纠斜取
   绕画布中心转过的矩形的外接框（四边多 1 像素，插值往外带的半个像素）；弯曲矫正按网格里最大的上下位移上下各加高（多 1 像素）；
@@ -930,6 +932,7 @@ requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不
 | `imageops_pick_output_dir` | 无 | `{cancelled: boolean, dir_token: string \| null, path: string \| null}` |
 | `imageops_batch_start` | `{projectId, label, sources: BatchSource[], ops, current: number \| null, dest: Dest}` | `BatchStatus` |
 | `imageops_models` | 无 | `{available: boolean, reason: string \| null}`（能力 `imageops2`，M18-4b）：修图用的模型（推理库、方向和文字检测模型）在这台电脑上能不能用。第一次调用时等模型加载完（第一次启动要把推理库解到数据目录，可能要一两秒），之后马上返回。`available: false` 时 `reason` 是给人看的原因（不带路径）；这时自动类的检测用规则法，文字增强用不了 |
+| `imageops_seals` | 无 | `{available: boolean, reason: string \| null}`（能力 `imageops3`，M19-6）：现在能不能找印章（印章增强要服务端的检测接口找章框）。只管服务端这一头，**每次调用都现问**已配置的服务器（不在整个运行期记死），见下面"找印章" |
 
 ```ts
 Source      = { fileId: string } | { localId: string }
@@ -996,14 +999,43 @@ Op =
 - `adjust`：两项各自相加，限制在 −100～100；
 - **章框 `seals`**（M19-3）：叠完之后，记下了（`applied`）`seal` 或 `text_enhance`、参数里还没有 `seals`（起点没带）、原图是彩色时，在
   预览的缩小图按最后的 `rotate` 转正（没纠斜）的图上找一次印章，框换回原图转正后的全尺寸坐标、按分数留前 20 个：
-  - 壳没有印章检测器 → 不找、不写 `seals`（照 M18 按颜色）。**现在的客户端都是这样**（M19-6 接服务端的检测接口之后才找）；
-  - 测不了（服务端没有这个能力、连不上……）→ `seal` 记 `unavailable`、带 `reason`，不写进参数（`seal` 保持起点的档）；`text_enhance`
-    照 M18 做、不写 `seals`；
+  - 壳没有印章检测器 → 不找、不写 `seals`（照 M18 按颜色）。没有能力 `imageops3` 的客户端都是这样；
+  - 测不了（本机图片、没登录、服务端没有这个能力、连不上……，见下面"找印章"）→ `seal` 记 `unavailable`、带 `reason`，不写进参数（`seal`
+    保持起点的档）；`text_enhance` 照 M18 做（印章色都不加深）、不写 `seals`，不报错；
   - 找到了 → 写进 `seals`；
-  - 测了、没有章 → `seal` 记 `nothing`、不写进参数；记下了 `text_enhance` 时写 `seals: []`，否则不写；
+  - 测了、没有章 → `seal` 记 `nothing`（界面提示"这一页没找到章"）、不写进参数；记下了 `text_enhance` 时写 `seals: []`，否则不写；
   - 起点已经有 `seals` 时不再找；那是 `[]` 时 `seal` 同样记 `nothing`、不写进参数；
+  - 以前存的印章增强（M18 的版本，参数里有 `seal`、没有 `seals`）：这次没记下 `seal`、`text_enhance` 时不找，重放照旧按颜色，存下的结果
+    不变；这次又记下了其中一个时会找、写进 `seals`，之后那一档印章增强也只在框里（`[]` 时不加深）；
 - 纠斜角度、弯曲网格变了之后原来 `auto` 的裁剪框、装订孔框重测（同批量的合并，M14-4a）；1 位黑白的原图不写 `whiten`、`spine`、`sharpen`、`text_enhance`，灰度、1 位黑白的原图不写 `grayscale`、`seal`。
 - 同一个来源、同样的前几个操作，自动测的结果要稳定：壳缓存检测结果（按来源 + 测之前的几何参数），界面每次都发完整的 `ops`，不自己记测出来的值。
+
+**找印章**（能力 `imageops3`，M19-6；requirements 5.12、5.14，`docs/design-models-ocr.md` 5.6）：只靠颜色分不开印章和红头、红笔字，印章在哪由
+服务端的检测接口（`POST /api/imaging/detect`，`what=seals`；requirements 5.14"服务端图像接口"）找，结果记进参数的 `seals`，以后重新生成不再
+连服务端。客户端的预览、生成仍在本机算。
+
+- **谁能找**：只有项目里的页，在配置了服务器、登录了、服务端有这个能力（能力查询 `GET /api/imaging/capabilities` 的 `detectors` 里 `seals`
+  能用）时。**本机图片**（`localId` 的来源：本机传入、写到本机）不连服务端，找印章一律测不了（原因"本机图片不连服务器找印章"）。
+- **`imageops_seals`**：壳带会话问一次能力查询，回答服务端这一头现在能不能找：
+  - 能 → `{available: true, reason: null}`；
+  - 不能 → `available: false`，`reason` 是给人看的原因（不带路径、令牌）：还没配置服务器、没登录（没有会话，或能力查询回 401）、服务器的版本
+    太旧（能力查询 404：旧服务端没有这个接口 = 都不能用）、服务器上找印章用不了（能力里 `seals` 不能用，带服务端给的原因，比如没有版面模型
+    文件、模型还在加载）、连不上服务器；
+  - 不报错（命令本身总是成功；后台还在加载时服务端最多等 30 秒才回答）。界面在打开编辑器、进 /image 时调（不在整个运行期记死；登录、换服务器
+    之后再进来就是新的回答）。
+- **界面**：印章增强（`seal`）按钮在这几种情况置灰、说明气泡写原因（文字增强照常能点，测不了时照 M18 做）：
+  - 原图不是彩色（灰度、1 位黑白，同 M18）；
+  - 来源是本机图片："本机图片不连服务器找印章"；
+  - `imageops_seals` 还没回答（"正在问服务器能不能找印章…"）、说不能（写它给的 `reason`）、调不通（当成不能）。
+  点了以后：预览的结果是 `nothing` → 提示"这一页没找到章"、不记行（/image 里同别的自动的按钮：记一行、行上标"这一页没找到章"）；
+  `unavailable` → 提示它的 `reason`、不记行（/image 里换到别的页时已有的这一行上标"这一页测不了：原因"）。
+- **测不了**的情况（合成时 `seal` 记 `unavailable`、`reason` 如下；`text_enhance` 照 M18 做，不报错）：本机图片；没配置服务器；没登录（没有
+  会话、401）；能力查询说不能（同上）；旧服务端（404）；服务端这张图那一项 `status: unavailable`（带服务端的原因）；服务器正忙（503 `busy`）；
+  服务器不收这张图（400、413、415）、其他错误；连不上；超时。测不了的结果**不缓存、不自动重试**：下一次预览（或用户再点一次）再问。
+- **批量**：某页测不了不让这页失败（自动类一向如此）：这一页照常处理（印章增强那一步跳过、不写进参数，文字增强照 M18 做），`BatchPage.unavailable`
+  记下是哪个操作、原因；不自动重试（"重试失败的"只重做 `failed` 的页，这样的页是 `done` 或没有变化的 `skipped`）。
+- **以前存的印章增强**（M18，参数里有 `seal`、没有 `seals`）重放照旧按颜色，已经存下的结果不变（见上面"合成"）。
+- `imageops_models` 只管本机的模型（文字增强等），和找印章无关。
 
 **预览** `imageops_preview`：合成 + 画预览（同 `imageedit_preview`：缩小图、最近 4 张、连续请求只保证最后一个，旧的 `superseded`）。
 `ops: []` 就是"打开时的样子"（界面的"原图"按钮）。可选 `fresh: true`（M17-3b）：重读这一页的当前版本再预览（壳平时把读到的当前版本
@@ -1020,8 +1052,8 @@ OpsPreview = {
                                     // 印章增强没找到章）；
                                     // orient、deskew 的 nothing 按 value 分：不为 null 是测出来了、和现在一样（已经是正的），null 是测不出；
                                     // not_applicable：对这张图没有意义（1 位黑白的去底色、灰度图的印章增强等）；
-                                    // unavailable（M19-3）：要的检测这张图测不了（印章检测器测不了时的 seal），这一步跳过、不写进参数，
-                                    // 只有它带 reason（给人看的原因）；现在的客户端还不会给出（见"合成"的章框），M19-6 起有；
+                                    // unavailable（M19-3）：要的检测这张图测不了（找不了印章时的 seal，见"找印章"），这一步跳过、不写进
+                                    // 参数，只有它带 reason（给人看的原因）；M19-6（能力 imageops3）起的客户端才给出；
                                     // value：测出的角度（orient、deskew）、实际用的阈值（binarize），其余 null
   preview: EditPreview
   elapsed_ms: number
@@ -1055,7 +1087,10 @@ BatchStatus += { dest: {type:'inplace'} | {type:'folder', folder_id} | {type:'lo
                  op_list: Op[] | null }   // 用 imageops 开的批 ops 为 {}、op_list 不为 null
 BatchPage   += { local_id: string | null,          // file_id 在本机来源时为 ''
                  name: string | null,
-                 output: { file_id: string | null, path: string | null } | null }   // folder：新文件的 id；local：写出的路径
+                 output: { file_id: string | null, path: string | null } | null,   // folder：新文件的 id；local：写出的路径
+                 unavailable: { type: string, reason: string }[] | null }
+                                                   // M19-6（能力 imageops3）：这一页上测不了、跳过的操作（现在只有 seal，见"找印章"），
+                                                   // 每种操作一项；只在 done、skipped 的页上有，没有为 null（旧记录、旧客户端也是 null）
 // reason 另有 'duplicate'
 ```
 
@@ -1081,7 +1116,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
     `not_applicable`（只在壳里，批量不给 `results`）；
   - 检测结果的缓存：按来源（项目里的页是 文件 id + 原图快照 id，本机图片是 `local_id`）+ 检测种类 + 测之前的方向、角度、网格记，
     留最近 64 个来源的，单页预览、保存、批量共用。检测本身是确定的（同一张缩小图、同样的参数结果一样），缓存只是不重测。找印章
-    （M19-3）不进这个缓存：客户端的引擎环境还没有印章检测器，直接得到"没有检测器"；M19-6 接服务端时再定怎么按原图缓存。
+    （M19-6）同样按来源（原图）+ 转角记，只记测成了的（有章、没有章），`unavailable` 不记（见下面"找印章"的实现说明）。
 - **预览、保存**：`imageops_preview` 读到的一页的当前版本留 10 秒（同一个 fileId 连续预览不每次都发 `GET snapshots`；最多留 64 页的）：
   `imageops_save`、`imageedit_save` 传完（含 409）、批量处理或撤销完这一页、换服务器、退出登录时作废，原图不在来源记录里了也重读；
   `imageops_save` 保存前总是重读，`imageops_preview` 带 `fresh: true` 时也重读（读到的记回去，接着的预览用它）。所以别人在这 10 秒里
@@ -1129,6 +1164,35 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   （详情见客户端日志）"，都不带路径；加载失败的结果一直留着（同一次运行里不重试）。devshell 里同样能用。
 - **shell 侧**：系统对话框经 `Shell.pickLocal`、`Shell.pickOutputDir`（`--smoke` 时不弹，当作取消）；退出登录（`POST /api/auth/logout`）、
   换了用户、换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test ./internal/shell/ -run IntegrationImageOps -v`。
+
+**实现说明**（M19-6"找印章"，客户端；不改上面的约定）：
+
+- **检测器**（`internal/sealdetect`，实现 `imageedit.SealDetector`，装在进程级的引擎环境里：`editenv.NewEnvWithSeals`；`editenv.NewEnv` 照旧不装，
+  不装时结果和以前逐字节一样）。引擎环境是启动时建的，服务器地址和会话会变：检测器每次调用时取会话代理（`internal/proxy`）当前的服务器和
+  Cookie 罐，请求头同页面（`X-Client-Type`、`X-Client-Version`、会话 Cookie），响应的 Set-Cookie 照样记。
+- **送什么**：交给它的图（预览的缩小图按最后的 `rotate` 转过、没纠斜，长边 ≤ 2400）编码成 JPEG 质量 90（Go 标准库的编码器，4:2:0，同一张图
+  字节一样；A4 的预览约 0.4～1 MB，比 PNG 小几倍），multipart 依次 `what=seals`、`image`（文件名 `seals.jpg`），带会话
+  `POST /api/imaging/detect`。不带 EXIF，服务端读到的宽高就是这张图的，返回的框是这张图的像素（宽高对不上时按比例换），分数照抄；之后由引擎
+  换回原图坐标（`imageedit` 的 `sealsToOriginal`）。
+- **时限**：检测器接口没有 ctx，壳自己控制：一次最多 30 秒（连上、传图、排队、找；服务端一页约 0.6～2 秒，忙时直接 503）。预览被新的请求
+  顶掉时这一次的检测照样等它回来（结果进缓存）。
+- **先看能力**：每次找之前看最近一次能力查询的结果（同一个服务器，5 分钟内；登录、退出、换服务器时作废）：说不能、旧服务端（404）时直接测不了，
+  不传图（只开文字增强、服务器上没有模型时，拖滑块不会每次都传一张图）；没有就先问一次。`imageops_seals` 总是现问，问到的同样记下。
+- **原因**（给人看，不带路径、令牌）：
+  - 没配置服务器："还没有配置服务器，不能找印章"；没有会话、401："没有登录（或登录已过期），不能找印章"；
+  - 能力查询 404 或检测接口 404："服务器的版本太旧，不能找印章"；能力里没有 `seals`："服务器没有找印章的功能"；`seals` 不能用：
+    "服务器上找印章用不了：<服务端的原因>"；
+  - 这一项 `status: unavailable`："服务器上找印章用不了：<服务端的原因>"；503 `busy`："服务器正忙，这次没找印章（稍后再试）"；
+  - 400、413、415："服务器不收这张图：<服务端的说明>"；其他 HTTP 错误："服务器没能找印章（HTTP <状态>）"；
+  - 连不上（同会话代理的说法）："连不上服务器，不能找印章：<原因>"；超过 30 秒："找印章超时（30 秒），这次没找"；
+  - 本机图片（不问检测器，`detectcache` 直接给）："本机图片不连服务器找印章"。
+  测不了时壳的日志记一条（原因、HTTP 状态），不带图、令牌。
+- **缓存**（`internal/detectcache`，单页预览、保存、批量共用）：键是来源（项目里的页是 文件 id + 原图快照 id）+ 送去的图的转角（`rotate`）。
+  版面模型要正的图，同一张原图按不同的转角送过去结果可能略有不同，所以改了方向（左转、右转、自动摆正）之后按新的方向再找一次（每张原图最多 4 次），
+  之后都在缓存里：改角度滑杆、裁剪、撤销、换档、保存、批量里同一页都不再连服务端。只记测成了的（有章、没有章）；`unavailable`、"没有检测器"
+  不记。来源是本机图片、壳装了检测器时直接给 `unavailable`（不问检测器）；没装检测器时照旧问它（得到"没有检测器"，照 M18）。
+- **批量**：每页合成的 `results` 里 `unavailable` 的操作记进 `BatchPage.unavailable`（同一种操作记一次），页照常 `done` 或（没有变化）`skipped`；
+  存盘的记录里也有（旧记录读出来是 null）。
 
 ### 设置页（能力 `settings`）
 
@@ -1232,7 +1296,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
 | `tray` | 读托盘状态 | |
 | `settings` | 读数据、日志、图片缓存三个目录的路径和大小；用系统的文件管理器打开其中一个 | 只认 `data`、`logs`、`cache` 三个名字，路径由壳算，页面给不了路径 |
 | `imageedit` | 按参数修一张图、预览，把修好的图作为新版本传到已配置的服务器；批量修、撤销一批（恢复到批量之前的版本） | 只认来源记录里的原图；上传的是壳自己生成的图，页面给不了本机文件和图片内容；批量只接受 file id，壳自己取当前版本；server 照常查权限和版本号 |
-| `imageops` | 同 `imageedit`，另外：读用户选的本机图片、把处理结果当新文件传到已配置服务器的某个文件夹、把处理结果写到用户选的本机文件夹 | 本机图片和输出文件夹只能由用户在系统对话框里选，页面只拿到不透明的编号（和用来显示的文件名、路径）；写本机不覆盖已有文件 |
+| `imageops` | 同 `imageedit`，另外：读用户选的本机图片、把处理结果当新文件传到已配置服务器的某个文件夹、把处理结果写到用户选的本机文件夹；找印章时（`imageops3`）把项目里那一页的预览缩小图带会话传给已配置服务器的检测接口 | 本机图片和输出文件夹只能由用户在系统对话框里选，页面只拿到不透明的编号（和用来显示的文件名、路径）；写本机不覆盖已有文件；本机图片不传给服务器找印章 |
 | `smoke` | 自检用的命令 | 只在 `--smoke` 进程里登记，正常启动时调了是 `unsupported` |
 
 **会把本机路径告诉页面的**（都是为了显示）：`shell_info.data_dir`、`local_dirs` 的三个 `path`（设置页）；`cache_stats.dir`，缓存不可用时 `cache_stats.error` 也可能带路径（设置页的"本机图片缓存"）；`hotfolder_pick_dir` 的结果、`hotfolder_status.config.watch_dir`、`upload_recent` 的 `local_path`、`pick_and_enqueue_upload` 的 `skipped[].path`、`pick_and_rescan` 的 `local_name`（扫描上传页、上传结果）；`upload_status`、热文件夹的 `error` 和上传失败的 `error_message` 可能带用户选的目录；`imageops_pick_output_dir` 的 `path`、`BatchStatus.dest.path`、`BatchPage.output.path`（图像处理写到本机，M17）。imageops 的错误 message、缩略图的错误体不带本机路径（原因只写日志）。`internal` 错误不带：原始错误只写进客户端日志。

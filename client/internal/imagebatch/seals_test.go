@@ -1,0 +1,123 @@
+package imagebatch
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync/atomic"
+	"testing"
+
+	"doclite/client/internal/detectcache"
+	"doclite/client/internal/editenv"
+	"doclite/imaging/imageedit"
+	"doclite/imaging/membudget"
+)
+
+// unavailableSeals 是测不了的印章检测器（像服务器正忙）：记下被问了几次。
+type unavailableSeals struct{ calls atomic.Int32 }
+
+func (u *unavailableSeals) DetectSeals(*imageedit.Raster) ([]imageedit.FoundSeal, bool, string) {
+	u.calls.Add(1)
+	return nil, false, "服务器正忙，这次没找印章（稍后再试）"
+}
+
+// colorPage 是一张彩色的页（几行黑字、一个红圈），JPEG。
+func colorPage(seed int) []byte {
+	img := image.NewRGBA(image.Rect(0, 0, 600, 800))
+	for i := range img.Pix {
+		img.Pix[i] = 245
+	}
+	for y := 100 + seed; y < 600; y += 40 {
+		for x := 80; x < 520; x++ {
+			for yy := y; yy < y+12; yy++ {
+				img.Set(x, yy, color.RGBA{30, 30, 30, 255})
+			}
+		}
+	}
+	for y := 600; y < 760; y++ {
+		for x := 380; x < 540; x++ {
+			if d := (x-460)*(x-460) + (y-680)*(y-680); d < 80*80 && d > 70*70 {
+				img.Set(x, y, color.RGBA{200, 60, 60, 255})
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		panic(err)
+	}
+	return buf.Bytes()
+}
+
+// 找不了印章（M19-6）：这一页照常处理（印章增强那一步跳过、不写进参数），BatchPage.unavailable 记下操作和原因；只有印章增强、
+// 别的没变时是"没有变化"跳过，同样记下。本机图片不问检测器（detectcache 直接给"本机图片不连服务器找印章"）。
+func TestOpsSealsUnavailable(t *testing.T) {
+	f := newFakeServer(t)
+	a, b := fileID(1), fileID(2)
+	f.add(a, colorPage(0))
+	f.add(b, colorPage(5))
+	dir := t.TempDir()
+	e := newExecutor(t, f, dir, nil, nil)
+	defer e.Shutdown()
+	seals := &unavailableSeals{}
+	log := slog.New(slog.DiscardHandler)
+	e.cfg.Engine = editenv.NewEnvWithSeals(membudget.New(editenv.MemoryLimit), nil, log, seals)
+	e.cfg.Detect = detectcache.NewCache(8)
+	e.cfg.Detect.SetLocalSeals("本机图片不连服务器找印章")
+
+	if _, err := e.StartOps(OpsStart{ProjectID: projectID, Label: "盒 001", Sources: []Source{{FileID: a}},
+		Ops: opList(t, `[{"type":"seal","level":"medium"},{"type":"despeckle","level":"small"}]`), Dest: Dest{Type: DestInplace}}); err != nil {
+		t.Fatal(err)
+	}
+	st := wait(t, e)
+	want := []OpNote{{Type: "seal", Reason: "服务器正忙，这次没找印章（稍后再试）"}}
+	if p := pageOf(st, a); p.State != PageDone || !slices.Equal(p.Unavailable, want) || p.Settings.Seal != nil || p.Settings.Seals != nil ||
+		p.Settings.Despeckle == nil {
+		t.Fatalf("测不了的页照常做完：%+v %+v", p, p.Settings)
+	}
+	if _, err := e.StartOps(OpsStart{ProjectID: projectID, Label: "盒 001", Sources: []Source{{FileID: b}},
+		Ops: opList(t, `[{"type":"seal","level":"large"}]`), Dest: Dest{Type: DestInplace}}); err != nil {
+		t.Fatal(err)
+	}
+	st = wait(t, e)
+	if p := pageOf(st, b); p.State != PageSkipped || *p.Reason != ReasonUnchanged || !slices.Equal(p.Unavailable, want) {
+		t.Fatalf("只有印章增强、测不了：%+v", p)
+	}
+	if n := seals.calls.Load(); n != 2 {
+		t.Fatalf("测不了的不缓存，每页问一次：%d 次", n)
+	}
+
+	// 本机图片写到本机：不问检测器。
+	src, out := t.TempDir(), t.TempDir()
+	path := filepath.Join(src, "l.jpg")
+	if err := os.WriteFile(path, colorPage(3), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.StartOps(OpsStart{Label: "本机", Sources: []Source{{LocalID: "l1", Name: "l.jpg", LocalPath: path}},
+		Ops: opList(t, `[{"type":"seal","level":"medium"},{"type":"grayscale"}]`), Dest: Dest{Type: DestLocal, Path: out}}); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		st, err := e.Status("", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.mu.Lock()
+		idle := e.run == nil
+		e.mu.Unlock()
+		if idle && st.State != StateRunning {
+			p := st.Pages[0]
+			if p.State != PageDone || !slices.Equal(p.Unavailable, []OpNote{{Type: "seal", Reason: "本机图片不连服务器找印章"}}) {
+				t.Fatalf("本机图片：%+v", p)
+			}
+			break
+		}
+	}
+	if n := seals.calls.Load(); n != 2 {
+		t.Fatalf("本机图片不该问检测器：%d 次", n)
+	}
+}

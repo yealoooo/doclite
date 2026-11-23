@@ -76,7 +76,7 @@ type noArgs struct{}
 // capabilities 是这个客户端的能力（shell_info 的 capabilities），页面按它决定显示哪些本机功能。每一项对应哪些命令、
 // 事件、地址见 client/BRIDGE.md；加命令时要么归进已有的一项，要么加一项新的（页面没看到这一项就隐藏或提示升级）。
 var capabilities = []string{"api", "server", "pages", "external", "tray", "upload", "rescan", "images", "settings",
-	"imageedit", "imageops", "imageops2"}
+	"imageedit", "imageops", "imageops2", "imageops3"}
 
 func (s *Shell) registerCommands() {
 	s.commands = map[string]command{}
@@ -286,6 +286,9 @@ func (s *Shell) applyServer(server string) error {
 	if s.ops != nil {
 		s.ops.clearLocal() // 这一组本机图片跟着清掉（M17-2）
 		s.ops.forgetCurrent("")
+	}
+	if s.seals != nil {
+		s.seals.Forget() // 记下的"服务端能不能找印章"是原来那个服务器的（M19-6）
 	}
 	if s.onServerChanged != nil {
 		s.onServerChanged(server)
