@@ -1079,11 +1079,17 @@
 - **遗留**：IMG-30 的说明还写着"不能把文件拖进窗口"（M17-10 已能拖）；新清单条目没在打包的客户端里手点；模型用不了时置灰那条在这台 Mac 上测不了；Windows 上推理库、模型都没验证（M8）。
 ### M19 服务端图像接口（检测、处理）、文字识别（用户 2026-11-23 定：服务端提供两套图像接口，功能拆开；修图引擎挪到共用模块）
 设计 `docs/design-models-ocr.md` 第 5 节（5.0 职责划分、接口、章框、客户端怎么改、5.7 以后怎么扩展；同日独立审查过一轮）、第 6 节（识别）。先后：M19-1 → M19-2 ∥ M19-3 → M19-4 → M19-5 ∥ M19-6；M19-7 起是识别。
-#### [ ] M19-1 imaging + client：共用模块 `imaging`（设计 5.1）
+#### [x] M19-1 imaging + client：共用模块 `imaging`（设计 5.1）
 - 仓库根下新建 Go 模块 `imaging/`（`doclite/imaging`，尽量 `go 1.25`）。从 client 挪：`imagehdr`、`imgdecode`、内存预算（从 `tiles/memory.go` 拆出来）、`imageedit`、`imageops` 的 `ops.go`/`compose.go`、`infer`（连 `lib/`）、`docmodel`（连 `models/`）；client 用 `replace` 引用。测试样本复制一份进 `imaging`。
 - 同时把全局状态改成传入的对象：`imageedit.SetModels`、内存预算、文字框缓存（客户端建进程级的默认）；引擎里给人看的话不写死客户端的说法；像素上限改成参数。客户端的行为不变。
 - 改模块规则：CLAUDE.md"三个模块""目录"、requirements 1.3、README（server、client 都可以引用 `imaging`，server 和 client 之间仍互不引用）。
 - 完成标志：client gofmt、vet（含 windows）、`go test ./...` 过；`imaging` 的 gofmt、vet（含 `GOOS=windows`、`GOOS=linux`）、test 过；同一组样本挪前挪后生成的图逐字节一样；修图截图脚本（m12-image-edit、m12-image-batch）、打包的客户端 `--smoke` 过。
+- **结果**（957bdd1）：`imaging/`（Go 1.25.0；purego v0.11.1、x/image v0.44.0、x/sys v0.47.0）有 `imagehdr`、`imgdecode`（加了从 tiles 挪来的 `Pixels`、解码内存估算）、`membudget`（新）、`imageedit`、`imageops`（ops、compose）、`infer`、`docmodel`，都用 `git mv` 挪；测试样本自带一份。客户端剩 `tiles`、`imagecache`、`upload`、`imagebatch`（收了 `names.go`）、`detectcache`（原 `imageops/cache.go`）、新的 `editenv`（进程级的修图环境和引擎错误的客户端说法）、壳。
+  - 去掉全局状态：`membudget.New(limit)`（`Acquire`、不等待的 `TryAcquire`、`Release`）；`imageedit.NewEnv(EnvConfig{Models, Log, Memory, MaxPixels})`，入口改成 `env.Open`、`env.LoadPreview`、`env.Generate`、`env.Render`，`Preview` 带着建它的 Env，文字框缓存在 Env 里；`SetModels`、全局预算没了。推理库一个进程加载一次照旧。客户端一个预算（1.5 GiB）给封面、切块、修图共用，一个 Env。
+  - 引擎的话改成不分调用方（"超过上限"），错误带宽高、要多少内存、上限；客户端 `editenv.Message` 换回原来的原话，界面看到的不变。
+  - 逐字节对照（不提交的临时程序）：客户端 21 张、服务端扫描件 13 张、0068（原地读）× 33 种操作组合（每种出合成的参数、预览、裁剪前预览、整张生成、批量式生成），加封面、缩略图、切块、检测结果、旧的 Merge：每轮 5519 条，有模型、没模型各一轮，挪前挪后**全部一样**（报错的话也一样）；挪前跑两次也一样（引擎是确定的）。总控复核了对照结果文件。
+- **验证**：imaging gofmt、vet（含 windows、linux）、`go test ./...`（Go 1.25.5）过；client gofmt、vet（含 windows）、`go test ./...` 过（总控复跑）；`wails3 package` 能编（`../imaging` 的 replace 没问题）；截图 m12-image-edit 16/16、m12-image-batch 10/10；打包的客户端 `--smoke` 过（29080、doclite_dev、JOB_CONCURRENCY=0，models 一步过）。
+- **遗留 / M19-2 要知道的**：服务端在 `app` 里建自己的 `membudget`、`imageedit.Env`（像素上限、预算来自配置，`TryAcquire` 给 503 `busy`，话按错误字段自己写）；`server/internal/platform/imagehdr` 还在（比对后删）；Docker 构建要带上 `imaging/`；客户端编进来的是 x/image v0.45、x/sys v0.48，服务端会是 v0.44：两边"结果一样"要在 M19-5 的逐字节测试里核对（必要时服务端升到同一版）。`upload`、`tiles` 各带了几个夹具副本（不再读 imagehdr 的目录）。截图时 vite 另用了 25173 端口。
 #### [ ] M19-2 imaging + server：服务端推理和模型（设计 5.2）
 - 动手前问用户：版面模型文件约 130 MB，超过 GitHub 单文件 100 MB 的上限，怎么放（设计第 9 节）。
 - `infer` 扩展（多输入、多输出、非 float32、每个会话的线程数；客户端结果不变）；Linux x64 推理库（同一个 NuGet 包，核对 SHA-512）；推理库目录的配置项。
