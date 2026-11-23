@@ -10,11 +10,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
 
-	"doclite/server/internal/platform/imagehdr"
+	"doclite/imaging/imagehdr"
+	"doclite/imaging/layout"
 	"doclite/server/internal/platform/semver"
 )
 
@@ -27,6 +29,9 @@ const (
 	DefaultMaxUploadBytes  = 512 << 20
 	DefaultMaxImagePixels  = imagehdr.DefaultMaxPixels
 	DefaultJobConcurrency  = 2
+	// DefaultLayoutModelPath 是版面模型文件的默认位置（相对运行目录，开发时是 server/；server/models/README.md）。
+	DefaultLayoutModelPath = "models/" + layout.ModelName + ".onnx"
+	DefaultImagingMemoryMB = 1536
 )
 
 // Config 是 server 的全部配置。
@@ -59,6 +64,21 @@ type Config struct {
 	// JobConcurrency 是后台任务同时最多执行几个（JOB_CONCURRENCY，0–16，默认 2；0 表示这个进程不执行后台任务，
 	// 也不做导出物的到期清理）。
 	JobConcurrency int
+	// Imaging 是图像接口（M19-2，docs/design-models-ocr.md 5.2；server/internal/imaging）的配置。
+	Imaging Imaging
+}
+
+// Imaging 是图像接口的配置（RUNTIME_DIR、LAYOUT_MODEL_PATH、IMAGING_CONCURRENCY、IMAGING_MEMORY_MB；像素上限用 MAX_IMAGE_PIXELS）。
+type Imaging struct {
+	// RuntimeDir 是推理库（ONNX Runtime）解到的目录（RUNTIME_DIR，默认 TMP_DIR/runtime；启动时只清 TMP_DIR 下的 uploads/、
+	// exports/、migrate/，不动它）。
+	RuntimeDir string
+	// LayoutModelPath 是版面模型文件（LAYOUT_MODEL_PATH，默认 DefaultLayoutModelPath）。不在或不对时印章检测不可用，照常启动。
+	LayoutModelPath string
+	// Concurrency 是同时处理几张图（IMAGING_CONCURRENCY，1–64，默认 CPU 核数的一半、至少 1），排不上的返回 503 busy。
+	Concurrency int
+	// MemoryBytes 是处理图片的内存预算（IMAGING_MEMORY_MB，256–65536 MB，默认 1536 MB），预留不到返回 503 busy。
+	MemoryBytes int64
 }
 
 // InitAdmin 是初始管理员。
@@ -185,7 +205,28 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 	if c.JobConcurrency, err = intInRange("JOB_CONCURRENCY", get("JOB_CONCURRENCY"), DefaultJobConcurrency, 0, 16); err != nil {
 		return nil, err
 	}
+	if c.Imaging, err = imaging(get, c.TmpDir); err != nil {
+		return nil, err
+	}
 	return c, nil
+}
+
+// imaging 读图像接口的配置（M19-2）。
+func imaging(get func(string) string, tmpDir string) (Imaging, error) {
+	im := Imaging{RuntimeDir: get("RUNTIME_DIR"), LayoutModelPath: get("LAYOUT_MODEL_PATH")}
+	if im.RuntimeDir == "" {
+		im.RuntimeDir = filepath.Join(tmpDir, "runtime")
+	}
+	if im.LayoutModelPath == "" {
+		im.LayoutModelPath = DefaultLayoutModelPath
+	}
+	var err error
+	if im.Concurrency, err = intInRange("IMAGING_CONCURRENCY", get("IMAGING_CONCURRENCY"), max(1, runtime.NumCPU()/2), 1, 64); err != nil {
+		return im, err
+	}
+	mb, err := intInRange("IMAGING_MEMORY_MB", get("IMAGING_MEMORY_MB"), DefaultImagingMemoryMB, 256, 65536)
+	im.MemoryBytes = int64(mb) << 20
+	return im, err
 }
 
 func parseLogLevel(v string) (slog.Level, error) {

@@ -20,13 +20,20 @@ const (
 	fnCreateSessionFromArray           = 8
 	fnRun                              = 9
 	fnCreateSessionOptions             = 10
+	fnDisableMemPattern                = 17
+	fnDisableCpuMemArena               = 19
 	fnSetSessionGraphOptimizationLevel = 23
 	fnSetIntraOpNumThreads             = 24
 	fnSetInterOpNumThreads             = 25
+	fnSessionGetInputCount             = 30
+	fnSessionGetOutputCount            = 31
+	fnSessionGetInputTypeInfo          = 33
+	fnSessionGetOutputTypeInfo         = 34
 	fnSessionGetInputName              = 36
 	fnSessionGetOutputName             = 37
 	fnCreateTensorWithDataAsOrtValue   = 49
 	fnGetTensorMutableData             = 51
+	fnCastTypeInfoToTensorInfo         = 55
 	fnGetTensorElementType             = 60
 	fnGetDimensionsCount               = 61
 	fnGetDimensions                    = 62
@@ -35,7 +42,9 @@ const (
 	fnAllocatorFree                    = 76
 	fnGetAllocatorWithDefaultOptions   = 78
 	fnReleaseStatus                    = 93
+	fnReleaseSession                   = 95
 	fnReleaseValue                     = 96
+	fnReleaseTypeInfo                  = 98
 	fnReleaseTensorTypeAndShapeInfo    = 99
 	fnReleaseSessionOptions            = 100
 )
@@ -46,7 +55,6 @@ const (
 	allocatorDevice   = 0  // OrtDeviceAllocator
 	memTypeDefault    = 0  // OrtMemTypeDefault
 	graphOptimizeAll  = 99 // ORT_ENABLE_ALL
-	elementTypeFloat  = 1  // ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT
 	pointerSize       = int(unsafe.Sizeof(uintptr(0)))
 	maxTensorElements = 1 << 28
 )

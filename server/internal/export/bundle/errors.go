@@ -7,7 +7,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"doclite/server/internal/platform/imagehdr"
+	"doclite/imaging/imagehdr"
 )
 
 // Kind 是错误的类别。[Error.Retryable] 区分要不要重试。

@@ -7,11 +7,13 @@ import (
 	_ "image/jpeg"
 	"math"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/infer"
 )
 
 var testModels *Models
@@ -99,6 +101,44 @@ func TestOrientFixedInput(t *testing.T) {
 		if math.Abs(float64(probs[i]-want[i])) > 1e-4 {
 			t.Fatalf("输出 %v，记录的是 %v", probs, want)
 		}
+	}
+}
+
+// 推理层按名字跑（M19-2，infer.Session.RunNamed）：模型的输入输出列得出来；和 Run 的结果逐位一样；名字、类型不对时报错。
+func TestRunNamed(t *testing.T) {
+	m := models(t)
+	ins, outs := m.orient.Inputs(), m.orient.Outputs()
+	if len(ins) != 1 || ins[0].Name != "x" || ins[0].Type != infer.Float32 || len(ins[0].Shape) != 4 || len(outs) != 1 ||
+		outs[0].Type != infer.Float32 {
+		t.Fatalf("输入 %+v，输出 %+v", ins, outs)
+	}
+	in := make([]float32, 3*orientCrop*orientCrop)
+	for i := range in {
+		in[i] = float32(i*7919%2000)/1000 - 1
+	}
+	shape := []int64{1, 3, orientCrop, orientCrop}
+	want, _, err := m.orient.Run(in, shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := m.orient.RunNamed(map[string]infer.Tensor{"x": {Shape: shape, Float32: in}}, outs[0].Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || !slices.Equal(got[0].Float32, want) || !slices.Equal(got[0].Shape, []int64{1, 4}) {
+		t.Fatalf("按名字跑：%+v，Run 的是 %v", got, want)
+	}
+	for _, bad := range []map[string]infer.Tensor{
+		{"y": {Shape: shape, Float32: in}},
+		{"x": {Shape: shape, Int64: make([]int64, len(in))}},
+		{"x": {Shape: []int64{1, 3, orientCrop}, Float32: in}},
+	} {
+		if _, err := m.orient.RunNamed(bad); err == nil {
+			t.Errorf("%v 应该报错", bad)
+		}
+	}
+	if _, err := m.orient.RunNamed(map[string]infer.Tensor{"x": {Shape: shape, Float32: in}}, "no_such_output"); err == nil {
+		t.Error("没有的输出应该报错")
 	}
 }
 

@@ -15,9 +15,9 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// 修图和恢复旧版本（requirements 5.12）。server 不做图像处理（硬性规则 11）：修图由客户端从原图按参数生成、作为新版本
-// 上传；恢复不传字节，新快照复用被恢复那一版的对象。两样都走 [Service.addVersion]（和重扫同一个按文件的互斥、同样分回
-// 审核人）：
+// 修图和恢复旧版本（requirements 5.12）。这里 server 不做图像处理（硬性规则 11：图像处理只在图像接口里）：修图由客户端
+// 从原图按参数生成、作为新版本上传；恢复不传字节，新快照复用被恢复那一版的对象。两样都走 [Service.addVersion]（和重扫
+// 同一个按文件的互斥、同样分回审核人）：
 //
 //	POST /api/files/{fid}/edit     multipart：expected_version_no、edit_ops、content_sha256?、cover?、file → 201 RescanResponse
 //	POST /api/files/{fid}/restore  {snapshot_id, expected_version_no} → 201 RescanResponse

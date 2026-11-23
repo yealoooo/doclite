@@ -10,6 +10,7 @@
 - [跑截图脚本](#跑截图脚本)
 - [桌面客户端](#桌面客户端)
 - [共用模块 imaging](#共用模块-imaging)
+- [服务端的图像接口（M19-2 起）](#服务端的图像接口m19-2-起)
 - [后台任务（导出、存储迁移）](#后台任务导出存储迁移)
 - [演示账号](#演示账号)
 - [许可证](#许可证)
@@ -146,7 +147,7 @@ cd web && npm run build                                            # vue-tsc 类
 
 `go test -list '.*' ./apitest/` 列出全部测试名（不连远程）。
 
-- 读图片文件头的 `imagehdr` 有两份（`server/internal/platform/imagehdr`、`imaging/imagehdr`；M19-2 起只留 imaging 的），改了一份要同步另一份（连同测试和 `testdata/encoding`；`client/internal/upload/testdata/encoding` 是其中几个的副本），两边的测试都跑；上传是否拒收以 server 为准。测试样本各带各的：`server/testdata/samples`、`imaging/testdata/samples`、`client/testdata/samples`（完整副本）、`web/scripts/samples`（截图脚本要的几个）。
+- 读图片文件头的 `imagehdr` 只有一份（`imaging/imagehdr`，server、client 都用；M19-2 删了 server 的副本），改了跑 `cd imaging && go test ./imagehdr/`，再跑 server 的上传 API 测试（`-run 'Upload'`）和导出的 `TestUploadCheckMatchesExport`；罕见编码的夹具 `imaging/imagehdr/testdata/encoding` 重新生成后复制到 `server/testdata/encoding`（导出测试和上传的 API 测试读它），`client/internal/upload/testdata/encoding` 是其中几个的副本。上传是否拒收以 server 为准。测试样本各带各的：`server/testdata/samples`、`imaging/testdata/samples`、`client/testdata/samples`（完整副本）、`web/scripts/samples`（截图脚本要的几个）。
 - **API 测试**（`server/apitest/`）连真实的 PostgreSQL 和 S3，启动时读 `server/.env`（已经设了的环境变量优先）。连接参数：`TEST_DATABASE_URL`（只拿它建库删库）、`TEST_S3_ENDPOINT`、`TEST_S3_ACCESS_KEY`、`TEST_S3_SECRET_KEY`、`TEST_S3_BUCKET`，存储迁移的第二个桶 `TEST_S3_BUCKET2`（默认 `doclite-migrate-test`，不存在时测试自己建）。连不上 S3 时测试直接报错。`TEST_LOG=1` 打出 server 日志。
 - **隔离**：第一次运行时建模板库 `doclite_test_tpl_<迁移哈希>`，每个测试从它克隆一个库（`doclite_test_<建库时间><随机>`）、用自己的 S3 前缀（`apitest/<日期>/<测试名>-<随机>/`），结束时删掉。几个 worktree 同时跑互不影响。
 - **同时跑几个**：没给 `-parallel` 时同时跑 `TEST_PARALLEL` 个（默认 4），给了 `-parallel` 以命令行为准；连远程时不要超过 4（数据库连接数、本机临时端口）。每个测试的连接池最多 10 个连接（用到时才建），建库删库的最多 4 个。
@@ -260,7 +261,7 @@ DOCLITE_BACKGROUND=1 client/bin/Doclite.app/Contents/MacOS/Doclite --smoke
 
 ## 共用模块 imaging
 
-`imaging/`（Go 模块 `doclite/imaging`，M19-1）是纯库，图进、图或数据出：读图片文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、推理层（`infer`，连嵌入的推理库）、修图用的模型（`docmodel`，连模型文件）。不管 HTTP、会话、数据库、存储、读配置。client 引用它（`client/go.mod`：`require doclite/imaging v0.0.0` 加 `replace doclite/imaging => ../imaging`，所以编译客户端时 `imaging/` 要在 `client/` 旁边），M19-2 起 server 也引用；server 和 client 之间仍互不引用。没有 Go 工作区，在 `imaging/` 下单独编译、测试：
+`imaging/`（Go 模块 `doclite/imaging`，M19-1）是纯库，图进、图或数据出：读图片文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、推理层（`infer`，连嵌入的推理库）、修图用的模型（`docmodel`，连模型文件）、服务端的版面模型（`layout`，M19-2：找印章；只有 server 引用，模型文件不在仓库里，见 `server/models/README.md`）。不管 HTTP、会话、数据库、存储、读配置。client、server 都引用它（`go.mod`：`require doclite/imaging v0.0.0` 加 `replace doclite/imaging => ../imaging`，所以编译时 `imaging/` 要在 `client/`、`server/` 旁边，Docker 构建 server 时也要带上它）；server 和 client 之间仍互不引用。没有 Go 工作区，在 `imaging/` 下单独编译、测试：
 
 ```sh
 cd imaging && go build ./... && go test ./...
@@ -270,7 +271,21 @@ cd imaging && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && GOOS=li
 - `imaging/go.mod` 写 `go 1.25.0`（server 是 1.25），在 `imaging/` 下用本机的 Go 1.25 跑（没有 `toolchain` 行，不会切到 1.26）。依赖锁在支持 Go 1.25 的版本（purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0）；client 编译时按 MVS 用它自己更高的版本，结果不变。
 - 没有全局状态：模型、内存预算、像素上限由调用方建 `imageedit.Env`（`imageedit.NewEnv`）传进去，内存预算是 `membudget.New(上限)`。客户端在 `client/internal/editenv` 建进程级的一份（预算 1.5 GiB，封面、切块、修图共用；装着 `docmodel` 的模型），测试各建各的。推理库一个进程只能加载一次（`infer.Open`）。
 - 引擎给人看的话是中性的（不写"本机""客户端"），超过内存预算的 `too_large` 带上宽高、要的和上限；客户端按错误码换成自己一直用的说法（`editenv.Message`）。
-- 测试样本带自己的一份（`imaging/testdata/samples`，`server/testdata/samples` 的完整副本），不读别的模块的目录。推理库、模型文件的来源和校验值见 `imaging/infer/lib/README.md`、`imaging/docmodel/models/README.md`。
+- 测试样本带自己的一份（`imaging/testdata/samples`，`server/testdata/samples` 的完整副本），不读别的模块的目录。推理库、模型文件的来源和校验值见 `imaging/infer/lib/README.md`、`imaging/docmodel/models/README.md`、`server/models/README.md`（版面模型）。`imaging/layout` 要模型的测试从环境变量找：`cd imaging && LAYOUT_MODEL_PATH=../server/models/PP-DocLayoutV3.onnx go test ./layout/`（没设时跳过）。
+- 推理库嵌了 macOS arm64、Windows x64、Linux x64（服务端的 Docker）三份，Go 只编进目标平台那一份。
+
+## 服务端的图像接口（M19-2 起）
+
+server 的 `internal/imaging` 是检测、处理两套图像接口共用的 service（接口在 M19-4、M19-5 加；docs/design-models-ocr.md 第 5 节）。启动时在后台加载推理库、修图用的模型（和客户端同一组）和版面模型（找印章）；加载不了只记日志（`图像接口：…`），那一项不可用，server 照常启动、别的功能不受影响。配置（`server/.env.example` 里有说明）：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `RUNTIME_DIR` | `TMP_DIR/runtime` | 推理库第一次用时解到这里（约 35 MB；启动时不清它） |
+| `LAYOUT_MODEL_PATH` | `models/PP-DocLayoutV3.onnx`（相对运行目录） | 版面模型（约 130 MB，**不在仓库里**，按 `server/models/README.md` 下载放到 `server/models/`）。不在或校验值不对时印章检测不可用 |
+| `IMAGING_CONCURRENCY` | CPU 核数的一半（至少 1） | 同时处理几张，排不上的回 503 busy |
+| `IMAGING_MEMORY_MB` | 1536 | 处理图片的内存预算，预留不到回 503 busy；另有常驻的模型约 0.5 GB、版面模型跑一次约 0.5 GB（一次只跑一个） |
+
+像素上限同上传（`MAX_IMAGE_PIXELS`）。Linux 上推理库要 glibc 2.28 以上，server 本身也是动态链接的（引用了 purego），Docker 基础镜像要用 glibc 的（M8 验证）。
 
 ## 后台任务（导出、存储迁移）
 

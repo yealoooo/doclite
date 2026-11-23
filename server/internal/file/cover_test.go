@@ -7,8 +7,8 @@ import (
 	"image/png"
 	"testing"
 
+	"doclite/imaging/imagehdr"
 	"doclite/server/internal/platform/httpx"
-	"doclite/server/internal/platform/imagehdr"
 )
 
 func jpegOf(t *testing.T, w, h int) []byte {

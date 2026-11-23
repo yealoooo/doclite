@@ -23,13 +23,14 @@
   - HTTP：标准库 `net/http`（1.22 起的方法 + 路径路由），中间件自己写；日志 `log/slog`。
   - 数据库：`github.com/jackc/pgx/v5`（pgxpool），手写 SQL，不用 ORM。迁移：自己写一个小执行器，`embed` 迁移目录、按文件名顺序执行、记在 `schema_migrations` 表里，SQL 文件原样沿用。
   - 对象存储：`github.com/aws/aws-sdk-go-v2`（s3、分片上传）；预签名用 SDK 的 v4 签名器并**指定签名时间**（按天取整，硬性规则 12）。
-  - 其他：`golang.org/x/crypto/argon2`（密码）、`github.com/google/uuid`（UUIDv7 主键）、`github.com/xuri/excelize/v2`（导出的目录.xlsx）、标准库 `archive/zip`、`image/jpeg`、`image/png`、`golang.org/x/image/tiff`、`image/gif`、`golang.org/x/image/bmp`、`golang.org/x/image/webp`（只在导出 PDF 需要无损转换时解码）。PDF 自己写最小的写入器（为了原样嵌入压缩数据）。
+  - 其他：`golang.org/x/crypto/argon2`（密码）、`github.com/google/uuid`（UUIDv7 主键）、`github.com/xuri/excelize/v2`（导出的目录.xlsx）、标准库 `archive/zip`、`image/jpeg`、`image/png`、`golang.org/x/image/tiff`、`image/gif`、`golang.org/x/image/bmp`、`golang.org/x/image/webp`（导出 PDF 需要无损转换时解码）。PDF 自己写最小的写入器（为了原样嵌入压缩数据）。
+  - 共用模块 imaging（M19-2 起）：读文件头（`imaging/imagehdr`，上传、导出用）；图像接口（`internal/imaging`）用它的引擎、推理层（推理库 Linux x64 一份嵌在 `imaging/infer/lib/`）、修图模型（`docmodel`）和版面模型（`imaging/layout`，模型文件约 130 MB **不在仓库里**，放 `server/models/`，见那里的 README）。因为 purego，Linux 上编出来的 server 是动态链接的，Docker 基础镜像要用 glibc 的（不能 alpine、静态镜像）。
   - 新加依赖要纯 Go（不要 cgo）、许可证宽松；在任务返回里列出来。
 - **数据库**：生产 PostgreSQL 18，开发用远程服务器上的 18.6（见"开发环境"），只用 16 也有的特性（主键由应用生成 UUIDv7）。
 - **存储**：只支持 S3 兼容存储，默认 SeaweedFS。
 - **web**：Vue 3 + Vite + TypeScript + Tailwind 4 + shadcn-vue（reka-ui）+ Pinia + vue-router，npm。**从上一版原样复制过来**（`web/`），接口不变所以基本不用改；只有和桌面客户端打交道的部分（原来调 Tauri）在做客户端时改成调 Wails。本机单独启动（vite dev 或 preview，把 `/api` 代理给 server），只在改界面、跑截图脚本时用；交付不提供网页服务，web 编成产物包嵌进客户端。
 - **client**：Wails v3.1.0（锁死这个版本，M16），Go 1.26（`client/go.mod` 写 `go 1.26.0`、`toolchain go1.26.10`，本机的 Go 1.25 由 `GOTOOLCHAIN=auto` 自动下载 1.26.10，不用升级 Homebrew 的 Go）。界面随客户端打包、版本跟客户端走（M7-6）：web 打出带版本号的产物包（`npm run release`），客户端按 `client/WEB_VERSION` 取产物包嵌进去，不依赖 web 源码；客户端的"服务器地址"是 server 的接口地址（本地 `http://127.0.0.1:9080`），客户端不依赖网页服务。连接服务器、连不上、需要升级几页是客户端自带的。上传队列、热文件夹、本机图片缓存、大图切块、托盘用 Go 写。修图引擎、推理层、模型在共用模块 imaging（见下）里，客户端引用它；推理库 ONNX Runtime 和模型文件嵌在客户端里（放在仓库：`imaging/infer/lib/`、`imaging/docmodel/models/`，来源和校验值见各自的 README），用 purego 调推理库的 C 接口（不用 cgo），推理库不可用时自动类的检测退回规则法。
-- **imaging**（M19-1）：共用模块 `doclite/imaging`，Go 1.25（`imaging/go.mod` 写 `go 1.25.0`，server 也要引用；依赖锁在支持 1.25 的版本：purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0，客户端编译时按 MVS 用它自己更高的版本）。纯库，图进、图或数据出：读文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、推理层（`infer`）、模型的前后处理（`docmodel`）。不管 HTTP、会话、数据库、存储、读配置；**没有全局状态**：模型、印章检测器（M19-3，可为空）、内存预算、像素上限由调用方建 `imageedit.Env` 传进去（推理库一个进程只加载一次除外）；给人看的话不写调用方的说法，调用方按错误码换成自己的（客户端在 `client/internal/editenv`）。
+- **imaging**（M19-1）：共用模块 `doclite/imaging`，Go 1.25（`imaging/go.mod` 写 `go 1.25.0`，server 也要引用；依赖锁在支持 1.25 的版本：purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0，客户端编译时按 MVS 用它自己更高的版本）。纯库，图进、图或数据出：读文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、推理层（`infer`）、模型的前后处理（`docmodel`；服务端的版面模型 `layout`，M19-2，只有 server 引用）。不管 HTTP、会话、数据库、存储、读配置；**没有全局状态**：模型、印章检测器（M19-3，可为空）、内存预算、像素上限由调用方建 `imageedit.Env` 传进去（推理库一个进程只加载一次除外）；给人看的话不写调用方的说法，调用方按错误码换成自己的（客户端在 `client/internal/editenv`）。
 - **交付**：只有客户端（Windows 安装包，界面在客户端里），**不提供网页服务和浏览器访问**（用户 2026-10-17）。服务器上用 Docker 跑 server、PostgreSQL、SeaweedFS（可选 portainer），客户是 Windows 服务器上的 WSL2 + Docker，内网离线。打包交付（M8）暂缓，现在只做编译、运行、验证功能；本地验证不用打包（`wails3 task build` 后直接运行）。开发机的 Docker 只用来跑本机 S3（`server/dev/compose.yml`），不做镜像构建。
 
 ## 三个模块
@@ -38,7 +39,7 @@
 
 - 模块之间只靠约定：HTTP 接口（requirements 第 8 节）和壳的桥命令（`client/BRIDGE.md`，网页和客户端之间唯一的约定）。**不 import 别的模块的代码，也不读别的模块目录里的文件**（测试样本、夹具各带各的）。
 - **例外：共用模块 `imaging/`**（M19-1，用户 2026-11-23）：server、client 都可以引用它（`go.mod` 里 `require doclite/imaging v0.0.0` + `replace doclite/imaging => ../imaging`），**server 和 client 之间仍互不引用**，web 不变。imaging 不引用别的模块，也带自己的测试样本（`imaging/testdata/samples`）。以后拆仓库时它单独成一个仓库。
-- 除了 imaging 没有共用代码。读图片文件头现在有两份（`server/internal/platform/imagehdr` 和 `imaging/imagehdr`），**改动要两边同步**，上传拒收以 server 为准；M19-2 起 server 改用 `imaging/imagehdr`，只剩一份。
+- 除了 imaging 没有共用代码。读图片文件头只有 `imaging/imagehdr` 一份（M19-2 起 server 也用它，删了 server 的副本），上传拒收以 server 的回答为准；罕见编码的夹具 server 带一份副本（`server/testdata/encoding`）。
 - 没有 Go 工作区：server、client、imaging 各自在自己的目录下 `go build`、`go vet`、`go test`、`go mod tidy`。
 - 各自启动（详见 README）：
   - server：`cd server && go run ./cmd/server`（读 `server/.env`；只提供 `/api`，`/api` 以外的路径一律 JSON 404）；
@@ -60,7 +61,6 @@ server/                 Go 模块 doclite/server（只提供 /api）
       s3/                   对象读写、分片上传、预签名
       events/               项目实时通道（SSE）
       jobs/                 后台任务执行器（导出、存储迁移）
-      imagehdr/             JPEG、PNG、TIFF、BMP、GIF、WebP 文件头解析（不解码像素；imaging/imagehdr 是同样的一份，改动两边同步，M19-2 起删掉这份）
       names/                文件名、Windows 保留名、编码等规则
       archiveno/            档号模板的解析和渲染（catalog、project 用）
       memo/                 进程内短时缓存（单飞 + TTL，键里带 events.Bus 的 Version；看板、审核计数用）
@@ -71,9 +71,13 @@ server/                 Go 模块 doclite/server（只提供 /api）
     review/               审核分配和审核
     catalog/              归类树、档号、条目、挂接、归类信息、看板
     export/               预检、导出任务、交付后变更、执行、生成（pdf、zip、xlsx、csv）
+    imaging/              图像接口（M19-2 起，handler、service，不碰表）：后台加载推理库和模型、引擎的运行环境、能力、
+                            同时处理的个数和内存预算（接口在 M19-4、M19-5 加）
   migrations/             000N_*.sql（embed 进可执行文件）
+  models/                 服务端的模型文件（版面模型，约 130 MB，不提交；README.md 写来源、校验值、怎么取）
   apitest/                API 测试（真实 PG + S3）
-  testdata/samples/       常见扫描格式的样本（imagehdr、导出、API 测试用）
+  testdata/samples/       常见扫描格式的样本（导出、API 测试用）
+  testdata/encoding/      上传拒收的罕见编码夹具（imaging/imagehdr/testdata/encoding 的副本；导出、上传的 API 测试用）
 web/                    网页前端（从上一版复制），vite 单独启动；npm run release 打出产物包 release/doclite-web-<版本>.tar.gz
                           （客户端嵌入它）；scripts/ 是截图、seed、打包脚本，scripts/samples/ 是截图和 seed 的样本
 client/                 Go 模块 doclite/client，Wails 桌面客户端（M6）：BRIDGE.md 是和界面的约定；VERSION 是客户端的版本，
@@ -82,13 +86,14 @@ client/                 Go 模块 doclite/client，Wails 桌面客户端（M6）
                           internal/editenv 是进程级的修图环境（内存预算、模型、imageedit.Env）和引擎错误的客户端说法；
                           testdata/samples/ 是客户端测试的样本
 imaging/                Go 模块 doclite/imaging，共用的纯库（M19-1；server、client 都可以引用）
-  imagehdr/               JPEG、PNG、TIFF、BMP、GIF、WebP 文件头解析（不解码像素；server 有一份副本，改动两边同步，M19-2 起只留这份）
+  imagehdr/               JPEG、PNG、TIFF、BMP、GIF、WebP 文件头解析（不解码像素；server、client 都用这一份）
   imgdecode/              整张解码、按方向转正铺白（Pixels）、解码的内存估算
   membudget/              内存预算（调用方建，传给要用的地方）
   imageedit/              修图引擎：参数、按固定顺序生成、编码、自动检测；Env 是运行环境（模型、印章检测器、日志、内存预算、像素上限）
   imageops/               操作列表的解析和合成（Parse、Compose、Prelim）
-  infer/                  推理层（purego 调 ONNX Runtime；lib/ 是嵌入的推理库）
+  infer/                  推理层（purego 调 ONNX Runtime；lib/ 是嵌入的推理库：macOS arm64、Windows x64、Linux x64）
   docmodel/               修图用的模型（方向、文字检测）和前后处理（models/ 是嵌入的模型文件）
+  layout/                 服务端的版面模型（找印章，M19-2）：从调用方给的路径加载（不嵌入），只有 server 引用
   testdata/samples/       imaging 测试的样本（server/testdata/samples 的完整副本）
 deploy/                 （M8 打包交付时再建：compose、.env 示例、install.ps1、backup.ps1）
 docs/
@@ -147,7 +152,7 @@ docs/
 8. **树用 `parent_id` + `path_code`**：每层 5 位数字加一个点，按字节序比较（`COLLATE "C"`），编码由父节点 `last_child_no` 原子分配，不回收。
 9. **软删除。** 只写 `deleted_at`；文件的操作写 `file_logs`，其他变更写 `audit_logs`。
 10. **权限只到菜单级。** 每个接口声明自己需要的菜单码，中间件统一校验，无权 403；能进哪些项目由项目授权决定，admin 能进所有项目。
-11. **server 不做图像处理。** 只读文件头，不解码、不修改；封面由客户端生成，server 只校验。**唯一例外**（用户决定 2026-10-15）：导出 PDF 时放不进 PDF 的图片由 server 无损转换，只在 `internal/export` 里做。
+11. **server 只在图像接口里处理图片。** 别的地方只读文件头，不解码、不修改；封面由客户端生成，server 只校验。可以解码、检测、处理图片的只有图像接口（`internal/imaging`，M19-2 起；以后还有识别、处理流程），图像接口只返回结果，**不改存着的版本**（存成新版本是 M20 的事）、不存图。另一个例外（用户决定 2026-10-15）：导出 PDF 时放不进 PDF 的图片由 server 无损转换，只在 `internal/export` 里做。
 12. **server 不缓存图片。** 工作站用预签名 URL 直连 S3，签名时间按天取整（UTC+8）；本机缓存由客户端负责。
 13. **后台任务在 server 进程内运行**，`background_jobs` + `FOR UPDATE SKIP LOCKED` 领取，v1 只有导出和存储迁移（M7-2）。
 14. **大文件流式处理。** 上传边写临时文件边算 sha256，不把请求体读进内存；导出边生成边上传。
@@ -163,7 +168,7 @@ docs/
 - **完成前必须通过**（各模块在自己的目录下跑）：
   - server：`gofmt -l .` 没有输出、`go vet ./...`、`go test ./internal/...`（单元测试）、改到的模块的 API 测试（`go test -run '<模块>' ./apitest/`）；定版本前（验收）跑完整的 `go test -timeout 60m ./...`（见"测试"）；
   - client 有改动时：`gofmt -l .`、`go vet ./...`、`GOOS=windows go vet ./...`、`go test ./...`；
-  - imaging 有改动时：`gofmt -l .`、`go vet ./...`、`GOOS=windows go vet ./...`、`GOOS=linux go vet ./...`、`go test ./...`（用本机的 Go 1.25 跑），引用它的 client（以后还有 server）也照上面跑一遍；
+  - imaging 有改动时：`gofmt -l .`、`go vet ./...`、`GOOS=windows go vet ./...`、`GOOS=linux go vet ./...`、`go test ./...`（用本机的 Go 1.25 跑），引用它的 client、server（M19-2 起，server 另加 `GOOS=linux go build ./...`，上传和导出的测试）也照上面跑一遍；
   - web 有改动时：`npm run build`；
   - 涉及界面行为的，跑对应的截图脚本。
 - **任务完成后**在 `docs/roadmap.md` 里勾选，写下遗留问题和后续任务要知道的事（由总控统一写）。

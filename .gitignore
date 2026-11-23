@@ -1,6 +1,9 @@
 server/.env
 server/bin/
 server/tmp/
+# 版面模型（约 130 MB，只放本地、不提交，用户 2026-11-23；怎么取见 server/models/README.md）
+server/models/*
+!server/models/README.md
 web/node_modules/
 web/dist/
 web/release/

@@ -13,7 +13,7 @@ import (
 	"golang.org/x/image/bmp"
 	"golang.org/x/image/webp"
 
-	"doclite/server/internal/platform/imagehdr"
+	"doclite/imaging/imagehdr"
 )
 
 // BMP、GIF、WebP（M11-7，用户 2026-10-26）：PDF 都不能原样放，一律转换：整张解码（golang.org/x/image/bmp、标准库
@@ -21,7 +21,7 @@ import (
 // 调色板的项数取 1、2、4、8），24、32 位和 WebP 是 8 位 RGB（有损 WebP 解出来的 YCbCr 按标准公式转成 RGB）；
 // 有透明度时和 PNG 一样另写一个 SMask（8 位）。
 //
-// 只看文件头就判为"不支持"的写法和上传时（platform/imagehdr 的 bmp.go、gif.go、webp.go）一致：BMP 按 x/image/bmp 的
+// 只看文件头就判为"不支持"的写法和上传时（imaging/imagehdr 的 bmp.go、gif.go、webp.go）一致：BMP 按 x/image/bmp 的
 // DecodeConfig；GIF 第一帧没有占满画布；WebP 的透明度标记和数据对不上。多帧 GIF、动画 WebP 在 imagehdr.Parse 就是
 // ErrMultiPage。
 

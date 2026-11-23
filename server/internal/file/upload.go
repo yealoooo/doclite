@@ -11,10 +11,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"doclite/imaging/imagehdr"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
-	"doclite/server/internal/platform/imagehdr"
 	"doclite/server/internal/platform/names"
 	"doclite/server/internal/platform/s3"
 	"doclite/server/internal/project"

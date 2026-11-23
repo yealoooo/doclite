@@ -21,8 +21,9 @@ import (
 //
 //	cd imaging && go test ./imagehdr/ -run TestEncodingFixtures -update
 //
-// server 那份（server/internal/platform/imagehdr/testdata/encoding）是同样的文件，两边一起重新生成。server 的导出
-// 测试（TestUploadCheckMatchesExport）和上传的 API 测试读的是 server 那份：导出判为"不支持"的正好是这里拒绝的。
+// server 带着一份同样的文件（server/testdata/encoding，M19-2 从删掉的 server/internal/platform/imagehdr 挪过去），重新生成
+// 后复制过去：server 的导出测试（TestUploadCheckMatchesExport）和上传的 API 测试读那一份，导出判为"不支持"的正好是这里
+// 拒绝的。
 // 客户端上传前的检查（client/internal/upload 的测试）带着其中几个的副本（client/internal/upload/testdata/encoding），
 // 重新生成后一起换。
 var update = flag.Bool("update", false, "重新生成 testdata/encoding 里的夹具")

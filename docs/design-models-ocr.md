@@ -1,7 +1,8 @@
 # 设计：模型辅助的修图、服务端文字识别、处理流程（M18–M20）
 
 > 需求见 `requirements.md` 5.14（用户 2026-11-22）。本文是设计和分步计划。**M18 已全部做完（2026-11-23，M18-3 展平模型比过不接）**；
-> 2026-11-23 用户定服务端提供两套图像接口（检测、处理）、修图引擎挪到共用模块（第 5 节，同日独立审查后改过），排在 M19 前段；M19、M20 还没实现。
+> 2026-11-23 用户定服务端提供两套图像接口（检测、处理）、修图引擎挪到共用模块（第 5 节，同日独立审查后改过），排在 M19 前段；M19-1、M19-2、M19-3 已做，
+> 其余还没实现。
 > 写明"已核实"的是实际查到、下载到的；写"未核实"的是印象或搜索结果，动手前要先查官方文档。
 > 新会话接手：先读本文和 requirements 5.14、5.12、roadmap 的 M18、M19 各项，再做后面的。
 
@@ -24,15 +25,15 @@
 
 | 东西 | 用在 | 大小 | 状态 |
 |---|---|---|---|
-| ONNX Runtime 1.32.0 | 两边 | 库文件 47.6 MB（macOS arm64）、20.6 MB（Windows x64），gzip 后 13.4 MB、7.2 MB；嵌进客户端后可执行文件多约 20 MB（连模型） | **M18-1 已用**，来源和校验值见 `imaging/infer/lib/README.md` |
+| ONNX Runtime 1.32.0 | 两边 | 库文件 47.6 MB（macOS arm64）、20.6 MB（Windows x64）、34.8 MB（Linux x64），gzip 后 13.4 MB、7.2 MB、13.1 MB；嵌进客户端后可执行文件多约 20 MB（连模型） | **M18-1 已用**（M19-2 加了 Linux x64），来源和校验值见 `imaging/infer/lib/README.md` |
 | Go 对接层 | 两边 | 很小 | **M18-1 已做**：自己写的，purego，`imaging/infer`（M19-1 从 `client/internal/infer` 挪过去） |
 | 文档方向模型 `PP-LCNet_x1_0_doc_ori` | 两边 | 6,788,069 字节 | **M18-1 已用**，见 3.1、`imaging/docmodel/models/README.md` |
 | 文字检测 PP-OCRv6 det（客户端 tiny，服务端 medium） | 两边 | tiny 1,780,590 字节（约 43 万参数） | **M18-2 已用 tiny**，见 3.2、`imaging/docmodel/models/README.md`；medium 的官方 ONNX 到 M19 再核实 |
 | 文字识别 PP-OCRv6 rec medium 加字典 | 服务端 | 未核实 | |
 | 文档展平 UVDoc | 客户端 | 未核实（印象几十 MB） | 授权、大小、效果都要查 |
 | 印章文字检测 | 服务端 | 未核实 | M19 靠后（印章上的单位名） |
-| ONNX Runtime Linux x64 | 服务端（Docker） | 没量（同一个 NuGet 包里有 `runtimes/linux-x64/native/`） | M19-2 |
-| 版面模型 PP-DocLayout_plus-L 或 PP-DocLayoutV3 | 服务端：找印章（M19-4），以后版面分析 | 129,736,329 / 130,502,049 字节 | M19-2 先比再选一个，见 3.3 |
+| ONNX Runtime Linux x64 | 服务端（Docker） | 34,824,680 字节，gzip 后 13,107,284 字节（同一个 NuGet 包的 `runtimes/linux-x64/native/libonnxruntime.so`） | **M19-2 已放**；Linux 上真的加载没验证（M8） |
+| 版面模型 PP-DocLayoutV3 | 服务端：找印章（M19-4），以后版面分析 | 130,502,049 字节，只放本地（`server/models/`） | **M19-2 和 PP-DocLayout_plus-L 比过、选了它**，见 3.3 |
 
 **下载源的问题（2026-11-22）**：（M18-1 已按下面的办法取到 1.32.0，核对了 NuGet 登记的 SHA-512 和包里微软的签名。）ONNX Runtime 官方登记的下载地址 `github.com/microsoft/onnxruntime` 从开发机访问返回 404（微软的其他仓库正常），原因没查清。替代的官方渠道：NuGet 的 `Microsoft.ML.OnnxRuntime`（`https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/<版本>/microsoft.ml.onnxruntime.<版本>.nupkg`，是个 zip，里面 `runtimes/<平台>/native/` 是库文件，`build/native/include/` 是头文件）。用哪个版本、文件的 SHA-256 记在仓库里。授权以包里的 LICENSE 为准（印象是 MIT）。
 
@@ -57,16 +58,50 @@
 - 速度（M3 Pro，推理一个线程）：长边 640 约 45 ms、736 约 57 ms、960 约 97 ms、1280 约 170 ms，预处理、后处理约 2 ms。960 和 1280 的结果一样；
   640 在真实成绩单（300 dpi，字小）上文字行的方向不准。用 960。跑一次推理库约多占 65 MB 内存。
 
-### 3.3 版面模型（2026-11-23 查到，没下载、没试）
+### 3.3 版面模型（M19-2 已核实、比过，选 PP-DocLayoutV3）
 
 - 能直接标出"印章"（类别 `seal`）的是 PaddleOCR 的版面检测模型。官方发布了 ONNX 的（HuggingFace `PaddlePaddle/*_onnx`，Apache 2.0）：
-  - `PP-DocLayout_plus-L_onnx`（revision `feb74619…`）：`inference.onnx` 129,736,329 字节，20 类；
-  - `PP-DocLayoutV3_onnx`（revision `46bbdf18…`）：130,502,049 字节，25 类（多了竖排文字等）；
+  - `PP-DocLayout_plus-L_onnx`（revision `feb74619326f634e0e883218598096a3733ad9f7`）：`inference.onnx` 129,736,329 字节，SHA-256
+    `77afb2caa74dd13240d087d2eced91d7fcd2caebd16006a0a66162fc8707ff0e`，20 类；
+  - `PP-DocLayoutV3_onnx`（revision `46bbdf188bb0a772c08aed74882ce7e51a8f1ea6`）：`inference.onnx` 130,502,049 字节，SHA-256
+    `45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba`（和 HuggingFace 登记的 LFS oid 一致），25 类（多了竖排文字等）；
+    `inference.yml` SHA-256 `506fcfac13b3b546ae40d7886b44126420f392adb694e3f8bb6a6286a1f90fdc`；
   - `PP-DocLayoutV2_onnx`：213,963,712 字节，不考虑。
-  - 都是 DETR 结构，输入缩到 800×800（`inference.yml`）。输出、后处理到 M19-2 再核实。
 - 小的 `PP-DocLayout-S`（约 4.8 MB，480×480，也有 `seal`）官方只发了 Paddle 格式，没有 ONNX；自己转不符合"只用官方 ONNX"，不用。
   所以客户端放不下能找印章的模型，放服务端（第 5 节）。
-- 准不准没试：训练数据是各类文档，档案扫描件上的小章、淡章、章压字、蓝章、椭圆章、方章要实测；红头标题、红笔字会不会被当成章也要测。
+- **输入输出（M19-2 用推理库查到的）**：两个都是 DETR（RT-DETR）。输入都是 float32：`image` [N, 3, 800, 800]、`im_shape` [N, 2]
+  （缩放后的高、宽 = 800、800；V3 的 yml 里没列它，模型里有）、`scale_factor` [N, 2]（800 ÷ 原图高、800 ÷ 原图宽）。输出 `fetch_name_0`
+  float32，每个候选框一行：类别、分数、x0、y0、x1、y1（已经换回原图的像素），V3 多一列阅读顺序（[300·N, 7]，plus-L 是 [300·N, 6]）；
+  `fetch_name_1` [N] int32 是框数（总是 300）；V3 另有 `fetch_name_2` [300·N, 200, 200] int32 的掩码（不用，只取 `fetch_name_0`）。
+- **前后处理（`imaging/layout`）**：照 yml：整张缩到 800×800（不保持比例，OpenCV 的 INTER_CUBIC：a = −0.75、缩小也只取 4×4 点，最后
+  四舍五入成 8 位）→ ÷255（mean 0、std 1）→ CHW，按 RGB（PaddleX 读图用 RGB）。后处理：分数够的框夹到图里，同一类交并比 > 0.5 的
+  只留分数高的。印章取类别 `seal`、分数 ≥ 0.3。
+- **比较**（M19-2，样本都是合成的：没有真实的盖章扫描件）：走生产的路径（`imageedit` 的预览：原图转正、长边缩到 2400 → 模型）。样本：
+  自己造的 300 dpi A4 16 张（大章压落款、24 mm 小章、很淡的粉章、章盖在正文中间、蓝章、椭圆章、两个方章（朱文、白文）、紫章、红头文件
+  + 章、两个章、偏褐的旧章转 20°；红头文件、红笔批注和圈画、红色表格线和表头、信笺抬头的红色圆形标志、只有黑字），M18-4a 的 150 dpi
+  11 张（红、淡、蓝、紫章，红头 + 章，照片 + 章，三种底色 + 章，两张没有章），M18-4b 的章压字页、`server/testdata/samples/scans` 的
+  13 张（6 张带红章、几张带红头）、真实扫描件 0068（没有章，原地读）；另造了 18 张扫一遍：章的浓度 0.3～0.75、直径 12～30 mm，
+  各自"压在正文上"和"在正文下面"两种。
+
+  | | PP-DocLayout_plus-L | **PP-DocLayoutV3** |
+  |---|---|---|
+  | 合成的 27 页里 23 个章，找到（分数 ≥ 0.3） | 5（≥ 0.2 也只有 7） | **20**（0.59～0.94；没找到的是浓度 0.18～0.28 的三个极淡的章） |
+  | 章压在正文上 | 基本找不到（0～0.31）：章落在正文的大块里就被当成正文 | 找得到（0.73～0.93） |
+  | 章在正文外面 | 找得到（0.77～0.96） | 找得到（0.89～0.94） |
+  | 淡章（浓度 0.3～0.75） | 压字的 0～0.21，不压字的 0.77～0.96 | 0.73～0.93 |
+  | 小章 | 20 mm 以下 0～0.36 | 16、20 mm 0.74～0.81；12 mm 不压字 0.64、压字 0.13（找不到） |
+  | 蓝章、紫章、椭圆章、方章 | 蓝、紫 0～0.29，椭圆 0.91，方章 0 | 0.82～0.92，白文方章 0.59 |
+  | 扫描样本里的 7 个章 | 4 | **7**（0.76～0.94） |
+  | 不是章的当成章（红头、红笔字、红表格线、红色圆形标志、黑字页、0068、扫描样本的红头） | 最高 0.15（都在 0.3 以下） | **最高 0.09**（照片页整页一个 0.06） |
+  | 每页耗时（M3 Pro，含缩放，推理 1 / 2 / 4 线程） | 1.79 / 0.96 / 0.53 s | 1.99 / 1.07 / 0.61 s |
+  | 内存（进程常驻；加载后 / 跑的时候的峰值） | 约 0.42 GB / 0.65 GB | 约 0.42 GB / 1.26 GB；关掉推理库的内存池和预分配（`LowMemory`）后峰值约 0.92～0.98 GB，速度不变 |
+
+  **选 PP-DocLayoutV3**：plus-L 在章压字（档案里最常见：章盖在落款、日期上）时基本找不到，V3 都找得到，误判也更少；代价是每页多约
+  0.1 s、跑一次多占约 0.3 GB（版面模型一次只跑一个）。门槛 0.3：找到的章最低 0.59（白文方章），不是章的最高 0.09，离两边都远；宁可
+  漏掉（印章增强只是加深不到），不往下压。对比页（每页画了两个模型的框和真值）在 M19-2 的临时目录 `compare/index.html`，不含 0068 的图。
+- 还没验证的：真实的盖章扫描件（尤其淡章、小章、章压字、蓝章）、真实的红头文件和红笔批注。M19-6 拿到真实样本后照同样的步骤再比、再调门槛。
+- 模型文件约 130 MB，超过 GitHub 单个文件的上限，只放本地（用户 2026-11-23）：`server/models/PP-DocLayoutV3.onnx`，来源、校验值、怎么取见
+  `server/models/README.md`；`imaging/layout` 按代码里记的大小、SHA-256 核对后加载，对不上就不可用。
 
 ### 3.4 其余模型
 
@@ -195,7 +230,7 @@
   v0.47.0（要 1.25，有 `LoadLibraryEx`），server 不用升级；client 编译时按 MVS 用它自己的 x/image v0.45、x/sys v0.48。
 - 挪的时候客户端行为不变：client 全部测试、修图的截图脚本、`--smoke` 照旧过；同一组样本挪前、挪后生成的图逐字节一样；`imaging` 在
   `GOOS=windows`、`GOOS=linux` 下 vet 也过。
-- 服务端的 `platform/imagehdr` 在 M19-2 改用 `imaging/imagehdr`（先比对两份一致；上传拒收的规则不变，API 测试照旧过），之后只剩一份。
+- 服务端的 `platform/imagehdr` 在 M19-2 改用 `imaging/imagehdr`（先比对两份一致；上传拒收的规则不变，API 测试照旧过），之后只剩一份。**M19-2 已做**（5.2）。
 
 ### 5.2 服务端推理和模型（M19-2）
 
@@ -218,7 +253,34 @@
   - 内存按预算预留，预留不到不等待、直接 503 `busy`（imaging 的内存预算加"试着预留"）；超过像素上限 413；
   - 改 requirements 1.4"server 内存不随文件大小、页数增长"：图像接口占的内存有上限 = 预算 + 常驻的模型（约 150 MB）+ 推理库的内存池。
   - 整库识别（M19-7 起）、处理流程（M20）是后台任务，到时另定在哪个进程跑。
-- Docker 的基础镜像要带 glibc（purego 加载 `libonnxruntime.so`；alpine、静态的镜像不行，没核实），构建时要带上 `imaging/` 目录（M8）。
+- Docker 的基础镜像要带 glibc（purego 加载 `libonnxruntime.so`；alpine、静态的镜像不行），构建时要带上 `imaging/` 目录（M8）。
+- **M19-2 的做法**：
+  - `infer` 扩展（客户端的调用不变，M19-1 的逐字节对照 5519 条有模型、没模型各一轮全部一样）：`Session.RunNamed(输入按名字, 要的输出…)`
+    （多个输入、多个输出，元素 float32、int32、int64，输出可以是 0 个元素；只取要的输出时推理库只算它们要的部分）、`Session.Inputs()`、
+    `Outputs()`（名字、类型、形状）、`Session.Close()`；`NewSessionWith(模型, SessionOptions{Threads, LowMemory})`：每个会话自己定推理
+    线程数，`LowMemory` 关掉推理库的内存池和按上一次预分配（版面模型跑一次的峰值少约 1/3，速度一样）。`NewSession`、`Run` 照旧（一个
+    线程、一个 float32 输入、第一个输出）。推理库加 Linux x64（`lib_linux_amd64.go`，同一个 NuGet 包，见 `imaging/infer/lib/README.md`）。
+  - 新包 `imaging/layout`（只有 server 引用）：`Open(推理库, 路径, Options{Threads, Log})` 核对大小、SHA-256 后建会话，出错是
+    `*layout.Error{Reason（给人看）, Err（详情）}`：没有文件、文件不对、推理库不可用、加载不了；`Detect(图, 最低分)` 给所有类别的框；
+    `DetectSeals` 实现 `imageedit.SealDetector`（seal 类、分数 ≥ `SealMinScore` = 0.3，框是传进来那张图的像素）。不读配置、环境变量，
+    路径和推理库由调用方给。测试：没有模型也跑的（文件不在、大小不对、内容不对；后处理；缩放）和要模型的（`LAYOUT_MODEL_PATH`，没设跳过）。
+  - server 新模块 `internal/imaging`（这一步只有 service，接口在 M19-4、M19-5）：`app` 建好就在后台加载推理库（`RUNTIME_DIR`，默认
+    `TMP_DIR/runtime`；启动时只清 TMP_DIR 下的 uploads/、exports/、migrate/）、修图模型（`docmodel`，和客户端同一组、一个线程）、版面模型
+    （`LAYOUT_MODEL_PATH`，默认运行目录下的 `models/PP-DocLayoutV3.onnx`；推理线程数 = CPU 核数的一半）。`Env()` 是引擎的运行环境：
+    像素上限 `MAX_IMAGE_PIXELS`、内存预算、修图模型、印章检测器——**印章检测器总是装着**：版面模型能用时调它（一次只跑一个），用不了时
+    报不可用和原因，所以处理接口里印章增强记 `unavailable`（5.5），不会退回按颜色。`Capabilities(ctx)` 报 `seals`、`edit_models` 两项
+    能不能用、原因、模型名（等后台加载完，最多等到 ctx 结束）。`Acquire(要的内存)` 不等待地占一个处理名额（`IMAGING_CONCURRENCY`，默认
+    CPU 核数的一半）和内存预算（`IMAGING_MEMORY_MB`，默认 1536）：排不上是 `ErrBusy`（503 busy），超过整个预算是 `*TooLargeError`（413）。
+    引擎自己另有一份同样上限的预算（整张解码时在里面等着占）：每次用 Env 之前先在接口的预算里按同样的估算占好，所以引擎那份不会真的等；
+    分成两份是为了不重复占同一份（重复占会自己等自己）。加载不了只记日志，server 照常启动（实际起过：有模型、没有模型两种）。
+  - 内存（M3 Pro 上量的进程常驻）：推理库约 30 MB；版面模型加载后约 0.4 GB（文件 130 MB，推理库建图时展开）；跑一次另占约 0.5 GB
+    （`LowMemory`；默认设置约 0.8 GB）；修图模型同客户端（跑一次约 65 MB）。所以图像接口的内存上限 ≈ 预算 + 约 0.5 GB 常驻 + 约 0.5 GB
+    （版面模型）+ 同时处理的张数 × 约 65 MB（修图模型），写进 requirements 1.4。
+  - server 改用 `imaging/imagehdr`：两份的代码逐字一样（只差注释、测试里样本目录的路径），删了 `server/internal/platform/imagehdr`，罕见编码
+    的夹具挪到 `server/testdata/encoding`（导出的 `TestUploadCheckMatchesExport`、上传的 API 测试读它）；上传拒收的规则不变（API 测试照旧过）。
+  - `server/go.mod` 加 `doclite/imaging`（`replace => ../imaging`）和间接的 purego v0.11.1；x/image 仍是 v0.44.0。引用 purego 之后 Linux 上编出来
+    的 server 是动态链接的（`/lib64/ld-linux-x86-64.so.2`、libc、libdl、libpthread），基础镜像要 glibc；Linux 上真的加载推理库、跑模型没验证
+    （开发机不做镜像构建，M8）。
 
 ### 5.3 章框：参数里的 `seals`（M19-3，imaging）
 
@@ -359,11 +421,14 @@ M18-1 的第一步（在临时目录里验证）：从 NuGet 取推理库 → �
 - 服务端没有文档大模型，表格还原、著录的效果会低一档。
 - **版面模型的文件约 130 MB，超过 GitHub 单个文件 100 MB 的上限**：用户 2026-11-23 定只放本地、先不提交（5.2）。换电脑或多人开发时要按 README
   另外取模型；打包交付（M8）要记得带上。以后要进仓库再考虑拆文件或 Git LFS。
-- 服务端的 CPU：DETR 800×800 在 CPU 上一页估计零点几秒到一两秒（没测）；好几个人同时点印章增强会排队（5.2 的上限）。服务端可执行文件、
-  Docker 镜像约大 150 MB。
+- 服务端的 CPU：版面模型（DETR 800×800）M3 Pro 上一页约 0.6 s（4 线程）、2 s（1 线程），服务器的 CPU 要实测；一次只跑一个，好几个人
+  同时点印章增强会排队。服务端可执行文件多约 23 MB（Linux 上 33 → 56 MB：推理库压缩后 13 MB、修图模型 8.6 MB），版面模型 130 MB 另外放（部署包要带上）。
 - 版面模型在档案扫描件上找章准不准没试（3.3）；找不准时印章增强就加深不到，比现在按颜色的保守，但不会误伤红字。
 - 同步接口在主进程里跑推理库：库崩了会带倒整个服务。ONNX Runtime 正常用不会崩；实测不稳再挪到子进程。
 - 客户端和服务端版本错开：新客户端连旧服务端 → 能力查询 404，印章增强置灰；老客户端连新服务端不受影响。处理接口总按当前的 engine 算，
   参数里有更新的 imaging 才认识的键时报错（5.5）；客户端和服务端的 imaging 版本不同时，同样的参数结果可能不同。
-- Linux 上 purego 加载推理库要 glibc，Docker 基础镜像不能用 alpine 或静态镜像（没核实，M19-2 验证）。
+- Linux 上 purego 加载推理库要 glibc（推理库要 glibc 2.28、GCC 7 以上的 libstdc++，M19-2 按 ELF 查的），server 本身也是动态链接的，
+  Docker 基础镜像不能用 alpine 或静态镜像。真的在 Linux 上加载、跑模型还没验证（开发机不做镜像构建，M8）。
+- 版面模型只在合成的盖章页上比过（3.3）：真实扫描件上的淡章、小章、蓝章、章压字和红头、红笔批注要在 M19-6 拿真实样本再比、再调门槛。
+- 版面模型常驻约 0.4 GB、跑一次约 0.5 GB（3.3），比当初估的 150 MB 大；服务器内存小时调小 `IMAGING_MEMORY_MB`。
 - 挪进 `imaging` 的包多（7 个），客户端里引用它们的地方都要改 import；"逐字节一样"的对照测试是这一步的保险。

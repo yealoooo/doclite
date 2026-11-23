@@ -1,10 +1,12 @@
-// Package infer 是模型的推理层（requirements 5.14，M18-1）：找到并加载推理库（ONNX Runtime）、从内存加载模型、跑一次
-// （输入一个 float32 张量，取第一个输出的 float32 张量）。不知道是什么模型；模型的前后处理在 imaging/docmodel。
+// Package infer 是模型的推理层（requirements 5.14，M18-1；M19-2 扩展）：找到并加载推理库（ONNX Runtime）、从内存加载模型、
+// 跑一次（session.go：简单的 [Session.Run] 是一个 float32 输入、第一个输出；[Session.RunNamed] 按名字给全部输入、取全部输出，
+// 元素可以是 float32、int32、int64；每个会话自己定推理用几个线程）。不知道是什么模型；模型的前后处理在 imaging/docmodel（修图
+// 用的）、imaging/layout（服务端的版面模型）。
 //
-// 推理库用 purego 调它的 C 接口（不用 cgo，见 capi.go）。库文件按平台嵌进可执行文件（lib/，gzip 压缩；macOS arm64 和
-// Windows x64 有，别的平台没有），第一次用时解到数据目录下的 runtime/onnxruntime-<版本>/，每次加载前核对 SHA-256，对不上就
-// 重新解。一个进程只加载一次。加载失败（这个平台没有库、文件写不了、系统太旧、Windows 缺 VC++ 运行库……）时 [Open] 返回
-// 错误，上层退回规则法。
+// 推理库用 purego 调它的 C 接口（不用 cgo，见 capi.go）。库文件按平台嵌进可执行文件（lib/，gzip 压缩；macOS arm64、
+// Windows x64、Linux x64（M19-2，服务端）有，别的平台没有），第一次用时解到调用方给的目录（客户端是数据目录下的 runtime/，
+// 服务端是 RUNTIME_DIR）下的 onnxruntime-<版本>/，每次加载前核对 SHA-256，对不上就重新解。一个进程只加载一次。加载失败
+// （这个平台没有库、文件写不了、系统太旧、Windows 缺 VC++ 运行库、Linux 不是 glibc……）时 [Open] 返回错误，上层退回规则法。
 package infer
 
 import (
@@ -82,6 +84,8 @@ func open(dir string) (*Runtime, error) {
 			reason += "（要 macOS 14 以上）"
 		case "windows":
 			reason += "（可能缺 VC++ 2015–2022 运行库）"
+		case "linux":
+			reason += "（要 glibc 2.28 以上，alpine 这类 musl 的系统不行）"
 		}
 		return nil, &Error{Reason: reason, Err: fmt.Errorf("加载推理库 %s：%w", path, err)}
 	}
@@ -177,134 +181,4 @@ func removeOldVersions(dir string) {
 			os.RemoveAll(filepath.Join(dir, e.Name()))
 		}
 	}
-}
-
-// Session 是一个加载好的模型。可以并发 Run（推理库保证）。
-type Session struct {
-	rt      *Runtime
-	h       uintptr // OrtSession*
-	in, out []byte  // 第一个输入、输出的名字（以 0 结尾）
-}
-
-// NewSession 从内存里的模型建会话。一次推理只用一个线程（批量处理本来就几页同时做）。
-func (rt *Runtime) NewSession(model []byte) (*Session, error) {
-	if len(model) == 0 {
-		return nil, errors.New("模型是空的")
-	}
-	var opts uintptr
-	if err := rt.check(rt.call(fnCreateSessionOptions, uintptr(unsafe.Pointer(&opts))), "CreateSessionOptions"); err != nil {
-		return nil, err
-	}
-	defer rt.call(fnReleaseSessionOptions, opts)
-	for _, set := range []struct {
-		fn   int
-		v    uintptr
-		name string
-	}{
-		{fnSetIntraOpNumThreads, 1, "SetIntraOpNumThreads"},
-		{fnSetInterOpNumThreads, 1, "SetInterOpNumThreads"},
-		{fnSetSessionGraphOptimizationLevel, graphOptimizeAll, "SetSessionGraphOptimizationLevel"},
-	} {
-		if err := rt.check(rt.call(set.fn, opts, set.v), set.name); err != nil {
-			return nil, err
-		}
-	}
-	s := &Session{rt: rt}
-	if err := rt.check(rt.call(fnCreateSessionFromArray, rt.env, uintptr(unsafe.Pointer(&model[0])), uintptr(len(model)), opts,
-		uintptr(unsafe.Pointer(&s.h))), "CreateSessionFromArray"); err != nil {
-		return nil, err
-	}
-	runtime.KeepAlive(model)
-	var alloc uintptr
-	if err := rt.check(rt.call(fnGetAllocatorWithDefaultOptions, uintptr(unsafe.Pointer(&alloc))), "GetAllocatorWithDefaultOptions"); err != nil {
-		return nil, err
-	}
-	name := func(fn int, what string) ([]byte, error) {
-		var p uintptr
-		if err := rt.check(rt.call(fn, s.h, 0, alloc, uintptr(unsafe.Pointer(&p))), what); err != nil {
-			return nil, err
-		}
-		defer rt.call(fnAllocatorFree, alloc, p)
-		return cString(goString(p)), nil
-	}
-	var err error
-	if s.in, err = name(fnSessionGetInputName, "SessionGetInputName"); err != nil {
-		return nil, err
-	}
-	if s.out, err = name(fnSessionGetOutputName, "SessionGetOutputName"); err != nil {
-		return nil, err
-	}
-	return s, nil
-}
-
-// Run 跑一次：input 按 shape（比如 [1, 3, 224, 224]）作为第一个输入，返回第一个输出的数据和形状。
-func (s *Session) Run(input []float32, shape []int64) ([]float32, []int64, error) {
-	n := int64(1)
-	for _, d := range shape {
-		n *= d
-	}
-	if len(shape) == 0 || n != int64(len(input)) || n == 0 {
-		return nil, nil, fmt.Errorf("输入的形状 %v 和长度 %d 对不上", shape, len(input))
-	}
-	rt := s.rt
-	var in uintptr
-	if err := rt.check(rt.call(fnCreateTensorWithDataAsOrtValue, rt.mem, uintptr(unsafe.Pointer(&input[0])), uintptr(len(input)*4),
-		uintptr(unsafe.Pointer(&shape[0])), uintptr(len(shape)), elementTypeFloat, uintptr(unsafe.Pointer(&in))), "CreateTensorWithDataAsOrtValue"); err != nil {
-		return nil, nil, err
-	}
-	defer rt.call(fnReleaseValue, in)
-	inNames := []uintptr{uintptr(unsafe.Pointer(&s.in[0]))}
-	outNames := []uintptr{uintptr(unsafe.Pointer(&s.out[0]))}
-	ins := []uintptr{in}
-	outs := []uintptr{0}
-	status := rt.call(fnRun, s.h, 0, uintptr(unsafe.Pointer(&inNames[0])), uintptr(unsafe.Pointer(&ins[0])), 1,
-		uintptr(unsafe.Pointer(&outNames[0])), 1, uintptr(unsafe.Pointer(&outs[0])))
-	// 张量直接用的 input 的内存（推理库不复制），Run 返回之前不能回收。
-	runtime.KeepAlive(input)
-	runtime.KeepAlive(shape)
-	runtime.KeepAlive(s)
-	if err := rt.check(status, "Run"); err != nil {
-		return nil, nil, err
-	}
-	out := outs[0]
-	defer rt.call(fnReleaseValue, out)
-	var info uintptr
-	if err := rt.check(rt.call(fnGetTensorTypeAndShape, out, uintptr(unsafe.Pointer(&info))), "GetTensorTypeAndShape"); err != nil {
-		return nil, nil, err
-	}
-	defer rt.call(fnReleaseTensorTypeAndShapeInfo, info)
-	var et uint32 // ONNXTensorElementDataType（C 的 enum，4 字节）
-	if err := rt.check(rt.call(fnGetTensorElementType, info, uintptr(unsafe.Pointer(&et))), "GetTensorElementType"); err != nil {
-		return nil, nil, err
-	}
-	if et != elementTypeFloat {
-		return nil, nil, fmt.Errorf("输出不是 float32（类型 %d）", et)
-	}
-	var nd uintptr
-	if err := rt.check(rt.call(fnGetDimensionsCount, info, uintptr(unsafe.Pointer(&nd))), "GetDimensionsCount"); err != nil {
-		return nil, nil, err
-	}
-	if nd == 0 || nd > 8 {
-		return nil, nil, fmt.Errorf("输出的维数 %d 不对", nd)
-	}
-	dims := make([]int64, nd)
-	if err := rt.check(rt.call(fnGetDimensions, info, uintptr(unsafe.Pointer(&dims[0])), nd), "GetDimensions"); err != nil {
-		return nil, nil, err
-	}
-	count := int64(1)
-	for _, d := range dims {
-		if d <= 0 {
-			return nil, nil, fmt.Errorf("输出的形状 %v 不对", dims)
-		}
-		count *= d
-	}
-	if count > maxTensorElements {
-		return nil, nil, fmt.Errorf("输出太大：%v", dims)
-	}
-	var p uintptr
-	if err := rt.check(rt.call(fnGetTensorMutableData, out, uintptr(unsafe.Pointer(&p))), "GetTensorMutableData"); err != nil {
-		return nil, nil, err
-	}
-	src := unsafe.Slice((*float32)(*(*unsafe.Pointer)(unsafe.Pointer(&p))), count)
-	return append([]float32(nil), src...), dims, nil
 }

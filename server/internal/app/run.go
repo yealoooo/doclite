@@ -12,6 +12,7 @@ import (
 
 	"doclite/server/internal/config"
 	"doclite/server/internal/file"
+	"doclite/server/internal/imaging"
 	"doclite/server/internal/license"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/jobs"
@@ -30,6 +31,8 @@ const jobsStopTimeout = 8 * time.Second
 func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	log.Info("doclite server 启动", "version", Version, "listen", cfg.ListenAddr,
 		"master_key_id", cfg.MasterKey.KeyID(), "session_ttl", cfg.SessionTTL.String())
+	log.Info("图像接口的配置", "runtime_dir", cfg.Imaging.RuntimeDir, "layout_model", cfg.Imaging.LayoutModelPath,
+		"concurrency", cfg.Imaging.Concurrency, "memory_mb", cfg.Imaging.MemoryBytes>>20)
 
 	// 编进程序的许可证公钥（M7-1）：值不对时不启动；没有时是开发构建，不检查许可证。
 	licenseKey, err := license.BuiltinPublicKey()
@@ -58,6 +61,8 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		Upload:         file.Options{TmpDir: cfg.TmpDir, MaxUploadBytes: cfg.MaxUploadBytes, MaxImagePixels: cfg.MaxImagePixels},
 		Jobs:           jobs.Options{Concurrency: cfg.JobConcurrency},
 		License:        license.Options{PublicKey: licenseKey},
+		Imaging: imaging.Options{RuntimeDir: cfg.Imaging.RuntimeDir, LayoutModel: cfg.Imaging.LayoutModelPath,
+			Concurrency: cfg.Imaging.Concurrency, MemoryBytes: cfg.Imaging.MemoryBytes, MaxPixels: cfg.MaxImagePixels},
 	}, log)
 	if err != nil {
 		return err

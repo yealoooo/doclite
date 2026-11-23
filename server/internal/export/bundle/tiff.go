@@ -7,7 +7,7 @@ import (
 	"io"
 )
 
-// TIFF 的 IFD 读取。platform/imagehdr 的 IFD 读取没有导出，而且只读上传要的几个标签；导出要压缩方式、条带、预测器、
+// TIFF 的 IFD 读取。imaging/imagehdr 的 IFD 读取没有导出，而且只读上传要的几个标签；导出要压缩方式、条带、预测器、
 // FillOrder、调色板、纵向分辨率这些，这些细节只有导出用，所以在这个包里自己读，不扩展 imagehdr（imagehdr 仍用来
 // 认格式、宽高、方向，和上传时一致）。
 //

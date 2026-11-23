@@ -1,13 +1,11 @@
 // Package imagehdr 读 JPEG、PNG、TIFF、BMP、GIF、WebP 的文件头，不解码像素（requirements 5.6"文件头"，硬性规则 11）。
 //
-// **这个包现在有两份**（M7-5：server、web、client 三个模块代码上互不依赖，requirements 1.3）：这一份在共用模块
-// imaging（imaging/imagehdr，M19-1 从 client/internal/imagehdr 挪来，客户端用它），另一份在 server 的
-// server/internal/platform/imagehdr（M19-2 起 server 也改用这一份，那份删掉）。两份的代码、测试和夹具（testdata/encoding）
-// 保持一样，**改动要两边同步**；上传是否拒收**以 server 那一份为准**（这一份只是上传前提前拦下、读方向，两边结论不同时
-// 以 server 的回答为准）。只用标准库，不依赖别的包。
+// 只有这一份（requirements 1.3）：在共用模块 imaging 里（M19-1 从 client/internal/imagehdr 挪来；M19-2 起 server 也用它，
+// server 原来的副本 server/internal/platform/imagehdr 删掉了），server、client 都引用。上传是否拒收由 server 的回答为准（客户端
+// 上传前用同一份代码提前拦下，两边版本不同时以 server 为准）。只用标准库，不依赖别的包。
 //
-// server 上传时用它（另一份）读格式、宽高、DPI、颜色模式、方向，并拒绝多页 TIFF 和超过像素上限的图；桌面客户端
-// 生成封面、看图前用它读方向，两份同步时两边对同一个文件得出的方向一致。上传（server 和客户端上传前的检查）用
+// server 上传时用它读格式、宽高、DPI、颜色模式、方向，并拒绝多页 TIFF 和超过像素上限的图；桌面客户端生成封面、看图前
+// 用它读方向，两边对同一个文件得出的方向一致。上传（server 和客户端上传前的检查）用
 // [ParseUpload]，另外拒绝导出 PDF 做不了的罕见编码（M7-3，encoding.go）和 Go 解码不了的 BMP、GIF、WebP 写法
 // （M11-7，bmp.go、gif.go、webp.go）。
 //
@@ -200,8 +198,7 @@ func Parse(r io.ReaderAt, size int64, maxPixels int64) (Info, error) {
 }
 
 // ParseUpload 是上传时用的 [Parse]：另外拒绝导出 PDF 时做不了的罕见编码（[ErrUnsupportedEncoding]，规则见
-// encoding.go）。桌面客户端上传前的检查用它，server 的上传、重扫（到 M19-2 为止）用另一份（server/internal/platform/imagehdr）；两份
-// 同步时两边对同一个文件的结论一致，不一致时以 server 为准。
+// encoding.go）。server 的上传、重扫和桌面客户端上传前的检查都用它，两边版本不同、结论不一致时以 server 为准。
 //
 // 已经入库的文件不受影响：看图、生成封面、导出仍用 [Parse]。
 func ParseUpload(r io.ReaderAt, size int64, maxPixels int64) (Info, error) {

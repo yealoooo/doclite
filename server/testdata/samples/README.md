@@ -1,11 +1,8 @@
 # 测试样本
 
-常见扫描格式的真实图片文件（都能正常解码），server 的这些测试用：
+常见扫描格式的真实图片文件（都能正常解码），server 的 API 测试（上传、多页 TIFF 拒绝）和导出测试（`internal/export/bundle`：原样嵌入、转换）用。下表是 `imagehdr.Parse` 应有的结果：读文件头的代码在共用模块 `imaging/imagehdr`（M19-2 起 server 也用它，server 原来的 `internal/platform/imagehdr` 删掉了），它的单元测试读 `imaging/testdata/samples`（这个目录的副本，表格一样）逐个核对。
 
-- `internal/platform/imagehdr` 的单元测试：逐个解析，结果要和下表一致（表格就是期望值，测试会读这个文件）；
-- API 测试（上传、多页 TIFF 拒绝）和导出测试（`internal/export/bundle`：原样嵌入、转换）。
-
-三个模块代码上互不依赖（M7-5），各带各的样本：`client/testdata/samples` 是这个目录的完整副本（客户端的 imagehdr、封面、解码测试用，表格一样），`web/scripts/samples` 是截图脚本要的几个（`web/scripts/lib/upload-samples.mjs` 读）。
+三个模块代码上互不依赖（M7-5），各带各的样本：`imaging/testdata/samples`、`client/testdata/samples` 是这个目录的完整副本（不含 `scans/`；imagehdr、封面、解码测试用，表格一样），`web/scripts/samples` 是截图脚本要的几个（`web/scripts/lib/upload-samples.mjs` 读）。
 
 内容是合成的 A4 页面（页码、标题、模拟文字行、纸张噪点，左上角有一块深色"方向块"），彩色页另有蓝色页眉、黄色高亮和红色印章。
 
@@ -85,4 +82,4 @@ img2webp -loop 0 -lossy base.png base2.png -o webp-multipage-anim.webp
 
 ## 改动时
 
-增删、替换文件后同步改上面的表格，再跑 `cd server && go test ./internal/platform/imagehdr/`：测试会核对目录里的每个文件都在表里、解析结果和表里一致。共用模块 imaging、客户端、web 的副本要一起改（imaging、客户端的副本连表格一起换，再跑 `cd imaging && go test ./imagehdr/`）。
+增删、替换文件后同步改上面的表格，共用模块 imaging、客户端、web 的副本要一起改（imaging、客户端的副本连表格一起换），再跑 `cd imaging && go test ./imagehdr/`：测试会核对 imaging 那份目录里的每个文件都在表里、解析结果和表里一致。

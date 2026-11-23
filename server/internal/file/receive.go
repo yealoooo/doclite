@@ -17,8 +17,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"doclite/imaging/imagehdr"
 	"doclite/server/internal/platform/httpx"
-	"doclite/server/internal/platform/imagehdr"
 	"doclite/server/internal/platform/names"
 )
 

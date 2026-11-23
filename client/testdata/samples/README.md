@@ -82,4 +82,4 @@ img2webp -loop 0 -lossy base.png base2.png -o webp-multipage-anim.webp
 
 ## 改动时
 
-和 `server/testdata/samples`、`imaging/testdata/samples` 一起改：增删、替换文件后同步改上面的表格，再跑 `cd imaging && go test ./imagehdr/`（server 那边跑 `cd server && go test ./internal/platform/imagehdr/`）：测试会核对目录里的每个文件都在表里、解析结果和表里一致。
+和 `server/testdata/samples`、`imaging/testdata/samples` 一起改：增删、替换文件后同步改上面的表格，再跑 `cd imaging && go test ./imagehdr/`（server 从 M19-2 起也用 imaging 的 imagehdr，不再单独跑）：测试会核对目录里的每个文件都在表里、解析结果和表里一致。

@@ -10,7 +10,7 @@ import (
 // [ErrUnsupportedEncoding]），扫描员当场知道要换个保存格式重扫。
 //
 // "导出不了"= server 导出 PDF（server/internal/export/bundle 的 analyze）只看文件头就会判为"不支持"的写法，这里的
-// 判断和那边的代码一一对应（server 那份由 bundle 的 TestUploadCheckMatchesExport 核对两边对同一批文件的结论一致）。文件坏了
+// 判断和那边的代码一一对应（server 的 bundle 的 TestUploadCheckMatchesExport 核对两边对同一批文件的结论一致）。文件坏了
 // （条带表不完整、偏移越界、JPEG 尺寸和 TIFF 对不上……）不在这里查，导出时照旧按"损坏"报；判断要用的标签读不出来、
 // 字节越界时也不拒绝。
 //

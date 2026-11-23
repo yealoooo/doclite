@@ -3,7 +3,7 @@ package bundle
 import (
 	"strings"
 
-	"doclite/server/internal/platform/imagehdr"
+	"doclite/imaging/imagehdr"
 )
 
 // 状态的中文（目录.xlsx、清单.csv 里写中文）。

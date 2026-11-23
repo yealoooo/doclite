@@ -19,6 +19,7 @@ import (
 	"doclite/server/internal/export"
 	"doclite/server/internal/file"
 	"doclite/server/internal/folder"
+	"doclite/server/internal/imaging"
 	"doclite/server/internal/license"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
@@ -56,6 +57,8 @@ type Options struct {
 	License license.Options
 	// StorageMigrate 是存储迁移（M7-2）执行的配置（每页取几个对象、几个并行），只给测试调；TmpDir 为空时用 Upload.TmpDir。
 	StorageMigrate storage.MigrateOptions
+	// Imaging 是图像接口（M19-2）的配置：零值不加载推理库和模型（测试默认如此，各项能力不可用）。
+	Imaging imaging.Options
 }
 
 // App 是组装好的 server。
@@ -82,6 +85,8 @@ type App struct {
 	License *license.Service
 	// Migrations 是存储迁移（M7-2，后台任务 storage_migrate）。
 	Migrations *storage.Migrator
+	// Imaging 是图像接口（M19-2：推理库、模型、引擎的运行环境、同时处理的个数和内存预算；接口在 M19-4 起加）。
+	Imaging *imaging.Service
 
 	cleanupEvery time.Duration
 	stopCleanup  context.CancelFunc
@@ -124,6 +129,9 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	migrator := storage.NewMigrator(storageSvc, executor, migrateOpts, log)
 	executor.Register(storage.MigrateJobType, migrator.JobHandler())
 	executor.OnStart(func() { storage.SweepMigrateTmp(migrateOpts.TmpDir, log) })
+	// 图像接口（M19-2）：推理库和模型在后台加载，加载不了只记日志、那一项不可用。
+	imagingSvc := imaging.NewService(opts.Imaging, log)
+	imagingSvc.Start()
 
 	gate := auth.NewGate(authSvc)
 	api := httpx.NewRouter()
@@ -172,6 +180,7 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 		Jobs:         executor,
 		License:      licenseSvc,
 		Migrations:   migrator,
+		Imaging:      imagingSvc,
 		cleanupEvery: cleanupEvery,
 	}, nil
 }
