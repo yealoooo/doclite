@@ -180,8 +180,8 @@ func TestDetectSeals(t *testing.T) {
 		t.Fatalf("找到 %+v（%v，%s），应为一个章", seals, ok, reason)
 	}
 	s := seals[0]
-	// M19-2 记下的：(760, 1292)–(1011, 1538)，分数 0.93。
-	if math.Abs(s.X-760) > 15 || math.Abs(s.Y-1292) > 15 || math.Abs(s.X+s.W-1011) > 15 || math.Abs(s.Y+s.H-1538) > 15 || s.Score < 0.8 {
+	// M19-2 记下的模型的框：(760, 1292)–(1011, 1538)，分数 0.93；每边放宽 8%（M19-6）是 (740, 1272)–(1031, 1558)。
+	if math.Abs(s.X-740) > 15 || math.Abs(s.Y-1272) > 15 || math.Abs(s.X+s.W-1031) > 15 || math.Abs(s.Y+s.H-1558) > 15 || s.Score < 0.8 {
 		t.Fatalf("章框 %+v", s)
 	}
 	for y := int(s.Y); y < int(s.Y+s.H); y++ {
@@ -195,6 +195,20 @@ func TestDetectSeals(t *testing.T) {
 	}
 	if _, err := d.Detect(&imageedit.Raster{W: 1, H: 1, Ch: 3, Pix: make([]byte, 3)}, 0); err == nil {
 		t.Fatal("太小的图应该报错")
+	}
+}
+
+// 章框放宽：每边按框的宽、高放 SealMargin，超出图的部分裁掉，分数照旧。不要模型。
+func TestWiden(t *testing.T) {
+	got := widen(Region{Label: "seal", Score: 0.7, X0: 100, Y0: 200, X1: 200, Y1: 250}, 1000, 1000)
+	if want := (imageedit.FoundSeal{X: 92, Y: 196, W: 116, H: 58, Score: 0.7}); math.Abs(got.X-want.X) > 1e-9 || math.Abs(got.Y-want.Y) > 1e-9 ||
+		math.Abs(got.W-want.W) > 1e-9 || math.Abs(got.H-want.H) > 1e-9 || got.Score != want.Score {
+		t.Errorf("放宽：%+v，应为 %+v", got, want)
+	}
+	// 贴着图边：裁到图里。
+	got = widen(Region{Label: "seal", Score: 0.5, X0: 2, Y0: 0, X1: 98, Y1: 50}, 100, 50)
+	if got.X != 0 || got.Y != 0 || got.X+got.W != 100 || got.Y+got.H != 50 {
+		t.Errorf("贴边：%+v", got)
 	}
 }
 

@@ -470,7 +470,7 @@ func TestImagingProcessSeals(t *testing.T) {
 	if err := json.Unmarshal([]byte(got.settings(t)), &st); err != nil {
 		t.Fatal(err)
 	}
-	want := sealItem{X: 760, Y: 1292, W: 251, H: 246} // 同 TestImagingSeals
+	want := sealItem{X: 740, Y: 1272, W: 291, H: 286} // 同 TestImagingSeals（放宽 8% 之后的）
 	if r := got.results(t); r[0].Status != "applied" || r[1].Status != "applied" || len(st.Seals) != 1 {
 		t.Fatalf("盖章页：%s %s", got.EditOps, got.Results)
 	}

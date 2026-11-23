@@ -374,8 +374,9 @@ func TestImagingSeals(t *testing.T) {
 	}
 
 	stamp := sampleBytes(t, "scans/scan-stamp.jpg")
-	// 章在 (760, 1292)–(1011, 1538)（imaging/layout 的测试在同一张图上记下的），分数 0.93 左右。
-	want := sealItem{X: 760, Y: 1292, W: 251, H: 246}
+	// 模型的框在 (760, 1292)–(1011, 1538)（imaging/layout 的测试在同一张图上记下的），分数 0.93 左右；每边放宽 8%（M19-6）是
+	// (740, 1272)–(1031, 1558)。
+	want := sealItem{X: 740, Y: 1272, W: 291, H: 286}
 	check := func(name string, data []byte) {
 		t.Helper()
 		got := Decode[detectResult](detect(c, "seals", data).Expect(http.StatusOK))
