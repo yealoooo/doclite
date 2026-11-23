@@ -1118,9 +1118,17 @@
   - 合成：`imageedit.SealDetector`（`DetectSeals(img) (boxes, ok, reason)`，放在 `EnvConfig.Seals`，可为空，不进 `Models`）；`Compose` 签名不变，记了印章增强或文字增强、参数里还没有 `seals`、彩色原图时，按最后的旋转把预览转正交给它，结果换回原图坐标、留分数最高的 20 个。没有检测器 → 不写（客户端现在就是这样，行为不变）；测不了 → 印章增强 `unavailable`，文字增强照 M18；没有章 → 印章增强 `nothing`，只开文字增强时记 `seals: []`。
   - 测试：`imageedit/seals_test.go`、`imageops/seals_test.go`（解析、换算、框里框外、`[]`、合成的各条规则、真 PNG 走一遍）。M19-1 的逐字节对照重跑 5519 条全部一样（总控复核了结果文件）；imaging、client 的 gofmt、vet（含 windows、linux）、test 过（总控复跑）；截图 m12-image-edit 16/16、m12-image-batch 10/10。
 - **遗留 / 后面要知道的**：检测器接口没有 ctx，服务端、HTTP 的实现自己控制超时（M19-4、M19-6）；客户端的 `detectcache` 对 `DetectSeals` 只是转发，M19-6 按原图缓存（`unavailable` 不缓存）；M18 存过按颜色的印章增强、再修时开了印章或文字增强的页会写上 `seals`，之后按框做（存着的版本不变）；边长 ≥ 10000 像素又各项都填满时 edit_ops 可能略超 4 KiB（实际网格的位移远小于上限，不会遇到）。
-#### [ ] M19-4 server：能力查询、检测接口——印章在哪（设计 5.4）
+#### [x] M19-4 server：能力查询、检测接口——印章在哪（设计 5.4）
 - 接口约定（路径、字段、错误码、权限、上限）先写进 requirements 第 8 节给用户看，同意了再做。
 - API 测试：正常（合成的盖章页找到章、红头不当章）、没有章、不认识的 `what`、坏图、太大、没登录、没权限、忙（503 `busy`）、模型用不了时那一项 `unavailable`。
+- **结果**（74771b6；约定用户 2026-11-23 确认）：`GET /api/imaging/capabilities`、`POST /api/imaging/detect`（`server/internal/imaging/handler.go`），菜单 image、files、scan、review 任一，不分项目、不写库、不记审计。
+  - 和草案不同或补的：格式不支持 415（同上传）；`items` 总有（用不了是 `[]`）；`score` 三位小数、框最多 20 个、分数高的在前；能力里的 `model` 总写；`what` 去空白、去重，不认识的写 `details.unknown`；503 带 `Retry-After: 3`。宽高和框是**传进来那张图**转正后的像素：传原图可以直接记进 `seals`，送缩小的预览时客户端自己换回原图（M19-6）。
+  - 收图复用上传的代码（`UploadBody`、`file.Service.ReceiveImage`：大小上限、空闲超时、临时文件 `TMP_DIR/uploads`、文件头校验和错误分类同上传），所以 `internal/imaging` 引用 `internal/file`。图像上的事在 `imaging`：`Preview.DetectSeals`（预览长边 2400 上找、换回全尺寸、带分数）、`Source.PreviewEstimate`。
+  - 准入：`Service.Acquire` 返回 `*Lease`（`Shrink` 先还内存、名额留着，`Release` 全还；M19-5 也用）：解码缩小完就把预约缩到预览图大小，排队等版面模型时不占着大图的预约。`imaging.Options.Seals` 可以装别的检测器（测试用假的，装了就不加载版面模型）。
+  - **独立审查后修的**（审查员实测估算 vs 堆峰值）：TIFF 解压炸弹（280 KB 的 Deflate 条带解出 930 MiB，是估算的 5.2 倍）→ `imgdecode` 解 TIFF 前把 LZW、Deflate、PackBits 的每块先流式解压数字节，超过整块应有的 + 1/16 + 64 KiB 按坏图 400；估算偏小的几类改准：渐进式 JPEG（系数 4 字节/分量/像素，CMYK 另加）、带 tRNS 的灰度 PNG（NRGBA / NRGBA64）、极宽极高的图（行缓冲、缩小的累加行和权重超过 16 MB 余量的部分）。正常格式的估算逐字节不变（87 个文件里 76 个一样，变了的都是这几类）。临时文件 panic 也删；太小（< 2 px）的图当没有章。
+  - 测试：API 测试 5 个（`-run 'Imaging'`，`TestImagingSeals` 要 `LAYOUT_MODEL_PATH`，没有就跳过）：权限表、字段和错误码、像素和大小、预算 413、忙 503、TIFF 炸弹 400、假检测器的 ok 响应、版面模型找到合成盖章页的章、只剩红头时没有章、EXIF 方向 6。
+- **验证**（总控复跑）：imaging、client、server 的 gofmt、vet（含 windows、linux）、单元测试过（imaging 带模型）；`-run 'Imaging'` 带模型 5 过、不带 4 过 1 跳过；上传相关 `-run 'Folder|Upload|TestPermsFiles|Image|Rescan'` 过；M19-1 的逐字节对照有模型、没模型各 5519 条，改前改后**全部一样**（改前的主线也和 M19-1 当时一样）。29080 实测（带模型）：找一页 0.56～0.83 秒；同时 8 个时 6 个排队、2 个立刻 503；空闲 RSS 约 0.5 GB，检测后约 1.05 GB，4 张大渐进式图压测峰值约 1.38 GB。
+- **遗留 / 后面要知道的**：客户端用同一份估算，渐进式 JPEG、带 tRNS 的灰度 PNG 的大图 too_large 门槛更保守（渐进式彩色约 1.3 亿 → 4400 万像素，A4、A3 300 dpi 不受影响）；客户端切块用 `DecodeBytes`，拿不到极宽图行缓冲那一项。整张图收完才查准入（忙时要传完才拿到 503，同上传）；检测器没有 ctx，取消不了；LZW 炸弹没有单元测试（Go 没有 TIFF 的 LZW 编码器，和 Deflate 同一段检查）；渐进式 4:2:0 按不抽样估、多估约一倍；简笔画的"章"（红圈加一道杠、没有字）模型不当成章，门槛在 M19-6 拿真实盖章页再调。
 #### [ ] M19-5 server：图片处理接口（设计 5.5）
 - 接口约定同 M19-4，先给用户看。
 - API 测试：几组操作的结果和 `imaging` 直接生成的逐字节一样；返回的 `edit_ops` 能原样当参数再生成出同一张图；自动类测不出时写 `nothing`；模型用不了时 `unavailable`、照常出图；不认识的参数键 400；坏图、太大、权限。
