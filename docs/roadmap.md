@@ -1091,18 +1091,23 @@
 - **验证**：imaging gofmt、vet（含 windows、linux）、`go test ./...`（Go 1.25.5）过；client gofmt、vet（含 windows）、`go test ./...` 过（总控复跑）；`wails3 package` 能编（`../imaging` 的 replace 没问题）；截图 m12-image-edit 16/16、m12-image-batch 10/10；打包的客户端 `--smoke` 过（29080、doclite_dev、JOB_CONCURRENCY=0，models 一步过）。
 - **遗留 / M19-2 要知道的**：服务端在 `app` 里建自己的 `membudget`、`imageedit.Env`（像素上限、预算来自配置，`TryAcquire` 给 503 `busy`，话按错误字段自己写）；`server/internal/platform/imagehdr` 还在（比对后删）；Docker 构建要带上 `imaging/`；客户端编进来的是 x/image v0.45、x/sys v0.48，服务端会是 v0.44：两边"结果一样"要在 M19-5 的逐字节测试里核对（必要时服务端升到同一版）。`upload`、`tiles` 各带了几个夹具副本（不再读 imagehdr 的目录）。截图时 vite 另用了 25173 端口。
 #### [ ] M19-2 imaging + server：服务端推理和模型（设计 5.2）
-- 动手前问用户：版面模型文件约 130 MB，超过 GitHub 单文件 100 MB 的上限，怎么放（设计第 9 节）。
+- 版面模型文件约 130 MB：**用户 2026-11-23 定只放本地、先不提交**（设计 5.2）。放在 server 下一个不提交的目录（路径可配置），启动时核对大小和 SHA-256 后从文件加载；README 写来源、校验值、放哪。
 - `infer` 扩展（多输入、多输出、非 float32、每个会话的线程数；客户端结果不变）；Linux x64 推理库（同一个 NuGet 包，核对 SHA-512）；推理库目录的配置项。
 - 版面模型 PP-DocLayout_plus-L 和 PP-DocLayoutV3 在样本上比（找章：大、小、淡、章压字、蓝、椭圆、方；红头、红笔字、红表格线不能当成章；每页耗时、内存），选一个，放 `imaging/layout`（客户端不引用）。
 - server 新模块 `internal/imaging`（handler、service）：启动时后台加载修图模型（`docmodel`）和版面模型，同时处理的个数、内存预算（不等待，503 `busy`）、"能不能用"。这一步还不开接口。
 - 上传的文件头校验改用 `imaging/imagehdr`，删掉 `platform/imagehdr`（先比对两份一致；上传拒收规则不变，upload 相关 API 测试过）。
 - 改硬性规则 11（requirements 第 2 节、CLAUDE.md）：server 可以解码、检测、处理图片，只在图像接口里；不改存着的版本。改 requirements 1.4 的内存目标（图像接口的内存有上限）。
 - Docker 基础镜像要 glibc：在 Linux 上验证 purego 加载推理库（能做就在开发机的 Docker 里试，不行写进遗留）。
-#### [ ] M19-3 imaging：参数加 `seals`，印章增强、文字增强按章框做（设计 5.3）
+#### [x] M19-3 imaging：参数加 `seals`，印章增强、文字增强按章框做（设计 5.3）
 - 先定约定：`seals` 的写法（没有这个键 / `[]` / 框，原图坐标，最多 20 个）写进 requirements 5.12 和 `client/BRIDGE.md`。
 - 引擎：章框从原图坐标换到印章增强这一步（旋转、纠斜、弯曲矫正、裁剪）；印章增强只加深框里的，文字增强框外的红字照常加深；没有 `seals` 时结果和现在逐字节一样。
 - 合成代码：`SealDetector` 接口；有印章增强或文字增强、参数里没有 `seals` 时调它；测不了不写 `seals`、结果里写原因。
 - 可以和 M19-2 同时做（只动 imaging）。
+- **结果**（2871c80）：约定写进 requirements 5.12、`client/BRIDGE.md`：`seals` 没有（或 null）= 照 M18；`[]` = 测过没有章；框 = 整数、≤ 20 个、原图按文件方向转正后的全尺寸坐标。操作结果加 `unavailable`（带 `reason`，只有它带）。edit_ops 各项填满（30 个擦除框、200 点网格、20 个章框）3932 字节 < 4 KiB。
+  - 引擎（`imageedit/seals.go`）：在 Render 里把章框从原图坐标换到印章增强这一步（旋转精确、纠斜取外接框、弯曲矫正按整个网格最大的位移加高，各多 1 px；缩放和裁剪用擦除框同一套），按行存成区间。有 `seals` 时印章增强、去底色"不拉白淡章"、文字增强"不加深印章色"都只在框里；框里印章增强的结果和按颜色的逐字节一样，框外一个字节不变。
+  - 合成：`imageedit.SealDetector`（`DetectSeals(img) (boxes, ok, reason)`，放在 `EnvConfig.Seals`，可为空，不进 `Models`）；`Compose` 签名不变，记了印章增强或文字增强、参数里还没有 `seals`、彩色原图时，按最后的旋转把预览转正交给它，结果换回原图坐标、留分数最高的 20 个。没有检测器 → 不写（客户端现在就是这样，行为不变）；测不了 → 印章增强 `unavailable`，文字增强照 M18；没有章 → 印章增强 `nothing`，只开文字增强时记 `seals: []`。
+  - 测试：`imageedit/seals_test.go`、`imageops/seals_test.go`（解析、换算、框里框外、`[]`、合成的各条规则、真 PNG 走一遍）。M19-1 的逐字节对照重跑 5519 条全部一样（总控复核了结果文件）；imaging、client 的 gofmt、vet（含 windows、linux）、test 过（总控复跑）；截图 m12-image-edit 16/16、m12-image-batch 10/10。
+- **遗留 / 后面要知道的**：检测器接口没有 ctx，服务端、HTTP 的实现自己控制超时（M19-4、M19-6）；客户端的 `detectcache` 对 `DetectSeals` 只是转发，M19-6 按原图缓存（`unavailable` 不缓存）；M18 存过按颜色的印章增强、再修时开了印章或文字增强的页会写上 `seals`，之后按框做（存着的版本不变）；边长 ≥ 10000 像素又各项都填满时 edit_ops 可能略超 4 KiB（实际网格的位移远小于上限，不会遇到）。
 #### [ ] M19-4 server：能力查询、检测接口——印章在哪（设计 5.4）
 - 接口约定（路径、字段、错误码、权限、上限）先写进 requirements 第 8 节给用户看，同意了再做。
 - API 测试：正常（合成的盖章页找到章、红头不当章）、没有章、不认识的 `what`、坏图、太大、没登录、没权限、忙（503 `busy`）、模型用不了时那一项 `unavailable`。

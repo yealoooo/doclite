@@ -29,7 +29,7 @@
 - **存储**：只支持 S3 兼容存储，默认 SeaweedFS。
 - **web**：Vue 3 + Vite + TypeScript + Tailwind 4 + shadcn-vue（reka-ui）+ Pinia + vue-router，npm。**从上一版原样复制过来**（`web/`），接口不变所以基本不用改；只有和桌面客户端打交道的部分（原来调 Tauri）在做客户端时改成调 Wails。本机单独启动（vite dev 或 preview，把 `/api` 代理给 server），只在改界面、跑截图脚本时用；交付不提供网页服务，web 编成产物包嵌进客户端。
 - **client**：Wails v3.1.0（锁死这个版本，M16），Go 1.26（`client/go.mod` 写 `go 1.26.0`、`toolchain go1.26.10`，本机的 Go 1.25 由 `GOTOOLCHAIN=auto` 自动下载 1.26.10，不用升级 Homebrew 的 Go）。界面随客户端打包、版本跟客户端走（M7-6）：web 打出带版本号的产物包（`npm run release`），客户端按 `client/WEB_VERSION` 取产物包嵌进去，不依赖 web 源码；客户端的"服务器地址"是 server 的接口地址（本地 `http://127.0.0.1:9080`），客户端不依赖网页服务。连接服务器、连不上、需要升级几页是客户端自带的。上传队列、热文件夹、本机图片缓存、大图切块、托盘用 Go 写。修图引擎、推理层、模型在共用模块 imaging（见下）里，客户端引用它；推理库 ONNX Runtime 和模型文件嵌在客户端里（放在仓库：`imaging/infer/lib/`、`imaging/docmodel/models/`，来源和校验值见各自的 README），用 purego 调推理库的 C 接口（不用 cgo），推理库不可用时自动类的检测退回规则法。
-- **imaging**（M19-1）：共用模块 `doclite/imaging`，Go 1.25（`imaging/go.mod` 写 `go 1.25.0`，server 也要引用；依赖锁在支持 1.25 的版本：purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0，客户端编译时按 MVS 用它自己更高的版本）。纯库，图进、图或数据出：读文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、推理层（`infer`）、模型的前后处理（`docmodel`）。不管 HTTP、会话、数据库、存储、读配置；**没有全局状态**：模型、内存预算、像素上限由调用方建 `imageedit.Env` 传进去（推理库一个进程只加载一次除外）；给人看的话不写调用方的说法，调用方按错误码换成自己的（客户端在 `client/internal/editenv`）。
+- **imaging**（M19-1）：共用模块 `doclite/imaging`，Go 1.25（`imaging/go.mod` 写 `go 1.25.0`，server 也要引用；依赖锁在支持 1.25 的版本：purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0，客户端编译时按 MVS 用它自己更高的版本）。纯库，图进、图或数据出：读文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、推理层（`infer`）、模型的前后处理（`docmodel`）。不管 HTTP、会话、数据库、存储、读配置；**没有全局状态**：模型、印章检测器（M19-3，可为空）、内存预算、像素上限由调用方建 `imageedit.Env` 传进去（推理库一个进程只加载一次除外）；给人看的话不写调用方的说法，调用方按错误码换成自己的（客户端在 `client/internal/editenv`）。
 - **交付**：只有客户端（Windows 安装包，界面在客户端里），**不提供网页服务和浏览器访问**（用户 2026-10-17）。服务器上用 Docker 跑 server、PostgreSQL、SeaweedFS（可选 portainer），客户是 Windows 服务器上的 WSL2 + Docker，内网离线。打包交付（M8）暂缓，现在只做编译、运行、验证功能；本地验证不用打包（`wails3 task build` 后直接运行）。开发机的 Docker 只用来跑本机 S3（`server/dev/compose.yml`），不做镜像构建。
 
 ## 三个模块
@@ -85,7 +85,7 @@ imaging/                Go 模块 doclite/imaging，共用的纯库（M19-1；se
   imagehdr/               JPEG、PNG、TIFF、BMP、GIF、WebP 文件头解析（不解码像素；server 有一份副本，改动两边同步，M19-2 起只留这份）
   imgdecode/              整张解码、按方向转正铺白（Pixels）、解码的内存估算
   membudget/              内存预算（调用方建，传给要用的地方）
-  imageedit/              修图引擎：参数、按固定顺序生成、编码、自动检测；Env 是运行环境（模型、日志、内存预算、像素上限）
+  imageedit/              修图引擎：参数、按固定顺序生成、编码、自动检测；Env 是运行环境（模型、印章检测器、日志、内存预算、像素上限）
   imageops/               操作列表的解析和合成（Parse、Compose、Prelim）
   infer/                  推理层（purego 调 ONNX Runtime；lib/ 是嵌入的推理库）
   docmodel/               修图用的模型（方向、文字检测）和前后处理（models/ 是嵌入的模型文件）
