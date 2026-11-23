@@ -1014,7 +1014,7 @@
 - `orient.go` 加 `orientCleanVotes = 3`：一张反对票都没有（这个方向上另外两种、另一个方向上全部为 0）时 3 票就够；有反对票的仍按原来的 5 票、3 倍。
 - 验证：`imageedit`、`imageops`、`imagebatch` 测试通过（原有"测不出"的用例都还测不出）；这张图四个方向都测对。只对着这一张真图调过，继续收真实扫描件。
 
-## M18–M20 模型辅助的修图、服务端文字识别、处理流程（规划，用户 2026-11-22）
+## M18–M20 模型辅助的修图、服务端文字识别、处理流程（规划，用户 2026-11-22；服务端图像接口 2026-11-23）
 
 需求 requirements 5.14，设计和分步计划 `docs/design-models-ocr.md`（新会话接手先读它）。
 
@@ -1061,6 +1061,7 @@
 #### [x] M18-4b client：文字增强、`imageops_models`
 - **结果**（8d13ea2）：settings、操作 `text_enhance`（1 位黑白原图 not_applicable）。生成时在这一步的图上用文字检测模型找文字行（全尺寸时按预览的比例先缩小一份给模型，预览和保存找到的行基本一样；最近 8 张图的框按像素散列留着），行里比纸暗 8% 以上的像素按"这一笔有多深"（周围 0.5 mm 内最深处）定倍数加深吸的墨：淡字约 2～3.3 倍、黑字 3%～7%，同一笔倍数一样（轮廓不变、不加粗），彩色同倍数（色相不变）；行外、行里的纸一个字节不变。
   - **偏离约定一处（总控接受，汇总页请用户确认）**：红、品红、紫（印章色）的像素和挨着它们 0.5 mm 的不加深——照字面做，文字行的矩形切过红章，章上出方块。代价：红头字、红笔字不靠文字增强加深（用印章增强）。
+  - **用户 2026-11-23**：只靠颜色分不开印章和红字（红头、红笔字也是红的）→ 服务端检测接口给章框，M19-5 改印章增强、文字增强。
   - 模型用不了：`model_unavailable`（`infer.Error{Reason}` 给不带路径的原因，`imageedit.Models.Available()`）；`imageops_models`、能力 `imageops2`；自检 models 一步顺带生成一次文字增强。`imageedit.Render` 改成返回 error。
   - 耗时（M3 Pro，A4 300 dpi）：全尺寸这一步约 145～170 ms（模型约 100 ms），整页生成 240～300 ms；预览第一次 120～150 ms、框在缓存里 15～20 ms。
   - 对比页 scratchpad `m18-4b/compare/index.html`（汇总页见 M18-5）。
@@ -1076,5 +1077,26 @@
 - **在 main 上**：web 发布（0.1.0）、`client/bin/Doclite` 重编（41.5 MB）；client gofmt、vet（含 windows）、`go test ./...` 过；截图 m12-image-batch、m12-image-edit 全过（文字增强完整流程走通，m17-image-inplace 不再偶发失败），M18-5 时 m2-review 16/16；打包的客户端 `--smoke` 32/32（models 一步 50 ms）。
 - **汇总对比页**：`doclite-project/doclite-m18-compare/index.html`（本机看；含 0068 的图，不外传）。
 - **遗留**：IMG-30 的说明还写着"不能把文件拖进窗口"（M17-10 已能拖）；新清单条目没在打包的客户端里手点；模型用不了时置灰那条在这台 Mac 上测不了；Windows 上推理库、模型都没验证（M8）。
-### [ ] M19 server + web：文字识别入库、全文检索、双层 PDF（先出方案，改规则 11、改表要用户同意）
-### [ ] M20 处理流程（M19 之后，先出方案）
+### M19 服务端图像接口（检测、处理）、文字识别（用户 2026-11-23 定：服务端提供两套图像接口，功能拆开；修图引擎挪到共用模块）
+设计 `docs/design-models-ocr.md` 第 5 节（接口、共用模块、客户端怎么改）、第 6 节（识别）。先后：M19-1 → M19-2 → M19-3 ∥ M19-4 → M19-5；M19-6 起是识别。
+#### [ ] M19-1 imaging + client：共用模块 `imaging`，挪修图引擎、推理层、模型前后处理（设计 5.1）
+- 仓库根下新建 Go 模块 `imaging/`（`doclite/imaging`，尽量 `go 1.25`，见设计 5.1）：`client/internal/imageedit`、`infer`、`docmodel`（连 `lib/`、`models/`）挪过去；client 用 `replace` 引用。client 的行为不变。
+- 改模块规则：CLAUDE.md"三个模块""目录"、requirements 1.3、README（server、client 都可以引用 `imaging`，server 和 client 之间仍互不引用）。
+- 完成标志：client gofmt、vet（含 windows）、`go test ./...` 过；`imaging` 自己的 gofmt、vet、test 过；同一组样本挪前挪后生成的图逐字节一样；修图截图脚本（m12-image-edit、m12-image-batch）、打包的客户端 `--smoke` 过。
+#### [ ] M19-2 imaging + server：服务端推理层、版面模型、改硬性规则 11（设计 5.2）
+- 动手前问用户：版面模型文件约 130 MB，超过 GitHub 单文件 100 MB 的上限，怎么放（设计第 9 节）。
+- Linux x64 推理库（同一个 NuGet 包，核对 SHA-512）；版面模型 PP-DocLayout_plus-L 和 PP-DocLayoutV3 在样本上比（找章：大、小、淡、章压字、蓝、椭圆、方；红头、红笔字、红表格线不能当成章；每页耗时、内存），选一个，放单独的包（客户端不引用）。
+- 改硬性规则 11（requirements 第 2 节、CLAUDE.md）：server 可以解码、检测、处理图片，只在图像接口里；不改存着的版本。
+- server 启动时后台加载推理库、模型；加载不了只记日志，图像接口报 `model_unavailable`。
+#### [ ] M19-3 server：检测接口——印章在哪（设计 5.3）
+- 接口约定（路径、字段、错误码、权限、上限）先写进 requirements 第 8 节给用户看，同意了再做。
+- API 测试：正常（合成的盖章页找到章、红头不当章）、没有章、坏图、太大、没登录、没权限、忙（503 `busy`）。
+#### [ ] M19-4 server：图片处理接口（设计 5.4）
+- 接口约定同 M19-3，先给用户看。
+- API 测试：几组 settings 的结果和 `imaging` 直接生成的逐字节一样；自动类测不出时写进"没做的项"；坏 settings、坏图、太大、权限。
+#### [ ] M19-5 client + web：印章增强、文字增强改用服务端的章框（设计 5.5）
+- 先定约定（`client/BRIDGE.md`：`edit_ops` 里章框的写法、`imageops_models` 加什么、能力名），再分头做 client、web。
+- 印章增强只加深章框里的；文字增强对章框外的红字照常加深；服务端测不了时印章增强置灰写原因；以前存的印章增强照旧按颜色重放。
+- 验收清单 IMG-37、IMG-38 改；对比页给用户看（要真实的盖章页、红头文件）。
+#### [ ] M19-6 起 server + web：文字识别入库、全文检索、双层 PDF（先出方案，改表要用户同意；设计第 6 节）
+### [ ] M20 处理流程（M19 之后，先出方案；用 M19-4 的同一套引擎）
