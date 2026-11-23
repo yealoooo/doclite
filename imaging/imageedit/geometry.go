@@ -211,7 +211,8 @@ func threshold(r *Raster) {
 // 亮度对比度、灰度、锐化见 cleanup.go、seal.go、textenhance.go、adjust.go、sharpen.go）。r 是转正后的原图（全尺寸，或预览用的
 // 缩小图），info 是原图的文件头（宽高是转正后的全尺寸）：
 // 裁剪框、擦除框是全尺寸上的坐标，按比例换算到 r 上（r 是全尺寸时就是原值）；清理、擦除的尺寸按 info.DPI 和缩小的比例换算，
-// 弯曲矫正的网格按比例。beforeCrop 时停在擦除、裁剪之前（修图窗口框选时看的图：转过、纠斜、弯曲矫正之后，不擦、不清理）。
+// 弯曲矫正的网格按比例；章框（M19-3）是原图转正后的坐标，换到印章增强这一步的图上（[Settings.sealZonesAt]）。beforeCrop 时停在
+// 擦除、裁剪之前（修图窗口框选时看的图：转过、纠斜、弯曲矫正之后，不擦、不清理）。
 // 不改 r（没有要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化实际用的阈值（没开为 0）。开了文字增强
 // 而 e 的文字检测模型用不了时返回 model_unavailable（[CodeModelUnavailable]）。
 //
@@ -236,6 +237,10 @@ func (e *Env) Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool
 	if beforeCrop {
 		return r, 0, nil
 	}
+	var seals *sealZones // 没有 seals、没开印章增强和文字增强时不用（nil：按颜色）
+	if st.Seal != nil || st.TextEnhance != nil {
+		seals = st.sealZonesAt(info, r.W, r.H)
+	}
 	if len(st.Erase) > 0 {
 		if !owned {
 			step(r.clone())
@@ -256,7 +261,7 @@ func (e *Env) Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool
 	if !st.hasCleanup() {
 		return r, 0, nil
 	}
-	return e.cleanup(r, owned, st, info, scale)
+	return e.cleanup(r, owned, st, info, scale, seals)
 }
 
 // scaleRect 把全尺寸 gw×gh 上的裁剪框换算到 w×h 的图上：左上取下整、右下取上整（框里的内容不会少），

@@ -105,42 +105,57 @@ func sealChroma(p []byte, n0, n1, n2 int) int {
 	return min(max(n0, n1, n2)-min(n0, n1, n2), int(max(p[0], p[1], p[2]))-int(min(p[0], p[1], p[2])))
 }
 
-// sealEnhance 就地增强印章（算法见文件开头）。r 是 RGB 图，mm 是每毫米的像素数。
-func sealEnhance(r *Raster, level string, mm float64) {
-	if r.Ch != 3 {
+// sealEnhance 就地增强印章（算法见文件开头）。r 是 RGB 图，mm 是每毫米的像素数。zones 是章框（M19-3，seals.go）：不为 nil 时
+// 只改框里的像素（纸色、色度起点仍在整张上估，框里的结果和按颜色时一样），框是空的什么都不改；nil 时整张按颜色。
+func sealEnhance(r *Raster, level string, mm float64, zones *sealZones) {
+	if r.Ch != 3 || zones.empty() {
 		return
 	}
 	base := estimatePaper(r, mm, true).rows(r.W, r.H)
 	lo := sealChromaFloor(r, base)
 	gain := sealGain[level]
+	whole := [][2]int{{0, r.W}}
 	parallelRows(r.H, func(y0, y1 int) {
 		br := base.clone()
 		for y := y0; y < y1; y++ {
+			spans := whole
+			if zones != nil {
+				if spans = zones.rows[y]; len(spans) == 0 {
+					continue
+				}
+			}
 			b := br.at(y)
 			row := r.Pix[y*r.W*3 : (y+1)*r.W*3]
-			for x := 0; x < r.W; x++ {
-				p := row[x*3 : x*3+3]
-				n0, n1, n2 := int(norm(p[0], b[x*4])), int(norm(p[1], b[x*4+1])), int(norm(p[2], b[x*4+2]))
-				mx := max(n0, n1, n2)
-				c := sealChroma(p, n0, n1, n2)
-				if c <= lo || mx <= sealDarkLo {
-					continue
-				}
-				w := sealHue[hue6(n0, n1, n2, mx, mx-min(n0, n1, n2))]
-				w = w * int32(min(256, (c-lo)*256/sealRamp)) >> 8
-				w = w * int32(min(256, (mx-sealDarkLo)*256/(sealDarkHi-sealDarkLo))) >> 8
-				if w == 0 {
-					continue
-				}
-				g := int64(gain[255-min(n0, n1, n2)]) // ×256
-				for k, v := range [3]int{n0, n1, n2} {
-					ink := int64(255 - v)
-					d := (ink - min(255, ink*g>>8)) * int64(w) * int64(b[x*4+k]) // 归一后改的量（变暗为负）× 256 × 纸色（×16）
-					p[k] = byte(min(255, max(0, int64(p[k])+roundDiv(d, 256*255*16))))
-				}
+			for _, sp := range spans {
+				sealRow(row, b, sp[0], sp[1], lo, gain)
 			}
 		}
 	})
+}
+
+// sealRow 增强一行（纸色 b）里 [x0, x1) 的像素（[sealEnhance]）。
+func sealRow(row []byte, b []int32, x0, x1, lo int, gain *[256]int32) {
+	for x := x0; x < x1; x++ {
+		p := row[x*3 : x*3+3]
+		n0, n1, n2 := int(norm(p[0], b[x*4])), int(norm(p[1], b[x*4+1])), int(norm(p[2], b[x*4+2]))
+		mx := max(n0, n1, n2)
+		c := sealChroma(p, n0, n1, n2)
+		if c <= lo || mx <= sealDarkLo {
+			continue
+		}
+		w := sealHue[hue6(n0, n1, n2, mx, mx-min(n0, n1, n2))]
+		w = w * int32(min(256, (c-lo)*256/sealRamp)) >> 8
+		w = w * int32(min(256, (mx-sealDarkLo)*256/(sealDarkHi-sealDarkLo))) >> 8
+		if w == 0 {
+			continue
+		}
+		g := int64(gain[255-min(n0, n1, n2)]) // ×256
+		for k, v := range [3]int{n0, n1, n2} {
+			ink := int64(255 - v)
+			d := (ink - min(255, ink*g>>8)) * int64(w) * int64(b[x*4+k]) // 归一后改的量（变暗为负）× 256 × 纸色（×16）
+			p[k] = byte(min(255, max(0, int64(p[k])+roundDiv(d, 256*255*16))))
+		}
+	}
 }
 
 // sealChromaFloor 是色度的起点 lo（见文件开头第 2 条）：纸面像素色度的 80% 分位 × 2 + 4，限制在 sealLoMin～sealLoMax。

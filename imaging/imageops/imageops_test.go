@@ -21,6 +21,8 @@ type fakeDetector struct {
 	gridAt   func(deg int) *imageedit.Dewarp // 不为 nil 时网格按方向给
 	crop     func(deg int, angle float64) *imageedit.Crop
 	holes    []imageedit.EraseBox
+	seals    *imageedit.SealResult // nil：没有印章检测器（M19-3）
+	sealDeg  int                   // DetectSeals 收到的方向
 	calls    map[string]int
 }
 
@@ -53,6 +55,14 @@ func (f *fakeDetector) DetectCrop(deg int, angle float64, _ *imageedit.Dewarp) *
 func (f *fakeDetector) DetectHoles(int, float64, *imageedit.Dewarp) []imageedit.EraseBox {
 	f.count("holes")
 	return f.holes
+}
+func (f *fakeDetector) DetectSeals(deg int) imageedit.SealResult {
+	f.count("seals")
+	f.sealDeg = deg
+	if f.seals == nil {
+		return imageedit.SealResult{Status: imageedit.SealsNoDetector}
+	}
+	return *f.seals
 }
 
 const w, h = 1000, 1400

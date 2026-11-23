@@ -193,6 +193,11 @@ func (f *fakeDetector) DetectOrient() (int, bool) {
 	return f.orient, f.orientOK
 }
 
+func (f *fakeDetector) DetectSeals(int) SealResult {
+	f.calls = append(f.calls, "seals")
+	return SealResult{Status: SealsNoDetector}
+}
+
 func (f *fakeDetector) DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox {
 	f.calls = append(f.calls, "holes")
 	f.gridSeen = dw

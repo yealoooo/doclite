@@ -232,6 +232,24 @@
 - **什么时候测**：操作列表里有印章增强或文字增强、参数里还没有 `seals` 时，合成代码调传进来的 `SealDetector`（接口在 imaging：客户端的实现
   走 HTTP，服务端的实现直接调版面模型）。它是单独的接口，不加进 `imageedit.Models`（那是本机模型，客户端的 `docmodel` 实现不了找印章）。测不了 → 不写 `seals`（照 M18 的做），那个操作的结果里写原因。
 - 先定约定（参数的写法写进 requirements 5.12 和 `client/BRIDGE.md`），再改引擎；没有 `seals` 时客户端的行为不变。
+- **M19-3 的做法**（`imaging/imageedit/seals.go`、`imaging/imageops/compose.go` 的 `withSeals`）：
+  - 接口 `imageedit.SealDetector`：`DetectSeals(img *Raster) (seals []FoundSeal, ok bool, reason string)`，img 是预览的缩小图按当前的
+    `rotate` 转过、没纠斜（共用的，不能改），框是 img 的像素（可以带小数）加分数；测不了时 ok 为 false、reason 是给人看的原因。
+  - 传法同 M19-1 的模型：调用方建 `imageedit.Env` 时给 `EnvConfig.Seals`（可为 nil，不进 `Models`）。合成时经 `imageedit.Detector` 新加的
+    `DetectSeals(deg) SealResult` 调（预览的检测器实现：转缩小图、调 Env 的检测器、框换回原图坐标、按分数留 20 个；状态
+    `no_detector` / `unavailable` / `detected`），`imageops.Compose` 的签名不变。所以客户端只改了 `detectcache` 的包装（直接转过去，
+    不缓存），M19-6 在那里按原图缓存、在 `editenv` 里装上走 HTTP 的实现；服务端（M19-5）在 `app` 建的 Env 里装上直接调版面模型的实现。
+  - 参数里 `seals` 是 `[]SealBox`，用 `omitzero`：nil 不写，空的写 `[]`（`slices.Clone` 保留"空的"，规整不去掉）。
+  - 换算：旋转精确；纠斜用引擎自己的定点数算转过的矩形的外接框，四边多 1 像素（双线性插值往外带半个像素）；弯曲矫正按整个网格
+    最大的 |dy| 加高再多 1 像素（插值的样条在网格点之间可能略超过网格的值，网格是平滑的，实际超不了多少；按整个网格的最大值本身就
+    比章所在位置的位移宽）；按比例换到这张图上用裁剪框的同一个函数（预览、全尺寸一致）。
+  - 印章增强的纸色、色度起点仍在整张上估：框里的结果和按颜色时逐字节一样，框外一个字节不变。
+  - 合成的细节：只在原图是彩色时找（灰度图印章增强不适用、文字增强的印章色判断只对彩色）；找的时候用叠完所有操作后的 `rotate`；起点
+    已有 `[]` 时印章增强同样记 `nothing`。起点带着 M18 的 `seal`（没有 `seals`）、这次又记了印章增强或文字增强时会写进 `seals`，
+    之后那一档印章增强也只在框里（或者 `[]` 时不加深）——以前存的版本不变，再修时按新的约定生成。
+  - `edit_ops` 每项都写满（30 个擦除框、200 个点的网格全是 ±1000、20 个章框，坐标 4 位数，带 batch_id）是 3932 字节；坐标到 5 位数
+    （边长 ≥ 10000 像素）又都写满时会超过 4 KiB 一点，实际网格的位移远小于 ±1000，不会碰到。
+  - 测试 `imageedit/seals_test.go`、`imageops/seals_test.go`；M19-1 的逐字节对照（5519 条，有模型、没模型各一轮）全部一样。
 
 ### 5.4 能力查询和检测接口（M19-4）
 

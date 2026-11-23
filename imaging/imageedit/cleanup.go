@@ -156,8 +156,9 @@ func pxPerMM(dpi int, scale float64) float64 {
 // 锐化（M14）、二值化，返回结果和二值化实际用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的
 // 缩小图），要就地改时先复制一份（锐化自己读 r 写新图，不用先复制）。info 是原图的文件头（DPI、是不是 1 位黑白），scale 是缩小的
 // 比例。1 位黑白的原图不白化、不做文字增强、不锐化。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做，
-// 印章增强因此不做）；只开了灰度的彩色图在亮度对比度之后才转。只有文字增强会出错（模型用不了：model_unavailable）。
-func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64) (*Raster, int, error) {
+// 印章增强因此不做）；只开了灰度的彩色图在亮度对比度之后才转。只有文字增强会出错（模型用不了：model_unavailable）。seals 是
+// 章框在这张图上的位置（M19-3；nil：参数里没有 seals，按颜色），背景白化保住淡章、印章增强、文字增强不加深印章色都只在框里。
+func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64, seals *sealZones) (*Raster, int, error) {
 	mm, bilevelSrc := pxPerMM(info.DPI, scale), isBilevelSource(info)
 	if st.Binarize != nil && r.Ch == 3 {
 		r, owned = toGray(r), true
@@ -174,14 +175,14 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 			despeckle(r, bg, despeckleMM[*st.Despeckle]*mm, mm)
 		}
 		if whiten {
-			whitenRaster(r, bg, whitenLUT[*st.Whiten], whitenCurve[*st.Whiten].white, seal)
+			whitenRaster(r, bg, whitenLUT[*st.Whiten], whitenCurve[*st.Whiten].white, seal, seals)
 		}
 	}
 	if seal {
-		sealEnhance(r, *st.Seal, mm)
+		sealEnhance(r, *st.Seal, mm, seals)
 	}
 	if text {
-		if err := e.textEnhance(r, *st.TextEnhance, mm, scale, info); err != nil {
+		if err := e.textEnhance(r, *st.TextEnhance, mm, scale, info, seals); err != nil {
 			return nil, 0, err
 		}
 	}
@@ -753,8 +754,8 @@ func (br *bgRows) clone() *bgRows {
 // whitenRaster 就地白化（算法见文件开头）。white 是这一档的白点（有颜色的像素在它附近逐渐也走曲线）。
 // 有颜色的像素三个通道按同一个比例（纸色的亮度）拉亮：色相、饱和度不变。keepSeal（同时开了印章增强，M18-4a）时淡的红、
 // 蓝、紫（色相、色度同印章增强，色度 sealKeepLo 起、再多 sealKeepRamp 算满）不拉白：按纸色各通道归一（去掉纸的黄），留给
-// 印章增强加深；没开印章增强时和原来一样（淡章照旧会被拉白）。
-func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal bool) {
+// 印章增强加深；没开印章增强时和原来一样（淡章照旧会被拉白）。参数里有章框时（M19-3）只在框里（zones）保住淡章，nil 时整张。
+func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal bool, zones *sealZones) {
 	base := bg.rows(r.W, r.H)
 	nc := bg.nc
 	parallelRows(r.H, func(y0, y1 int) {
@@ -769,6 +770,7 @@ func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal
 				continue
 			}
 			row := r.Pix[y*r.W*3 : (y+1)*r.W*3]
+			zc := zones.cursor(y)
 			for x := 0; x < r.W; x++ {
 				p := row[x*3 : x*3+3]
 				n0, n1, n2 := norm(p[0], b[x*nc]), norm(p[1], b[x*nc+1]), norm(p[2], b[x*nc+2])
@@ -789,7 +791,7 @@ func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal
 					}
 				}
 				var keep int // 淡章：0～256
-				if keepSeal {
+				if keepSeal && zc.in(x) {
 					if cs := sealChroma(p, int(n0), int(n1), int(n2)); cs > sealKeepLo {
 						hw := sealHue[hue6(int(n0), int(n1), int(n2), int(max(n0, n1, n2)), c)]
 						keep = int(hw) * min(256, (cs-sealKeepLo)*256/sealKeepRamp) >> 8

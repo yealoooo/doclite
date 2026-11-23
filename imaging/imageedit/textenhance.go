@@ -14,7 +14,9 @@ package imageedit
 //  4. 印章色不算：红、品红、紫（260°～285° 逐渐算满，285°～360°～8° 全算，8°～20° 逐渐减到 0）、色度（同印章增强，[sealChroma]）
 //     过了 textChromaLo 的像素按程度不加深（全算的一点不动），也不算进下面的 D；离这样的像素 textCoreMM 以内的也按它的程度不加深
 //     （章的笔画边上颜色淡、JPEG 色度被平均掉的一圈）。印章几乎总是盖在落款的文字行上，环、星、章上的字一部分落在文字行的矩形里：
-//     加深了会在章上出一块块方的深色。红章、红头的字要加深用印章增强。蓝、黑、灰、铅笔的字照常加深（压在章上、挨着章的笔画不动）；
+//     加深了会在章上出一块块方的深色。红章、红头的字要加深用印章增强。蓝、黑、灰、铅笔的字照常加深（压在章上、挨着章的笔画不动）。
+//     参数里有章框时（M19-3，seals.go）只有框里的印章色这样不加深，框外的红、紫笔画（红头、红笔字）当普通的字加深（色相不变）；
+//     章框是空的时哪里都不算印章色；
 //  5. 笔画的深浅 D：周围 textCoreMM（半径，方形窗口）里、文字行内比门槛深的 a 的最大值，就是这一笔最深的地方。同一笔的边缘和中间
 //     D 一样，所以整笔按同一个倍数加深、轮廓不变；深字旁边的淡边 D 大、倍数小，不会被拉成粗黑边；
 //  6. 倍数：把 D 拉到 D + (255 − D)·t（剩下的白去掉 t），倍数 = 新 D ÷ D，不超过上限：small t = 0.3、上限 2 倍；medium 0.5、3 倍；
@@ -29,7 +31,6 @@ package imageedit
 // 一样。参数是在合成的扫描件上调的（M18-4b），拿到真实的淡字扫描件后重调。
 
 import (
-	"cmp"
 	"hash/maphash"
 	"math"
 	"slices"
@@ -96,8 +97,8 @@ var textGain = func() map[string]*[256]int32 {
 }()
 
 // textEnhance 就地做文字增强（算法见文件开头）。mm 是每毫米的像素数，scale 是 r 相对全尺寸的比例（[Env.Render]），info 是原图的
-// 文件头（按它算预览的比例）。
-func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info imagehdr.Info) error {
+// 文件头（按它算预览的比例）。zones 是章框（M19-3）：不为 nil 时只有框里的印章色不加深，nil 时整张的印章色都不加深。
+func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info imagehdr.Info, zones *sealZones) error {
 	boxes, err := e.textLines(r, scale, info)
 	if err != nil || len(boxes) == 0 {
 		return err
@@ -105,14 +106,15 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 	spans := textSpans(boxes, r.W, r.H)
 	bg := estimateBackground(r, mm).rows(r.W, r.H)
 	rad := max(1, int(math.Round(textCoreMM*mm)))
-	// inkAt 是第 y 行（纸色 b）第 x 个像素的吸墨 a 和按文字加深的程度 keep（0～256：印章色的小，文件开头第 4 条）。
-	inkAt := func(row []byte, b []int32, x int) (int, int) {
+	// inkAt 是第 y 行（纸色 b）第 x 个像素的吸墨 a 和按文字加深的程度 keep（0～256：印章色的小，文件开头第 4 条）。sealy：这个像素
+	// 的印章色算不算（在章框里，或参数里没有章框）。
+	inkAt := func(row []byte, b []int32, x int, sealy bool) (int, int) {
 		if r.Ch == 1 {
 			return 255 - int(norm(row[x], b[x])), 256
 		}
 		p := row[x*3 : x*3+3]
 		a := 255 - int(norm(byte(lumaOf(p[0], p[1], p[2])), b[x*4+3]))
-		if a <= textGate {
+		if a <= textGate || !sealy {
 			return a, 256
 		}
 		n0, n1, n2 := int(norm(p[0], b[x*4])), int(norm(p[1], b[x*4+1])), int(norm(p[2], b[x*4+2]))
@@ -136,9 +138,10 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 			b := br.at(y)
 			row := r.Pix[y*r.W*r.Ch : (y+1)*r.W*r.Ch]
 			out, sout := core[y*r.W:(y+1)*r.W], seal[y*r.W:(y+1)*r.W]
+			zc := zones.cursor(y)
 			for _, sp := range spans[y] {
 				for x := sp[0]; x < sp[1]; x++ {
-					a, keep := inkAt(row, b, x)
+					a, keep := inkAt(row, b, x, zc.in(x))
 					if a <= textGate {
 						continue
 					}
@@ -169,9 +172,10 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 			b := br.at(y)
 			row := r.Pix[y*r.W*r.Ch : (y+1)*r.W*r.Ch]
 			ya, yb := max(0, y-rad), min(r.H-1, y+rad)
+			zc := zones.cursor(y)
 			for _, sp := range spans[y] {
 				for x := sp[0]; x < sp[1]; x++ {
-					a, keep := inkAt(row, b, x)
+					a, keep := inkAt(row, b, x, zc.in(x))
 					if a <= textGate {
 						continue
 					}
@@ -333,19 +337,7 @@ func textSpans(boxes []TextBox, w, h int) [][][2]int {
 		}
 	}
 	for y, s := range spans {
-		if len(s) < 2 {
-			continue
-		}
-		slices.SortFunc(s, func(p, q [2]int) int { return cmp.Compare(p[0], q[0]) })
-		out := s[:1]
-		for _, sp := range s[1:] {
-			if last := &out[len(out)-1]; sp[0] <= last[1] {
-				last[1] = max(last[1], sp[1])
-			} else {
-				out = append(out, sp)
-			}
-		}
-		spans[y] = out
+		spans[y] = mergeSpans(s)
 	}
 	return spans
 }

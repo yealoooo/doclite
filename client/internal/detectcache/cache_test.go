@@ -40,6 +40,10 @@ func (f *fakeDetector) DetectHoles(int, float64, *imageedit.Dewarp) []imageedit.
 	f.count("holes")
 	return nil
 }
+func (f *fakeDetector) DetectSeals(int) imageedit.SealResult {
+	f.count("seals")
+	return imageedit.SealResult{Status: imageedit.SealsNoDetector}
+}
 
 func compose(t *testing.T, ops string, d imageedit.Detector) imageedit.Settings {
 	t.Helper()

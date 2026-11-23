@@ -140,6 +140,9 @@ type Detector interface {
 	DetectCrop(deg int, angle float64, dw *Dewarp) *Crop
 	// DetectHoles 在同 DetectCrop 的图上找装订孔（全尺寸的框，Auto 为 true）；没找到为空。
 	DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox
+	// DetectSeals 用 [Env] 的印章检测器在按 deg 转过、没纠斜的图上找印章（M19-3，seals.go）：框是原图转正后的全尺寸坐标
+	// （settings.seals 的坐标系），分数高的在前、最多 MaxSeals 个。没给检测器、测不了时见 [SealResult]。
+	DetectSeals(deg int) SealResult
 }
 
 // RotateSettings 在 st 上再顺时针转 delta 度（0、90、180、270）：原来有裁剪框、擦除框的，框跟着转（和 web 的 rotateCrop
@@ -306,7 +309,7 @@ func WithCleanup(st Settings, ops Ops, mode imagehdr.ColorMode) Settings {
 }
 
 // Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样，擦除框不看先后，亮度对比度都是 0 和不调一样，弯曲矫正的
-// 网格按值比。批量里一样的页跳过（参数没有变化）。
+// 网格按值比；章框（M19-3）只在开了印章增强或文字增强时比（不看先后，没有和空的不一样）。批量里一样的页跳过（参数没有变化）。
 func Same(a, b Settings) bool {
 	if a.Rotate != b.Rotate || deskewAngle(a.Deskew) != deskewAngle(b.Deskew) || !a.Dewarp.same(b.Dewarp) ||
 		a.Spine != b.Spine {
@@ -345,7 +348,8 @@ func Same(a, b Settings) bool {
 	}
 	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && str(a.Seal) == str(b.Seal) &&
 		str(a.TextEnhance) == str(b.TextEnhance) && adj(a.Adjust) == adj(b.Adjust) &&
-		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize)
+		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize) &&
+		(a.Seal == nil && a.TextEnhance == nil || sameSeals(a.Seals, b.Seals))
 }
 
 // deskewAngle 是纠斜的角度（不纠斜是 0）。
@@ -404,6 +408,7 @@ func (st Settings) clone() Settings {
 		v := *st.TextEnhance
 		out.TextEnhance = &v
 	}
+	out.Seals = slices.Clone(st.Seals) // nil 还是 nil，空的还是空的
 	if st.Adjust != nil {
 		v := *st.Adjust
 		out.Adjust = &v

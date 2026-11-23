@@ -129,3 +129,7 @@ func (c *cachedDetector) DetectHoles(deg int, angle float64, dw *imageedit.Dewar
 		return c.d.DetectHoles(deg, angle, dw)
 	}))
 }
+
+// DetectSeals 不缓存，直接问 d（M19-3：客户端的引擎环境还没有印章检测器，总是 SealsNoDetector；M19-6 接服务端的检测时再定
+// 怎么按原图缓存）。
+func (c *cachedDetector) DetectSeals(deg int) imageedit.SealResult { return c.d.DetectSeals(deg) }

@@ -13,12 +13,16 @@ const (
 	StatusApplied       = "applied"
 	StatusNothing       = "nothing"        // 自动的没测出东西
 	StatusNotApplicable = "not_applicable" // 对这张图没有意义，或这一页跳过了的【手动】操作
+	// StatusUnavailable：要的检测这张图测不了（M19-3：印章检测器测不了时的印章增强），这一步跳过、不写进参数，Reason 写原因。
+	StatusUnavailable = "unavailable"
 )
 
-// Result 是一个操作的结果：Value 是测出的角度（orient、deskew）、实际用的阈值（binarize，由画预览的一方填），其余 nil。
+// Result 是一个操作的结果：Value 是测出的角度（orient、deskew）、实际用的阈值（binarize，由画预览的一方填），其余 nil；
+// Reason 只有 unavailable 才有（给人看的原因）。
 type Result struct {
 	Status string   `json:"status"`
 	Value  *float64 `json:"value"`
+	Reason string   `json:"reason,omitempty"`
 }
 
 func applied() Result { return Result{Status: StatusApplied} }
@@ -138,9 +142,10 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 }
 
 // Compose 把一串操作依次叠到一页当前的参数 cur 上（BRIDGE.md"合成"）。w×h 是转正后原图的全尺寸，mode 是原图的颜色，
-// d 是这张图的检测器（自动的由它测；要结果稳定用 [Cache.Detector] 包一层）。manual 为 false 时跳过带【手动】的操作
-// （批量里不是 current 的页）。返回合成后的参数（规整的写法，过了 Check）和每个操作的结果（和 ops 一一对应）；框出了图、
-// 手画的框交集为空、手画的擦除框太多是 [*Error]（自动的不报错：记 nothing 或丢掉多出的）。不改 cur。
+// d 是这张图的检测器（自动的由它测，印章也由它找（[imageedit.Detector.DetectSeals]，用的是建它的 Env 里的印章检测器）；要结果
+// 稳定由调用方包一层缓存）。manual 为 false 时跳过带【手动】的操作（批量里不是 current 的页）。返回合成后的参数（规整的写法，
+// 过了 Check）和每个操作的结果（和 ops 一一对应）；框出了图、手画的框交集为空、手画的擦除框太多是 [*Error]（自动的不报错：记
+// nothing 或丢掉多出的）。不改 cur。印章增强、文字增强和章框（settings.seals）的规则见 [withSeals]。
 func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode imagehdr.ColorMode,
 	d imageedit.Detector) (imageedit.Settings, []Result, error) {
 	st := cur.Clone()
@@ -175,6 +180,7 @@ func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode image
 			}
 		}
 	}
+	st = withSeals(cur, st, ops, results, mode, d)
 	if len(st.Erase) == 0 {
 		st.Erase = nil
 	}
@@ -182,6 +188,66 @@ func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode image
 		return imageedit.Settings{}, nil, invalid("%v", err)
 	}
 	return st, results, nil
+}
+
+// withSeals 按章框收尾印章增强、文字增强（M19-3；BRIDGE.md"合成"）。st 是叠完操作之后的参数（调用方自己的副本），results
+// 是各操作的结果（就地改）。记下了（applied）印章增强或文字增强、参数里还没有 seals、原图是彩色的时候，用 d 在按最后的旋转转正
+// 的图上找印章：
+//   - 没有印章检测器 → 照 M18（不写 seals，印章增强按颜色）；
+//   - 测不了 → 印章增强记 unavailable（带原因）、不写进参数（seal 回到 cur 的），文字增强照 M18 做、不写 seals；
+//   - 找到了框 → 写进 seals；
+//   - 测了、没有章 → 印章增强记 nothing、不写进参数；记下了文字增强时写 `seals: []`（红字当普通的字加深），否则不写。
+//
+// 参数里已经有 seals（cur 带来的）时不再找；那是空的（测过、没有章）时印章增强同样记 nothing、不写进参数。
+func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, mode imagehdr.ColorMode,
+	d imageedit.Detector) imageedit.Settings {
+	recorded := func(typ string) bool {
+		for i, op := range ops {
+			if op.Type == typ && results[i].Status == StatusApplied {
+				return true
+			}
+		}
+		return false
+	}
+	seal, text := recorded(TypeSeal), recorded(TypeTextEnhance)
+	if !seal && !text {
+		return st
+	}
+	// dropSeal：印章增强的操作都记成 res、不写进参数。
+	dropSeal := func(res Result) {
+		for i, op := range ops {
+			if op.Type == TypeSeal && results[i].Status == StatusApplied {
+				results[i] = res
+			}
+		}
+		st.Seal = nil
+		if cur.Seal != nil {
+			v := *cur.Seal
+			st.Seal = &v
+		}
+	}
+	if st.Seals == nil && mode == imagehdr.ColorColor {
+		found := d.DetectSeals(st.Rotate)
+		switch found.Status {
+		case imageedit.SealsUnavailable:
+			if seal {
+				dropSeal(Result{Status: StatusUnavailable, Reason: found.Reason})
+			}
+			return st
+		case imageedit.SealsDetected:
+			if len(found.Boxes) > 0 || text {
+				st.Seals = append([]imageedit.SealBox{}, found.Boxes...) // 没有章时是空的（不是 nil）
+			}
+			if len(found.Boxes) == 0 && seal {
+				dropSeal(nothing())
+			}
+			return st
+		}
+	}
+	if st.Seals != nil && len(st.Seals) == 0 && seal {
+		dropSeal(nothing())
+	}
+	return st
 }
 
 // geometry 做要看图、改几何的操作。st 是调用方自己的副本，可以改。
