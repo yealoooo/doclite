@@ -192,7 +192,7 @@ func TestDespeckleLimits(t *testing.T) {
 	}
 }
 
-// 估算（Source.Estimate）覆盖和边长成正比的缓冲：极宽、很矮的灰度 PNG 开锐化、弯曲矫正时，整张生成实际分配的不超过估算；A4 的
+// 估算（Source.Estimate）覆盖和边长成正比的缓冲：极宽、很矮的灰度 PNG 开锐化、弯曲矫正、二值化、背景白化时，整张生成实际分配的不超过估算；A4 的
 // 估算不受影响（见 TestEstimate* 和 M19-1 的对照）。
 func TestEstimateLines(t *testing.T) {
 	dir := t.TempDir()
@@ -219,6 +219,8 @@ func TestEstimateLines(t *testing.T) {
 		{Sharpen: level("large")},
 		{Dewarp: &Dewarp{Cols: 2, Rows: 2, DY: []int{10, 0, 0, -10}}},
 		{Dewarp: &Dewarp{Cols: 2, Rows: 2, DY: []int{10, 0, 0, -10}}, Sharpen: level("small"), Rotate: 180},
+		{Binarize: &Binarize{}},
+		{Whiten: level("medium")},
 	} {
 		need := src.Estimate(OutputFor(src.Info, st), st)
 		var p *Product

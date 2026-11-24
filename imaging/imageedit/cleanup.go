@@ -800,6 +800,18 @@ func (br *bgRows) at(y int) []int32 {
 	return br.px
 }
 
+// paperRowBuffers 是 w×h 的图上逐行取纸色（[background.rows]：去噪点、背景白化、印章增强、文字增强、自动二值化用）时和边长成正比的
+// 缓冲一共的字节，内存估算用（M21-4 审查：极宽很矮、极高很窄的图上它比图本身大得多）：每列、每行的插值位置和权重（各 8 字节），每段
+// （最多 8 段同时）一行纸色（每列最多 4 个通道 × 4 字节）；二值化（binarize.go）每段另有一行列和、平方和（每列 8 字节）。
+func paperRowBuffers(w, h int, binarize bool) int64 {
+	workers := int64(min(8, (h+63)/64))
+	per := 16 * int64(w)
+	if binarize {
+		per += 8 * int64(w)
+	}
+	return 8*int64(w) + 8*int64(h) + workers*per
+}
+
 func (br *bgRows) clone() *bgRows {
 	return &bgRows{bg: br.bg, xi: br.xi, xw: br.xw, yi: br.yi, yw: br.yw}
 }

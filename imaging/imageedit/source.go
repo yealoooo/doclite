@@ -82,8 +82,9 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 			clean += px
 		}
 	}
-	// 和边长成正比的缓冲（弯曲矫正每行每列的插值记录、锐化每段的模糊缓冲；M19-5 审查）：正常的页只有几百 KB 到几 MB，在固定
-	// 余量里；极宽、极高的图超出余量的部分另加（同 ×2）。旋转之后的尺寸是上限（裁掉只会更小）。
+	// 和边长成正比的缓冲（弯曲矫正每行每列的插值记录、锐化每段的模糊缓冲，M19-5 审查；逐行取纸色、二值化每段的列和，M21-4
+	// 审查）：正常的页只有几百 KB 到几 MB，在固定余量里；极宽、极高的图超出余量的部分另加（同 ×2）。旋转之后的尺寸是上限（裁掉
+	// 只会更小）。几步不同时用这些缓冲，取大的。
 	gw, gh := GeometrySize(s.Info.Width, s.Info.Height, st.Rotate)
 	var lines int64
 	if d := st.Dewarp; d != nil {
@@ -91,6 +92,9 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 	}
 	if st.Sharpen != nil && !isBilevelSource(s.Info) {
 		lines = max(lines, sharpenBuffers(gw, gh, *st.Sharpen, s.Info.DPI))
+	}
+	if st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.TextEnhance != nil || st.Binarize != nil {
+		lines = max(lines, paperRowBuffers(gw, gh, st.Binarize != nil))
 	}
 	return max(s.src.DecodeEstimate()+2*work, 2*max(geo, encode, clean)+16<<20+model+imgdecode.BeyondSlack(2*lines))
 }

@@ -396,7 +396,7 @@
   - imaging（只加导出，已有函数的行为不变）：`imageops.NewJob(env, 原图路径, 现在的参数, ops)` → `Job.Need()`（就是 `Env.Generate`
     自己占预算的数）→ `Job.Run(ctx)` → `Processed{Product, Results}`。做法同客户端批量处理的 `generateAndDeliver`：`Prelim` 定初始参数
     → `Env.Generate`，`Prepare` 里在缩小图上 `Compose`（`manual = true`，同单页编辑；检测器是 `Preview.Detector()`，不缓存；印章用 Env
-    的检测器）；`binarize` 的 `value` 填全尺寸生成实际用的阈值。为它加的导出：`Source.GenerateEstimate(st, withPrepare)`（`Generate`
+    的检测器）；`binarize` 的 `value` 填全尺寸生成时的阈值（手动是参数里的；自动是整页一个阈值的等价值，M21-4 起实际按局部定，见 requirements 5.14）。为它加的导出：`Source.GenerateEstimate(st, withPrepare)`（`Generate`
     改用它算，数不变）、`Env.TextEnhanceAvailable()`（和生成时报 `model_unavailable` 同一个判断、同样的话）、`imageedit.UnknownSettingsKeys`
     （按 `Settings` 的 JSON 标签逐层找不认识的键，大小写同 encoding/json；`ParseSettings` 本来就拒绝未知键，只是说不出是哪个）。
     `Compose` 的循环挪进内部的 `composeSkip`（多一个"这一步跳过、结果记什么"的参数；`Compose` 照旧只跳过批量里非 current 页的【手动】操作）。
