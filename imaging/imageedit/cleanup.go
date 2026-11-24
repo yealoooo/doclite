@@ -34,7 +34,7 @@ package imageedit
 // 去掉约 1500 处斑，没有碰到字和标点（满纸麻点的图纸上，密的一片和图上的网纹分不开，照旧不去）。
 //
 // 有照片框时（M21-3，photos.go）：纸色里和框重叠的格子当作不知道（由框外的纸色补上），去噪点不改框里的像素，背景白化在框里只按
-// 纸色归一（和纸一样亮的照常白化）。没有照片框时和原来逐字节一样。
+// 纸色归一（和纸一样亮的照常白化），二值化在框里用误差扩散的点（M21-4，binarize.go）。没有照片框时去噪点、背景白化和原来逐字节一样。
 //
 // 背景白化（[whitenRaster]）：每个像素各通道除以纸色（归一，纸面变成 255），按这一档的曲线把浅色拉到白：归一后 ≥ 白点的
 // 变 255，≤ 拐点的乘一个系数（压暗一点，字更黑），之间用三次 Hermite 曲线平滑接上（小：白点 242、拐点 190、不压暗；
@@ -43,9 +43,9 @@ package imageedit
 // 归一后亮度接近、超过白点的（纸上很浅的黄斑）不管有没有颜色都走曲线（所以很淡的章也会被拉白；同时开了印章增强时淡的红、
 // 蓝、紫不拉白，留给印章增强，M18-4a）。灰度图只有曲线；1 位黑白的原图不白化。
 //
-// 二值化（[binarize]）：在前面几步之后的亮度上，亮度 < 阈值的变黑、其余变白；阈值 0 = 自动：Otsu，但不低于纸面亮度
-// （亮度的中位数）的 3/4（Otsu 偏向字那一边，浅色字、细笔画会断；透印约是纸面的 8 成，仍是白的）。彩色图先按
-// 0.299/0.587/0.114 转灰度（和解码成灰度同一个公式），红章会变黑。
+// 二值化（[binarize]，binarize.go）：在前面几步之后的亮度上，手动是整页一个阈值，亮度 < 阈值的变黑、其余变白；自动（M21-4）按
+// 纸色归一后用局部的阈值（Sauvola）定，照片框里用误差扩散的点（自动、手动都是）。彩色图先按 0.299/0.587/0.114 转灰度（和解码成灰度
+// 同一个公式），红章会变黑。
 
 import (
 	"math"
@@ -118,7 +118,8 @@ const (
 	despeckleBlobArea  = 32
 	despeckleWorkPerPx = 64
 
-	// autoPaper：自动阈值不低于纸面亮度（亮度的中位数）× autoPaper/256（Otsu 在浅色字上切得太低）。
+	// autoPaper：整页一个阈值（[globalThreshold]：自动二值化返回的阈值、按纸色归一后的整页阈值）不低于纸面亮度（亮度的中位数）
+	// × autoPaper/256（Otsu 在浅色字上切得太低）。
 	autoPaper = 192
 
 	// chromaLo、chromaHi：归一后各通道最大减最小 ≤ chromaLo 算没有颜色（走曲线），≥ chromaHi 算有颜色（保持）。
@@ -190,12 +191,13 @@ func algorithmDPI(dpi int) int {
 }
 
 // cleanup 按 st 在 r 上依次去噪点、背景白化、印章增强（M18-4a）、文字增强（M18-4b）、亮度对比度（M13）、灰度（M13）、
-// 锐化（M14）、二值化，返回结果和二值化实际用的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的
+// 锐化（M14）、二值化，返回结果和二值化的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的
 // 缩小图），要就地改时先复制一份（锐化自己读 r 写新图，不用先复制）。info 是原图的文件头（DPI、是不是 1 位黑白），scale 是缩小的
 // 比例。1 位黑白的原图不白化、不做文字增强、不锐化。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做，
 // 印章增强因此不做）；只开了灰度的彩色图在亮度对比度之后才转。只有文字增强会出错（模型用不了：model_unavailable）。seals 是
 // 章框在这张图上的位置（M19-3；nil：参数里没有 seals，按颜色），背景白化保住淡章、印章增强、文字增强不加深印章色都只在框里。
-// photos 是照片框在这张图上的位置（M21-3；nil：没有照片框，照旧），纸色、去噪点、背景白化按它保住照片（见文件开头）。
+// photos 是照片框在这张图上的位置（M21-3；nil：没有照片框，照旧），纸色、去噪点、背景白化按它保住照片（见文件开头），二值化在框里
+// 用误差扩散的点（M21-4，binarize.go）。返回的阈值：手动是参数里的，自动是整页一个阈值的等价值（切到手动时的起点）。
 func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64, seals *sealZones,
 	photos *photoZones) (*Raster, int, error) {
 	mm, bilevelSrc := pxPerMM(info.DPI, scale), isBilevelSource(info)
@@ -238,7 +240,11 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 	}
 	t := 0
 	if b := st.Binarize; b != nil {
-		t = binarize(r, b.Threshold)
+		if bilevelSrc {
+			t = binarizeGlobal(r, b.Threshold) // 原图本来就是黑白的：整页一个阈值，结果和原图一样（binarize.go）
+		} else {
+			t = binarize(r, b.Threshold, mm, photos)
+		}
 	}
 	return r, t, nil
 }
@@ -1503,26 +1509,6 @@ func fillComponent(r *Raster, labels []int32, id int32, c component, bg *backgro
 		copy(r.Pix[k*ch:k*ch+ch], col[:ch])
 		labels[k] = 0
 	}
-}
-
-// binarize 就地二值化灰度图：亮度 < 阈值的变黑（0），其余变白（255）。threshold 0 = 自动（Otsu）。返回用的阈值。
-func binarize(r *Raster, threshold int) int {
-	t := threshold
-	if t == 0 {
-		h := histogram(r.Pix)
-		t = max(otsu(h), (percentile(h, 0.5)*autoPaper+128)>>8)
-	}
-	parallelRows(r.H, func(y0, y1 int) {
-		row := r.Pix[y0*r.W : y1*r.W]
-		for i, v := range row {
-			if int(v) < t {
-				row[i] = 0
-			} else {
-				row[i] = 255
-			}
-		}
-	})
-	return t
 }
 
 // isBilevelSource：原图是 1 位黑白（不白化、不锐化、不做书脊阴影）。

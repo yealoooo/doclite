@@ -230,7 +230,7 @@ const MODES: { key: CropMode; label: string }[] = [
   { key: 'cut', label: '裁掉' },
   { key: 'fill', label: '涂白' },
 ]
-/** 黑白：自动 ↔ 手动（手动从这次预览实际用的阈值起）。 */
+/** 黑白：自动 ↔ 手动（手动从这次预览的阈值起：自动时是整页一个阈值的等价值，实际按局部定）。 */
 function setThresholdMode(r: OpRow, index: number, manual: boolean) {
   if (r.op.type !== 'binarize' || r.op.threshold > 0 === manual) return
   const used = ed.shown.value?.results[index]?.value

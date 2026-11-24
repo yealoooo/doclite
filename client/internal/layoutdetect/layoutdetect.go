@@ -75,7 +75,7 @@ const (
 )
 
 // 给人看的印章的原因（imageops_seals 的回答、印章增强的 unavailable；BRIDGE.md"找印章"的实现说明）。照片的同样的原因把"印章"
-// 换成"照片"，不给人看（背景白化照常做），只写日志。
+// 换成"照片"，不给人看（背景白化、二值化照常做），只写日志。
 var (
 	ReasonNoServer  = whyNoServer.of("印章")
 	ReasonNoLogin   = whyNoLogin.of("印章")

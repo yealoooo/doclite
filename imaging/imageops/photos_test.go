@@ -16,7 +16,7 @@ import (
 	"doclite/imaging/membudget"
 )
 
-// 合成和照片框（M21-3，假检测器）：记下了背景白化、参数里还没有 photos、原图不是 1 位黑白时找一次；找到了写进 photos，没有照片写
+// 合成和照片框（M21-3，假检测器）：记下了背景白化或二值化（M21-4）、参数里还没有 photos、原图不是 1 位黑白时找一次；找到了写进 photos，没有照片写
 // `[]`，测不了、没有检测器不写（背景白化照常 applied、不带原因）；起点已经有 photos 不再找；同时要找章时只问一次；找的时候用最后的
 // 方向。
 func TestComposePhotos(t *testing.T) {
@@ -57,6 +57,10 @@ func TestComposePhotos(t *testing.T) {
 			imagehdr.ColorColor, found, 0, 0, nil, []string{"applied"}},
 		{"章和照片一起找", imageedit.Settings{}, `[{"type":"seal","level":"medium"},{"type":"whiten","level":"medium"}]`,
 			imagehdr.ColorColor, found, 1, 1, boxes, []string{"applied", "applied"}},
+		{"二值化也找", imageedit.Settings{}, `[{"type":"binarize","threshold":0}]`, imagehdr.ColorGray, found, 1, 1, boxes,
+			[]string{"applied"}},
+		{"1 位黑白的二值化不找", imageedit.Settings{}, `[{"type":"binarize","threshold":0}]`, imagehdr.ColorBW, found, 0, 0, nil,
+			[]string{"applied"}},
 	} {
 		d := &fakeDetector{photos: tc.photos, seals: seals}
 		st, res := compose(t, tc.cur, tc.ops, true, tc.mode, d)
@@ -84,10 +88,12 @@ func TestComposePhotos(t *testing.T) {
 	if d.sealDeg != 270 {
 		t.Errorf("应当在最后的方向（270）上找，得到 %d", d.sealDeg)
 	}
-	// 批量（BatchOps）的背景白化每页同样找。
-	m := imageedit.Merge(imageedit.Settings{}, imageedit.Ops{Whiten: str("medium")}, w, h, imagehdr.ColorColor, &fakeDetector{photos: found})
-	if !reflect.DeepEqual(m.Photos, boxes) {
-		t.Errorf("批量：photos = %v", m.Photos)
+	// 批量（BatchOps）的背景白化、二值化每页同样找。
+	for _, ops := range []imageedit.Ops{{Whiten: str("medium")}, {Binarize: &imageedit.Binarize{}}} {
+		m := imageedit.Merge(imageedit.Settings{}, ops, w, h, imagehdr.ColorColor, &fakeDetector{photos: found})
+		if !reflect.DeepEqual(m.Photos, boxes) {
+			t.Errorf("批量：photos = %v", m.Photos)
+		}
 	}
 	if m := imageedit.Merge(imageedit.Settings{}, imageedit.Ops{Whiten: str("medium")}, w, h, imagehdr.ColorColor,
 		&fakeDetector{photos: down}); m.Photos != nil || m.Whiten == nil {

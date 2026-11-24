@@ -749,7 +749,7 @@ func (s *Shell) opsPreview(ctx context.Context, src opsSource, rawOps json.RawMe
 	if res.Preview, err = e.renderPreview(pg.pv, after, false, pg.cached, stillLatest); err != nil {
 		return nil, err
 	}
-	// binarize 的 value 是这次预览实际用的阈值。
+	// binarize 的 value 是这次预览的阈值（自动时是整页一个阈值的等价值）。
 	if t := res.Preview.BinarizeThreshold; t != nil {
 		for i, op := range ops {
 			if op.Type == imageops.TypeBinarize {

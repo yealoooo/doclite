@@ -346,8 +346,8 @@ func lightest(r *Raster, x0, y0, x1, y1 int) int {
 	return m
 }
 
-// 二值化：自动阈值（Otsu，不低于纸面的 3/4）和手动阈值；结果只有黑白；彩色原图开了二值化存成 1 位 TIFF G4（M14），
-// 预览给出这次用的阈值。
+// 二值化：自动（M21-4 起按局部定，返回整页一个阈值的等价值：Otsu，不低于纸面的 3/4）和手动阈值；黑字、浅色字黑，纸面白；结果
+// 只有黑白；彩色原图开了二值化存成 1 位 TIFF G4（M14），预览给出阈值。局部阈值、照片框里的点见 binarize_test.go。
 func TestBinarize(t *testing.T) {
 	src := plain(300, 200, 230)
 	rect(src, 20, 20, 280, 40, 30)    // 黑字
@@ -355,7 +355,7 @@ func TestBinarize(t *testing.T) {
 	info := imagehdr.Info{Width: 300, Height: 200, ColorMode: imagehdr.ColorGray}
 	out, thr, _ := plainEnv.Render(src, Settings{Binarize: &Binarize{}}, info, false)
 	if thr < 161 || thr > 230 {
-		t.Fatalf("自动阈值 %d，应在浅色字和纸面之间", thr)
+		t.Fatalf("自动返回的阈值 %d，应在浅色字和纸面之间", thr)
 	}
 	for _, v := range out.Pix {
 		if v != 0 && v != 255 {

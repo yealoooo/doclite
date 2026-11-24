@@ -39,7 +39,7 @@ type Job struct {
 }
 
 // Processed 是 [Job.Run] 的结果：生成的图（Product.Data，Settings 是合成后的参数，可以直接当 edit_ops 的 settings 存）和每个
-// 操作的结果（和 ops 一一对应；binarize 的 Value 是实际用的阈值）。
+// 操作的结果（和 ops 一一对应；binarize 的 Value 是阈值，自动时是整页一个阈值的等价值）。
 type Processed struct {
 	*imageedit.Product
 	Results []Result
@@ -54,8 +54,8 @@ type Processed struct {
 //     model_unavailable；生成时模型才出错（"没有跑出结果"）也这样，去掉它重做一次（[Job.Run]）。cur 里本来就有文字增强时
 //     生不成图：模型用不了（没装、加载不了）的 NewJob 就报 imageedit 的 model_unavailable（不用先占内存、解码、找印章），生成时
 //     才出错的 [Job.Run] 报；
-//   - 印章增强要 Env 的版面检测器（只在合成时找，[Compose]）：测不了时记 unavailable（M19-3）；背景白化的照片框也由它找，测不了照常
-//     白化（M21-3）；
+//   - 印章增强要 Env 的版面检测器（只在合成时找，[Compose]）：测不了时记 unavailable（M19-3）；背景白化、二值化的照片框也由它找，测不了
+//     照常白化、二值化（M21-3、M21-4）；
 //   - 自动摆正、纠斜、去黑边用模型更准，用不了时用规则法（同客户端），照常 applied / nothing；去装订孔、展平书页、去书脊阴影、
 //     去噪点、背景白化、锐化等不用模型。
 func NewJob(env *imageedit.Env, path string, cur imageedit.Settings, ops []Op) (*Job, error) {
@@ -100,14 +100,14 @@ func (j *Job) Info() imagehdr.Info { return j.src.Info }
 func (j *Job) Initial() imageedit.Settings { return j.initial }
 
 // NeedsLayout：合成时可能要版面检测（找印章：彩色原图、起点没有 seals、有印章增强或做得了的文字增强；找照片：不是 1 位黑白、起点
-// 没有 photos、有背景白化）。宁可多说：说了要而合成时没用上，只是多读一次缩小图。
+// 没有 photos、有背景白化或二值化）。宁可多说：说了要而合成时没用上，只是多读一次缩小图。
 func (j *Job) NeedsLayout() bool {
 	mode := j.src.Info.ColorMode
 	has := func(typ string) bool {
 		return slices.ContainsFunc(j.ops, func(op Op) bool { return op.Type == typ })
 	}
 	seals := mode == imagehdr.ColorColor && j.cur.Seals == nil && (has(TypeSeal) || has(TypeTextEnhance) && j.noText == "")
-	photos := mode != imagehdr.ColorBW && j.cur.Photos == nil && has(TypeWhiten)
+	photos := mode != imagehdr.ColorBW && j.cur.Photos == nil && (has(TypeWhiten) || has(TypeBinarize))
 	return seals || photos
 }
 
@@ -180,7 +180,7 @@ func (j *Job) generate(ctx context.Context) (*Processed, error) {
 	if err != nil {
 		return nil, err
 	}
-	// binarize 的 value 是实际用的阈值（同客户端的预览；这里是全尺寸生成用的）。
+	// binarize 的 value 是阈值（同客户端的预览；这里是全尺寸上算的；自动时是整页一个阈值的等价值，实际按局部定，M21-4）。
 	if p.Settings.Binarize != nil {
 		for i, op := range j.ops {
 			if op.Type == TypeBinarize {

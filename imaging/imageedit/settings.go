@@ -64,8 +64,9 @@ type Settings struct {
 	// 全图按颜色加深，文字增强印章色都不加深）；空的 = 测过、没有章（印章增强什么都不加深，文字增强红字当普通的字加深）；有框 =
 	// 印章增强只加深框里的，文字增强只有框里的印章色不加深。nil 和空的意思不一样：空的照样写成 `[]`（omitzero），规整时不变成 nil。
 	Seals []SealBox `json:"seals,omitzero"`
-	// Photos 是照片框（M21-3，photos.go）：背景白化、去噪点按它保住照片（框里不拉白、不去噪点）。写法、坐标系同 Seals，最多
-	// MaxPhotos 个。nil（不写）= 没测过，空的 = 测过、没有照片，两种生成的结果一样（白化照旧）；空的照样写成 `[]`（omitzero）。
+	// Photos 是照片框（M21-3，photos.go）：背景白化、去噪点按它保住照片（框里不拉白、不去噪点），二值化在框里用误差扩散的点（M21-4）。
+	// 写法、坐标系同 Seals，最多 MaxPhotos 个。nil（不写）= 没测过，空的 = 测过、没有照片，两种生成的结果一样（白化、二值化照旧）；
+	// 空的照样写成 `[]`（omitzero）。
 	Photos []PhotoBox `json:"photos,omitzero"`
 	// Adjust 是亮度、对比度（M13，各 −100～100）：两项都是 0 时规整成 nil（不写）。
 	Adjust *Adjust `json:"adjust,omitempty"`

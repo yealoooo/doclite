@@ -208,14 +208,14 @@ func threshold(r *Raster) {
 
 // Render 按固定顺序生成：旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 → 印章增强 → 文字增强 →
 // 亮度对比度 → 灰度 → 锐化 → 二值化（弯曲矫正见 dewarp.go，擦除见 erase.go，书脊阴影见 spine.go，清理、印章增强、文字增强、
-// 亮度对比度、灰度、锐化见 cleanup.go、seal.go、textenhance.go、adjust.go、sharpen.go）。r 是转正后的原图（全尺寸，或预览用的
-// 缩小图），info 是原图的文件头（宽高是转正后的全尺寸）：
+// 亮度对比度、灰度、锐化、二值化见 cleanup.go、seal.go、textenhance.go、adjust.go、sharpen.go、binarize.go）。r 是转正后的
+// 原图（全尺寸，或预览用的缩小图），info 是原图的文件头（宽高是转正后的全尺寸）：
 // 裁剪框、擦除框是全尺寸上的坐标，按比例换算到 r 上（r 是全尺寸时就是原值）；清理、擦除的尺寸按 info.DPI 和缩小的比例换算，
 // 弯曲矫正的网格按比例；章框（M19-3）、照片框（M21-3）是原图转正后的坐标，换到裁剪之后的图上（[Settings.sealZonesAt]、
 // [Settings.photoZonesAt]）。beforeCrop 时停在
 // 擦除、裁剪之前（修图窗口框选时看的图：转过、纠斜、弯曲矫正之后，不擦、不清理）。
-// 不改 r（没有要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化实际用的阈值（没开为 0）。开了文字增强
-// 而 e 的文字检测模型用不了时返回 model_unavailable（[CodeModelUnavailable]）。
+// 不改 r（没有要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化的阈值（没开为 0；自动时是整页一个阈值的
+// 等价值，实际按局部定，见 binarize.go）。开了文字增强而 e 的文字检测模型用不了时返回 model_unavailable（[CodeModelUnavailable]）。
 //
 // 每一步生成新的一张时，上一步的图就不再引用（调用方也不再用 r 时可以回收），所以同时存活的最多是两张（[Source.Estimate]）；
 // owned 记着当前的图是不是 Render 自己生成的（是才能就地改）。
@@ -242,8 +242,8 @@ func (e *Env) Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool
 	if st.Seal != nil || st.TextEnhance != nil {
 		seals = st.sealZonesAt(info, r.W, r.H)
 	}
-	var photos *photoZones // 没有照片框、没开背景白化和去噪点时不用（nil：照旧）
-	if st.Whiten != nil || st.Despeckle != nil {
+	var photos *photoZones // 没有照片框、没开背景白化、去噪点、二值化时不用（nil：照旧）
+	if st.Whiten != nil || st.Despeckle != nil || st.Binarize != nil {
 		photos = st.photoZonesAt(info, r.W, r.H, pxPerMM(info.DPI, scale))
 	}
 	r, owned = eraseCrop(r, owned, st, info, gw, gh, scale)

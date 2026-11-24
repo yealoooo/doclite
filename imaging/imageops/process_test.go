@@ -109,7 +109,7 @@ func resultsJSON(r []Result) string {
 }
 
 // 按操作列表生成（M19-5）：结果和"客户端的做法"（Prelim → Generate，Prepare 里 Compose）逐字节一样，参数、每步的结果也一样
-// （binarize 的 value 是实际用的阈值）；Need 就是 Generate 占预算的数（预算正好够能做，少一个字节 too_large）；合成后的参数原样
+// （binarize 的 value 是阈值）；Need 就是 Generate 占预算的数（预算正好够能做，少一个字节 too_large）；合成后的参数原样
 // 当起点、操作为空再生成，出同一张图。
 func TestProcess(t *testing.T) {
 	path := procPage(t, 600, 800)
@@ -331,6 +331,8 @@ func TestJobPreDetect(t *testing.T) {
 		{`[{"type":"whiten","level":"small"}]`, imageedit.Settings{Photos: []imageedit.PhotoBox{}}, false},
 		{`[{"type":"seal","level":"small"}]`, imageedit.Settings{Seals: []imageedit.SealBox{}}, false},
 		{`[{"type":"text_enhance","level":"small"}]`, imageedit.Settings{}, true},
+		{`[{"type":"binarize","threshold":0}]`, imageedit.Settings{}, true},
+		{`[{"type":"binarize","threshold":0}]`, imageedit.Settings{Photos: []imageedit.PhotoBox{}}, false},
 	} {
 		j, err := NewJob(procEnv(&procModels{textOK: true}, &countLayout{}, 1<<30), path, tc.cur, parse(t, tc.ops))
 		if err != nil || j.NeedsLayout() != tc.want {

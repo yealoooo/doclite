@@ -40,13 +40,13 @@ type FindResult struct {
 
 // FindResult.Status 的取值。
 const (
-	FindNoDetector  = "no_detector" // [Env] 没给版面检测器：不写 seals、photos（印章增强照 M18 按颜色，背景白化照旧）
+	FindNoDetector  = "no_detector" // [Env] 没给版面检测器：不写 seals、photos（印章增强照 M18 按颜色，背景白化、二值化照旧）
 	FindUnavailable = "unavailable" // 检测器测不了这张图
 	FindDetected    = "detected"    // 测了（可能没有）
 )
 
 // LayoutDetector 找版面上的印章、照片：调用方建 [Env] 时给（服务端用版面模型，客户端带会话调服务端的检测接口；可为 nil：不找，
-// 印章增强照 M18 按颜色、背景白化照旧）。它是单独的接口，不放进 [Models]（那是本机的模型）。实现可以并发调用。
+// 印章增强照 M18 按颜色、背景白化、二值化照旧）。它是单独的接口，不放进 [Models]（那是本机的模型）。实现可以并发调用。
 type LayoutDetector interface {
 	// DetectLayout 在 img 上找 want 里的几样。img 是预览的缩小图（长边不超过 PreviewLongEdge）按这一页的 settings.rotate 转过、
 	// 没纠斜的图（检测接口是只按文件里的方向转正的预览），是共用的，不能改。问了的每样各给一个结果：框是 img 的像素、带分数
@@ -58,7 +58,7 @@ type LayoutDetector interface {
 // LayoutWant 是要找哪几样。
 type LayoutWant struct {
 	Seals  bool // 印章（印章增强、文字增强用）
-	Photos bool // 照片（背景白化、去噪点用，M21-3）
+	Photos bool // 照片（背景白化、去噪点用，M21-3；二值化在框里用误差扩散的点，M21-4）
 }
 
 // LayoutFound 是 [LayoutDetector.DetectLayout] 的结果。

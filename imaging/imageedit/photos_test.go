@@ -13,7 +13,7 @@ import (
 )
 
 // 照片框的写法（M21-3）：不写、null 没有；`[]` 留着、写回去还是 `[]`；框照写；超过 MaxPhotos 个、坐标不对、多余的键是 invalid_settings。
-// 生成的结果：没有照片框和 `[]` 一样（Same 也算一样），只在开了背景白化或去噪点时比框。
+// 生成的结果：没有照片框和 `[]` 一样（Same 也算一样），只在开了背景白化、去噪点或二值化时比框。
 func TestPhotosSettings(t *testing.T) {
 	parse := func(raw string) Settings {
 		t.Helper()
@@ -65,6 +65,9 @@ func TestPhotosSettings(t *testing.T) {
 	}
 	if d := (Settings{Despeckle: level("small")}); Same(d, with(d, box)) {
 		t.Error("开了去噪点：有框的不一样")
+	}
+	if b := (Settings{Binarize: &Binarize{}}); Same(b, with(b, box)) || !Same(b, with(b, []PhotoBox{})) {
+		t.Error("开了二值化（M21-4）：有框的不一样，没有和 [] 一样")
 	}
 }
 

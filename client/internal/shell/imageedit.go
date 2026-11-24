@@ -101,7 +101,8 @@ type EditPreview struct {
 	Format    string `json:"format"`
 	ColorMode string `json:"color_mode"`
 	DPI       *int   `json:"dpi"`
-	// BinarizeThreshold 是开了二值化时这次预览实际用的阈值（自动时是在缩小图上算出来的）；没开为 null。
+	// BinarizeThreshold 是开了二值化时这次预览的阈值：手动是设的；自动是在缩小图上算出来的整页一个阈值的等价值（切到手动时的
+	// 起点；M21-4 起实际按局部定，见 imaging/imageedit/binarize.go）。没开为 null。
 	BinarizeThreshold *int `json:"binarize_threshold"`
 	// Cached：缩小图已在内存里（没有重新取原图、解码）。
 	Cached    bool  `json:"cached"`

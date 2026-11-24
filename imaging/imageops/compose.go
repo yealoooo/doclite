@@ -17,7 +17,8 @@ const (
 	StatusUnavailable = "unavailable"
 )
 
-// Result 是一个操作的结果：Value 是测出的角度（orient、deskew）、实际用的阈值（binarize，由画预览的一方填），其余 nil；
+// Result 是一个操作的结果：Value 是测出的角度（orient、deskew）、阈值（binarize，由画预览的一方填；自动时是整页一个阈值的等价值，
+// 实际按局部定，M21-4），其余 nil；
 // Reason 只有 unavailable 才有（给人看的原因）。
 type Result struct {
 	Status string   `json:"status"`
@@ -145,8 +146,8 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 // d 是这张图的检测器（自动的由它测，印章、照片也由它找（[imageedit.Detector.DetectLayout]，用的是建它的 Env 里的版面检测器）；
 // 要结果稳定由调用方包一层缓存）。manual 为 false 时跳过带【手动】的操作（批量里不是 current 的页）。返回合成后的参数（规整的写法，
 // 过了 Check）和每个操作的结果（和 ops 一一对应）；框出了图、手画的框交集为空、手画的擦除框太多是 [*Error]（自动的不报错：记
-// nothing 或丢掉多出的）。不改 cur。书脊阴影的"没找到"见 [withSpine]，印章增强、文字增强和章框（settings.seals）、背景白化和照片框
-// （settings.photos）的规则见 [withLayout]。
+// nothing 或丢掉多出的）。不改 cur。书脊阴影的"没找到"见 [withSpine]，印章增强、文字增强和章框（settings.seals）、背景白化、二值化
+// 和照片框（settings.photos）的规则见 [withLayout]。
 func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode imagehdr.ColorMode,
 	d imageedit.Detector) (imageedit.Settings, []Result, error) {
 	return composeSkip(cur, ops, w, h, mode, d, func(op Op) (Result, bool) {
@@ -222,12 +223,12 @@ func withSpine(cur, st imageedit.Settings, ops []Op, results []Result, d imageed
 	return st
 }
 
-// withLayout 按版面检测收尾印章增强、文字增强（章框，M19-3）和背景白化（照片框，M21-3；BRIDGE.md"合成"）。st 是叠完操作之后的
-// 参数（调用方自己的副本），results 是各操作的结果（就地改）。要找的一次找完（[imageedit.Detector.DetectLayout]，在按最后的旋转
-// 转正的图上）：
+// withLayout 按版面检测收尾印章增强、文字增强（章框，M19-3）和背景白化、二值化（照片框，M21-3、M21-4；BRIDGE.md"合成"）。st 是
+// 叠完操作之后的参数（调用方自己的副本），results 是各操作的结果（就地改）。要找的一次找完（[imageedit.Detector.DetectLayout]，在按
+// 最后的旋转转正的图上）：
 //   - 章框：记下了印章增强或文字增强、参数里还没有 seals、原图是彩色时找，结果的规则见 [withSeals]；
-//   - 照片框：记下了背景白化、参数里还没有 photos、原图不是 1 位黑白时找。找到了写进 photos；没有照片写 `photos: []`；没有检测器、
-//     测不了时不写（背景白化照常做、照常 applied，不带原因、不报错）。参数里已经有 photos（cur 带来的）时不再找。
+//   - 照片框：记下了背景白化或二值化、参数里还没有 photos、原图不是 1 位黑白时找。找到了写进 photos；没有照片写 `photos: []`；没有
+//     检测器、测不了时不写（背景白化、二值化照常做、照常 applied，不带原因、不报错）。参数里已经有 photos（cur 带来的）时不再找。
 func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, mode imagehdr.ColorMode,
 	d imageedit.Detector) imageedit.Settings {
 	recorded := func(typ string) bool {
@@ -241,7 +242,7 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, mode ima
 	seal, text := recorded(TypeSeal), recorded(TypeTextEnhance)
 	want := imageedit.LayoutWant{
 		Seals:  (seal || text) && st.Seals == nil && mode == imagehdr.ColorColor,
-		Photos: recorded(TypeWhiten) && st.Photos == nil && mode != imagehdr.ColorBW,
+		Photos: (recorded(TypeWhiten) || recorded(TypeBinarize)) && st.Photos == nil && mode != imagehdr.ColorBW,
 	}
 	var found imageedit.LayoutResult
 	if want.Seals || want.Photos {

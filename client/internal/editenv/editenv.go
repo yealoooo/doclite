@@ -20,7 +20,7 @@ const MemoryLimit = 3 << 29
 
 // NewEnv 建客户端的引擎环境：memory 是进程共用的预算；models 是修图用的模型（nil 时没有模型：自动类只用规则法，文字增强
 // 报 model_unavailable），log 记模型和规则法测得不一样的页；像素上限同上传（imagehdr.DefaultMaxPixels）。不装版面检测器
-// （合成时不找印章、照片，印章增强照 M18 按颜色，背景白化照旧），结果和 M19-6 之前逐字节一样。
+// （合成时不找印章、照片，印章增强照 M18 按颜色，背景白化、二值化照旧），结果和 M19-6 之前逐字节一样。
 func NewEnv(memory *membudget.Budget, models *docmodel.Models, log *slog.Logger) *imageedit.Env {
 	return NewEnvWithLayout(memory, models, log, nil)
 }

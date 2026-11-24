@@ -192,10 +192,10 @@ func DewarpStale(cur Settings, rotate int, angle float64) bool {
 // 在转过、纠斜之后的图上测，测不出、行本来就直 → 不矫正；没开弯曲矫正、但原来的网格对不上了的（[DewarpStale]）同样重测），
 // 再自动去黑边（在转过、纠斜、弯曲矫正之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉原来 auto 的
 // 擦除框，手动的保留，合起来最多 MaxErase 个；没找到 → 不变），再书脊阴影（M14；M21-3 起在书脊阴影这一步的输入上找不到时不写，
-// 保持原来的），再写上去噪点、背景白化、亮度对比度、灰度、锐化、二值化（[WithCleanup]），最后开了背景白化、原来没有照片框时找一次
-// 照片（M21-3：测了写进 photos，没有照片写 `[]`，测不了不写）。纠斜的角度或网格变了时（M14-4a），原来自动测出的裁剪框、擦除框框的是挪动之前的内容：
-// 没开去黑边、去装订孔也按新的图重测（裁剪的方式不变；找不到、没找到不变），手画的框不动。检测都在清理之前的图上做。w×h 是
-// 转正后原图的全尺寸；mode 是原图的颜色（文件头的 ColorMode）：1 位黑白的原图不写书脊阴影（和背景白化、锐化一样对它没有
+// 保持原来的），再写上去噪点、背景白化、亮度对比度、灰度、锐化、二值化（[WithCleanup]），最后开了背景白化或二值化（M21-4）、原来
+// 没有照片框时找一次照片（M21-3：测了写进 photos，没有照片写 `[]`，测不了不写）。纠斜的角度或网格变了时（M14-4a），原来自动测出的
+// 裁剪框、擦除框框的是挪动之前的内容：没开去黑边、去装订孔也按新的图重测（裁剪的方式不变；找不到、没找到不变），手画的框不动。
+// 检测都在清理之前的图上做。w×h 是转正后原图的全尺寸；mode 是原图的颜色（文件头的 ColorMode）：1 位黑白的原图不写书脊阴影（和背景白化、锐化一样对它没有
 // 效果，写了只会出一个像素不变的新版本）。不改 cur。
 func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector) Settings {
 	delta := ops.Rotate
@@ -224,7 +224,8 @@ func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector)
 		st.Spine = true
 	}
 	st = WithCleanup(st, ops, mode)
-	if ops.Whiten != nil && mode != imagehdr.ColorBW && st.Photos == nil { // 照片框（M21-3）：测了才写，测不了照旧
+	// 照片框（M21-3、M21-4）：测了才写，测不了照旧。
+	if (ops.Whiten != nil || ops.Binarize != nil) && mode != imagehdr.ColorBW && st.Photos == nil {
 		if found := d.DetectLayout(st.Rotate, LayoutWant{Photos: true}).Photos; found.Status == FindDetected {
 			st.Photos = append([]PhotoBox{}, found.Boxes...)
 		}
@@ -320,8 +321,8 @@ func WithCleanup(st Settings, ops Ops, mode imagehdr.ColorMode) Settings {
 }
 
 // Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样，擦除框不看先后，亮度对比度都是 0 和不调一样，弯曲矫正的
-// 网格按值比；章框（M19-3）只在开了印章增强或文字增强时比（不看先后，没有和空的不一样）；照片框（M21-3）只在开了背景白化或去噪点
-// 时比（不看先后，没有和空的一样：都不保住什么）。批量里一样的页跳过（参数没有变化）。
+// 网格按值比；章框（M19-3）只在开了印章增强或文字增强时比（不看先后，没有和空的不一样）；照片框（M21-3）只在开了背景白化、去噪点或
+// 二值化（M21-4）时比（不看先后，没有和空的一样：都不保住什么）。批量里一样的页跳过（参数没有变化）。
 func Same(a, b Settings) bool {
 	if a.Rotate != b.Rotate || deskewAngle(a.Deskew) != deskewAngle(b.Deskew) || !a.Dewarp.same(b.Dewarp) ||
 		a.Spine != b.Spine {
@@ -362,7 +363,7 @@ func Same(a, b Settings) bool {
 		str(a.TextEnhance) == str(b.TextEnhance) && adj(a.Adjust) == adj(b.Adjust) &&
 		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize) &&
 		(a.Seal == nil && a.TextEnhance == nil || sameBoxSet(a.Seals, b.Seals)) &&
-		(a.Whiten == nil && a.Despeckle == nil || samePhotos(a.Photos, b.Photos))
+		(a.Whiten == nil && a.Despeckle == nil && a.Binarize == nil || samePhotos(a.Photos, b.Photos))
 }
 
 // deskewAngle 是纠斜的角度（不纠斜是 0）。

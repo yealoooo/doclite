@@ -62,7 +62,7 @@ const DefaultMemoryBytes = 1536 << 20
 const (
 	// CapSeals 是印章检测（版面模型；M19-4 的能力查询里的 detectors 用这个名字）。
 	CapSeals = "seals"
-	// CapPhotos 是照片检测（同一个版面模型，M21-3）：背景白化、去噪点保住照片用。
+	// CapPhotos 是照片检测（同一个版面模型，M21-3）：背景白化、去噪点保住照片用，二值化在框里用误差扩散的点（M21-4）。
 	CapPhotos = "photos"
 	// CapEditModels 是修图用的模型（方向、文字检测）：自动摆正、纠斜、去黑边用它们更准，文字增强要它们。
 	CapEditModels = "edit_models"

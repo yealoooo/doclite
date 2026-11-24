@@ -126,7 +126,7 @@ func decodeProcessed(t *testing.T, res *Response) processed {
 }
 
 // directProcess 在测试里直接用 imaging 生成（客户端的做法：Prelim → Generate，Prepare 里 Compose，带【手动】的都做；binarize
-// 的 value 是实际用的阈值）：返回图、edit_ops、results 的 JSON。
+// 的 value 是全尺寸上算的阈值）：返回图、edit_ops、results 的 JSON。
 func directProcess(t *testing.T, env *imageedit.Env, data []byte, settings, ops string) ([]byte, string, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "orig")

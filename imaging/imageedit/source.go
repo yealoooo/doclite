@@ -43,9 +43,9 @@ func (e *Env) Open(path string) (*Source, error) {
 // P = px × 处理时的通道数，R = px × 输出的通道数；只有开了灰度的彩色原图 P ≠ R）：解码（解出来的图 + TIFF 条带的缓冲，同
 // imgdecode 的 DecodeEstimate）→ 转正（解出来的图 + P）→ 旋转、纠斜、弯曲矫正、擦除、裁剪（每步 2P：上一步的图和这一步的，上一步的
 // 做完就放掉，见 [Env.Render]；没转的图擦除前复制一份）→ 书脊阴影（2P，同下）→ 清理、亮度对比度、灰度、锐化（开了任何一项：上一步的图 +
-// 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有每像素 1 字节：彩色的亮度，或灰度在复制过的图上另写的新图；文字增强
-// （M18-4b）另有每像素 2 字节（笔画深浅、挨着印章色）和给模型的缩小图，模型自己的内存 textModelMem 不归 Go 的垃圾回收管，单算、
-// 不 ×2）
+// 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有每像素 1 字节：彩色的亮度，或灰度在复制过的图上另写的新图；二值化
+// （M21-4）另有每像素 1 字节：按纸色归一后的亮度；文字增强（M18-4b）另有每像素 2 字节（笔画深浅、挨着印章色）和给模型的缩小图，
+// 模型自己的内存 textModelMem 不归 Go 的垃圾回收管，单算、不 ×2）
 // → 编码：JPEG、PNG 彩色要一份
 // RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，封面的 RGBA 在编码之前用完）。取最大的
 // 那段 ×2（Go 的垃圾回收留的余量）+ 16 MB，和边长成正比的缓冲超出 16 MB 的部分另加（M19-5）。
@@ -67,6 +67,9 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 		clean = 2 * work
 		if st.Despeckle != nil {
 			clean += 4 * px
+		}
+		if st.Binarize != nil {
+			clean += px
 		}
 		text := st.TextEnhance != nil && !isBilevelSource(s.Info)
 		if text {
@@ -206,7 +209,7 @@ type Product struct {
 	Settings Settings
 	// Width、Height 是生成的图的尺寸；DPI 是写进去的（0 表示没写）。
 	Width, Height, DPI int
-	// Threshold 是二值化实际用的阈值（没开为 0）。
+	// Threshold 是二值化的阈值（没开为 0；自动时是整页一个阈值的等价值，实际按局部定，见 binarize.go）。
 	Threshold int
 	// 各阶段的耗时：解码（含转正）、生成、编码（毫秒）。
 	DecodeMS, RenderMS, EncodeMS int64
@@ -396,7 +399,7 @@ func PreviewSize(w, h, longEdge int) (int, int) {
 }
 
 // Render 在预览图上按参数算（裁剪框从全尺寸换算过来，清理的尺寸按缩小的比例换算；beforeCrop 时停在裁剪之前）。
-// 不改 p.Img。第二个返回值是二值化实际用的阈值（没开为 0）。文字增强在缩小图上找文字行（同 [Env.Render]）。
+// 不改 p.Img。第二个返回值是二值化的阈值（同 [Env.Render]）。文字增强在缩小图上找文字行（同 [Env.Render]）。
 func (p *Preview) Render(st Settings, beforeCrop bool) (*Raster, int, error) {
 	if err := st.Check(p.Info.Width, p.Info.Height); err != nil {
 		return nil, 0, err
