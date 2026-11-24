@@ -28,28 +28,65 @@ var (
 	orientStd  = [3]float32{0.229, 0.224, 0.225}
 )
 
-// Orient 测 img 应该顺时针转多少度才正，conf 是模型给这个方向的概率（[imageedit.Models]）。模型不可用、图太小、出错时
-// ok 为 false。
+// Orient 测 img 应该顺时针转多少度才正，conf 是把握（[imageedit.Models]）。模型不可用、图太小、出错时 ok 为 false。
+//
+// 四个方向一起看（M21）：同一块输入（[orientInput]）按不转、顺时针转 90°、180°、270° 各跑一次模型，每次的答案（概率最高的类）按
+// 转过的角度换回原图的，同一个答案的概率加起来除以 4 就是 conf；票最多的答案胜（票一样多时概率和大的）。四个方向都说是它、都很有
+// 把握时 conf 接近模型的最高把握（约 0.92），方向之间说法不一的低（只有一个方向这么说的不到 0.25）。真实扫描件上（205 页各按
+// 四个方向转）只看一个方向时有把握 0.85 的错，四个方向一起看，错的最高 0.63（一张蓝图），对的除了几张图纸都 ≥ 0.74。
 func (m *Models) Orient(img *imageedit.Raster) (int, float64, bool) {
 	if m.Warm() != nil || img == nil || min(img.W, img.H) < orientMinSide || (img.Ch != 1 && img.Ch != 3) {
 		return 0, 0, false
 	}
-	probs, _, err := m.orient.Run(orientInput(img), []int64{1, 3, orientCrop, orientCrop})
-	if err != nil {
-		m.log.Warn("方向模型出错", "err", err)
-		return 0, 0, false
-	}
-	if len(probs) != 4 {
-		m.log.Warn("方向模型的输出不对", "n", len(probs))
-		return 0, 0, false
-	}
-	k := 0
-	for i, p := range probs {
-		if p > probs[k] {
-			k = i
+	in := orientInput(img)
+	var votes [4]int
+	var sum [4]float64
+	for k := range 4 { // 输入顺时针转了 k×90°
+		probs, _, err := m.orient.Run(in, []int64{1, 3, orientCrop, orientCrop})
+		if err != nil {
+			m.log.Warn("方向模型出错", "err", err)
+			return 0, 0, false
+		}
+		if len(probs) != 4 {
+			m.log.Warn("方向模型的输出不对", "n", len(probs))
+			return 0, 0, false
+		}
+		top := 0
+		for i, p := range probs {
+			if p > probs[top] {
+				top = i
+			}
+		}
+		// 这一份要顺时针再转 (4 − top)×90° 才正；它是原图顺时针转了 k×90° 的，原图要转 (4 − top + k)×90°。
+		a := (4 - top + k) % 4
+		votes[a]++
+		sum[a] += float64(probs[top])
+		if k < 3 {
+			in = rotateCHW(in)
 		}
 	}
-	return (4 - k) % 4 * 90, float64(probs[k]), true
+	best := 0
+	for a := 1; a < 4; a++ {
+		if votes[a] > votes[best] || votes[a] == votes[best] && sum[a] > sum[best] {
+			best = a
+		}
+	}
+	return best * 90, sum[best] / 4, true
+}
+
+// rotateCHW 把 orientCrop × orientCrop 的 CHW 输入顺时针转 90°（新的一份）：新图 (x, y) 处是原图 (y, S − 1 − x) 处的。
+func rotateCHW(in []float32) []float32 {
+	const s = orientCrop
+	out := make([]float32, len(in))
+	for c := range 3 {
+		src, dst := in[c*s*s:(c+1)*s*s], out[c*s*s:(c+1)*s*s]
+		for y := range s {
+			for x := range s {
+				dst[y*s+x] = src[(s-1-x)*s+y]
+			}
+		}
+	}
+	return out
 }
 
 // orientInput 是 img 预处理之后的输入（CHW）：只算短边缩到 256 之后中间那 224×224 块，每个输出像素是它在原图上覆盖的那块

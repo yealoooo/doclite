@@ -164,6 +164,25 @@ func TestOrient(t *testing.T) {
 	}
 }
 
+// 输入转 90°（M21，四个方向一起看）：顺时针，左上角转到右上角、左下角转到左上角（每个通道一样）；转四次回到原样。
+func TestRotateCHW(t *testing.T) {
+	const s = orientCrop
+	in := make([]float32, 3*s*s)
+	for i := range in {
+		in[i] = float32(i)
+	}
+	out := rotateCHW(in)
+	for c := range 3 {
+		o := c * s * s
+		if out[o+s-1] != in[o] || out[o] != in[o+(s-1)*s] {
+			t.Errorf("通道 %d：右上角 %v、左上角 %v，应为原来的左上角 %v、左下角 %v", c, out[o+s-1], out[o], in[o], in[o+(s-1)*s])
+		}
+	}
+	if !slices.Equal(rotateCHW(rotateCHW(rotateCHW(out))), in) {
+		t.Error("转四次应回到原样")
+	}
+}
+
 // 并发（批量处理几页同时测）：结果和单独测的一样。
 func TestOrientConcurrent(t *testing.T) {
 	m := models(t)
