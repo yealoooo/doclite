@@ -160,7 +160,7 @@ func TestSettingsM13(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops, _ := EditOps(st, "")
-	if string(ops) != `{"engine":"doclite-client/2","settings":{"rotate":90,"erase":[{"x":150,"y":900,"w":260,"h":260,"auto":true},`+
+	if string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":90,"erase":[{"x":150,"y":900,"w":260,"h":260,"auto":true},`+
 		`{"x":3100,"y":5200,"w":400,"h":120}],"adjust":{"brightness":10,"contrast":20},"grayscale":true}}` {
 		t.Fatalf("edit_ops = %s", ops)
 	}
@@ -168,7 +168,7 @@ func TestSettingsM13(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/2","settings":{"rotate":0}}` {
+	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":0}}` {
 		t.Fatalf("规整后应不写：%s", ops)
 	}
 	many := `{"erase":[` + string(bytes.Repeat([]byte(`{"x":0,"y":0,"w":1,"h":1},`), 30)) + `{"x":0,"y":0,"w":1,"h":1}]}`

@@ -86,6 +86,50 @@ func TestTextEnhance(t *testing.T) {
 	}
 }
 
+// 文字增强（M21-3）：文字行压着一条又深又窄的折缝阴影（两边各约 15 mm 逐渐暗下去，最深处纸面只有六成；背景白化的纸色跟不上）时，阴影里的纸面
+// 不当成墨压暗（原来整个框压暗成深色方块），框里离阴影远的淡字照常加深。
+func TestTextEnhanceShadow(t *testing.T) {
+	const w, h = 600, 400
+	src := plain(w, h, 238, 234, 222)
+	fold := func(x int) float64 { return 1 - 0.4*math.Exp(-math.Abs(float64(x)-300)/30) }
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			p := src.Pix[(y*w+x)*3:]
+			for c := 0; c < 3; c++ {
+				p[c] = byte(math.Round(float64(p[c]) * fold(x)))
+			}
+		}
+	}
+	rect(src, 100, 90, 112, 110, 180, 177, 168) // 框里离阴影远的淡字
+	rect(src, 292, 92, 296, 108, 60, 60, 60)    // 阴影里的一笔
+	info := imagehdr.Info{Width: w, Height: h, DPI: 150, ColorMode: imagehdr.ColorColor}
+	env := fakeEnv(&fakeModels{boxes: []TextBox{lineBox(300, 100, 520, 60, 0)}, boxesOK: true}, nil)
+	out, _, err := env.Render(src, Settings{TextEnhance: level("medium")}, info, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 阴影里的纸面（笔画外）：平均最多暗 2 级，单个像素最多暗 6 级。
+	var sum, n, worst int
+	for y := 75; y < 125; y++ {
+		for x := 280; x < 320; x++ {
+			if x >= 290 && x < 298 && y >= 90 && y < 110 {
+				continue
+			}
+			d := lumaAt(src, x, y) - lumaAt(out, x, y)
+			sum, n, worst = sum+d, n+1, max(worst, d)
+		}
+	}
+	if sum > 2*n || worst > 6 {
+		t.Errorf("阴影里的纸面被压暗了：平均 %.1f 级，最多 %d 级", float64(sum)/float64(n), worst)
+	}
+	if a, b := lumaAt(src, 106, 100), lumaAt(out, 106, 100); a-b < 20 {
+		t.Errorf("离阴影远的淡字 %d → %d，应照常加深", a, b)
+	}
+	if a, b := lumaAt(src, 294, 100), lumaAt(out, 294, 100); b > a {
+		t.Errorf("阴影里的笔画 %d → %d，不能变浅", a, b)
+	}
+}
+
 // 模型用不了（没装、加载失败、出错）时开了文字增强是 model_unavailable（原因写进 message）；1 位黑白的原图不做、不要模型；
 // 没开文字增强不受影响。
 func TestTextEnhanceModelUnavailable(t *testing.T) {

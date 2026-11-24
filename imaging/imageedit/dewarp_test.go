@@ -406,7 +406,7 @@ func TestSettingsM14(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops, _ := EditOps(st, "")
-	if string(ops) != `{"engine":"doclite-client/2","settings":{"rotate":90,"deskew":{"angle":-3.2},"dewarp":{"cols":3,"rows":2,`+
+	if string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":90,"deskew":{"angle":-3.2},"dewarp":{"cols":3,"rows":2,`+
 		`"dy":[40,0,-12,25,0,-30]},"crop":{"x":1,"y":2,"w":3,"h":4,"mode":"fill"},"spine":true}}` {
 		t.Fatalf("edit_ops = %s", ops)
 	}
@@ -414,7 +414,7 @@ func TestSettingsM14(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/2","settings":{"rotate":0}}` {
+	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":0}}` {
 		t.Fatalf("规整后应不写：%s", ops)
 	}
 	if st, _ = ParseSettings(json.RawMessage(`{"dewarp":null,"spine":null}`)); st.Dewarp != nil || st.Spine {

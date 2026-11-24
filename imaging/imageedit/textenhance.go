@@ -1,16 +1,21 @@
 package imageedit
 
-// 文字增强（requirements 5.14，M18-4b）：印章增强之后、亮度对比度之前，在文字检测模型（[Models.TextBoxes]）找到的文字行里，
-// 把比纸暗的像素按这一档往更深拉（淡字变清楚）。文字行外的像素、行里的纸面一个字节都不变；不加粗、不补画笔画（只改已经比纸
-// 暗的像素，一笔按同一个倍数加深吸的墨，轮廓不变）。
+// 文字增强（requirements 5.14，M18-4b；M21-3 改了阴影里的纸面和门槛，引擎换成 doclite-client/3）：印章增强之后、亮度对比度之前，
+// 在文字检测模型（[Models.TextBoxes]）找到的文字行里，把比纸暗的像素按这一档往更深拉（淡字变清楚）。文字行外的像素、行里的纸面一个
+// 字节都不变；不加粗、不补画笔画（只改已经比纸暗的像素，一笔按同一个倍数加深吸的墨，轮廓不变）。
 //
 //  1. 文字行：模型在这一步的输入上跑。全尺寸生成时先按预览的比例缩小一份给它（[textModelScale]：和预览时模型看到的图一样大，
 //     预览、保存找到的行差不多；模型自己再缩到长边 960）。每行一个旋转矩形，按比例换到这张图上（差不多是正方形的换成外接矩形），
 //     长、宽各往外放宽短边的 textPad/256，像素中心落在矩形里的算这一行（定点数）。几行重叠的地方只算一次；
-//  2. 纸色：同背景白化（[estimateBackground]，在这一步的输入上重新估，跟得上阴影、发黄）。吸墨 a = 255 − 按纸的亮度归一后的
-//     亮度（纸面是 0，越暗越大）；
-//  3. 门槛：a ≤ textGate（比纸暗不到 8%：纸面的杂色、JPEG 的色斑）不改；textGate 往上 textRamp 之间按比例逐渐加到全量（笔画边上
-//     不出硬边）；
+//  2. 纸色：同背景白化（[estimateBackground]，在这一步的输入上重新估，跟得上阴影、发黄）。背景白化的纸色是 3 mm 格子、平滑过的，
+//     跟不上折缝这种又深又窄的阴影：阴影里的纸面比它暗二三成，整片都被当成墨，整个文字行的框压暗成深色方块（真实件 0002/0153
+//     折缝里的字行、0001/0124 页码那一行）。所以文字行里再看局部纸面（M21-3，[textLocal]，约 1 mm 的格子）：局部纸面加纸色的
+//     textShadowSlack/256 还比纸色暗时，纸色按这个比例 ρ 压低（各通道同一个比例），阴影就不算墨了；不比纸色暗的地方（正常的纸、
+//     纸色跟得上的阴影）和原来一样。吸墨 a = 255 − 按纸的亮度归一后的亮度（纸面是 0，越暗越大）；
+//  3. 门槛：a ≤ 门槛（比纸暗不到 8%：纸面的杂色、JPEG 的色斑）不改；门槛往上 textRamp 之间按比例逐渐加到全量（笔画边上不出硬边）。
+//     门槛是 textGate；纸色压低了的地方（M21-3）按压低的比例加 textShadowGate（暗下去的阴影里噪点相对纸面更大），还跟着纸面颗粒
+//     抬高（格子里亮度的四分位距取 3×3 格里最小的，× textNoiseK/16 换算成吸墨；ρ 从 1 降到 textFade1/256 时逐渐全算）；ρ 从
+//     textFade1/256 降到 textFade0/256 时加深的量逐渐减到 0（深的阴影里加深的多是颗粒，0002/0153 折缝里的字行）；
 //  4. 印章色不算：红、品红、紫（260°～285° 逐渐算满，285°～360°～8° 全算，8°～20° 逐渐减到 0）、色度（同印章增强，[sealChroma]）
 //     过了 textChromaLo 的像素按程度不加深（全算的一点不动），也不算进下面的 D；离这样的像素 textCoreMM 以内的也按它的程度不加深
 //     （章的笔画边上颜色淡、JPEG 色度被平均掉的一圈）。印章几乎总是盖在落款的文字行上，环、星、章上的字一部分落在文字行的矩形里：
@@ -28,7 +33,8 @@ package imageedit
 //
 // 模型用不了（[Env] 没给模型、推理库加载失败）、模型出错时这一页生成不了：model_unavailable。1 位黑白的原图不做（开不开一样，也不要模型）。
 // 逐像素的运算全是整数（查表、定点数），按行并行；模型在同一台电脑上对同样的输入给同样的框，所以同一台电脑上同样的输入结果逐字节
-// 一样。参数是在合成的扫描件上调的（M18-4b），拿到真实的淡字扫描件后重调。
+// 一样。参数是在合成的扫描件上调的（M18-4b）；M21-3 在真实扫描件（202 页）上加了第 2、3 条里阴影的部分：正常的文字页结果
+// 基本不变（和原来不同的像素中位数 0.2%，看不出差别）。
 
 import (
 	"hash/maphash"
@@ -52,6 +58,25 @@ const (
 	// 印章色（文件开头第 4 条）：色度过了 textChromaLo 开始算，再多 textChromaRamp 算满。
 	textChromaLo   = 8
 	textChromaRamp = 16
+	// 局部纸面（文件开头第 2、3 条，M21-3）：textLocalMM 的格子里亮度的中位数，取 3×3 格里最大的；比纸色暗的时候，纸面按它
+	// 加纸色的 textShadowSlack/256 算（最多到纸色），门槛按变暗的比例加 textShadowGate（暗一半时门槛 20 → 50）。
+	textLocalMM     = 1.0
+	textShadowSlack = 16
+	textShadowGate  = 60
+	// 只有纸的格子：亮度的 90% 分位比中位数亮不到 max(textPaperSpread, 90% 分位 × textPaperSpreadQ/256)；用自己的中位数的
+	// 格子不暗于这一页格子中位数的 90% 分位的 textOwnMin/256（[textLocal]）。
+	textPaperSpread  = 8
+	textPaperSpreadQ = 20
+	textOwnMin       = 115
+	// 局部纸面比 (2·textWide + 1)² 格里最亮的暗到 textInkRatio/256 以下时是粗的笔画（宽到 3×3 格里没有纸），用最亮的。
+	textWide     = 3
+	textInkRatio = 154
+	// 深的阴影里噪点比字还显眼：局部纸面 / 纸色（256 的定点数）从 textFade1 降到 textFade0 时加深逐渐减到 0。
+	textFade0 = 141
+	textFade1 = 218
+	// 纸面颗粒：格子里亮度的四分位距取 3×3 格里最小的，门槛至少是它 × textNoiseK/16 换算成吸墨（干净的纸四分位距 3～6，门槛不变；
+	// 复印的灰底、书脊边的灰带 9～14）。
+	textNoiseK = 56
 )
 
 // textSealHue 是色相（[hue6]，一圈 1536）算印章色的程度 0～256：285°～360°～8° 算满，260°～285°、8°～20° 线性过渡。
@@ -105,16 +130,48 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 	}
 	spans := textSpans(boxes, r.W, r.H)
 	bg := estimateBackground(r, mm).rows(r.W, r.H)
+	local := newTextLocal(r, spans, mm)
 	rad := max(1, int(math.Round(textCoreMM*mm)))
+	// paperAt 把第 y 行的纸色 b（同 [bgRows.at]）在文字行里换成跟得上局部阴影的（文件开头第 2 条，M21-3），每个像素的门槛写进
+	// gate（低 16 位）和加深的比例（高位，0～256：深的阴影里逐渐不加深）。
+	paperAt := func(y int, b []int32, gate []int32, lr *textLocalRow) {
+		lr.at(y, spans[y])
+		nc := r.Ch
+		if nc == 3 {
+			nc = 4
+		}
+		for _, sp := range spans[y] {
+			for x := sp[0]; x < sp[1]; x++ {
+				bl := b[x*nc+nc-1]
+				p := min(bl, lr.v[x]+bl*textShadowSlack>>8)
+				if p >= bl {
+					gate[x] = textGate | 256<<16
+					continue
+				}
+				rho := p * 256 / max(1, bl) // 局部纸面 / 纸色（256 的定点数）
+				for k := 0; k < nc; k++ {
+					b[x*nc+k] = max(16, b[x*nc+k]*rho>>8)
+				}
+				g := textGate + (256-rho)*textShadowGate>>8
+				// 暗下去的地方纸面颗粒粗（四分位距大：书脊边、页边的灰带，复印的灰底）：门槛再跟着颗粒抬高，颗粒不当成淡字加深。
+				// 局部纸面比纸色暗到 textFade1 时全算，不暗时不算（纸色跟得上的地方和原来一样）。
+				noise := int32(int64(lr.n[x]) * textNoiseK * 255 / (16 * int64(max(16, p))))
+				w := min(256, (256-rho)*256/(256-textFade1))
+				g = max(g, textGate+max(0, noise-textGate)*w>>8)
+				fade := min(256, max(0, (rho-textFade0)*256/(textFade1-textFade0)))
+				gate[x] = g | fade<<16
+			}
+		}
+	}
 	// inkAt 是第 y 行（纸色 b）第 x 个像素的吸墨 a 和按文字加深的程度 keep（0～256：印章色的小，文件开头第 4 条）。sealy：这个像素
-	// 的印章色算不算（在章框里，或参数里没有章框）。
-	inkAt := func(row []byte, b []int32, x int, sealy bool) (int, int) {
+	// 的印章色算不算（在章框里，或参数里没有章框）；gate 是这个像素的门槛。
+	inkAt := func(row []byte, b []int32, x int, sealy bool, gate int) (int, int) {
 		if r.Ch == 1 {
 			return 255 - int(norm(row[x], b[x])), 256
 		}
 		p := row[x*3 : x*3+3]
 		a := 255 - int(norm(byte(lumaOf(p[0], p[1], p[2])), b[x*4+3]))
-		if a <= textGate || !sealy {
+		if a <= gate || !sealy {
 			return a, 256
 		}
 		n0, n1, n2 := int(norm(p[0], b[x*4])), int(norm(p[1], b[x*4+1])), int(norm(p[2], b[x*4+2]))
@@ -130,19 +187,21 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 	// seal 是每行的结果，第二遍再往上下取最大）。
 	core, seal := make([]byte, r.W*r.H), make([]byte, r.W*r.H)
 	parallelRows(r.H, func(y0, y1 int) {
-		br := bg.clone()
+		br, lr, gate := bg.clone(), local.row(), make([]int32, r.W)
 		for y := y0; y < y1; y++ {
 			if len(spans[y]) == 0 {
 				continue
 			}
 			b := br.at(y)
+			paperAt(y, b, gate, lr)
 			row := r.Pix[y*r.W*r.Ch : (y+1)*r.W*r.Ch]
 			out, sout := core[y*r.W:(y+1)*r.W], seal[y*r.W:(y+1)*r.W]
 			zc := zones.cursor(y)
 			for _, sp := range spans[y] {
 				for x := sp[0]; x < sp[1]; x++ {
-					a, keep := inkAt(row, b, x, zc.in(x))
-					if a <= textGate {
+					gt := int(gate[x] & 0xffff)
+					a, keep := inkAt(row, b, x, zc.in(x), gt)
+					if a <= gt {
 						continue
 					}
 					x0, x1 := max(0, x-rad), min(r.W-1, x+rad)
@@ -151,7 +210,7 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 							sout[k] = max(sout[k], v)
 						}
 					}
-					if a = a * keep >> 8; a <= textGate {
+					if a = a * keep >> 8; a <= gt {
 						continue
 					}
 					for k := x0; k <= x1; k++ {
@@ -164,19 +223,21 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 	// 第二遍：加深（每个像素只读 core、seal，只改自己）。
 	gain := textGain[level]
 	parallelRows(r.H, func(y0, y1 int) {
-		br := bg.clone()
+		br, lr, gate := bg.clone(), local.row(), make([]int32, r.W)
 		for y := y0; y < y1; y++ {
 			if len(spans[y]) == 0 {
 				continue
 			}
 			b := br.at(y)
+			paperAt(y, b, gate, lr)
 			row := r.Pix[y*r.W*r.Ch : (y+1)*r.W*r.Ch]
 			ya, yb := max(0, y-rad), min(r.H-1, y+rad)
 			zc := zones.cursor(y)
 			for _, sp := range spans[y] {
 				for x := sp[0]; x < sp[1]; x++ {
-					a, keep := inkAt(row, b, x, zc.in(x))
-					if a <= textGate {
+					gt, fade := int(gate[x]&0xffff), int64(gate[x]>>16)
+					a, keep := inkAt(row, b, x, zc.in(x), gt)
+					if a <= gt {
 						continue
 					}
 					d, sn := byte(a), byte(0) // 自己有多深是下限（有点像印章色的像素没算进 core）
@@ -186,7 +247,7 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 					if keep = min(keep, 256-int(sn)); keep <= 0 {
 						continue
 					}
-					w := int64(min(256, (a-textGate)*256/textRamp) * keep >> 8)
+					w := int64(min(256, (a-gt)*256/textRamp)*keep>>8) * fade >> 8
 					g := 256 + (int64(gain[d])-256)*w>>8 // 这个像素的倍数（×256）
 					if g <= 256 {
 						continue
@@ -209,6 +270,165 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 		}
 	})
 	return nil
+}
+
+// textLocal 是文字行附近的局部纸面亮度（M21-3，文件开头第 2 条）：图分成 textLocalMM 的格子，有文字行的格子行（和上下各一行）
+// 每格取亮度的中位数，再取 3×3 格里最大的（一个字、一笔里总有一格露着纸）。自己和上下左右四格都只有纸（90% 分位比中位数亮得
+// 不多，平的阴影里也是）、又不太暗（textOwnMin：粗的黑笔画里面也是平的）时用自己的（取最大的在阴影最深的一条上偏亮，那一条会被
+// 当成淡字压深）；比 7×7 格里最亮的暗到 textInkRatio/256 以下的是粗的笔画、不是阴影（阴影是逐渐暗下去的），用最亮的。没算的格子
+// 是 −1。纸面颗粒是 3×3 格里亮度四分位距最小的。
+type textLocal struct {
+	cell, gx, gy int
+	v, n         []int32 // 局部纸面亮度、纸面颗粒（四分位距）
+	xi, xw       []int32 // 每列在格子中心之间的位置（同 [bgAxis]）
+	yi, yw       []int32
+}
+
+func newTextLocal(r *Raster, spans [][][2]int, mm float64) *textLocal {
+	cell := max(2, int(math.Round(textLocalMM*mm)))
+	gx, gy := (r.W+cell-1)/cell, (r.H+cell-1)/cell
+	need := make([]bool, gy)
+	for y, sp := range spans {
+		if len(sp) > 0 {
+			j := y / cell
+			need[max(0, j-1)], need[j], need[min(gy-1, j+1)] = true, true, true
+		}
+	}
+	med, iqr, flat := make([]int32, gx*gy), make([]int32, gx*gy), make([]bool, gx*gy)
+	parallelFor(gy, 4, func(j0, j1 int) {
+		var hist [256]int32
+		for j := j0; j < j1; j++ {
+			for i := 0; i < gx; i++ {
+				med[j*gx+i], iqr[j*gx+i] = -1, -1
+			}
+			if !need[j] {
+				continue
+			}
+			y0, y1 := j*cell, min(r.H, (j+1)*cell)
+			for i := 0; i < gx; i++ {
+				x0, x1 := i*cell, min(r.W, (i+1)*cell)
+				clear(hist[:])
+				for y := y0; y < y1; y++ {
+					for x := x0; x < x1; x++ {
+						hist[pixLuma(r, y*r.W+x)]++
+					}
+				}
+				nn := int32((x1 - x0) * (y1 - y0))
+				var q [4]int32 // 25%、50%、75%、90% 分位
+				acc, k := int32(0), 0
+				for v := range hist {
+					for acc += hist[v]; k < 4 && acc*20 >= nn*[4]int32{5, 10, 15, 18}[k]; k++ {
+						q[k] = int32(v)
+					}
+				}
+				med[j*gx+i], iqr[j*gx+i] = q[1], q[2]-q[0]
+				if (q[3]-q[1])*256 <= max(textPaperSpread*256, q[3]*textPaperSpreadQ) {
+					flat[j*gx+i] = true
+				}
+			}
+		}
+	})
+	// 用自己的中位数的格子还不能太暗（不暗于这些格子中位数的 90% 分位的 textOwnMin/256）：粗的黑笔画里面也是平的。
+	var lv []int32
+	for _, v := range med {
+		if v >= 0 {
+			lv = append(lv, v)
+		}
+	}
+	dark := int32(256)
+	if len(lv) > 0 {
+		dark = quantile(lv, 0.9) * textOwnMin >> 8
+	}
+	// wide：(2·textWide + 1)² 格里中位数最大的（可分离的最大值滤波）。
+	wide, tmp := make([]int32, gx*gy), make([]int32, gx*gy)
+	for j := 0; j < gy; j++ {
+		for i := 0; i < gx; i++ {
+			m := int32(-1)
+			for ii := max(0, i-textWide); ii <= min(gx-1, i+textWide); ii++ {
+				m = max(m, med[j*gx+ii])
+			}
+			tmp[j*gx+i] = m
+		}
+	}
+	for j := 0; j < gy; j++ {
+		for i := 0; i < gx; i++ {
+			m := int32(-1)
+			for jj := max(0, j-textWide); jj <= min(gy-1, j+textWide); jj++ {
+				m = max(m, tmp[jj*gx+i])
+			}
+			wide[j*gx+i] = m
+		}
+	}
+	t := &textLocal{cell: cell, gx: gx, gy: gy, v: make([]int32, gx*gy), n: make([]int32, gx*gy)}
+	for j := 0; j < gy; j++ {
+		for i := 0; i < gx; i++ {
+			c := j*gx + i
+			m, q := int32(-1), int32(-1)
+			own := flat[c] && med[c] >= dark // 自己和上下左右都只有纸：用自己的
+			for jj := max(0, j-1); jj <= min(gy-1, j+1); jj++ {
+				for ii := max(0, i-1); ii <= min(gx-1, i+1); ii++ {
+					nb := jj*gx + ii
+					m = max(m, med[nb])
+					if v := iqr[nb]; v >= 0 && (q < 0 || v < q) {
+						q = v
+					}
+					if (ii == i) != (jj == j) && !flat[nb] {
+						own = false
+					}
+				}
+			}
+			if own {
+				m = med[c]
+			}
+			if m*256 < wide[c]*textInkRatio { // 比旁边几毫米里的纸暗得多、边又陡的是粗的笔画，不是阴影：用旁边的纸
+				m = wide[c]
+			}
+			t.v[c], t.n[c] = m, q
+		}
+	}
+	t.xi, t.xw = bgAxis(r.W, cell, gx)
+	t.yi, t.yw = bgAxis(r.H, cell, gy)
+	return t
+}
+
+// textLocalRow 逐行给出局部纸面亮度（×16，同 [bgRows]），每个协程一个。
+type textLocalRow struct {
+	t    *textLocal
+	v, n []int32
+}
+
+func (t *textLocal) row() *textLocalRow {
+	return &textLocalRow{t: t, v: make([]int32, len(t.xi)), n: make([]int32, len(t.xi))}
+}
+
+// at 算第 y 行 spans 里每个像素的局部纸面和颗粒（×16；格子中心之间双线性插值；没算的格子当纸面 255、颗粒 0，就是不变）。
+func (lr *textLocalRow) at(y int, spans [][2]int) {
+	t := lr.t
+	j0 := int(t.yi[y])
+	j1, wy := min(j0+1, t.gy-1), t.yw[y]
+	r0, r1 := t.v[j0*t.gx:(j0+1)*t.gx], t.v[j1*t.gx:(j1+1)*t.gx]
+	n0, n1 := t.n[j0*t.gx:(j0+1)*t.gx], t.n[j1*t.gx:(j1+1)*t.gx]
+	paper := func(v int32) int32 { // 没算的格子当 255
+		if v < 0 {
+			return 255 * 16
+		}
+		return v * 16
+	}
+	grain := func(v int32) int32 { // 没算的格子当 0
+		return max(0, v) * 16
+	}
+	for _, sp := range spans {
+		for x := sp[0]; x < sp[1]; x++ {
+			i0 := int(t.xi[x])
+			i1, wx := min(i0+1, t.gx-1), t.xw[x]
+			top := paper(r0[i0])*(256-wx) + paper(r0[i1])*wx
+			bot := paper(r1[i0])*(256-wx) + paper(r1[i1])*wx
+			lr.v[x] = (top*(256-wy) + bot*wy + 1<<15) >> 16
+			top = grain(n0[i0])*(256-wx) + grain(n0[i1])*wx
+			bot = grain(n1[i0])*(256-wx) + grain(n1[i1])*wx
+			lr.n[x] = (top*(256-wy) + bot*wy + 1<<15) >> 16
+		}
+	}
 }
 
 // textChroma 是 RGB 像素 p 按纸色 paper（×16，每通道一个）归一后三个通道的最大减最小。

@@ -118,7 +118,7 @@ func TestImagingDetect(t *testing.T) {
 	c := env.As("image")
 
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
-	if caps.Engine != "doclite-client/2" || len(caps.Detectors) != 1 {
+	if caps.Engine != "doclite-client/3" || len(caps.Detectors) != 1 {
 		t.Fatalf("能力：%+v", caps)
 	}
 	if s := caps.Detectors[0]; s.Name != "seals" || s.Available == nil || *s.Available || s.Reason != "没有版面模型文件" ||

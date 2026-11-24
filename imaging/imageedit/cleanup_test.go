@@ -127,6 +127,73 @@ func TestDespeckle(t *testing.T) {
 	}
 }
 
+// 去黄褐色的斑（M21-3，彩色图，300 dpi，发黄的纸）：孤立的约 1 mm 的浅褐色霉斑（中间暗到纸色的七成，边上逐渐淡）去掉、填成纸色；
+// 挨着字的同样的斑、蓝的点、红的点（不是黄褐色）、一半在灰带上的斑（周围不是平的纸）留着；黑的标点照旧。
+func TestDespeckleStains(t *testing.T) {
+	paper := [3]float64{225, 218, 200}
+	src := plain(900, 500, 225, 218, 200)
+	// stain 画一个直径约 d 像素、边上逐渐淡的斑：中间按纸色乘 col 的比例。
+	stain := func(cx, cy, d float64, col [3]float64) {
+		for y := int(cy - d); y <= int(cy+d); y++ {
+			for x := int(cx - d); x <= int(cx+d); x++ {
+				k := math.Max(0, 1-math.Hypot(float64(x)-cx, float64(y)-cy)/(d/2))
+				p := src.Pix[(y*src.W+x)*3:]
+				for c := 0; c < 3; c++ {
+					p[c] = byte(math.Round(float64(p[c]) * (1 - k*(1-col[c]))))
+				}
+			}
+		}
+	}
+	brown := [3]float64{0.72, 0.64, 0.52}
+	stain(500, 100, 14, brown)                   // 孤立的霉斑
+	rect(src, 40, 220, 200, 226, 30, 30, 30)     // "字"
+	rect(src, 110, 200, 116, 280, 30, 30, 30)    // "字"
+	stain(224, 246, 14, brown)                   // 挨着字的霉斑（离笔画约 1.5 mm）
+	disk(src, 700, 100, 12, 100, 110, 190)       // 蓝的点
+	disk(src, 700, 300, 12, 200, 60, 60)         // 红的点
+	rect(src, 400, 260, 900, 330, 190, 184, 169) // 灰带（纸色的 0.85）
+	stain(500, 330, 14, brown)                   // 一半在灰带上的斑
+	disk(src, 207, 232, 6, 30, 30, 30)           // 字旁边的句号
+	orig := bytes.Clone(src.Pix)
+	info := imagehdr.Info{Width: src.W, Height: src.H, DPI: 300, ColorMode: imagehdr.ColorColor}
+	out, _, _ := plainEnv.Render(src, Settings{Despeckle: level("medium")}, info, false)
+	if !bytes.Equal(src.Pix, orig) {
+		t.Fatal("输入不能改")
+	}
+	for y := 88; y < 112; y++ {
+		for x := 488; x < 512; x++ {
+			for c, v := range out.Pix[(y*out.W+x)*3 : (y*out.W+x)*3+3] {
+				if math.Abs(float64(v)-paper[c]) > 8 {
+					t.Fatalf("孤立的霉斑没去干净：(%d, %d) = %v", x, y, out.Pix[(y*out.W+x)*3:(y*out.W+x)*3+3])
+				}
+			}
+		}
+	}
+	same := func(x0, y0, x1, y1 int) bool {
+		for y := y0; y < y1; y++ {
+			if !bytes.Equal(out.Pix[(y*out.W+x0)*3:(y*out.W+x1)*3], orig[(y*out.W+x0)*3:(y*out.W+x1)*3]) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, c := range []struct {
+		name           string
+		x0, y0, x1, y1 int
+	}{
+		{"挨着字的霉斑", 213, 235, 236, 258},
+		{"蓝的点", 692, 92, 709, 109},
+		{"红的点", 692, 292, 709, 309},
+		{"一半在灰带上的斑", 488, 318, 512, 342},
+		{"字旁边的句号", 202, 227, 212, 237},
+		{"字", 40, 200, 200, 280},
+	} {
+		if !same(c.x0, c.y0, c.x1, c.y1) {
+			t.Errorf("%s 应一个字节都不变", c.name)
+		}
+	}
+}
+
 func hueSat(r *Raster, x, y int) (h, s float64) {
 	p := r.Pix[(y*r.W+x)*3 : (y*r.W+x)*3+3]
 	R, G, B := float64(p[0]), float64(p[1]), float64(p[2])

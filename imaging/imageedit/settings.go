@@ -27,7 +27,12 @@ import (
 
 // Engine 是算法版本（edit_ops 的 engine）。算法改了要换一个，旧版本照旧，下次保存按新算法算。
 // doclite-client/2（M18-4a）：去噪点、背景白化的纸色能跟上阴影（cleanup.go），同样的参数结果和 /1 不一样。
-const Engine = "doclite-client/2"
+// doclite-client/3（M21-3，按真实扫描件改的生成时才算的几项，同样的参数结果和 /2 不一样；参数、操作、结果的意思都不变）：
+//   - 书脊阴影（spine.go）：贴边的只找沿纸的长边的（上下页边的阴影不当书脊）；黑边按纸面的 50% 以下算、不提亮；只在一头的阴影
+//     （折页图纸中间只在下半段的折缝）也找；提亮按 1.5 mm 的格子算、彩色图三个通道各自提亮、提亮后的颗粒不放大；
+//   - 文字增强（textenhance.go）：文字行里的纸面按局部的算，阴影里的字行不再整框压暗成深色方块；
+//   - 去噪点（cleanup.go）：彩色图另去孤立的黄褐色的斑（约 1 mm 的霉斑、锈斑）。
+const Engine = "doclite-client/3"
 
 // Settings 是 edit_ops 的 settings（requirements 5.12）：每项一个开关加参数，没开的项是 null 或不写。
 // 坐标、尺寸都是全尺寸原图（转正后）上的像素。

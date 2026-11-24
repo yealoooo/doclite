@@ -192,7 +192,7 @@ func TestSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"engine":"doclite-client/2","settings":{"rotate":90,"deskew":{"angle":-3.2,"auto":true},` +
+	want := `{"engine":"doclite-client/3","settings":{"rotate":90,"deskew":{"angle":-3.2,"auto":true},` +
 		`"crop":{"x":120,"y":80,"w":4700,"h":6850,"mode":"cut","auto":true}}}`
 	if string(ops) != want {
 		t.Fatalf("edit_ops = %s", ops)
@@ -202,12 +202,12 @@ func TestSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/2","settings":{"rotate":0,"despeckle":"small",`+
+	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":0,"despeckle":"small",`+
 		`"whiten":"large","seal":"medium","text_enhance":"small","binarize":{"threshold":0}}}` {
 		t.Fatalf("edit_ops = %s", ops)
 	}
 	ops, _ = EditOps(Settings{}, "0199c3aa-0000-7000-8000-000000000001")
-	if string(ops) != `{"engine":"doclite-client/2","settings":{"rotate":0},"batch_id":"0199c3aa-0000-7000-8000-000000000001"}` {
+	if string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":0},"batch_id":"0199c3aa-0000-7000-8000-000000000001"}` {
 		t.Fatalf("edit_ops = %s", ops)
 	}
 	for raw, code := range map[string]string{
