@@ -153,12 +153,12 @@ func boxesResultOf(d *imageedit.BoxDetection) *boxesResult {
 	}
 	out := &boxesResult{Status: statusUnavailable, Reason: d.Reason, Items: []boxItem{}}
 	switch d.Status {
-	case imageedit.SealsDetected:
+	case imageedit.FindDetected:
 		out.Status, out.Model = statusOK, layout.ModelName
 		for _, b := range d.Items {
 			out.Items = append(out.Items, boxItem{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: math.Round(b.Score*1000) / 1000})
 		}
-	case imageedit.SealsNoDetector: // 服务端的 Env 总装着检测器，不会走到这里
+	case imageedit.FindNoDetector: // 服务端的 Env 总装着检测器，不会走到这里
 		out.Reason = "没有版面检测器"
 	}
 	return out

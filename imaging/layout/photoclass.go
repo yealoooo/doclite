@@ -37,9 +37,40 @@ import (
 //
 // 认不出的：底色和纸差不多白（暗不到约 8%）的证件照、四周没有纸的照片（框占满整张图）、粗网点印的照片（网点比 2×2 大）。
 // 一页所有框加起来约 2 ms（中位）、最多约 27 ms（16 个框的图纸页）。
+//
+// 文字行（审查后加的，[tooMuchText]）：像素上和照片分不开的"复印成灰的地图"（整片灰的连续调）上有几十个地名、标注，照片里几乎
+// 没有成行的字。像素判定过了的框再用文字检测模型（服务端修图用的 imaging/docmodel，[Options.Text]）在框里数文字行，有
+// photoMaxTextLines 行以上的不算照片。在用户的真实件上量的（框从预览上裁下来给模型）：19 张照片 0～2 行（18 张证件照 0 或 1 行：
+// 脸、衣服常被当成一大块"字"，c-0011 底下一串编号是 1 行；整页效果图 2 行：标题和页码），仓库样本的照片页 2 行、0068 的证件照 0 行；
+// 复印成灰的地图 30 行。门槛 5：照片最多的 2 行到它差一倍半，地图是它的 6 倍。证件照的框约 10 ms，整页大的框约 100 ms（M3 Pro，
+// 模型一个线程；只有像素判定过了的框才跑，没有照片的页不多花时间）。文字检测模型用不了（服务端没装修图模型）时不查，只按像素判断，
+// 那时复印成灰的地图会当成照片。
 
 // PhotoMinScore 是候选框的最低分数（Detect 的 minScore 用它）。
 const PhotoMinScore = 0.3
+
+// photoMaxTextLines：照片框里的文字行有这么多行以上就不算照片（依据见文件开头）。
+const photoMaxTextLines = 5
+
+// tooMuchText：img 上的照片框 [x0, x1)×[y0, y1) 里文字检测模型找到 photoMaxTextLines 行以上的字（地图、图纸上的地名、标注），不算
+// 照片。text 为 nil、模型用不了、出错时不查（返回 false，只按像素判断）。
+func tooMuchText(img *imageedit.Raster, x0, y0, x1, y1 float64, text TextFinder) bool {
+	if text == nil {
+		return false
+	}
+	ix0, iy0 := max(0, int(math.Floor(x0))), max(0, int(math.Floor(y0)))
+	ix1, iy1 := min(img.W, int(math.Ceil(x1))), min(img.H, int(math.Ceil(y1)))
+	if ix1 <= ix0 || iy1 <= iy0 {
+		return false
+	}
+	ch := img.Ch
+	c := &imageedit.Raster{W: ix1 - ix0, H: iy1 - iy0, Ch: ch, Pix: make([]byte, (ix1-ix0)*(iy1-iy0)*ch)}
+	for y := iy0; y < iy1; y++ {
+		copy(c.Pix[(y-iy0)*c.W*ch:], img.Pix[(y*img.W+ix0)*ch:(y*img.W+ix1)*ch])
+	}
+	lines, ok := text.TextBoxes(c)
+	return ok && len(lines) >= photoMaxTextLines
+}
 
 // photoBox：r 是版面模型在 img 上找到的一块（Detect 的结果，分数 ≥ PhotoMinScore，任何类别都可能传进来）。是照片时返回
 // 照片框（img 的像素，可以带小数，在图内）和 true，否则 ok 为 false。

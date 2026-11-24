@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -210,6 +211,83 @@ func TestProcessTimeout(t *testing.T) {
 	l, err := s.Acquire(0)
 	if err != nil {
 		t.Fatalf("做完之后名额应当还回来：%v", err)
+	}
+	l.Release()
+}
+
+// blockLayout 是等着放行的假版面检测器：每次被调先报一声（started），等 release 关了再回答（没有章、没有照片）。
+type blockLayout struct {
+	started chan struct{}
+	release chan struct{}
+	calls   atomic.Int32
+}
+
+func (b *blockLayout) DetectLayout(_ *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+	b.calls.Add(1)
+	b.started <- struct{}{}
+	<-b.release
+	return imageedit.LayoutFound{Seals: imageedit.FoundSet{OK: want.Seals}, Photos: imageedit.FoundSet{OK: want.Photos}}
+}
+
+// 处理接口要版面检测时（M21-3 审查）：先在缩小图上把检测做完，排队等版面模型时只占着缩小图那么多的预约（另一张整张的图照样排得上）；
+// 等完再把预约加到整张要的，生成照常；整张要的现在排不上时 503 busy。不要版面检测的照旧一开始就按整张占。
+func TestProcessLayoutWaitsSmall(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "page.png")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewGray(image.Rect(0, 0, 6000, 4000))
+	for i := range img.Pix {
+		img.Pix[i] = 220
+	}
+	if err := png.Encode(f, img); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	whiten := []imageops.Op{{Type: imageops.TypeWhiten, Level: "medium"}}
+	fake := &blockLayout{started: make(chan struct{}, 1), release: make(chan struct{})}
+	probe := NewService(Options{}, nil)
+	job, err := imageops.NewJob(probe.Env(), path, imageedit.Settings{}, whiten)
+	if err != nil || !job.NeedsLayout() {
+		t.Fatalf("%v", err)
+	}
+	need := job.Need()
+	// 预算是整张要的再加 200 MB：缩小图（2400×1600 灰度）加检测的临时数据约 116 MB，放得下第二张整张的图要的就说明第一张没占着整张的。
+	s := NewService(Options{Layout: fake, Concurrency: 3, MemoryBytes: need + 200<<20}, nil)
+	s.Start()
+	done := make(chan error, 1)
+	go func() {
+		done <- s.Process(context.Background(), path, imageedit.Settings{}, whiten, func(*imageops.Processed) error { return nil })
+	}()
+	<-fake.started
+	other, err := s.Acquire(need)
+	if err != nil {
+		t.Fatalf("等版面模型时应当只占着缩小图那么多：%v", err)
+	}
+	// 这时放行：整张要的排不上（另一张占着），503 busy。
+	close(fake.release)
+	if err := <-done; !errors.Is(err, ErrBusy) {
+		t.Fatalf("整张的预约排不上：%v", err)
+	}
+	other.Release()
+	// 再来一次：排得上，照常生成；检测只在缩小图上问一次。
+	fake.calls.Store(0)
+	go func() {
+		done <- s.Process(context.Background(), path, imageedit.Settings{}, whiten, func(p *imageops.Processed) error {
+			if p.Width != 6000 || p.Height != 4000 || p.Settings.Photos == nil {
+				t.Errorf("结果：%d×%d %+v", p.Width, p.Height, p.Settings)
+			}
+			return nil
+		})
+	}()
+	<-fake.started
+	if err := <-done; err != nil || fake.calls.Load() != 1 {
+		t.Fatalf("生成：%v，问了 %d 次", err, fake.calls.Load())
+	}
+	l, err := s.Acquire(need + 200<<20)
+	if err != nil {
+		t.Fatalf("做完之后预约都还回来：%v", err)
 	}
 	l.Release()
 }

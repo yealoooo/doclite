@@ -2,8 +2,10 @@
 // 参数"记，单页预览、单页保存、批量共用一个，同一个来源、同样的前几个操作，自动测的结果稳定、不重测。操作列表的合成在
 // imaging/imageops。
 //
-// 找印章（M19-6，BRIDGE.md"找印章"）、找照片（M21-3）也在这里按原图缓存：要连服务端，同一张原图（同一个转角）只测一次，测不了的
-// 不记；本机图片不连服务端（[Cache.SetLocalSeals]）。合成时找书脊阴影（M21-3）按"来源 + 生成到书脊阴影之前的参数"记。
+// 找印章（M19-6，BRIDGE.md"找印章"）、找照片（M21-3）也在这里按原图缓存：要连服务端，同一张原图（同一个转角）只测一次；测不了的
+// 只记 [UnavailableTTL]（M21-3 审查：服务器卡住时拖滑块、改档、撤销不用每次都等），登录、退出、换服务器时作废（[Cache.Forget]）；
+// 问服务端时不占着这个来源的锁，同时要同一样的等同一次的结果。本机图片不连服务端（[Cache.SetLocal]）。合成时找书脊阴影（M21-3）
+// 按"来源 + 生成到书脊阴影之前的参数"记。
 package detectcache
 
 import (
@@ -11,9 +13,15 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"doclite/imaging/imageedit"
 )
+
+// UnavailableTTL：找印章、照片测不了的结果按来源记这么久，期间同一页再要直接给它，不再问服务端。30 秒：一次编辑里接着拖滑块、
+// 换档、撤销都在这里面（每次都问的话，服务器卡住、模型出错时每次都要等到超时、重新上传）；过了再问，服务器好了就好了（印章增强
+// 测不了时用户隔一会儿再点一次就是重新问）。
+const UnavailableTTL = 30 * time.Second
 
 // Cache 留着最近若干个来源的自动检测结果，按"来源 + 测之前的几何参数"记（BRIDGE.md：同一个来源、同样的前几个操作，自动测
 // 的结果要稳定；界面每次都发完整的 ops，拖滑块时前面的自动项不重测）。结果很小（角度、框、网格），不留图。可以并发用。
@@ -22,27 +30,75 @@ type Cache struct {
 	max     int
 	order   []string // 最近用的在后
 	sources map[string]*sourceCache
-	// localSeals 不为空时，本机图片找印章、照片一律测不了、原因是它（[Cache.SetLocalSeals]）。
-	localSeals string
+	// local 不为空时，本机图片找印章、照片一律测不了、原因是它（[Cache.SetLocal]）。
+	local localReasons
+	// gen 是 [Cache.Forget] 的次数：记着的测不了的结果是更早的就不算。
+	gen uint64
+	now func() time.Time
 }
+
+// localReasons 是本机图片找印章、照片测不了的原因。
+type localReasons struct{ seals, photos string }
 
 type sourceCache struct {
 	mu   sync.Mutex
 	vals map[string]any
+	// flights 是正在问服务端的版面检测（键同 vals：seals/转角、photos/转角）：同时要同一样的等它的结果，不再问一次。
+	flights map[string]*layoutFlight
+}
+
+// layoutFlight 是一次正在做的版面检测：做完关 done，结果在 res。
+type layoutFlight struct {
+	done chan struct{}
+	res  imageedit.LayoutResult
+}
+
+// layoutEntry 是记着的一样东西（印章或照片）的结果：测成了的一直留着；测不了的到 until 为止、而且是第 gen 次 Forget 之后记的才算。
+type layoutEntry struct {
+	res   imageedit.FindResult
+	until time.Time
+	gen   uint64
 }
 
 // NewCache 建一个最多留 max 个来源的缓存。
 func NewCache(max int) *Cache {
-	return &Cache{max: max, sources: map[string]*sourceCache{}}
+	return &Cache{max: max, sources: map[string]*sourceCache{}, now: time.Now}
 }
 
-// SetLocalSeals 设本机图片找印章的结果（M19-6）：客户端的引擎环境装了走服务端的版面检测器时，本机图片不连服务端
-// （BRIDGE.md"找印章"），找印章一律测不了、原因是 reason，不问检测器；找照片（M21-3）同样测不了（原因 localPhotos，不给人看）。
-// 不设（没装检测器）时本机图片和项目里的页一样问检测器（得到"没有检测器"，照 M18）。在开始用之前设。
-func (c *Cache) SetLocalSeals(reason string) {
+// SetLocal 设本机图片找印章、照片的结果（M19-6、M21-3）：客户端的引擎环境装了走服务端的版面检测器时，本机图片不连服务端
+// （BRIDGE.md"找印章""找照片"），一律测不了、原因是 seals、photos（照片的不给人看），不问检测器。不设（没装检测器）时本机图片和
+// 项目里的页一样问检测器（得到"没有检测器"，照 M18）。在开始用之前设。
+func (c *Cache) SetLocal(seals, photos string) {
 	c.mu.Lock()
-	c.localSeals = reason
+	c.local = localReasons{seals, photos}
 	c.mu.Unlock()
+}
+
+// Forget 作废记着的测不了的结果（登录、退出、换服务器时：之后再要就重新问服务端）。测成了的照旧留着。
+func (c *Cache) Forget() {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.gen++
+	c.mu.Unlock()
+}
+
+// fresh 是 e 现在还算不算：测成了的一直算，测不了的要没过期、没被 Forget 作废。
+func (c *Cache) fresh(e layoutEntry) bool {
+	if e.res.Status == imageedit.FindDetected {
+		return true
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return e.gen == c.gen && c.now().Before(e.until)
+}
+
+// unavailableEntry 是现在记下的一个测不了的结果。
+func (c *Cache) unavailableEntry(r imageedit.FindResult) layoutEntry {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return layoutEntry{res: r, until: c.now().Add(UnavailableTTL), gen: c.gen}
 }
 
 // Detector 给 d 包一层：测过的（同一个 key、同样的几何参数）直接用上次的结果。key 是来源（项目里的页是文件和原图快照，
@@ -51,7 +107,7 @@ func (c *Cache) Detector(key string, d imageedit.Detector) imageedit.Detector {
 	return c.detector(key, d, false)
 }
 
-// LocalDetector 同 Detector，来源是本机图片（M19-6：找印章、照片不连服务端，见 [Cache.SetLocalSeals]）。
+// LocalDetector 同 Detector，来源是本机图片（M19-6：找印章、照片不连服务端，见 [Cache.SetLocal]）。
 func (c *Cache) LocalDetector(key string, d imageedit.Detector) imageedit.Detector {
 	return c.detector(key, d, true)
 }
@@ -64,7 +120,7 @@ func (c *Cache) detector(key string, d imageedit.Detector, local bool) imageedit
 	defer c.mu.Unlock()
 	sc := c.sources[key]
 	if sc == nil {
-		sc = &sourceCache{vals: map[string]any{}}
+		sc = &sourceCache{vals: map[string]any{}, flights: map[string]*layoutFlight{}}
 		c.sources[key] = sc
 	} else {
 		c.order = slices.DeleteFunc(c.order, func(k string) bool { return k == key })
@@ -74,22 +130,20 @@ func (c *Cache) detector(key string, d imageedit.Detector, local bool) imageedit
 		delete(c.sources, c.order[0])
 		c.order = c.order[1:]
 	}
-	cd := &cachedDetector{sc: sc, d: d}
+	cd := &cachedDetector{c: c, sc: sc, d: d}
 	if local {
-		cd.noSeals = c.localSeals
+		cd.local = c.local
 	}
 	return cd
 }
 
 type cachedDetector struct {
+	c  *Cache
 	sc *sourceCache
 	d  imageedit.Detector
-	// noSeals 不为空时找印章、照片不问 d，直接测不了、原因是它（照片是 localPhotos；本机图片）。
-	noSeals string
+	// local 不为空时找印章、照片不问 d，直接测不了、原因是它（本机图片）。
+	local localReasons
 }
-
-// localPhotos 是本机图片找照片测不了的原因（只写日志，不给人看：背景白化照常做）。
-const localPhotos = "本机图片不连服务器找照片"
 
 // memo 取或算一个结果（同一个来源的检测一个一个做）。
 func memo[T any](c *cachedDetector, key string, detect func() T) T {
@@ -162,53 +216,84 @@ func (c *cachedDetector) DetectHoles(deg int, angle float64, dw *imageedit.Dewar
 	}))
 }
 
-// DetectLayout 找印章（M19-6）、照片（M21-3）：按来源（原图）+ 送去的图的转角各自记，只记测成了的（有、没有）；测不了
-// （unavailable）、没有检测器的不记，下一次再问。没记着的几样一次问 d（一个请求）。转角在键里：版面模型要正的图，同一张原图按不同的
-// 转角送过去结果可能略有不同（BRIDGE.md"找印章"的实现说明）。本机图片（noSeals）不问检测器。同一个来源的检测一个一个做，所以预览、
-// 保存、批量同时要同一页的框时只问一次。
+// DetectLayout 找印章（M19-6）、照片（M21-3）：按来源（原图）+ 送去的图的转角各自记。测成了的（有、没有）一直留着；测不了的留
+// [UnavailableTTL]（[Cache.Forget] 时作废）；没有检测器的不记。没记着的几样一次问 d（一个请求），问的时候不占着这个来源的锁
+// （别的检测照常做），同时要同一样的等这一次的结果。转角在键里：版面模型要正的图，同一张原图按不同的转角送过去结果可能略有不同
+// （BRIDGE.md"找印章"的实现说明）。本机图片（local）不问检测器。
 func (c *cachedDetector) DetectLayout(deg int, want imageedit.LayoutWant) imageedit.LayoutResult {
 	var out imageedit.LayoutResult
-	if c.noSeals != "" {
+	if c.local != (localReasons{}) {
 		if want.Seals {
-			out.Seals = imageedit.SealResult{Status: imageedit.SealsUnavailable, Reason: c.noSeals}
+			out.Seals = imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: c.local.seals}
 		}
 		if want.Photos {
-			out.Photos = imageedit.PhotoResult{Status: imageedit.SealsUnavailable, Reason: localPhotos}
+			out.Photos = imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: c.local.photos}
 		}
 		return out
 	}
-	sk, pk := fmt.Sprintf("seals/%d", deg), fmt.Sprintf("photos/%d", deg)
-	c.sc.mu.Lock()
-	defer c.sc.mu.Unlock()
+	// 两样各一份：要不要、键、结果放哪、从一次检测的结果里取哪一样、要等的别人正在做的那次。
+	type part struct {
+		want bool
+		key  string
+		res  *imageedit.FindResult
+		pick func(imageedit.LayoutResult) imageedit.FindResult
+		wait *layoutFlight
+	}
+	parts := []*part{
+		{want.Seals, fmt.Sprintf("seals/%d", deg), &out.Seals, func(r imageedit.LayoutResult) imageedit.FindResult { return r.Seals }, nil},
+		{want.Photos, fmt.Sprintf("photos/%d", deg), &out.Photos, func(r imageedit.LayoutResult) imageedit.FindResult { return r.Photos }, nil},
+	}
 	var ask imageedit.LayoutWant
-	if want.Seals {
-		if v, ok := c.sc.vals[sk]; ok {
-			out.Seals = cloneSeals(v.(imageedit.SealResult))
+	asked := []*bool{&ask.Seals, &ask.Photos}
+	sc := c.sc
+	sc.mu.Lock()
+	for i, p := range parts {
+		if !p.want {
+			continue
+		}
+		if v, ok := sc.vals[p.key]; ok && c.c.fresh(v.(layoutEntry)) {
+			*p.res = cloneFind(v.(layoutEntry).res)
+		} else if f := sc.flights[p.key]; f != nil {
+			p.wait = f
 		} else {
-			ask.Seals = true
+			*asked[i] = true
 		}
 	}
-	if want.Photos {
-		if v, ok := c.sc.vals[pk]; ok {
-			out.Photos = cloneSeals(v.(imageedit.PhotoResult))
-		} else {
-			ask.Photos = true
+	var mine *layoutFlight
+	if ask.Seals || ask.Photos {
+		mine = &layoutFlight{done: make(chan struct{})}
+		for i, p := range parts {
+			if *asked[i] {
+				sc.flights[p.key] = mine
+			}
 		}
 	}
-	if !ask.Seals && !ask.Photos {
-		return out
-	}
-	r := c.d.DetectLayout(deg, ask)
-	if ask.Seals {
-		out.Seals = r.Seals
-		if r.Seals.Status == imageedit.SealsDetected {
-			c.sc.vals[sk] = cloneSeals(r.Seals)
+	sc.mu.Unlock()
+	if mine != nil {
+		r := c.d.DetectLayout(deg, ask)
+		mine.res = r
+		sc.mu.Lock()
+		for i, p := range parts {
+			if !*asked[i] {
+				continue
+			}
+			got := p.pick(r)
+			*p.res = cloneFind(got)
+			delete(sc.flights, p.key)
+			switch got.Status {
+			case imageedit.FindDetected:
+				sc.vals[p.key] = layoutEntry{res: cloneFind(got)}
+			case imageedit.FindUnavailable:
+				sc.vals[p.key] = c.c.unavailableEntry(cloneFind(got))
+			}
 		}
+		sc.mu.Unlock()
+		close(mine.done)
 	}
-	if ask.Photos {
-		out.Photos = r.Photos
-		if r.Photos.Status == imageedit.SealsDetected {
-			c.sc.vals[pk] = cloneSeals(r.Photos)
+	for _, p := range parts {
+		if p.wait != nil {
+			<-p.wait.done
+			*p.res = cloneFind(p.pick(p.wait.res))
 		}
 	}
 	return out
@@ -226,10 +311,10 @@ func (c *cachedDetector) DetectSpine(st imageedit.Settings) bool {
 	return memo(c, "spine/"+string(raw), func() bool { return c.d.DetectSpine(st) })
 }
 
-// cloneSeals 复制一份（改返回的框不影响缓存；没有时仍是空的、不是 nil：合成时写 seals: []、photos: []）。
-func cloneSeals(r imageedit.SealResult) imageedit.SealResult {
+// cloneFind 复制一份（改返回的框不影响缓存；没有时仍是空的、不是 nil：合成时写 seals: []、photos: []）。
+func cloneFind(r imageedit.FindResult) imageedit.FindResult {
 	if r.Boxes != nil {
-		r.Boxes = append(make([]imageedit.SealBox, 0, len(r.Boxes)), r.Boxes...)
+		r.Boxes = append(make([]imageedit.Box, 0, len(r.Boxes)), r.Boxes...)
 	}
 	return r
 }

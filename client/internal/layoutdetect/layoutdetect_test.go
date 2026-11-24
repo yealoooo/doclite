@@ -1,4 +1,4 @@
-package sealdetect
+package layoutdetect
 
 import (
 	"encoding/json"
@@ -317,7 +317,60 @@ func TestDetectPhotos(t *testing.T) {
 	}
 	// 服务器正忙：两样都测不了。
 	f.detect = func(w http.ResponseWriter, _ *imageedit.Raster) { writeJSON(w, 503, map[string]any{"code": "busy"}) }
-	if r := d.DetectLayout(page(100, 100), both); r.Seals.OK || r.Photos.OK || r.Seals.Reason != ReasonBusy || r.Photos.Reason != ReasonBusy {
-		t.Fatalf("忙：%+v", r)
+	if r := d.DetectLayout(page(100, 100), both); r.Seals.OK || r.Photos.OK || r.Seals.Reason != ReasonBusy ||
+		r.Photos.Reason != "服务器正忙，这次没找照片（稍后再试）" {
+		t.Fatalf("忙（各说各的）：%+v", r)
+	}
+}
+
+// 连不上、超时（M21-3 审查）：同一个服务器 failTTL 以内不再发请求，直接测不了、原因同上一次（只找照片时说"照片"）；能力查询（界面
+// 现问）不看它，问通了就清掉；Forget 也清掉。别的错（401、忙）不记。
+func TestNetFailRemembered(t *testing.T) {
+	var hang atomic.Bool
+	hang.Store(true)
+	f := &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *imageedit.Raster) {
+		if hang.Load() {
+			time.Sleep(300 * time.Millisecond)
+		}
+		writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
+			"seals": map[string]any{"status": "ok", "items": []any{}}, "photos": map[string]any{"status": "ok", "items": []any{}}}})
+	}}
+	d, _ := setup(t, f)
+	d.timeout = 100 * time.Millisecond
+	both := imageedit.LayoutWant{Seals: true, Photos: true}
+	if r := d.DetectLayout(page(50, 50), both); r.Seals.Reason != ReasonTimeout || r.Photos.Reason != "找照片超时（15 秒），这次没找" {
+		t.Fatalf("超时：%+v", r)
+	}
+	calls := f.detectCalls.Load()
+	started := time.Now()
+	if r := d.DetectLayout(page(50, 50), imageedit.LayoutWant{Photos: true}); r.Photos.OK ||
+		r.Photos.Reason != "找照片超时（15 秒），这次没找" || f.detectCalls.Load() != calls || time.Since(started) > 50*time.Millisecond {
+		t.Fatalf("记着超时时不该再发请求、不该等：%+v，检测 %d 次，等了 %v", r, f.detectCalls.Load()-calls, time.Since(started))
+	}
+	hang.Store(false)
+	if ok, _ := d.Status(t.Context()); !ok {
+		t.Fatal("能力查询应当现问")
+	}
+	if r := d.DetectLayout(page(50, 50), both); !r.Seals.OK || !r.Photos.OK || f.detectCalls.Load() != calls+1 {
+		t.Fatalf("问通了之后照常找：%+v", r)
+	}
+	// 连不上（端口上没有服务）同样记下；Forget 清掉。
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close()
+	f2 := &fakeServer{detect: sealsOK()}
+	d2, jar := setup(t, f2)
+	jar.Reset(url)
+	jar.Apply(url, []string{"doclite_session=abc; Path=/"}, time.Now())
+	first := d2.DetectLayout(page(50, 50), imageedit.LayoutWant{Seals: true}).Seals.Reason
+	if !strings.HasPrefix(first, "连不上服务器，不能找印章：") || d2.failed(url) == "" {
+		t.Fatalf("连不上：%q", first)
+	}
+	if r := d2.DetectLayout(page(50, 50), imageedit.LayoutWant{Photos: true}); !strings.HasPrefix(r.Photos.Reason, "连不上服务器，不能找照片：") {
+		t.Fatalf("记着的原因按照片说：%q", r.Photos.Reason)
+	}
+	d2.Forget()
+	if d2.failed(url) != "" {
+		t.Fatal("Forget 之后应当清掉")
 	}
 }

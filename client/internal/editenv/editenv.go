@@ -1,6 +1,6 @@
 // Package editenv 是客户端的修图环境（M19-1）：修图引擎（imaging/imageedit）、模型（imaging/docmodel）、内存预算
 // （imaging/membudget）在共用模块里，没有全局状态；客户端启动时（壳、devshell）建一份进程级的默认传下去——一个内存预算
-// （封面、切块、修图共用）、一套模型、版面检测器（找印章 M19-6、照片 M21-3，走服务端，internal/sealdetect）、一个 imageedit.Env。另外把引擎、
+// （封面、切块、修图共用）、一套模型、版面检测器（找印章 M19-6、照片 M21-3，走服务端，internal/layoutdetect）、一个 imageedit.Env。另外把引擎、
 // 模型中性的说明换成客户端界面上的说法。
 package editenv
 
@@ -25,7 +25,7 @@ func NewEnv(memory *membudget.Budget, models *docmodel.Models, log *slog.Logger)
 	return NewEnvWithLayout(memory, models, log, nil)
 }
 
-// NewEnvWithLayout 同 NewEnv，另装版面检测器 layout（M19-6 印章、M21-3 照片：带会话调服务端的检测接口，internal/sealdetect；
+// NewEnvWithLayout 同 NewEnv，另装版面检测器 layout（M19-6 印章、M21-3 照片：带会话调服务端的检测接口，internal/layoutdetect；
 // 合成时找章框、照片框记进 settings.seals、settings.photos）。layout 为 nil 时同 NewEnv。
 func NewEnvWithLayout(memory *membudget.Budget, models *docmodel.Models, log *slog.Logger,
 	layout imageedit.LayoutDetector) *imageedit.Env {

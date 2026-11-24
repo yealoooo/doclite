@@ -112,7 +112,12 @@ func (s *Source) GenerateEstimate(st Settings, withPrepare bool) int64 {
 
 // PreviewEstimate 是 [Env.LoadPreview] 读这张图时内存峰值的估算（字节，就是它占 [Env] 的内存预算用的数）：调用方另有自己的预算、
 // 要在读图之前先占好时用（服务端的检测接口，M19-4）。
-func (s *Source) PreviewEstimate() int64 { return s.previewEstimate(workChannels(s.Info, Settings{})) }
+func (s *Source) PreviewEstimate() int64 { return s.WorkPreviewEstimate(Settings{}) }
+
+// WorkPreviewEstimate 是 [Env.LoadWorkPreview] 按 st 读这张图时内存峰值的估算（字节）。
+func (s *Source) WorkPreviewEstimate(st Settings) int64 {
+	return s.previewEstimate(workChannels(s.Info, st))
+}
 
 // previewEstimate 是解码后缩成预览用的缩小图时内存峰值的估算：解码、转正同 Estimate，缩小图很小；缩小时每行每列一份的缓冲
 // 超过余量的另加（[Source.downscaleExtra]）。
@@ -239,6 +244,10 @@ const PreviewLongEdge = 2400
 // 矫正的缩小图和图外掩码，约 16 MB）。
 const prepareExtra = 112 << 20
 
+// PreviewWorkExtra 是在预览的缩小图上做合成里的自动检测时另占的内存（同 Prepare 另占的，见 prepareExtra）：调用方在缩小图上先做
+// 检测时（服务端处理接口，[Env.LoadWorkPreview]），预约留缩小图本身加上它。
+const PreviewWorkExtra = prepareExtra
+
 // Generate 从原图全尺寸生成（保存用）：读文件头 → 核对参数 → 占内存预算 → 解码、转正 → 按参数生成 → 编码。
 func (e *Env) Generate(ctx context.Context, path string, st Settings, opt GenerateOptions) (*Product, error) {
 	progress := func(phase string) {
@@ -341,12 +350,23 @@ type Preview struct {
 
 // LoadPreview 解码原图、缩到长边不超过 longEdge（按面积取平均）。占内存预算（同 [Env.Generate]）。
 func (e *Env) LoadPreview(ctx context.Context, path string, longEdge int) (*Preview, error) {
+	return e.loadPreview(ctx, path, longEdge, Settings{})
+}
+
+// LoadWorkPreview 同 [Env.LoadPreview]（长边 PreviewLongEdge），但按 st 生成时的通道数解码（开了二值化的彩色原图读成灰度）：和
+// [Env.Generate] 按 st 生成时交给 [GenerateOptions.Prepare] 的缩小图逐像素一样。服务端的处理接口先在它上面把合成里的检测做完、
+// 再按整张占内存生成（M21-3 审查：等版面模型时不占着整张的预约）。内存估算是 [Source.WorkPreviewEstimate]。
+func (e *Env) LoadWorkPreview(ctx context.Context, path string, st Settings) (*Preview, error) {
+	return e.loadPreview(ctx, path, PreviewLongEdge, st)
+}
+
+func (e *Env) loadPreview(ctx context.Context, path string, longEdge int, st Settings) (*Preview, error) {
 	t := time.Now()
 	s, err := e.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	ch := workChannels(s.Info, Settings{})
+	ch := workChannels(s.Info, st)
 	need := s.previewEstimate(ch)
 	if err := s.acquire(ctx, need); err != nil {
 		return nil, err

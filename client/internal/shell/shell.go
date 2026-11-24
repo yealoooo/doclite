@@ -22,8 +22,8 @@ import (
 	"doclite/client/internal/appdata"
 	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
+	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/proxy"
-	"doclite/client/internal/sealdetect"
 	"doclite/imaging/docmodel"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
@@ -80,8 +80,8 @@ type Shell struct {
 	memory *membudget.Budget
 	models *docmodel.Models
 	engine *imageedit.Env
-	// seals 是版面检测器（找印章 M19-6、照片 M21-3，带会话调服务端；装在 engine 里，imageops_seals 也用它）。
-	seals *sealdetect.Detector
+	// layout 是版面检测器（找印章 M19-6、照片 M21-3，带会话调服务端；装在 engine 里，imageops_seals 也用它）。
+	layout *layoutdetect.Detector
 
 	// navGuard：导航保护装上了（macOS）。navBlocked：这个平台必须有导航保护却没装上，界面不开（assets.go）。
 	navGuard   bool

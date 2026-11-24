@@ -297,9 +297,15 @@ func (e *Executor) fetchOriginal(j pageJob, snaps *Snapshots, cur *Snapshot) (*i
 // generateAndDeliver 从 path 的原图生成（合并或合成参数、自动测），按去向交出去：edit 新版本、新文件、本机文件。cur 是
 // 这一页的当前版本（来源是本机图片时为 nil），cur0 是它现在的参数。
 func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.Settings, path string) outcome {
+	// 检测都经过共用的缓存（按来源：单页预览、批量预览、保存、批量共用，同一页的结果一样；找照片、印章只问一次服务端，M21-3 审查）。
+	// 本机图片找印章、照片不连服务端（M19-6）。
+	key, detector := "local/"+j.localID, e.cfg.Detect.LocalDetector
+	if cur != nil {
+		key, detector = j.fileID+"/"+cur.Base(), e.cfg.Detect.Detector
+	}
 	initial := imageedit.WithCleanup(cur0, j.ops, imagehdr.ColorColor)
 	prepare := func(pv *imageedit.Preview) (imageedit.Settings, error) {
-		st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv.Detector())
+		st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, detector(key, pv.Detector()))
 		if imageedit.Same(st, cur0) {
 			return st, errUnchanged
 		}
@@ -308,12 +314,7 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 	// unavailable：合成时测不了、跳过的操作（M19-6：找不了印章时的印章增强），这一页照常处理，记进 BatchPage.unavailable。
 	var unavailable []OpNote
 	if j.opList != nil {
-		// M17：按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。本机图片
-		// 找印章不连服务端（M19-6）。
-		key, detector := "local/"+j.localID, e.cfg.Detect.LocalDetector
-		if cur != nil {
-			key, detector = j.fileID+"/"+cur.Base(), e.cfg.Detect.Detector
-		}
+		// M17：按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
 		initial = imageops.Prelim(cur0, j.opList)
 		prepare = func(pv *imageedit.Preview) (imageedit.Settings, error) {
 			st, results, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,

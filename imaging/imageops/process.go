@@ -17,7 +17,9 @@ import (
 //   - 自动类的这张图自己测，检测器是缩小图的 Preview.Detector()（不缓存）；印章、照片用 Env 的版面检测器；
 //   - 模型用不了时那一步记 unavailable、照常出图（见 [NewJob]）。
 //
-// 调用方先 [NewJob]（读文件头、定初始参数），按 [Job.Need] 占好自己的内存预算，再 [Job.Run]。
+// 调用方先 [NewJob]（读文件头、定初始参数），按 [Job.Need] 占好自己的内存预算，再 [Job.Run]。合成时要版面检测（找印章、照片，
+// [Job.NeedsLayout]）的，调用方可以先只按读预览的内存（[Job.PreviewNeed]）读缩小图（[imageedit.Env.LoadWorkPreview] 按 [Job.Initial]），
+// [Job.PreDetect] 在它上面把检测做完，再按 Need 占整张的预算 Run：等版面模型（一次跑一个）时不占着整张的预约（M21-3 审查）。
 
 // Job 是一次"按操作列表从原图生成"。不并发用。
 type Job struct {
@@ -32,6 +34,8 @@ type Job struct {
 	// 不变，见 [Job.Need]）。
 	initial imageedit.Settings
 	need    int64
+	// memo 是 [Job.PreDetect] 记下的检测结果（没做过为 nil）。
+	memo *memoDetector
 }
 
 // Processed 是 [Job.Run] 的结果：生成的图（Product.Data，Settings 是合成后的参数，可以直接当 edit_ops 的 settings 存）和每个
@@ -92,6 +96,37 @@ func (j *Job) skip(op Op) (Result, bool) {
 // Info 是原图的文件头（宽高是转正后的）。
 func (j *Job) Info() imagehdr.Info { return j.src.Info }
 
+// Initial 是生成的初始参数（[Prelim]）：[Job.PreDetect] 用的缩小图要按它读（[imageedit.Env.LoadWorkPreview]）。
+func (j *Job) Initial() imageedit.Settings { return j.initial }
+
+// NeedsLayout：合成时可能要版面检测（找印章：彩色原图、起点没有 seals、有印章增强或做得了的文字增强；找照片：不是 1 位黑白、起点
+// 没有 photos、有背景白化）。宁可多说：说了要而合成时没用上，只是多读一次缩小图。
+func (j *Job) NeedsLayout() bool {
+	mode := j.src.Info.ColorMode
+	has := func(typ string) bool {
+		return slices.ContainsFunc(j.ops, func(op Op) bool { return op.Type == typ })
+	}
+	seals := mode == imagehdr.ColorColor && j.cur.Seals == nil && (has(TypeSeal) || has(TypeTextEnhance) && j.noText == "")
+	photos := mode != imagehdr.ColorBW && j.cur.Photos == nil && has(TypeWhiten)
+	return seals || photos
+}
+
+// PreviewNeed 是 [Job.PreDetect] 这一段占的内存（字节）：按 [Job.Initial] 读缩小图（[imageedit.Env.LoadWorkPreview]）的峰值，加上
+// 在缩小图上做检测另占的 imageedit.PreviewWorkExtra。两段不同时，但小图读图的峰值比检测要的还小，分开算会少占，所以按和算（偏多）；
+// 不超过整张生成的 [Job.Need]（它已经包括读图和同样的检测）。读完调用方把预约减到缩小图加 PreviewWorkExtra。
+func (j *Job) PreviewNeed() int64 {
+	return min(j.need, j.src.WorkPreviewEstimate(j.initial)+imageedit.PreviewWorkExtra)
+}
+
+// PreDetect 在 pv（按 [Job.Initial] 读的缩小图，和生成时交给合成的逐像素一样）上先合成一遍，把一路上的自动检测（版面检测、摆正、
+// 纠斜……）的结果记下来；[Job.Run] 合成时直接用记下的（结果和直接检测一样），不再等版面模型。合成出错的不管（Run 时照样报）。
+func (j *Job) PreDetect(pv *imageedit.Preview) {
+	m := &memoDetector{d: pv.Detector()}
+	_, _, _ = composeSkip(j.cur, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, m, j.skip)
+	m.d = nil // 缩小图用完就不再引用
+	j.memo = m
+}
+
 // Need 是 [Job.Run] 占 Env 的内存预算用的数（字节；就是 Generate 自己占的那个）：调用方另有预算时先按它占好。总是 [NewJob] 时算的
 // 那个数：[Job.Run] 去掉文字增强重做时 Generate 占的只会更少（不再算文字增强的那份）。
 func (j *Job) Need() int64 { return j.need }
@@ -124,7 +159,14 @@ func (j *Job) generate(ctx context.Context) (*Processed, error) {
 		if err := canceled(); err != nil {
 			return imageedit.Settings{}, err
 		}
-		st, res, err := composeSkip(j.cur, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv.Detector(), j.skip)
+		var d imageedit.Detector = pv.Detector()
+		if j.memo != nil {
+			j.memo.d, d = d, j.memo
+		}
+		st, res, err := composeSkip(j.cur, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, d, j.skip)
+		if j.memo != nil {
+			j.memo.d = nil
+		}
 		if err != nil {
 			return imageedit.Settings{}, err
 		}

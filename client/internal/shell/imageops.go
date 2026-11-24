@@ -26,8 +26,8 @@ import (
 	"doclite/client/internal/detectcache"
 	"doclite/client/internal/imagebatch"
 	"doclite/client/internal/imagecache"
+	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/proxy"
-	"doclite/client/internal/sealdetect"
 	"doclite/client/internal/upload"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
@@ -177,8 +177,12 @@ func (s *Shell) registerImageOpsCommands() {
 		if req.Method != http.MethodPost {
 			return
 		}
-		if (req.Path == proxy.LogoutPath || req.Path == proxy.LoginPath) && s.seals != nil {
-			s.seals.Forget() // 登录、退出之后重新问服务端能不能找印章（M19-6）
+		if req.Path == proxy.LogoutPath || req.Path == proxy.LoginPath {
+			// 登录、退出之后重新问服务端能不能找印章、照片（M19-6），记着的测不了的结果作废（M21-3 审查）。
+			if s.layout != nil {
+				s.layout.Forget()
+			}
+			s.ops.detect.Forget()
 		}
 		switch {
 		case req.Path == proxy.LogoutPath:
@@ -291,9 +295,9 @@ func (s *Shell) registerImageOpsCommands() {
 
 	// M19-6（能力 imageops3）：现在能不能找印章（现问服务端的能力查询；BRIDGE.md"找印章"）。
 	handle(s, "imageops_seals", func(ctx context.Context, _ noArgs) (any, error) {
-		res := map[string]any{"available": false, "reason": sealdetect.ReasonNoDetector}
-		if s.seals != nil {
-			ok, reason := s.seals.Status(ctx)
+		res := map[string]any{"available": false, "reason": layoutdetect.ReasonNoDetector}
+		if s.layout != nil {
+			ok, reason := s.layout.Status(ctx)
 			res["available"], res["reason"] = ok, nil
 			if !ok {
 				res["reason"] = reason

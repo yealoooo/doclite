@@ -21,17 +21,17 @@ import (
 // 方向。
 func TestComposePhotos(t *testing.T) {
 	boxes := []imageedit.PhotoBox{{X: 120, Y: 200, W: 300, H: 380}}
-	found := &imageedit.PhotoResult{Status: imageedit.SealsDetected, Boxes: boxes}
-	none := &imageedit.PhotoResult{Status: imageedit.SealsDetected, Boxes: []imageedit.PhotoBox{}}
-	down := &imageedit.PhotoResult{Status: imageedit.SealsUnavailable, Reason: "服务器正忙"}
-	sealBox := []imageedit.SealBox{{X: 600, Y: 900, W: 100, H: 100}}
-	seals := &imageedit.SealResult{Status: imageedit.SealsDetected, Boxes: sealBox}
+	found := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: boxes}
+	none := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.PhotoBox{}}
+	down := &imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: "服务器正忙"}
+	sealBox := []imageedit.Box{{X: 600, Y: 900, W: 100, H: 100}}
+	seals := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: sealBox}
 	for _, tc := range []struct {
 		name    string
 		cur     imageedit.Settings
 		ops     string
 		mode    imagehdr.ColorMode
-		photos  *imageedit.PhotoResult
+		photos  *imageedit.FindResult
 		calls   int // 问照片的次数
 		layout  int // 调 DetectLayout 的次数
 		want    []imageedit.PhotoBox

@@ -48,12 +48,22 @@ type Options struct {
 	Threads int
 	// Log 记推理出错（可为 nil）。
 	Log *slog.Logger
+	// Text 是文字检测（可为 nil；服务端给修图用的 imaging/docmodel）：照片候选里数文字行，满是字的（地图、图纸）不算照片
+	// （[tooMuchText]）。没给、用不了时只按像素判断照片。
+	Text TextFinder
+}
+
+// TextFinder 找图上的文字行（imageedit.Models 的 TextBoxes，服务端是 imaging/docmodel 的文字检测模型）：每行一个旋转矩形；用不了、
+// 出错时 ok 为 false。可以并发调用。
+type TextFinder interface {
+	TextBoxes(img *imageedit.Raster) ([]imageedit.TextBox, bool)
 }
 
 // Detector 是加载好的版面模型。可以并发用（每跑一次另占约 0.5 GB，调用方自己限制同时跑几个）。
 type Detector struct {
 	sess *infer.Session
 	log  *slog.Logger
+	text TextFinder
 }
 
 // Open 读 path 的模型文件，核对大小和 SHA-256（[ModelSize]、[ModelSHA256]），用 rt（可为 nil：报 [ReasonNoRuntime]）建会话
@@ -91,7 +101,7 @@ func Open(rt *infer.Runtime, path string, opt Options) (*Detector, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Detector{sess: sess, log: log}, nil
+	return &Detector{sess: sess, log: log, text: opt.Text}, nil
 }
 
 // checkIO 核对模型的输入输出和记录的一样（model.go；防止对接层出错）。

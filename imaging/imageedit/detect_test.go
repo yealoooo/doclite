@@ -214,9 +214,9 @@ type fakeDetector struct {
 	holesTilt float64
 	grid      *Dewarp // DetectDewarp 的结果（M14）
 	dewarpDeg int
-	gridSeen  *Dewarp     // DetectCrop、DetectHoles 收到的网格
-	noSpine   bool        // DetectSpine 找不到（M21-3）
-	photos    PhotoResult // DetectLayout 的照片（M21-3；Status 为空：没有检测器）
+	gridSeen  *Dewarp    // DetectCrop、DetectHoles 收到的网格
+	noSpine   bool       // DetectSpine 找不到（M21-3）
+	photos    FindResult // DetectLayout 的照片（M21-3；Status 为空：没有检测器）
 }
 
 func (f *fakeDetector) DetectDewarp(deg int, angle float64) *Dewarp {
@@ -234,12 +234,12 @@ func (f *fakeDetector) DetectLayout(_ int, want LayoutWant) LayoutResult {
 	f.calls = append(f.calls, "layout")
 	var out LayoutResult
 	if want.Seals {
-		out.Seals.Status = SealsNoDetector
+		out.Seals.Status = FindNoDetector
 	}
 	if want.Photos {
 		out.Photos = f.photos
 		if out.Photos.Status == "" {
-			out.Photos.Status = SealsNoDetector
+			out.Photos.Status = FindNoDetector
 		}
 	}
 	return out

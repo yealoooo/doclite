@@ -19,8 +19,8 @@ import (
 	"doclite/imaging/imagehdr"
 )
 
-// PhotoBox 是一个照片框（settings.photos 的一项）：写法、坐标系同章框（同一个类型）。
-type PhotoBox = SealBox
+// PhotoBox 是一个照片框（settings.photos 的一项）：写法见 [Box]（同章框）。
+type PhotoBox = Box
 
 // MaxPhotos 是照片框的个数上限：edit_ops 不超过 4 KiB（server 的上限）。30 个擦除框、200 个点的网格、20 个章框和别的各项都写满
 // （坐标 4 位数、带 batch_id）是 3932 字节，剩 164 字节；照片框一个 38 字节（第一个另加 `,"photos":[]` 11 字节），4 个是 4095 字节，
@@ -56,7 +56,7 @@ func samePhotos(a, b []PhotoBox) bool {
 	if len(a) == 0 && len(b) == 0 {
 		return true
 	}
-	return a != nil && b != nil && sameSeals(a, b)
+	return a != nil && b != nil && sameBoxSet(a, b)
 }
 
 // photoZones 是照片框在某一步的图上的位置（[Settings.photoZonesAt]）：框 [x0, y0, x1, y1)，ramp 是框外过渡的像素数。nil 表示

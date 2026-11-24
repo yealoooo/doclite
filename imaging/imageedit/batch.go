@@ -142,7 +142,7 @@ type Detector interface {
 	DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox
 	// DetectLayout 用 [Env] 的版面检测器在按 deg 转过、没纠斜的图上找 want 里的几样（印章 M19-3，照片 M21-3；layoutdetect.go），
 	// 一次找完：框是原图转正后的全尺寸坐标（settings.seals、settings.photos 的坐标系），分数高的在前、印章最多 MaxSeals 个、照片
-	// 最多 MaxPhotos 个。没给检测器、测不了时见 [SealResult]。
+	// 最多 MaxPhotos 个。没给检测器、测不了时见 [FindResult]。
 	DetectLayout(deg int, want LayoutWant) LayoutResult
 	// DetectSpine 在按 st 的旋转、纠斜、弯曲矫正、擦除、裁剪生成到书脊阴影这一步的输入上找书脊阴影（M21-3，spine.go）：找得到
 	// 时 true。1 位黑白的原图总是 false（不做书脊阴影）。
@@ -225,7 +225,7 @@ func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector)
 	}
 	st = WithCleanup(st, ops, mode)
 	if ops.Whiten != nil && mode != imagehdr.ColorBW && st.Photos == nil { // 照片框（M21-3）：测了才写，测不了照旧
-		if found := d.DetectLayout(st.Rotate, LayoutWant{Photos: true}).Photos; found.Status == SealsDetected {
+		if found := d.DetectLayout(st.Rotate, LayoutWant{Photos: true}).Photos; found.Status == FindDetected {
 			st.Photos = append([]PhotoBox{}, found.Boxes...)
 		}
 	}
@@ -361,7 +361,7 @@ func Same(a, b Settings) bool {
 	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && str(a.Seal) == str(b.Seal) &&
 		str(a.TextEnhance) == str(b.TextEnhance) && adj(a.Adjust) == adj(b.Adjust) &&
 		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize) &&
-		(a.Seal == nil && a.TextEnhance == nil || sameSeals(a.Seals, b.Seals)) &&
+		(a.Seal == nil && a.TextEnhance == nil || sameBoxSet(a.Seals, b.Seals)) &&
 		(a.Whiten == nil && a.Despeckle == nil || samePhotos(a.Photos, b.Photos))
 }
 

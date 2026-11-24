@@ -20,46 +20,16 @@ package imageedit
 
 import (
 	"cmp"
-	"math"
 	"slices"
 
 	"doclite/imaging/imagehdr"
 )
 
-// SealBox 是一个章框（settings.seals 的一项）：原图按文件里的方向转正后的全尺寸整数像素，W、H > 0。
-type SealBox struct {
-	X int `json:"x"`
-	Y int `json:"y"`
-	W int `json:"w"`
-	H int `json:"h"`
-}
+// SealBox 是一个章框（settings.seals 的一项）：写法见 [Box]。
+type SealBox = Box
 
 // MaxSeals 是章框的个数上限（edit_ops ≤ 4 KiB）。
 const MaxSeals = 20
-
-// FoundBox 是 [LayoutDetector] 找到的一个框（印章或照片）：框（给它的图的像素，可以带小数）和分数（越大越像，只用来取前几个）。
-type FoundBox struct {
-	X, Y, W, H float64
-	Score      float64
-}
-
-// SealResult 是 [Detector.DetectLayout] 里印章的结果（照片同一个写法，见 [PhotoResult]）。
-type SealResult struct {
-	// Status 是 SealsNoDetector、SealsUnavailable 或 SealsDetected。
-	Status string
-	// Boxes：SealsDetected 时找到的框（原图转正后的全尺寸坐标，分数高的在前，最多 MaxSeals 个；照片最多 MaxPhotos 个）；没有
-	// 时是空的（不是 nil），可以直接当 settings.seals（settings.photos）。
-	Boxes []SealBox
-	// Reason：SealsUnavailable 时给人看的原因。
-	Reason string
-}
-
-// SealResult.Status（照片的 [PhotoResult.Status] 同）的取值。
-const (
-	SealsNoDetector  = "no_detector" // [Env] 没给版面检测器：不写 seals（photos），印章增强照 M18 按颜色
-	SealsUnavailable = "unavailable" // 检测器测不了这张图
-	SealsDetected    = "detected"    // 测了（可能没有）
-)
 
 // validSeals 校验 settings.seals：最多 MaxSeals 个，x、y 不是负数，宽高大于 0（超出图的生成时不算，这里不查）。
 func validSeals(seals []SealBox) error {
@@ -72,21 +42,6 @@ func validSeals(seals []SealBox) error {
 		}
 	}
 	return nil
-}
-
-// sameSeals：两组章框一样（nil 和空的不一样；不看先后）。
-func sameSeals(a, b []SealBox) bool {
-	if (a == nil) != (b == nil) || len(a) != len(b) {
-		return false
-	}
-	key := func(s []SealBox) []SealBox {
-		out := slices.Clone(s)
-		slices.SortFunc(out, func(p, q SealBox) int {
-			return cmp.Or(cmp.Compare(p.X, q.X), cmp.Compare(p.Y, q.Y), cmp.Compare(p.W, q.W), cmp.Compare(p.H, q.H))
-		})
-		return out
-	}
-	return slices.Equal(key(a), key(b))
 }
 
 // ---- 生成：章框换到印章增强这一步的图上 ----
@@ -138,79 +93,6 @@ func (st Settings) sealZonesAt(info imagehdr.Info, w, h int) *sealZones {
 		z.spans = append(z.spans, mergeSpans(s))
 	}
 	return z
-}
-
-// zoneBoxes 把原图坐标的框（章框，或同一个写法的照片框）换到 w×h 的图上（[Env.Render] 里旋转、纠斜、弯曲矫正之后、擦除和裁剪
-// 之前的图，全尺寸或预览的缩小图；算法见文件开头）：[sealGeometry] → 按比例换到这张图上（同裁剪框）→ 减去裁掉的偏移。返回裁掉
-// 之后的图（zw×zh）上的框 [x0, y0, x1, y1)，超出图的部分不要，整个在图外的不要。
-func (st Settings) zoneBoxes(list []SealBox, info imagehdr.Info, w, h int) (boxes [][4]int, zw, zh int) {
-	gw, gh := GeometrySize(info.Width, info.Height, st.Rotate)
-	ox, oy := 0, 0 // 裁掉之后的图在 w×h 上的位置
-	zw, zh = w, h
-	if c := st.Crop; c != nil && c.Mode == CropCut {
-		x0, y0, x1, y1 := scaleRect(c, w, h, gw, gh)
-		ox, oy, zw, zh = x0, y0, x1-x0, y1-y0
-	}
-	for _, b := range list {
-		fx0, fy0, fx1, fy1, ok := st.sealGeometry(b, info.Width, info.Height)
-		if !ok {
-			continue
-		}
-		x0, y0, x1, y1 := scaleBox(fx0, fy0, fx1-fx0, fy1-fy0, w, h, gw, gh)
-		x0, y0, x1, y1 = max(x0-ox, 0), max(y0-oy, 0), min(x1-ox, zw), min(y1-oy, zh)
-		if x0 >= x1 || y0 >= y1 {
-			continue
-		}
-		boxes = append(boxes, [4]int{x0, y0, x1, y1})
-	}
-	return boxes, zw, zh
-}
-
-// sealGeometry 是章框 b（w×h 的原图转正后的全尺寸坐标）在旋转、纠斜、弯曲矫正之后的全尺寸图上的范围 [x0, x1)×[y0, y1)：旋转
-// 精确换；纠斜取绕画布中心转过的矩形的外接框（同 [deskew] 的定点数），四边多 1 像素；弯曲矫正上下各加高网格里最大的位移再多
-// 1 像素；超出图的部分不要。整个在图外时 ok 为 false。
-func (st Settings) sealGeometry(b SealBox, w, h int) (x0, y0, x1, y1 int, ok bool) {
-	x0, y0, x1, y1 = max(b.X, 0), max(b.Y, 0), min(b.X+b.W, w), min(b.Y+b.H, h)
-	if x0 >= x1 || y0 >= y1 {
-		return 0, 0, 0, 0, false
-	}
-	switch st.Rotate { // 同 [rotate]：90° 时原图的 (x, y) 到 (h − y, x)
-	case 90:
-		x0, y0, x1, y1 = h-y1, x0, h-y0, x1
-	case 180:
-		x0, y0, x1, y1 = w-x1, h-y1, w-x0, h-y0
-	case 270:
-		x0, y0, x1, y1 = y0, w-x1, y1, w-x0
-	}
-	gw, gh := GeometrySize(w, h, st.Rotate)
-	if a := deskewAngle(st.Deskew); a != 0 {
-		// [deskew] 取原图 R⁻¹·(目标 − 中心) 处的值，所以原图上的点 p 到 中心 + R·(p − 中心)，R = [[cos, −sin], [sin, cos]]。
-		// 坐标用 2 倍的整数（相对画布中心），三角函数是 2^deskewFrac 的定点数。
-		rad := a * math.Pi / 180
-		c := int64(math.Round(math.Cos(rad) * (1 << deskewFrac)))
-		s := int64(math.Round(math.Sin(rad) * (1 << deskewFrac)))
-		lx, ly, hx, hy := int64(math.MaxInt64), int64(math.MaxInt64), int64(math.MinInt64), int64(math.MinInt64)
-		for _, p := range [4][2]int{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}} {
-			dx, dy := int64(2*p[0]-gw), int64(2*p[1]-gh)
-			X, Y := c*dx-s*dy, s*dx+c*dy
-			lx, ly, hx, hy = min(lx, X), min(ly, Y), max(hx, X), max(hy, Y)
-		}
-		den := int64(2) << deskewFrac
-		x0 = int(floorDiv(lx+int64(gw)<<deskewFrac, den)) - 1 // 双线性插值往外带半个像素：四边各多 1 像素
-		y0 = int(floorDiv(ly+int64(gh)<<deskewFrac, den)) - 1
-		x1 = int(ceilDiv(hx+int64(gw)<<deskewFrac, den)) + 1
-		y1 = int(ceilDiv(hy+int64(gh)<<deskewFrac, den)) + 1
-	}
-	if d := st.Dewarp; d != nil {
-		m := 0
-		for _, v := range d.DY {
-			m = max(m, v, -v)
-		}
-		pad := (m*gh+9999)/10000 + 1
-		y0, y1 = y0-pad, y1+pad
-	}
-	x0, y0, x1, y1 = max(x0, 0), max(y0, 0), min(x1, gw), min(y1, gh)
-	return x0, y0, x1, y1, x0 < x1 && y0 < y1
 }
 
 // empty：没有一个像素在框里（z 为 nil 时是整张，不算空）。
@@ -266,61 +148,4 @@ func mergeSpans(s [][2]int) [][2]int {
 		}
 	}
 	return out
-}
-
-// ScoredBox 是检测接口（[Preview.DetectLayout]）找到的一个框（印章或照片）：原图按文件里的方向转正后的全尺寸整数像素（同
-// settings.seals 的坐标系）和检测器给的分数。
-type ScoredBox struct {
-	SealBox
-	Score float64
-}
-
-// sealsToOriginal 是 [scoredSealsToOriginal] 去掉分数（结果不是 nil，没有章时是空的）。
-func sealsToOriginal(found []FoundBox, deg, pw, ph, w, h, limit int) []SealBox {
-	scored := scoredSealsToOriginal(found, deg, pw, ph, w, h, limit)
-	out := make([]SealBox, len(scored))
-	for i, s := range scored {
-		out[i] = s.SealBox
-	}
-	return out
-}
-
-// scoredSealsToOriginal 把在 pw×ph 的缩小图按 deg 转过之后的图上找到的框换回 w×h（原图转正后的全尺寸）：先转回去（旋转的逆），
-// 再按两个方向各自的比例放大，左上取下整、右下取上整，超出图的部分不要；宽高不是正数、不是有限数的不要。按分数从高到低（一样的按
-// 原来的先后）取前 limit 个（印章 MaxSeals，照片 MaxPhotos），带着分数。结果不是 nil（没有章时是空的）。
-func scoredSealsToOriginal(found []FoundBox, deg, pw, ph, w, h, limit int) []ScoredBox {
-	finite := func(v ...float64) bool {
-		for _, f := range v {
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return false
-			}
-		}
-		return true
-	}
-	rw, rh := GeometrySize(pw, ph, deg)
-	fx, fy := float64(w)/float64(pw), float64(h)/float64(ph)
-	list := make([]ScoredBox, 0, len(found))
-	for _, f := range found {
-		if !finite(f.X, f.Y, f.W, f.H, f.Score) || !(f.W > 0 && f.H > 0) {
-			continue
-		}
-		x0, y0 := max(f.X, 0), max(f.Y, 0)
-		x1, y1 := min(f.X+f.W, float64(rw)), min(f.Y+f.H, float64(rh))
-		switch deg { // 转回去：[sealGeometry] 的逆
-		case 90:
-			x0, y0, x1, y1 = y0, float64(ph)-x1, y1, float64(ph)-x0
-		case 180:
-			x0, y0, x1, y1 = float64(pw)-x1, float64(ph)-y1, float64(pw)-x0, float64(ph)-y0
-		case 270:
-			x0, y0, x1, y1 = float64(pw)-y1, x0, float64(pw)-y0, x1
-		}
-		bx0, by0 := max(0, int(math.Floor(x0*fx))), max(0, int(math.Floor(y0*fy)))
-		bx1, by1 := min(w, int(math.Ceil(x1*fx))), min(h, int(math.Ceil(y1*fy)))
-		if bx0 >= bx1 || by0 >= by1 {
-			continue
-		}
-		list = append(list, ScoredBox{SealBox{X: bx0, Y: by0, W: bx1 - bx0, H: by1 - by0}, f.Score})
-	}
-	slices.SortStableFunc(list, func(a, b ScoredBox) int { return cmp.Compare(b.Score, a.Score) })
-	return list[:min(len(list), limit)]
 }

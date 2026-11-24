@@ -245,3 +245,54 @@ func TestDetectLayoutBoth(t *testing.T) {
 		t.Fatalf("一起问 %+v；只问印章 %+v；只问照片 %+v", both, seals, photos)
 	}
 }
+
+// 照片框重叠、包含的并成外接框（审查后加的）：同一张照片模型给了两个交并比不到 0.5 的框，放大后几乎一样，只留一个；并出来的又和
+// 别的重叠时接着并；不重叠的（只挨着边）照旧分开。
+func TestMergeOverlaps(t *testing.T) {
+	b := func(x, y, w, h, s float64) imageedit.FoundBox {
+		return imageedit.FoundBox{X: x, Y: y, W: w, H: h, Score: s}
+	}
+	got := mergeOverlaps([]imageedit.FoundBox{
+		b(100, 100, 200, 250, 0.9), b(110, 90, 200, 260, 0.95), // 同一张照片的两个框
+		b(500, 100, 100, 100, 0.8), b(590, 190, 100, 100, 0.7), b(680, 280, 50, 50, 0.6), // 一串连着重叠的
+		b(800, 100, 50, 50, 0.5), b(850, 100, 50, 50, 0.4), // 只挨着边
+		b(40, 400, 300, 300, 0.3), b(100, 450, 50, 50, 0.31), // 包含
+	})
+	want := []imageedit.FoundBox{b(100, 90, 210, 260, 0.95), b(500, 100, 230, 230, 0.8), b(800, 100, 50, 50, 0.5),
+		b(850, 100, 50, 50, 0.4), b(40, 400, 300, 300, 0.31)}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("得到 %v\n应为 %v", got, want)
+	}
+	if got := mergeOverlaps(nil); got != nil {
+		t.Errorf("没有框：%v", got)
+	}
+}
+
+// fakeText 是假的文字检测：给 n 行（ok 为 false 时用不了），记下给它的图的尺寸。
+type fakeText struct {
+	n   int
+	ok  bool
+	got [2]int
+}
+
+func (f *fakeText) TextBoxes(img *imageedit.Raster) ([]imageedit.TextBox, bool) {
+	f.got = [2]int{img.W, img.H}
+	return make([]imageedit.TextBox, f.n), f.ok
+}
+
+// 照片框里的文字行（审查后加的）：在框里（裁下来）数，有 photoMaxTextLines 行以上的不算照片；不到的、没有文字检测、用不了的照旧。
+func TestTooMuchText(t *testing.T) {
+	img := &imageedit.Raster{W: 300, H: 200, Ch: 3, Pix: make([]byte, 300*200*3)}
+	for _, tc := range []struct {
+		f    *fakeText
+		want bool
+	}{{&fakeText{n: photoMaxTextLines, ok: true}, true}, {&fakeText{n: photoMaxTextLines - 1, ok: true}, false},
+		{&fakeText{n: 40, ok: false}, false}} {
+		if got := tooMuchText(img, 10.5, 20, 110.2, 120, tc.f); got != tc.want || tc.f.got != [2]int{101, 100} {
+			t.Errorf("%+v：%v，裁下来的 %v", tc.f, got, tc.f.got)
+		}
+	}
+	if tooMuchText(img, 10, 20, 110, 120, nil) {
+		t.Error("没有文字检测时不查")
+	}
+}

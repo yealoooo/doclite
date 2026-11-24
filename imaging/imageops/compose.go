@@ -247,7 +247,7 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, mode ima
 	if want.Seals || want.Photos {
 		found = d.DetectLayout(st.Rotate, want)
 	}
-	if want.Photos && found.Photos.Status == imageedit.SealsDetected {
+	if want.Photos && found.Photos.Status == imageedit.FindDetected {
 		st.Photos = append([]imageedit.PhotoBox{}, found.Photos.Boxes...) // 没有照片时是空的（不是 nil）
 	}
 	return withSeals(cur, st, ops, results, seal, text, want.Seals, found.Seals)
@@ -262,7 +262,7 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, mode ima
 //
 // 参数里已经有 seals（cur 带来的）时不找；那是空的（测过、没有章）时印章增强同样记 nothing、不写进参数。
 func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, text, searched bool,
-	found imageedit.SealResult) imageedit.Settings {
+	found imageedit.FindResult) imageedit.Settings {
 	if !seal && !text {
 		return st
 	}
@@ -281,14 +281,14 @@ func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, tex
 	}
 	if searched {
 		switch found.Status {
-		case imageedit.SealsUnavailable:
+		case imageedit.FindUnavailable:
 			if seal {
 				dropSeal(Result{Status: StatusUnavailable, Reason: found.Reason})
 			}
 			return st
-		case imageedit.SealsDetected:
+		case imageedit.FindDetected:
 			if len(found.Boxes) > 0 || text {
-				st.Seals = append([]imageedit.SealBox{}, found.Boxes...) // 没有章时是空的（不是 nil）
+				st.Seals = append([]imageedit.Box{}, found.Boxes...) // 没有章时是空的（不是 nil）
 			}
 			if len(found.Boxes) == 0 && seal {
 				dropSeal(nothing())

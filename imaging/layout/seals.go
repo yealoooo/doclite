@@ -25,8 +25,9 @@ var _ imageedit.LayoutDetector = (*Detector)(nil)
 // DetectLayout 找 img 上的印章、照片（imageedit.LayoutDetector；M19-3 印章，M21-3 照片）：img 是转正的预览图（合成时是预览的缩小图
 // 按这一页的旋转转过、没纠斜）。要的几样只跑一次模型：
 //   - 印章：分数不低于 [SealMinScore] 的 seal 框（每边按 [SealMargin] 放宽）；
-//   - 照片：分数不低于 [PhotoMinScore]、[photoBox] 说是照片的框（版面模型把照片、图纸、地图都标成 image，照片怎么分出来见
-//     photoclass.go）。
+//   - 照片：分数不低于 [PhotoMinScore]、[photoBox] 按像素说是照片、框里的文字行不多（[tooMuchText]）的框（版面模型把照片、图纸、
+//     地图都标成 image，照片怎么分出来见 photoclass.go）；互相重叠、包含的照片框并成一个外接框（[mergeOverlaps]：同一张照片模型
+//     给了两个框，放大后几乎一样，不占两个名额）。
 //
 // 框是 img 的像素、带分数。推理出错时问了的都是测不了（OK 为 false）。宽或高不到 2 像素的图（1×N 的图缩成的预览）不可能有章、
 // 照片，不跑模型，当没有（M19-4）。
@@ -65,11 +66,37 @@ func (d *Detector) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant
 		if !want.Photos || r.Score < PhotoMinScore {
 			continue
 		}
-		if x0, y0, x1, y1, ok := photoBox(img, r); ok && x1 > x0 && y1 > y0 {
+		x0, y0, x1, y1, ok := photoBox(img, r)
+		if ok && x1 > x0 && y1 > y0 && !tooMuchText(img, x0, y0, x1, y1, d.text) {
 			out.Photos.Boxes = append(out.Photos.Boxes, imageedit.FoundBox{X: x0, Y: y0, W: x1 - x0, H: y1 - y0, Score: r.Score})
 		}
 	}
+	out.Photos.Boxes = mergeOverlaps(out.Photos.Boxes)
 	return out
+}
+
+// mergeOverlaps 把互相重叠（交集的面积大于 0）、包含的框并成它们的外接框（分数取大的），并出来的框又和别的重叠时接着并，直到
+// 两两不重叠。顺序按每组里第一个框原来的先后。
+func mergeOverlaps(boxes []imageedit.FoundBox) []imageedit.FoundBox {
+	overlap := func(a, b imageedit.FoundBox) bool {
+		return min(a.X+a.W, b.X+b.W) > max(a.X, b.X) && min(a.Y+a.H, b.Y+b.H) > max(a.Y, b.Y)
+	}
+	for merged := true; merged; {
+		merged = false
+		for i := 0; i < len(boxes) && !merged; i++ {
+			for j := i + 1; j < len(boxes); j++ {
+				if a, b := boxes[i], boxes[j]; overlap(a, b) {
+					x0, y0 := min(a.X, b.X), min(a.Y, b.Y)
+					x1, y1 := max(a.X+a.W, b.X+b.W), max(a.Y+a.H, b.Y+b.H)
+					boxes[i] = imageedit.FoundBox{X: x0, Y: y0, W: x1 - x0, H: y1 - y0, Score: max(a.Score, b.Score)}
+					boxes = append(boxes[:j], boxes[j+1:]...)
+					merged = true
+					break
+				}
+			}
+		}
+	}
+	return boxes
 }
 
 // widen 把模型的框每边按 [SealMargin] 放宽，裁到 w×h 的图里。

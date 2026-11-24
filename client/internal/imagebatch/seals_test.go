@@ -2,6 +2,7 @@ package imagebatch
 
 import (
 	"bytes"
+	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -68,7 +69,7 @@ func TestOpsSealsUnavailable(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	e.cfg.Engine = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit), nil, log, seals)
 	e.cfg.Detect = detectcache.NewCache(8)
-	e.cfg.Detect.SetLocalSeals("本机图片不连服务器找印章")
+	e.cfg.Detect.SetLocal("本机图片不连服务器找印章", "本机图片不连服务器找照片")
 
 	if _, err := e.StartOps(OpsStart{ProjectID: projectID, Label: "盒 001", Sources: []Source{{FileID: a}},
 		Ops: opList(t, `[{"type":"seal","level":"medium"},{"type":"despeckle","level":"small"}]`), Dest: Dest{Type: DestInplace}}); err != nil {
@@ -120,5 +121,46 @@ func TestOpsSealsUnavailable(t *testing.T) {
 	}
 	if n := seals.calls.Load(); n != 2 {
 		t.Fatalf("本机图片不该问检测器：%d 次", n)
+	}
+}
+
+// countLayout 是数调用次数的版面检测器：照片框是左上角一块，没有章。
+type countLayout struct{ calls atomic.Int32 }
+
+func (c *countLayout) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+	c.calls.Add(1)
+	out := imageedit.LayoutFound{Seals: imageedit.FoundSet{OK: want.Seals}, Photos: imageedit.FoundSet{OK: want.Photos}}
+	if want.Photos {
+		out.Photos.Boxes = []imageedit.FoundBox{{X: 10, Y: 10, W: float64(img.W) / 4, H: float64(img.H) / 4, Score: 0.9}}
+	}
+	return out
+}
+
+// 批量的 BatchOps（imageedit_batch_*，走 Merge）也经过共用的缓存（M21-3 审查）：找照片按来源只问一次服务端，同一页再批量一次（或
+// 批量预览之后再执行）直接用记着的结果，照片框一样。
+func TestBatchOpsPhotosCached(t *testing.T) {
+	f := newFakeServer(t)
+	a := fileID(1)
+	f.add(a, colorPage(0))
+	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	defer e.Shutdown()
+	lay := &countLayout{}
+	e.cfg.Engine = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit), nil, slog.New(slog.DiscardHandler), lay)
+	e.cfg.Detect = detectcache.NewCache(8)
+	if _, err := e.Start(projectID, "白化", []string{a}, json.RawMessage(`{"whiten":"medium"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st := wait(t, e)
+	p := pageOf(st, a)
+	if p.State != PageDone || len(p.Settings.Photos) != 1 || lay.calls.Load() != 1 {
+		t.Fatalf("第一次：%+v %+v，问了 %d 次", p, p.Settings, lay.calls.Load())
+	}
+	first := p.Settings.Photos
+	if _, err := e.Start(projectID, "白化 2", []string{a}, json.RawMessage(`{"whiten":"large"}`)); err != nil {
+		t.Fatal(err)
+	}
+	st = wait(t, e)
+	if p := pageOf(st, a); p.State != PageDone || !slices.Equal(p.Settings.Photos, first) || lay.calls.Load() != 1 {
+		t.Fatalf("第二次应当用记着的：%+v %+v，问了 %d 次", p, p.Settings, lay.calls.Load())
 	}
 }

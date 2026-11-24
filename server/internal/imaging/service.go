@@ -187,7 +187,8 @@ func (s *Service) load() {
 		s.layoutReason = ReasonNoLayout
 		s.log.Warn("图像接口：没有配置版面模型（LAYOUT_MODEL_PATH），印章、照片检测不可用")
 	default:
-		det, err := layout.Open(rt, s.opts.LayoutModel, layout.Options{Threads: max(1, runtime.NumCPU()/2), Log: s.log})
+		// 照片候选里数文字行用修图的文字检测模型（满是字的地图不算照片）；它用不了时只按像素判断（imaging/layout 的 photoclass.go）。
+		det, err := layout.Open(rt, s.opts.LayoutModel, layout.Options{Threads: max(1, runtime.NumCPU()/2), Log: s.log, Text: s.edit})
 		if err != nil {
 			var le *layout.Error
 			s.layoutReason = layout.ReasonLoad
@@ -278,6 +279,23 @@ func (l *Lease) Shrink(keep int64) {
 	l.mem = keep
 }
 
+// Grow 不等待地把占着的内存预算加到 total 字节（不比现在的少时不动）：预算现在不够是 [ErrBusy]（占着的不变），已经 Release 的
+// 也是。超过整个预算的调用方先查（[TooLargeError]）。
+func (l *Lease) Grow(total int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	switch {
+	case l.done:
+		return ErrBusy
+	case total <= l.mem:
+		return nil
+	case !l.s.budget.TryAcquire(total - l.mem):
+		return ErrBusy
+	}
+	l.mem = total
+	return nil
+}
+
 // Release 还掉剩下的内存预算和名额（只还一次）。
 func (l *Lease) Release() {
 	l.mu.Lock()
@@ -300,7 +318,7 @@ type Detection struct {
 	// 坐标系，传缩小的预览时调用方自己按比例换回原图）。
 	Width, Height int
 	// Seals、Photos 是印章、照片检测的结果（问了 CapSeals、CapPhotos 才有）：框是这张图转正后的全尺寸像素、带分数，分数高的在前，
-	// 印章最多 imageedit.MaxSeals 个、照片最多 imageedit.MaxPhotos 个；版面模型用不了时 Status 是 imageedit.SealsUnavailable、Reason
+	// 印章最多 imageedit.MaxSeals 个、照片最多 imageedit.MaxPhotos 个；版面模型用不了时 Status 是 imageedit.FindUnavailable、Reason
 	// 是原因。两样都问时版面模型只跑一次。
 	Seals, Photos *imageedit.BoxDetection
 }
@@ -342,6 +360,12 @@ var ErrTimeout = errors.New("处理超时")
 // 模型；模型用不了的那一步记 unavailable、照常出图，见 imageops.NewJob），最多 [Options.ProcessTimeout] → 内存预约减到生成的图那么大
 // （名额留着）→ deliver（写响应；它返回之后才还名额，所以 deliver 不能无限期地等客户端）。
 //
+// 合成时要版面检测（找印章、照片，imageops.Job.NeedsLayout）的（M21-3 审查）：版面模型一次跑一个，排队时不该占着整张的预约。所以
+// 先只按读缩小图加检测要的内存不等待地占名额和预约（[Job.PreviewNeed]）→ 读缩小图（和生成时合成用的一样）→ 预约减到缩小图加检测的临时
+// 数据（imageedit.PreviewWorkExtra）→ 在缩小图上把合成里的检测做完（这时排队等版面模型）→ 再不等待地把预约加到整张生成要的
+// （[Lease.Grow]，预算不够是 [ErrBusy]）→ 生成（用记下的检测结果，不再等模型；结果和不先检测的逐字节一样）。整张要的超过整个预算
+// 时一开始就是 [*TooLargeError]。
+//
 // 错误：读图、解码不了、参数不对、cur 里有文字增强而模型用不了是 *imageedit.Error；合成出错（手画的框出了图……）是
 // *imageops.Error；排不上是 [ErrBusy]，太大是 [*TooLargeError]，超时是 [ErrTimeout]；deliver 的错误原样返回。解码、转正时随时
 // 能停，合成（自动检测、找印章和照片）和之后的生成、编码中途不停（客户端断开也做完这一步）。
@@ -351,21 +375,44 @@ func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settin
 	if err != nil {
 		return err
 	}
-	lease, err := s.Acquire(job.Need())
-	if err != nil {
-		return err
+	need := job.Need()
+	if need > s.budget.Limit() {
+		return &TooLargeError{Need: need, Limit: s.budget.Limit()}
 	}
-	defer lease.Release()
 	runCtx, cancel := context.WithTimeout(ctx, s.opts.ProcessTimeout)
 	defer cancel()
-	p, err := job.Run(runCtx)
-	if err != nil {
+	timeout := func(err error) error {
 		var ee *imageedit.Error
 		if errors.As(err, &ee) && ee.Code == imageedit.CodeCanceled && ctx.Err() == nil &&
 			errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return ErrTimeout
 		}
 		return err
+	}
+	var lease *Lease
+	if job.NeedsLayout() {
+		if lease, err = s.Acquire(job.PreviewNeed()); err != nil {
+			return err
+		}
+		defer lease.Release()
+		pv, err := s.env.LoadWorkPreview(runCtx, path, job.Initial())
+		if err != nil {
+			return timeout(err)
+		}
+		lease.Shrink(int64(len(pv.Img.Pix)) + imageedit.PreviewWorkExtra)
+		job.PreDetect(pv)
+		if err := lease.Grow(need); err != nil {
+			return err
+		}
+	} else {
+		if lease, err = s.Acquire(need); err != nil {
+			return err
+		}
+		defer lease.Release()
+	}
+	p, err := job.Run(runCtx)
+	if err != nil {
+		return timeout(err)
 	}
 	// 生成完了：只留生成的图那么多的内存预约（按 cap：编码时先按估计的大小分配），名额留到写完响应（deliver 自己要有写超时，
 	// 见 Handler 的 writeProcessed）。

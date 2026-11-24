@@ -21,11 +21,11 @@ type fakeDetector struct {
 	gridAt   func(deg int) *imageedit.Dewarp // 不为 nil 时网格按方向给
 	crop     func(deg int, angle float64) *imageedit.Crop
 	holes    []imageedit.EraseBox
-	seals    *imageedit.SealResult  // nil：没有版面检测器（M19-3）
-	photos   *imageedit.PhotoResult // nil：没有版面检测器（M21-3）
-	sealDeg  int                    // DetectLayout 收到的方向
-	noSpine  bool                   // DetectSpine 找不到书脊阴影（M21-3）
-	spineSt  *imageedit.Settings    // DetectSpine 收到的参数
+	seals    *imageedit.FindResult // nil：没有版面检测器（M19-3）
+	photos   *imageedit.FindResult // nil：没有版面检测器（M21-3）
+	sealDeg  int                   // DetectLayout 收到的方向
+	noSpine  bool                  // DetectSpine 找不到书脊阴影（M21-3）
+	spineSt  *imageedit.Settings   // DetectSpine 收到的参数
 	calls    map[string]int
 }
 
@@ -63,9 +63,9 @@ func (f *fakeDetector) DetectLayout(deg int, want imageedit.LayoutWant) imageedi
 	f.count("layout")
 	f.sealDeg = deg
 	var out imageedit.LayoutResult
-	pick := func(r *imageedit.SealResult) imageedit.SealResult {
+	pick := func(r *imageedit.FindResult) imageedit.FindResult {
 		if r == nil {
-			return imageedit.SealResult{Status: imageedit.SealsNoDetector}
+			return imageedit.FindResult{Status: imageedit.FindNoDetector}
 		}
 		return *r
 	}

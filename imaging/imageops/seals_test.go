@@ -21,19 +21,19 @@ import (
 // 不写进参数，文字增强照旧；没有章时印章增强记 nothing、不写，只有记下了文字增强才写 `seals: []`；参数里已有 seals 不再找；
 // 灰度图、没有这两个操作时不找；找的时候用最后的方向。
 func TestComposeSeals(t *testing.T) {
-	boxes := []imageedit.SealBox{{X: 348, Y: 528, W: 144, H: 144}}
-	found := &imageedit.SealResult{Status: imageedit.SealsDetected, Boxes: boxes}
-	none := &imageedit.SealResult{Status: imageedit.SealsDetected, Boxes: []imageedit.SealBox{}}
-	down := &imageedit.SealResult{Status: imageedit.SealsUnavailable, Reason: "服务端没有版面模型"}
+	boxes := []imageedit.Box{{X: 348, Y: 528, W: 144, H: 144}}
+	found := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: boxes}
+	none := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.Box{}}
+	down := &imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: "服务端没有版面模型"}
 	medium, small := str("medium"), str("small")
 	for _, tc := range []struct {
 		name    string
 		cur     imageedit.Settings
 		ops     string
 		mode    imagehdr.ColorMode
-		seals   *imageedit.SealResult
+		seals   *imageedit.FindResult
 		calls   int
-		want    []imageedit.SealBox // nil：不写
+		want    []imageedit.Box // nil：不写
 		seal    *string
 		results []string
 	}{
@@ -48,11 +48,11 @@ func TestComposeSeals(t *testing.T) {
 		{"没有章、只开印章增强", imageedit.Settings{}, `[{"type":"seal","level":"medium"}]`,
 			imagehdr.ColorColor, none, 1, nil, nil, []string{"nothing"}},
 		{"没有章、两个都开", imageedit.Settings{}, `[{"type":"seal","level":"medium"},{"type":"text_enhance","level":"small"}]`,
-			imagehdr.ColorColor, none, 1, []imageedit.SealBox{}, nil, []string{"nothing", "applied"}},
+			imagehdr.ColorColor, none, 1, []imageedit.Box{}, nil, []string{"nothing", "applied"}},
 		{"已经有框", imageedit.Settings{Seals: boxes}, `[{"type":"seal","level":"medium"}]`,
 			imagehdr.ColorColor, down, 0, boxes, medium, []string{"applied"}},
-		{"已经测过、没有章", imageedit.Settings{Seals: []imageedit.SealBox{}}, `[{"type":"seal","level":"medium"}]`,
-			imagehdr.ColorColor, found, 0, []imageedit.SealBox{}, nil, []string{"nothing"}},
+		{"已经测过、没有章", imageedit.Settings{Seals: []imageedit.Box{}}, `[{"type":"seal","level":"medium"}]`,
+			imagehdr.ColorColor, found, 0, []imageedit.Box{}, nil, []string{"nothing"}},
 		{"灰度图", imageedit.Settings{}, `[{"type":"seal","level":"medium"},{"type":"text_enhance","level":"small"}]`,
 			imagehdr.ColorGray, found, 0, nil, nil, []string{"not_applicable", "applied"}},
 		{"没有这两个操作", imageedit.Settings{}, `[{"type":"whiten","level":"small"}]`,

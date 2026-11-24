@@ -287,9 +287,10 @@ func (s *Shell) applyServer(server string) error {
 	if s.ops != nil {
 		s.ops.clearLocal() // 这一组本机图片跟着清掉（M17-2）
 		s.ops.forgetCurrent("")
+		s.ops.detect.Forget() // 记着的"这一页测不了印章、照片"是原来那个服务器的（M21-3 审查）
 	}
-	if s.seals != nil {
-		s.seals.Forget() // 记下的"服务端能不能找印章"是原来那个服务器的（M19-6）
+	if s.layout != nil {
+		s.layout.Forget() // 记下的"服务端能不能找印章、照片"、连不上的记录是原来那个服务器的（M19-6）
 	}
 	if s.onServerChanged != nil {
 		s.onServerChanged(server)

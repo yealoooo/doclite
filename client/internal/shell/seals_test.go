@@ -9,8 +9,8 @@ import (
 
 	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
+	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/proxy"
-	"doclite/client/internal/sealdetect"
 	"doclite/client/internal/upload"
 	"doclite/imaging/membudget"
 )
@@ -23,8 +23,8 @@ func TestImageOpsSeals(t *testing.T) {
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), ""), log)
 	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
 	s.memory = membudget.New(editenv.MemoryLimit)
-	s.seals = sealdetect.New(sess, log)
-	s.engine = editenv.NewEnvWithLayout(s.memory, nil, log, s.seals)
+	s.layout = layoutdetect.New(sess, log)
+	s.engine = editenv.NewEnvWithLayout(s.memory, nil, log, s.layout)
 	s.uploads = &uploadState{api: upload.NewClient(sess, s.memory)}
 	s.images = imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server,
 		Memory: s.memory})
@@ -40,7 +40,7 @@ func TestImageOpsSeals(t *testing.T) {
 	invoke := func(cmd, args string) (any, error) { return b.Invoke(context.Background(), cmd, json.RawMessage(args)) }
 
 	res, err := invoke("imageops_seals", `{}`)
-	if m, _ := res.(map[string]any); err != nil || m["available"] != false || m["reason"] != sealdetect.ReasonNoServer {
+	if m, _ := res.(map[string]any); err != nil || m["available"] != false || m["reason"] != layoutdetect.ReasonNoServer {
 		t.Fatalf("imageops_seals：%v %v", res, err)
 	}
 	res, err = invoke("imageops_pick_local", `{"mode":"files"}`)
@@ -53,7 +53,7 @@ func TestImageOpsSeals(t *testing.T) {
 		t.Fatal(err)
 	}
 	pv := res.(*OpsPreview)
-	if r := pv.Results[0]; r.Status != "unavailable" || r.Reason != sealdetect.ReasonLocal || pv.SettingsAfter.Seal != nil ||
+	if r := pv.Results[0]; r.Status != "unavailable" || r.Reason != layoutdetect.ReasonLocal || pv.SettingsAfter.Seal != nil ||
 		pv.SettingsAfter.Seals != nil || !pv.SettingsAfter.Grayscale {
 		t.Fatalf("本机图片的印章增强：%+v %+v", pv.Results, pv.SettingsAfter)
 	}

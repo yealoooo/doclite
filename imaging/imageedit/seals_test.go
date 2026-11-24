@@ -433,7 +433,7 @@ func TestDetectSealsMapsBack(t *testing.T) {
 		fs := &fakeSeals{extra: junk}
 		env := NewEnv(EnvConfig{Layout: fs, Memory: plainEnv.memory})
 		res := (&Preview{env: env, Img: small, Info: sealInfo}).Detector().DetectLayout(deg, LayoutWant{Seals: true}).Seals
-		if res.Status != SealsDetected || len(res.Boxes) != MaxSeals {
+		if res.Status != FindDetected || len(res.Boxes) != MaxSeals {
 			t.Fatalf("转 %d°：%+v", deg, res)
 		}
 		if gw, gh := GeometrySize(300, 400, deg); fs.got != [2]int{gw, gh} {
@@ -450,11 +450,11 @@ func TestDetectSealsMapsBack(t *testing.T) {
 		}
 	}
 	// 分数从高到低，坏的框不要，最多 20 个。
-	got := sealsToOriginal(junk, 0, 300, 400, 600, 800, MaxSeals)
+	got := boxesToOriginal(junk, 0, 300, 400, 600, 800, MaxSeals)
 	if len(got) != MaxSeals || got[0] != (SealBox{X: 240, Y: 6, W: 8, H: 8}) || got[19] != (SealBox{X: 50, Y: 6, W: 8, H: 8}) {
 		t.Errorf("取前 20 个：%v", got)
 	}
-	if got := sealsToOriginal(nil, 0, 300, 400, 600, 800, MaxSeals); got == nil || len(got) != 0 {
+	if got := boxesToOriginal(nil, 0, 300, 400, 600, 800, MaxSeals); got == nil || len(got) != 0 {
 		t.Errorf("没有章应当是空的、不是 nil：%#v", got)
 	}
 	for _, tc := range []struct {
@@ -463,9 +463,9 @@ func TestDetectSealsMapsBack(t *testing.T) {
 		status string
 		reason string
 	}{
-		{"没有检测器", nil, SealsNoDetector, ""},
-		{"测不了", &fakeSeals{down: true, fail: "服务端没有版面模型"}, SealsUnavailable, "服务端没有版面模型"},
-		{"测不了、没说原因", &fakeSeals{down: true}, SealsUnavailable, "印章检测没有给出结果"},
+		{"没有检测器", nil, FindNoDetector, ""},
+		{"测不了", &fakeSeals{down: true, fail: "服务端没有版面模型"}, FindUnavailable, "服务端没有版面模型"},
+		{"测不了、没说原因", &fakeSeals{down: true}, FindUnavailable, "印章检测没有给出结果"},
 	} {
 		env := NewEnv(EnvConfig{Layout: tc.sd, Memory: plainEnv.memory})
 		res := (&Preview{env: env, Img: small, Info: sealInfo}).Detector().DetectLayout(0, LayoutWant{Seals: true}).Seals
@@ -487,20 +487,20 @@ func TestPreviewDetectSeals(t *testing.T) {
 	if fs.got != [2]int{300, 400} {
 		t.Errorf("给检测器的图 %v，应为缩小图本身 300×400", fs.got)
 	}
-	if res.Status != SealsDetected || res.Reason != "" || len(res.Items) != 2 || res.Items[0].Score != 0.9 ||
-		res.Items[1] != (ScoredBox{SealBox{X: 20, Y: 20, W: 8, H: 8}, 0.5}) {
+	if res.Status != FindDetected || res.Reason != "" || len(res.Items) != 2 || res.Items[0].Score != 0.9 ||
+		res.Items[1] != (ScoredBox{Box{X: 20, Y: 20, W: 8, H: 8}, 0.5}) {
 		t.Fatalf("%+v", res)
 	}
-	if b := res.Items[0].SealBox; b.X > 380 || b.Y > 560 || b.X+b.W < 480 || b.Y+b.H < 660 || b.X < 376 || b.Y < 556 ||
+	if b := res.Items[0].Box; b.X > 380 || b.Y > 560 || b.X+b.W < 480 || b.Y+b.H < 660 || b.X < 376 || b.Y < 556 ||
 		b.X+b.W > 484 || b.Y+b.H > 664 {
 		t.Errorf("换回来的框 %+v，应包住 (380,560)–(480,660)、差不多一样大", b)
 	}
-	if want := pv.Detector().DetectLayout(0, LayoutWant{Seals: true}).Seals.Boxes; len(want) != 2 || want[0] != res.Items[0].SealBox || want[1] != res.Items[1].SealBox {
+	if want := pv.Detector().DetectLayout(0, LayoutWant{Seals: true}).Seals.Boxes; len(want) != 2 || want[0] != res.Items[0].Box || want[1] != res.Items[1].Box {
 		t.Errorf("和合成时不转的结果不一样：%+v，%+v", want, res.Items)
 	}
 	fs.extra = nil
 	blank := &Preview{env: pv.env, Img: plain(300, 400, 255, 255, 255), Info: sealInfo}
-	if r := blank.DetectLayout(LayoutWant{Seals: true}).Seals; r.Status != SealsDetected || r.Items == nil || len(r.Items) != 0 {
+	if r := blank.DetectLayout(LayoutWant{Seals: true}).Seals; r.Status != FindDetected || r.Items == nil || len(r.Items) != 0 {
 		t.Errorf("没有章应当是空的、不是 nil：%#v", r)
 	}
 	for _, tc := range []struct {
@@ -509,9 +509,9 @@ func TestPreviewDetectSeals(t *testing.T) {
 		status string
 		reason string
 	}{
-		{"没有检测器", nil, SealsNoDetector, ""},
-		{"测不了", &fakeSeals{down: true, fail: "服务端没有版面模型"}, SealsUnavailable, "服务端没有版面模型"},
-		{"测不了、没说原因", &fakeSeals{down: true}, SealsUnavailable, "印章检测没有给出结果"},
+		{"没有检测器", nil, FindNoDetector, ""},
+		{"测不了", &fakeSeals{down: true, fail: "服务端没有版面模型"}, FindUnavailable, "服务端没有版面模型"},
+		{"测不了、没说原因", &fakeSeals{down: true}, FindUnavailable, "印章检测没有给出结果"},
 	} {
 		env := NewEnv(EnvConfig{Layout: tc.sd, Memory: plainEnv.memory})
 		if r := (&Preview{env: env, Img: small, Info: sealInfo}).DetectLayout(LayoutWant{Seals: true}).Seals; r.Status != tc.status || r.Reason != tc.reason ||

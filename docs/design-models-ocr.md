@@ -104,6 +104,8 @@
 - **找照片**（M21-3）：同一个模型的 `image` 类框。模型把照片、图纸、地图都标成 `image`（M21-1：真实件 202 页里成绩单的证件照 0.91～0.96，
   整页的效果图 0.93，图纸、地图也是 0.3～0.97），照片怎么从 `image` 框里分出来在 `imaging/layout/photoclass.go`（`PhotoMinScore`、`photoBox`）。
   章和照片一起问时只跑一次模型（`layout.Detector.DetectLayout`：门槛取两者里低的，各按各的门槛、规则分）。用途见 5.3 的"照片框"。
+  M21-3 审查后加的：像素判定过了的框再用修图的文字检测模型（`docmodel`，`layout.Options.Text`）在框里数文字行，5 行以上的不算照片（复印成灰的
+  地图 30 行，照片 0～2 行；依据在 `photoclass.go` 开头），服务端没有修图模型时只按像素；互相重叠、包含的照片框并成一个外接框，不占两个名额。
 - 模型文件约 130 MB，超过 GitHub 单个文件的上限，只放本地（用户 2026-11-23）：`server/models/PP-DocLayoutV3.onnx`，来源、校验值、怎么取见
   `server/models/README.md`；`imaging/layout` 按代码里记的大小、SHA-256 核对后加载，对不上就不可用。
 
@@ -197,7 +199,7 @@
 |---|---|---|
 | `imaging`（共用模块，纯库） | 图进、图或数据出：读文件头、解码、内存预算、修图引擎、操作列表合成参数、推理层、模型的前后处理、各个检测器 | HTTP、会话、权限、数据库、存储、读配置；不调服务端；推理库解到哪个目录由调用方给 |
 | server `internal/imaging`（业务模块，handler、service 两层，不碰表） | 能力查询、检测接口、处理接口：登录和菜单权限、请求大小和像素上限、同时处理几个、启动时加载推理库和模型、"能不能用"。检测、处理两个接口共用 service，进程内直接调；M20 的任务也调这个 service | 不存图、不建版本（M20 的任务存）、不缓存图片 |
-| client 壳 | 编辑器、批量处理、会话；带会话调检测接口拿章框（实现 imaging 的 `SealDetector`），按原图缓存；把结果记进 `edit_ops` | 不写算法（算法都在 imaging） |
+| client 壳 | 编辑器、批量处理、会话；带会话调检测接口拿章框、照片框（实现 imaging 的 `LayoutDetector`，`client/internal/layoutdetect`；M21-3 以前叫 `SealDetector`、`sealdetect`），按原图缓存；把结果记进 `edit_ops` | 不写算法（算法都在 imaging） |
 | web | 按钮、提示、置灰 | 不知道章框从哪来 |
 
 三条规矩：
@@ -266,7 +268,8 @@
     线程、一个 float32 输入、第一个输出）。推理库加 Linux x64（`lib_linux_amd64.go`，同一个 NuGet 包，见 `imaging/infer/lib/README.md`）。
   - 新包 `imaging/layout`（只有 server 引用）：`Open(推理库, 路径, Options{Threads, Log})` 核对大小、SHA-256 后建会话，出错是
     `*layout.Error{Reason（给人看）, Err（详情）}`：没有文件、文件不对、推理库不可用、加载不了；`Detect(图, 最低分)` 给所有类别的框；
-    `DetectSeals` 实现 `imageedit.SealDetector`（seal 类、分数 ≥ `SealMinScore` = 0.3，框是传进来那张图的像素）。不读配置、环境变量，
+    `DetectLayout` 实现 `imageedit.LayoutDetector`（M21-3 起；M19-2 时是 `DetectSeals` 实现 `imageedit.SealDetector`）：印章是 seal 类、
+    分数 ≥ `SealMinScore` = 0.3，照片见 3.3"找照片"；框是传进来那张图的像素。不读配置、环境变量，
     路径和推理库由调用方给。测试：没有模型也跑的（文件不在、大小不对、内容不对；后处理；缩放）和要模型的（`LAYOUT_MODEL_PATH`，没设跳过）。
   - server 新模块 `internal/imaging`（这一步只有 service，接口在 M19-4、M19-5 加；M19-4 已加能力查询、检测）：`app` 建好就在后台加载推理库（`RUNTIME_DIR`，默认
     `TMP_DIR/runtime`；启动时只清 TMP_DIR 下的 uploads/、exports/、migrate/）、修图模型（`docmodel`，和客户端同一组、一个线程）、版面模型
@@ -297,7 +300,8 @@
   正的图），结果换回这个坐标系。引擎到印章增强这一步时把框换过去：旋转精确换，纠斜取转过的矩形的外接框，弯曲矫正按最大的上下位移加高，
   再减去裁剪的偏移。所以改角度、拖滑块、撤销都不用重测，一张原图测一次就够。（不用擦除框的坐标系：那是纠斜、弯曲矫正之后的，几何一变就要
   重测，拖一下纠斜滑块就要调一次服务端。）
-- **什么时候测**：操作列表里有印章增强或文字增强、参数里还没有 `seals` 时，合成代码调传进来的 `SealDetector`（接口在 imaging：客户端的实现
+- **什么时候测**：操作列表里有印章增强或文字增强、参数里还没有 `seals` 时，合成代码调传进来的检测器（M19-3 时叫 `SealDetector`，M21-3 起是
+  `LayoutDetector`，见本节末尾；接口在 imaging：客户端的实现
   走 HTTP，服务端的实现直接调版面模型）。它是单独的接口，不加进 `imageedit.Models`（那是本机模型，客户端的 `docmodel` 实现不了找印章）。测不了 → 不写 `seals`（照 M18 的做），那个操作的结果里写原因。
 - 先定约定（参数的写法写进 requirements 5.12 和 `client/BRIDGE.md`），再改引擎；没有 `seals` 时客户端的行为不变。
 - **M19-3 的做法**（`imaging/imageedit/seals.go`、`imaging/imageops/compose.go` 的 `withSeals`）：
@@ -475,7 +479,8 @@
   - **服务端的能力怎么给界面**：新命令 `imageops_seals` → `{available, reason}`，壳每次都现问能力查询（不在整个运行期记死），界面在打开编辑器、
     进 /image 时调。不能的原因：没配置服务器、没登录（没有会话或 401）、服务器版本太旧（能力查询 404）、服务器上找印章用不了（带服务端的原因）、
     连不上。`imageops_models` 只管本机的模型。
-  - **检测器**（`client/internal/sealdetect`）：装在进程级的引擎环境里（`editenv.NewEnvWithSeals`；`editenv.NewEnv` 照旧不装，结果和以前逐字节
+  - **检测器**（`client/internal/sealdetect`，M21-3 起改名 `client/internal/layoutdetect`、`editenv.NewEnvWithLayout`，也找照片）：装在进程级的
+    引擎环境里（`editenv.NewEnvWithSeals`；`editenv.NewEnv` 照旧不装，结果和以前逐字节
     一样）。每次调用时取会话代理当前的服务器和会话；把交给它的预览缩小图编成 JPEG 质量 90（确定、A4 约 0.4～1 MB），multipart `what=seals`、
     `image` 带会话 `POST /api/imaging/detect`，一次最多 30 秒；返回的框是这张图的像素（宽高对不上时按比例换），引擎再换回原图坐标。每次找之前
     先看最近一次能力查询的确定回答（同一服务器 5 分钟内；登录、退出、换服务器时作废）：说不能、旧服务端时不传图，直接测不了（只开文字增强、

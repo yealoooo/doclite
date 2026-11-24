@@ -306,7 +306,9 @@ func (s *Shell) batchPreview(ctx context.Context, ex *imagebatch.Executor, fid s
 	if !stillLatest() {
 		return nil, errSuperseded
 	}
-	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, pv.Detector())
+	// 检测经过共用的缓存（键同 opsLoad：文件 id + 原图快照），预览时测成的照片、书脊阴影执行批量时直接用（M21-3 审查）。
+	after := imageedit.Merge(before, ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
+		s.ops.detect.Detector(fid+"/"+cur.Base(), pv.Detector()))
 	res := &BatchPreview{FileID: fid, VersionNo: cur.VersionNo, Changed: !imageedit.Same(before, after),
 		SettingsBefore: json.RawMessage("{}"), SettingsAfter: after}
 	if cur.HasSettings() { // 当前版本没有参数（原始上传、重扫、复制、恢复成没修过的那一版）时是 {}

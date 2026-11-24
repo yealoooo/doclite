@@ -1,4 +1,4 @@
-// Package sealdetect 是客户端的版面检测器（M19-6 印章，M21-3 照片；约定见 client/BRIDGE.md"图像处理的操作"的"找印章""找照片"）：
+// Package layoutdetect 是客户端的版面检测器（M19-6 印章，M21-3 照片；约定见 client/BRIDGE.md"图像处理的操作"的"找印章""找照片"）：
 // 实现共用模块的 imageedit.LayoutDetector，带会话调服务端的检测接口（POST /api/imaging/detect，what=seals、photos）找章框、照片框，
 // 合成操作时记进参数的 seals、photos（imaging/imageops），以后重新生成不再连服务端。章和照片要一起找时只发一个请求
 // （what=seals,photos，服务端只跑一次版面模型）。
@@ -10,8 +10,10 @@
 //   - 每次找之前先看最近一次能力查询的结果（[Detector.Status]，同一个服务器、[capsTTL] 以内；登录、退出、换服务器时 [Detector.Forget]）：
 //     服务端说不能、旧服务端（404）时直接测不了，不传图。能力里没列着照片（M21-3 之前的服务端）或照片用不了时不问照片——旧服务端
 //     不认识 photos，问了整个请求 400，印章也找不了。
-//   - 测不了时返回给人看的原因（不带路径、令牌），日志记一条。
-package sealdetect
+//   - 连不上、超时（M21-3 审查）：同一个服务器 [failTTL] 以内不再发请求，直接测不了（同一个原因）——服务器卡住、丢包时，换页、拖
+//     滑块、批量的下一页不用每次都等到超时。[Detector.Status]（界面现问）不看它，问通了就清掉。
+//   - 测不了时返回给人看的原因（不带路径、令牌；印章、照片各说各的），日志记一条。
+package layoutdetect
 
 import (
 	"bytes"
@@ -36,32 +38,63 @@ import (
 )
 
 const (
-	// Timeout 是找一次印章的总时限（连上、问能力、传图、排队、找；服务端一页约 0.6～2 秒，忙时直接 503）。
-	Timeout = 30 * time.Second
+	// Timeout 是找一次的总时限（连上、问能力、传图、排队、找）：服务端一页约 0.6～2 秒，版面模型一次跑一个、同时处理的满了直接
+	// 503，排几页也在 10 秒以内；M21-3 审查从 30 秒改成 15 秒：背景白化的预览也要等它，服务器卡住时别让人等太久。
+	Timeout = 15 * time.Second
+	// dialTimeout：连上服务器最多等多久（内网）。
+	dialTimeout = 5 * time.Second
 	// JPEGQuality 是送去的图的 JPEG 质量。
 	JPEGQuality = 90
 	// capsTTL：能力查询的结果留多久（只留确定的回答：能、不能、旧服务端）。
 	capsTTL = 5 * time.Minute
+	// failTTL：连不上、超时之后，同一个服务器这么久里不再发请求、直接测不了（同一个原因）。30 秒：一次编辑里接着拖滑块、换档、
+	// 撤销、批量处理下一页都在这里面，不用每次再等一个超时；过了再问，服务器好了自己就好了（登录、退出、换服务器时马上清掉）。
+	failTTL = 30 * time.Second
 	// maxResponse：检测、能力查询的响应最多读多少（都是很小的 JSON）。
 	maxResponse = 1 << 20
 )
 
-// 给人看的原因（BRIDGE.md"找印章"的实现说明）。
+// why 是测不了的原因，里面的 "{what}" 按要找的东西换成"印章""照片"（[why.of]）：同一次请求两样都测不了时各说各的。
+type why string
+
+func (w why) of(what string) string { return strings.ReplaceAll(string(w), "{what}", what) }
+
+// 测不了的原因（两样共用）。
 const (
-	ReasonNoServer  = "还没有配置服务器，不能找印章"
-	ReasonNoLogin   = "没有登录（或登录已过期），不能找印章"
-	ReasonOldServer = "服务器的版本太旧，不能找印章"
+	whyNoServer    why = "还没有配置服务器，不能找{what}"
+	whyNoLogin     why = "没有登录（或登录已过期），不能找{what}"
+	whyOldServer   why = "服务器的版本太旧，不能找{what}"
+	whyForbidden   why = "这个账号没有权限找{what}"
+	whyBusy        why = "服务器正忙，这次没找{what}（稍后再试）"
+	whyTimeout     why = "找{what}超时（15 秒），这次没找"
+	whyChanged     why = "服务器地址换了，这次没找{what}"
+	whyBadReply    why = "服务器的回答格式不对，这次没找{what}"
+	whyBadCaps     why = "服务器的回答格式不对，不能找{what}"
+	whyEncode      why = "客户端没能准备要送的图，这次没找{what}"
+	whyUnreachable why = "连不上服务器，不能找{what}"
+)
+
+// 给人看的印章的原因（imageops_seals 的回答、印章增强的 unavailable；BRIDGE.md"找印章"的实现说明）。照片的同样的原因把"印章"
+// 换成"照片"，不给人看（背景白化照常做），只写日志。
+var (
+	ReasonNoServer  = whyNoServer.of("印章")
+	ReasonNoLogin   = whyNoLogin.of("印章")
+	ReasonOldServer = whyOldServer.of("印章")
+	ReasonForbidden = whyForbidden.of("印章")
+	ReasonBusy      = whyBusy.of("印章")
+	ReasonTimeout   = whyTimeout.of("印章")
+)
+
+// 只属于一样的原因。
+const (
 	ReasonNoFeature = "服务器没有找印章的功能"
-	// ReasonNoPhotos：能力里没有照片（M21-3 之前的服务端）。照片测不了的原因不给人看（背景白化照常做），只写日志。
-	ReasonNoPhotos  = "服务器没有找照片的功能"
-	ReasonForbidden = "这个账号没有权限找印章"
-	ReasonBusy      = "服务器正忙，这次没找印章（稍后再试）"
-	ReasonTimeout   = "找印章超时（30 秒），这次没找"
-	// ReasonLocal：本机图片不连服务端找印章（不问检测器，internal/detectcache 直接给）。
-	ReasonLocal = "本机图片不连服务器找印章"
-	// ReasonNoDetector：客户端没装印章检测器（imageops_seals 的回答；正常的壳、devshell 都装着）。
+	// ReasonNoPhotos：能力里没有照片（M21-3 之前的服务端）。
+	ReasonNoPhotos = "服务器没有找照片的功能"
+	// ReasonLocal、ReasonLocalPhotos：本机图片不连服务端找印章、照片（不问检测器，internal/detectcache 直接给）。
+	ReasonLocal       = "本机图片不连服务器找印章"
+	ReasonLocalPhotos = "本机图片不连服务器找照片"
+	// ReasonNoDetector：客户端没装版面检测器（imageops_seals 的回答；正常的壳、devshell 都装着）。
 	ReasonNoDetector = "这个客户端不能找印章"
-	reasonChanged    = "服务器地址换了，这次没找印章"
 )
 
 // Detector 带会话调服务端找印章、照片。可以并发用。
@@ -73,6 +106,15 @@ type Detector struct {
 
 	mu   sync.Mutex
 	caps *capsEntry
+	// fail 是最近一次连不上、超时（[failTTL] 以内同一个服务器不再发请求）。
+	fail *failEntry
+}
+
+// failEntry 是一次连不上、超时：哪个服务器、到什么时候、原因。
+type failEntry struct {
+	server string
+	until  time.Time
+	why    why
 }
 
 // capsEntry 是最近一次确定的能力查询结果：印章、照片各能不能找（不能时 reason 是原因）。
@@ -91,7 +133,7 @@ type availability struct {
 func New(sess *proxy.Proxy, log *slog.Logger) *Detector {
 	tr := &http.Transport{
 		Proxy:                 nil, // 内网直连 server，不走系统代理（同会话代理）
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
 		MaxIdleConnsPerHost:   4,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
@@ -103,23 +145,45 @@ func New(sess *proxy.Proxy, log *slog.Logger) *Detector {
 	}
 }
 
-// Forget 丢掉记下的能力（登录、退出、换服务器时：下一次找之前重新问）。
+// Forget 丢掉记下的能力和连不上的记录（登录、退出、换服务器时：下一次找之前重新问）。
 func (d *Detector) Forget() {
 	d.mu.Lock()
-	d.caps = nil
+	d.caps, d.fail = nil, nil
 	d.mu.Unlock()
 }
 
-// Status 是 imageops_seals：现问服务端现在能不能找印章（不能时 reason 是给人看的原因）。确定的回答（连同能不能找照片）记下来，
-// 找的时候先看它。
+// Status 是 imageops_seals：现问服务端现在能不能找印章（不能时 reason 是给人看的原因）。不看连不上的记录（界面现问），问通了就清掉
+// 它；确定的回答（连同能不能找照片）记下来，找的时候先看它。
 func (d *Detector) Status(ctx context.Context) (ok bool, reason string) {
-	ctx, cancel := context.WithTimeout(ctx, d.timeout+5*time.Second) // 服务端后台还在加载时最多等 30 秒才回答
+	ctx, cancel := context.WithTimeout(ctx, 35*time.Second) // 服务端后台还在加载时最多等 30 秒才回答
 	defer cancel()
-	caps, reason := d.queryCaps(ctx)
+	caps, w := d.queryCaps(ctx)
 	if caps == nil {
-		return false, reason
+		return false, w.of("印章")
 	}
 	return caps.seals.ok, caps.seals.reason
+}
+
+// failed 是 server 上还没过期的连不上、超时的原因（没有为空）。
+func (d *Detector) failed(server string) why {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if f := d.fail; f != nil && f.server == server && time.Now().Before(f.until) {
+		return f.why
+	}
+	return ""
+}
+
+// noteNet 记下一次请求的结果：连不上、超时（netFail 为 true）时记 failTTL，问通了就清掉。
+func (d *Detector) noteNet(server string, w why, netFail bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	switch {
+	case netFail:
+		d.fail = &failEntry{server: server, until: time.Now().Add(failTTL), why: w}
+	case d.fail != nil && d.fail.server == server:
+		d.fail = nil
+	}
 }
 
 // cachedCaps 是 server 上记下的能力（没有、过期了为 nil）。
@@ -141,28 +205,31 @@ func (d *Detector) rememberCaps(c capsEntry) {
 }
 
 // queryCaps 带会话问 GET /api/imaging/capabilities：印章、照片各能不能找。确定的回答（能、不能、旧服务端）记下来、返回；连不上、
-// 没登录、服务端出错时不记，返回 nil 和原因。
-func (d *Detector) queryCaps(ctx context.Context) (*capsEntry, string) {
+// 没登录、服务端出错时不记，返回 nil 和原因（连不上、超时另记 failTTL）。
+func (d *Detector) queryCaps(ctx context.Context) (*capsEntry, why) {
 	server := d.sess.Server()
 	switch {
 	case server == "":
-		return nil, ReasonNoServer
+		return nil, whyNoServer
 	case !d.sess.HasSession():
-		return nil, ReasonNoLogin
+		return nil, whyNoLogin
 	}
 	status, body, err := d.do(ctx, server, http.MethodGet, "/api/imaging/capabilities", nil, "")
 	if err != nil {
-		return nil, d.netReason(ctx, err)
+		w, netFail := d.netWhy(ctx, err)
+		d.noteNet(server, w, netFail)
+		return nil, w
 	}
+	d.noteNet(server, "", false)
 	c := capsEntry{server: server}
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		c.seals, c.photos = availability{reason: ReasonOldServer}, availability{reason: ReasonOldServer}
+		c.seals, c.photos = availability{reason: ReasonOldServer}, availability{reason: whyOldServer.of("照片")}
 		d.rememberCaps(c)
 		return &c, ""
 	default:
-		return nil, statusReason(status, "回答能不能找印章")
+		return nil, statusWhy(status, "回答能不能找{what}")
 	}
 	var caps struct {
 		Detectors []struct {
@@ -172,7 +239,7 @@ func (d *Detector) queryCaps(ctx context.Context) (*capsEntry, string) {
 		} `json:"detectors"`
 	}
 	if err := json.Unmarshal(body, &caps); err != nil {
-		return nil, "服务器的回答格式不对，不能找印章"
+		return nil, whyBadCaps
 	}
 	c.seals, c.photos = availability{reason: ReasonNoFeature}, availability{reason: ReasonNoPhotos}
 	for _, k := range caps.Detectors {
@@ -236,25 +303,28 @@ func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want image
 	if want.Photos {
 		ask = append(ask, kindPhotos)
 	}
-	// fail：ask 里的几样都测不了、原因是 reason（已经定了的不动）。
-	fail := func(reason string) imageedit.LayoutFound {
+	// fail：ask 里的几样都测不了、原因是 w（各说各的；已经定了的不动）。
+	fail := func(w why) imageedit.LayoutFound {
 		for _, k := range ask {
-			*pick(&out, k) = imageedit.FoundSet{Reason: reason}
+			*pick(&out, k) = imageedit.FoundSet{Reason: w.of(kindName(k))}
 		}
 		return out
 	}
 	server := d.sess.Server()
 	switch {
 	case server == "":
-		return fail(ReasonNoServer), 0
+		return fail(whyNoServer), 0
 	case !d.sess.HasSession():
-		return fail(ReasonNoLogin), 0
+		return fail(whyNoLogin), 0
+	}
+	if w := d.failed(server); w != "" {
+		return fail(w), 0
 	}
 	caps := d.cachedCaps(server)
 	if caps == nil {
-		var reason string
-		if caps, reason = d.queryCaps(ctx); caps == nil {
-			return fail(reason), 0
+		var w why
+		if caps, w = d.queryCaps(ctx); caps == nil {
+			return fail(w), 0
 		}
 	}
 	// 服务端不能找的不问：旧服务端不认识 photos，问了整个请求 400，印章也找不了。
@@ -280,27 +350,30 @@ func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want image
 	body, contentType, err := encodeRequest(img, strings.Join(ask, ","))
 	if err != nil {
 		d.log.Warn("找印章、照片：编码送去的图出错", "err", err)
-		return fail("客户端没能准备要送的图，这次没找印章"), 0
+		return fail(whyEncode), 0
 	}
 	status, data, err := d.do(ctx, server, http.MethodPost, "/api/imaging/detect", body, contentType)
 	if err != nil {
-		return fail(d.netReason(ctx, err)), 0
+		w, netFail := d.netWhy(ctx, err)
+		d.noteNet(server, w, netFail)
+		return fail(w), 0
 	}
+	d.noteNet(server, "", false)
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
 		d.rememberCaps(capsEntry{server: server, seals: availability{reason: ReasonOldServer},
-			photos: availability{reason: ReasonOldServer}})
-		return fail(ReasonOldServer), status
+			photos: availability{reason: whyOldServer.of("照片")}})
+		return fail(whyOldServer), status
 	case http.StatusServiceUnavailable:
-		return fail(ReasonBusy), status
+		return fail(whyBusy), status
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
 		if msg := apiMessage(data); msg != "" {
-			return fail("服务器不收这张图：" + msg), status
+			return fail(why("服务器不收这张图：" + msg)), status
 		}
-		return fail(fmt.Sprintf("服务器不收这张图（HTTP %d）", status)), status
+		return fail(why(fmt.Sprintf("服务器不收这张图（HTTP %d）", status))), status
 	default:
-		return fail(statusReason(status, "找印章")), status
+		return fail(statusWhy(status, "找{what}")), status
 	}
 	type items struct {
 		Status string `json:"status"`
@@ -322,21 +395,21 @@ func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want image
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(data, &res); err != nil || res.Width < 1 || res.Height < 1 {
-		return fail("服务器的回答格式不对，这次没找印章"), status
+		return fail(whyBadReply), status
 	}
 	// 框是送去的这张图的像素；宽高对不上（不会，保险起见）时按比例换。
 	fx, fy := float64(img.W)/float64(res.Width), float64(img.H)/float64(res.Height)
 	for _, k := range ask {
-		r, name := res.Results.Seals, "印章"
+		r := res.Results.Seals
 		if k == kindPhotos {
-			r, name = res.Results.Photos, "照片"
+			r = res.Results.Photos
 		}
 		f := pick(&out, k)
 		switch {
 		case r == nil:
-			*f = imageedit.FoundSet{Reason: "服务器的回答格式不对，这次没找" + name}
+			*f = imageedit.FoundSet{Reason: whyBadReply.of(kindName(k))}
 		case r.Status != "ok":
-			*f = imageedit.FoundSet{Reason: serverSide(name, r.Reason)}
+			*f = imageedit.FoundSet{Reason: serverSide(kindName(k), r.Reason)}
 		default:
 			*f = imageedit.FoundSet{OK: true, Boxes: make([]imageedit.FoundBox, 0, len(r.Items))}
 			for _, it := range r.Items {
@@ -345,6 +418,14 @@ func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want image
 		}
 	}
 	return out, status
+}
+
+// kindName 是 kind（seals、photos）给人看的说法。
+func kindName(kind string) string {
+	if kind == kindPhotos {
+		return "照片"
+	}
+	return "印章"
 }
 
 // pick 是 out 里 kind（seals、photos）那一样的结果。
@@ -392,33 +473,35 @@ func (d *Detector) do(ctx context.Context, server, method, path string, body []b
 
 var errServerChanged = errors.New("服务器地址换了")
 
-// netReason 是请求没有回答时给人看的原因：超时、服务器换了、连不上。
-func (d *Detector) netReason(ctx context.Context, err error) string {
+// netWhy 是请求没有回答时的原因：超时、服务器换了、连不上；netFail 是连不上、超时（记 failTTL）。
+func (d *Detector) netWhy(ctx context.Context, err error) (w why, netFail bool) {
 	var pe *proxy.Error
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
-		return ReasonTimeout
+		return whyTimeout, true
 	case errors.Is(err, errServerChanged):
-		return reasonChanged
+		return whyChanged, false
 	case errors.As(err, &pe) && pe.Kind == proxy.KindNotConfigured:
-		return ReasonNoServer
+		return whyNoServer, false
 	case errors.As(err, &pe):
-		return pe.Message
+		return why(pe.Message), false
+	case errors.Is(err, context.Canceled):
+		return whyUnreachable, false
 	}
-	return "连不上服务器，不能找印章：" + proxy.DescribeNetError(err)
+	return why(string(whyUnreachable) + "：" + proxy.DescribeNetError(err)), true
 }
 
-// statusReason 是服务端回了别的状态时给人看的原因：401 没登录，403 没权限，其余写 HTTP 状态。what 是在做什么。
-func statusReason(status int, what string) string {
+// statusWhy 是服务端回了别的状态时的原因：401 没登录，403 没权限，503 忙，其余写 HTTP 状态。action 是在做什么（带 "{what}"）。
+func statusWhy(status int, action string) why {
 	switch status {
 	case http.StatusUnauthorized:
-		return ReasonNoLogin
+		return whyNoLogin
 	case http.StatusForbidden:
-		return ReasonForbidden
+		return whyForbidden
 	case http.StatusServiceUnavailable:
-		return ReasonBusy
+		return whyBusy
 	}
-	return fmt.Sprintf("服务器没能%s（HTTP %d）", what, status)
+	return why(fmt.Sprintf("服务器没能%s（HTTP %d）", action, status))
 }
 
 // serverSide 是服务端说找 what（印章、照片）用不了时给人看的原因（带服务端的原因）。

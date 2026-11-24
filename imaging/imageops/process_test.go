@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"doclite/imaging/imageedit"
@@ -268,4 +269,72 @@ type downSeals struct{}
 func (downSeals) DetectLayout(*imageedit.Raster, imageedit.LayoutWant) imageedit.LayoutFound {
 	down := imageedit.FoundSet{Reason: "没有版面模型"}
 	return imageedit.LayoutFound{Seals: down, Photos: down}
+}
+
+// countLayout 是数调用次数的版面检测器：章框是给它的图上偏红的像素的外接框，照片框是左上角一块（都只是为了有结果）。
+type countLayout struct{ calls atomic.Int32 }
+
+func (c *countLayout) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+	c.calls.Add(1)
+	out := imageedit.LayoutFound{Seals: imageedit.FoundSet{OK: want.Seals}, Photos: imageedit.FoundSet{OK: want.Photos}}
+	if want.Photos {
+		out.Photos.Boxes = []imageedit.FoundBox{{X: 5, Y: 5, W: float64(img.W) / 5, H: float64(img.H) / 5, Score: 0.9}}
+	}
+	if want.Seals {
+		out.Seals.Boxes = []imageedit.FoundBox{{X: float64(img.W) * 0.6, Y: float64(img.H) * 0.7, W: float64(img.W) / 5, H: float64(img.H) / 5, Score: 0.8}}
+	}
+	return out
+}
+
+// 先在缩小图上把检测做完（M21-3 审查：服务端处理接口等版面模型时不占着整张的预约）：PreDetect 之后 Run 不再问版面检测器，生成的图、
+// 参数、结果和直接 Run 的逐字节一样；开了二值化的彩色原图按灰度读缩小图（和生成时一样）。NeedsLayout 只在可能要找章、照片时说要。
+func TestJobPreDetect(t *testing.T) {
+	path := procPage(t, 600, 800)
+	for _, raw := range []string{
+		`[{"type":"seal","level":"medium"},{"type":"whiten","level":"medium"},{"type":"deskew"},{"type":"spine"},{"type":"text_enhance","level":"small"}]`,
+		`[{"type":"whiten","level":"small"},{"type":"binarize","threshold":0}]`,
+	} {
+		ops := parse(t, raw)
+		lay := &countLayout{}
+		env := procEnv(&procModels{textOK: true}, lay, 1<<30)
+		want := run(t, env, path, imageedit.Settings{}, ops)
+		j, err := NewJob(env, path, imageedit.Settings{}, ops)
+		if err != nil || !j.NeedsLayout() {
+			t.Fatalf("%s：%v %v", raw, err, j.NeedsLayout())
+		}
+		pv, err := env.LoadWorkPreview(context.Background(), path, j.Initial())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(raw, "binarize") != (pv.Img.Ch == 1) {
+			t.Errorf("%s：缩小图 %d 个通道", raw, pv.Img.Ch)
+		}
+		j.PreDetect(pv)
+		before := lay.calls.Load()
+		got, err := j.Run(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if lay.calls.Load() != before || before == 0 {
+			t.Errorf("%s：PreDetect 问了 %d 次，Run 又问了 %d 次", raw, before, lay.calls.Load()-before)
+		}
+		if !bytes.Equal(got.Data, want.Data) || !reflect.DeepEqual(got.Settings, want.Settings) || !reflect.DeepEqual(got.Results, want.Results) {
+			t.Errorf("%s：和直接 Run 的不一样：%+v / %+v", raw, got.Settings, want.Settings)
+		}
+	}
+	for _, tc := range []struct {
+		ops  string
+		cur  imageedit.Settings
+		want bool
+	}{
+		{`[{"type":"sharpen","level":"small"}]`, imageedit.Settings{}, false},
+		{`[{"type":"whiten","level":"small"}]`, imageedit.Settings{Photos: []imageedit.PhotoBox{}}, false},
+		{`[{"type":"seal","level":"small"}]`, imageedit.Settings{Seals: []imageedit.SealBox{}}, false},
+		{`[{"type":"text_enhance","level":"small"}]`, imageedit.Settings{}, true},
+	} {
+		j, err := NewJob(procEnv(&procModels{textOK: true}, &countLayout{}, 1<<30), path, tc.cur, parse(t, tc.ops))
+		if err != nil || j.NeedsLayout() != tc.want {
+			t.Errorf("%s：NeedsLayout %v，应为 %v（%v）", tc.ops, j.NeedsLayout(), tc.want, err)
+		}
+	}
 }
