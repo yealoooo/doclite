@@ -48,7 +48,7 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 // capabilitiesWait 是能力查询最多等后台加载多久（启动后马上来的查询）。
 const capabilitiesWait = 30 * time.Second
 
-// RetryAfterSeconds 是 503 busy 的 Retry-After（秒）：找印章一页约 0.6～2 秒、版面模型一次跑一个。
+// RetryAfterSeconds 是 503 busy 的 Retry-After（秒）：找印章、照片一页约 0.6～2 秒、版面模型一次跑一个。
 const RetryAfterSeconds = 3
 
 type availability struct {
@@ -96,7 +96,8 @@ const (
 	statusUnavailable = "unavailable"
 )
 
-type sealItem struct {
+// boxItem 是检测结果里的一个框（印章、照片）。
+type boxItem struct {
 	X     int     `json:"x"`
 	Y     int     `json:"y"`
 	W     int     `json:"w"`
@@ -104,16 +105,18 @@ type sealItem struct {
 	Score float64 `json:"score"`
 }
 
-type sealsResult struct {
+// boxesResult 是检测结果里的一项（seals、photos 同一个写法）。
+type boxesResult struct {
 	Status string `json:"status"`
 	Reason string `json:"reason,omitempty"`
 	// Model 是找出这些框的模型（status 是 ok 时才有）。
-	Model string     `json:"model,omitempty"`
-	Items []sealItem `json:"items"`
+	Model string    `json:"model,omitempty"`
+	Items []boxItem `json:"items"`
 }
 
 type detectResults struct {
-	Seals *sealsResult `json:"seals,omitempty"`
+	Seals  *boxesResult `json:"seals,omitempty"`
+	Photos *boxesResult `json:"photos,omitempty"`
 }
 
 type detectResponse struct {
@@ -137,22 +140,28 @@ func (h *Handler) detect(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return imagingError(w, r, err)
 	}
-	res := detectResponse{Width: d.Width, Height: d.Height}
-	if s := d.Seals; s != nil {
-		out := &sealsResult{Status: statusUnavailable, Reason: s.Reason, Items: []sealItem{}}
-		switch s.Status {
-		case imageedit.SealsDetected:
-			out.Status, out.Model = statusOK, layout.ModelName
-			for _, b := range s.Seals {
-				out.Items = append(out.Items, sealItem{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: math.Round(b.Score*1000) / 1000})
-			}
-		case imageedit.SealsNoDetector: // 服务端的 Env 总装着检测器，不会走到这里
-			out.Reason = "没有印章检测器"
-		}
-		res.Results.Seals = out
-	}
+	res := detectResponse{Width: d.Width, Height: d.Height,
+		Results: detectResults{Seals: boxesResultOf(d.Seals), Photos: boxesResultOf(d.Photos)}}
 	httpx.WriteJSON(w, http.StatusOK, res)
 	return nil
+}
+
+// boxesResultOf 是一项检测（印章、照片）的响应；没问的（nil）是 nil。分数保留三位小数。
+func boxesResultOf(d *imageedit.BoxDetection) *boxesResult {
+	if d == nil {
+		return nil
+	}
+	out := &boxesResult{Status: statusUnavailable, Reason: d.Reason, Items: []boxItem{}}
+	switch d.Status {
+	case imageedit.SealsDetected:
+		out.Status, out.Model = statusOK, layout.ModelName
+		for _, b := range d.Items {
+			out.Items = append(out.Items, boxItem{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: math.Round(b.Score*1000) / 1000})
+		}
+	case imageedit.SealsNoDetector: // 服务端的 Env 总装着检测器，不会走到这里
+		out.Reason = "没有版面检测器"
+	}
+	return out
 }
 
 // imageField 是请求里图的字段名（总在最后、必填）。

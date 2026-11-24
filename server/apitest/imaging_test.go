@@ -23,7 +23,7 @@ import (
 	"doclite/server/internal/imaging"
 )
 
-// 服务端图像接口（requirements 5.14、第 8 节；M19-4）：GET imaging/capabilities、POST imaging/detect。处理接口 POST imaging/process
+// 服务端图像接口（requirements 5.14、第 8 节；M19-4，M21-3 加了照片）：GET imaging/capabilities、POST imaging/detect。处理接口 POST imaging/process
 // （M19-5）在 imaging_process_test.go。
 //
 // 要版面模型的测试（TestImagingSeals）从环境变量 LAYOUT_MODEL_PATH 找模型（模型文件不在仓库里，见 server/models/README.md），
@@ -62,16 +62,18 @@ type (
 		X, Y, W, H int
 		Score      float64
 	}
+	detectItems struct {
+		Status string     `json:"status"`
+		Reason string     `json:"reason"`
+		Model  string     `json:"model"`
+		Items  []sealItem `json:"items"`
+	}
 	detectResult struct {
 		Width   int `json:"width"`
 		Height  int `json:"height"`
 		Results struct {
-			Seals *struct {
-				Status string     `json:"status"`
-				Reason string     `json:"reason"`
-				Model  string     `json:"model"`
-				Items  []sealItem `json:"items"`
-			} `json:"seals"`
+			Seals  *detectItems `json:"seals"`
+			Photos *detectItems `json:"photos"`
 		} `json:"results"`
 	}
 )
@@ -109,21 +111,23 @@ func newImagingEnv(t *testing.T, layoutModel string, opts ...func(*app.Options))
 	return env, tmp
 }
 
-// TestImagingDetect：没有版面模型时——能力查询报 seals 不可用和原因（修图模型照常能用）；检测照常读图、按 EXIF 方向报转正后的
-// 宽高，seals 是 unavailable 带原因，仍然 200。字段、坏图、格式、多页、TIFF 解压炸弹的错误；同时处理的满了 503 busy 带
-// Retry-After；临时文件都删了。
+// TestImagingDetect：没有版面模型时——能力查询报 seals、photos 不可用和原因（修图模型照常能用）；检测照常读图、按 EXIF 方向报
+// 转正后的宽高，问了的 seals、photos 是 unavailable 带原因，没问的不给，仍然 200。字段、坏图、格式、多页、TIFF 解压炸弹的错误；
+// 同时处理的满了 503 busy 带 Retry-After；临时文件都删了。
 func TestImagingDetect(t *testing.T) {
 	t.Parallel()
 	env, tmp := newImagingEnv(t, filepath.Join(t.TempDir(), "none.onnx"), func(o *app.Options) { o.Imaging.Concurrency = 1 })
 	c := env.As("image")
 
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
-	if caps.Engine != "doclite-client/3" || len(caps.Detectors) != 1 {
+	if caps.Engine != "doclite-client/3" || len(caps.Detectors) != 2 {
 		t.Fatalf("能力：%+v", caps)
 	}
-	if s := caps.Detectors[0]; s.Name != "seals" || s.Available == nil || *s.Available || s.Reason != "没有版面模型文件" ||
-		s.Model != "PP-DocLayoutV3" {
-		t.Errorf("seals：%+v", s)
+	for i, name := range []string{"seals", "photos"} {
+		if s := caps.Detectors[i]; s.Name != name || s.Available == nil || *s.Available || s.Reason != "没有版面模型文件" ||
+			s.Model != "PP-DocLayoutV3" {
+			t.Errorf("%s：%+v", name, s)
+		}
 	}
 	if e := caps.EditModels; e.Available == nil || !*e.Available {
 		if !strings.Contains(e.Reason, "没有这个系统") {
@@ -135,8 +139,14 @@ func TestImagingDetect(t *testing.T) {
 	got := Decode[detectResult](detect(c, " seals , seals ", stamp).Expect(http.StatusOK))
 	s := got.Results.Seals
 	if got.Width != 1240 || got.Height != 1754 || s == nil || s.Status != "unavailable" || s.Reason != "没有版面模型文件" ||
-		s.Model != "" || s.Items == nil || len(s.Items) != 0 {
+		s.Model != "" || s.Items == nil || len(s.Items) != 0 || got.Results.Photos != nil {
 		t.Fatalf("没有模型时检测：%+v", got)
+	}
+	got = Decode[detectResult](detect(c, "photos, seals", stamp).Expect(http.StatusOK))
+	for _, r := range []*detectItems{got.Results.Seals, got.Results.Photos} {
+		if r == nil || r.Status != "unavailable" || r.Reason != "没有版面模型文件" || r.Items == nil || len(r.Items) != 0 {
+			t.Fatalf("没有模型时检测印章、照片：%+v", got)
+		}
 	}
 	// 文件里存横的、EXIF 方向 6：宽高是转正后的。
 	got = Decode[detectResult](detect(c, "seals", sampleBytes(t, "jpeg-exif6.jpg")).Expect(http.StatusOK))
@@ -145,7 +155,7 @@ func TestImagingDetect(t *testing.T) {
 	}
 
 	// 字段：不认识的检测、空的、缺字段、顺序不对、重复、多余、不是 multipart。
-	res := detect(c, "seals,faces", stamp).ExpectError(http.StatusBadRequest, "invalid_input")
+	res := detect(c, "seals,photos,faces", stamp).ExpectError(http.StatusBadRequest, "invalid_input")
 	if !bytes.Contains(res.Body, []byte(`"details":{"field":"what","unknown":["faces"]}`)) {
 		t.Errorf("不认识的检测：%s", res.Body)
 	}
@@ -222,8 +232,8 @@ func TestImagingLimits(t *testing.T) {
 	})
 	c := env.As("review")
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
-	if e, s := caps.EditModels, caps.Detectors[0]; *e.Available || e.Reason != "没有配置推理库目录" || *s.Available ||
-		s.Reason != "没有配置推理库目录" {
+	if e, s, p := caps.EditModels, caps.Detectors[0], caps.Detectors[1]; *e.Available || e.Reason != "没有配置推理库目录" ||
+		*s.Available || s.Reason != "没有配置推理库目录" || *p.Available || p.Reason != "没有配置推理库目录" {
 		t.Errorf("没配推理库：%+v", caps)
 	}
 	detect(c, "seals", sampleBytes(t, "scans/scan-stamp.jpg")).ExpectError(http.StatusRequestEntityTooLarge, "payload_too_large") // 183 KB
@@ -255,40 +265,63 @@ func previewEstimate(t *testing.T, data []byte) int64 {
 	return src.PreviewEstimate()
 }
 
-// fakeSeals 是假的印章检测器（imaging.Options.Seals）：记下给它的图的宽高，返回 found。
-type fakeSeals struct {
-	mu    sync.Mutex
-	got   [2]int
-	found []imageedit.FoundSeal
+// fakeLayout 是假的版面检测器（imaging.Options.Layout）：记下给它的图的宽高、每次问了什么（数版面模型"跑"了几次），印章返回
+// found，照片返回 photos。
+type fakeLayout struct {
+	mu     sync.Mutex
+	got    [2]int
+	calls  []imageedit.LayoutWant
+	found  []imageedit.FoundBox
+	photos []imageedit.FoundBox
 }
 
-func (f *fakeSeals) DetectSeals(img *imageedit.Raster) ([]imageedit.FoundSeal, bool, string) {
+func (f *fakeLayout) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.got = [2]int{img.W, img.H}
-	return f.found, true, ""
+	f.calls = append(f.calls, want)
+	var out imageedit.LayoutFound
+	if want.Seals {
+		out.Seals = imageedit.FoundSet{OK: true, Boxes: f.found}
+	}
+	if want.Photos {
+		out.Photos = imageedit.FoundSet{OK: true, Boxes: f.photos}
+	}
+	return out
 }
 
-func (f *fakeSeals) size() [2]int {
+func (f *fakeLayout) size() [2]int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.got
 }
 
+// runs 是到现在每次问了什么（取走，之后从头记）。
+func (f *fakeLayout) runs() []imageedit.LayoutWant {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := f.calls
+	f.calls = nil
+	return out
+}
+
 // TestImagingDetectFound（不要模型，装假的检测器）："找到了"的响应：status ok、model；检测器拿到的是转正、缩到长边 2400 的预览，
-// 框换回这张图的全尺寸坐标（左上取下整、右下取上整），分数三位小数、从高到低，最多 20 个，宽是 0 的不要。
+// 框换回这张图的全尺寸坐标（左上取下整、右下取上整），分数三位小数、从高到低，最多 20 个，宽是 0 的不要。照片（M21-3）同一个写法，
+// 最多 4 个；印章、照片一起问时版面模型只跑一次。
 func TestImagingDetectFound(t *testing.T) {
 	t.Parallel()
-	fake := &fakeSeals{}
+	fake := &fakeLayout{}
 	for i := range 25 {
-		fake.found = append(fake.found, imageedit.FoundSeal{X: 10.4 + float64(i)*50, Y: 100.6, W: 30.2, H: 40.9, Score: 0.5 + float64(i)*0.01 + 0.000123})
+		fake.found = append(fake.found, imageedit.FoundBox{X: 10.4 + float64(i)*50, Y: 100.6, W: 30.2, H: 40.9, Score: 0.5 + float64(i)*0.01 + 0.000123})
 	}
-	fake.found = append(fake.found, imageedit.FoundSeal{X: 5, Y: 5, W: 0, H: 9, Score: 0.99})
-	env, _ := newImagingEnv(t, "", func(o *app.Options) { o.Imaging.Seals = fake })
+	fake.found = append(fake.found, imageedit.FoundBox{X: 5, Y: 5, W: 0, H: 9, Score: 0.99})
+	env, _ := newImagingEnv(t, "", func(o *app.Options) { o.Imaging.Layout = fake })
 	c := env.As("files")
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
-	if s := caps.Detectors[0]; !*s.Available || s.Reason != "" {
-		t.Errorf("装了检测器：%+v", s)
+	for _, s := range caps.Detectors {
+		if !*s.Available || s.Reason != "" {
+			t.Errorf("装了检测器：%+v", s)
+		}
 	}
 
 	res := detect(c, "seals", sampleBytes(t, "jpeg-rgb.jpg")).Expect(http.StatusOK) // 2480×3508
@@ -319,6 +352,30 @@ func TestImagingDetectFound(t *testing.T) {
 	got = Decode[detectResult](detect(c, "seals", sampleBytes(t, "jpeg-exif6.jpg")).Expect(http.StatusOK))
 	if size := fake.size(); got.Width != 1240 || got.Height != 1754 || size != [2]int{1240, 1754} {
 		t.Errorf("EXIF 方向 6：%d×%d，检测器拿到 %v", got.Width, got.Height, size)
+	}
+
+	// 照片（M21-3）：what=photos 只问照片，结果同一个写法、最多 4 个；what=seals,photos 版面模型只跑一次，两样都给。
+	fake.mu.Lock()
+	fake.photos = nil
+	for i := range 6 {
+		fake.photos = append(fake.photos, imageedit.FoundBox{X: 100 + float64(i)*200, Y: 300, W: 150, H: 180, Score: 0.4 + float64(i)*0.1})
+	}
+	fake.mu.Unlock()
+	fake.runs()
+	got = Decode[detectResult](detect(c, "photos", sampleBytes(t, "scans/scan-photo.jpg")).Expect(http.StatusOK))
+	if p := got.Results.Photos; got.Results.Seals != nil || p == nil || p.Status != "ok" || p.Model != "PP-DocLayoutV3" || len(p.Items) != 4 ||
+		p.Items[0].Score != 0.9 || p.Items[3].Score != 0.6 {
+		t.Fatalf("what=photos：%+v", got)
+	}
+	if runs := fake.runs(); len(runs) != 1 || runs[0] != (imageedit.LayoutWant{Photos: true}) {
+		t.Errorf("what=photos：问了 %v", runs)
+	}
+	got = Decode[detectResult](detect(c, "seals,photos", sampleBytes(t, "scans/scan-photo.jpg")).Expect(http.StatusOK))
+	if got.Results.Seals == nil || len(got.Results.Seals.Items) != 20 || got.Results.Photos == nil || len(got.Results.Photos.Items) != 4 {
+		t.Fatalf("what=seals,photos：%+v", got)
+	}
+	if runs := fake.runs(); len(runs) != 1 || runs[0] != (imageedit.LayoutWant{Seals: true, Photos: true}) {
+		t.Errorf("what=seals,photos 应当只跑一次版面模型，问了 %v", runs)
 	}
 }
 
@@ -355,7 +412,7 @@ func deflateBombTIFF(t *testing.T, w, h int) []byte {
 }
 
 // TestImagingSeals（要版面模型）：能力查询报能用；合成的盖章页（红头文件，落款上压着红章）找到一个章、框在章上（红头不当成章）；
-// 把章涂白之后一个也没有（只剩红头）；同一页存成横的、EXIF 方向 6，宽高和框按转正后的算。
+// 把章涂白之后一个也没有（只剩红头）；同一页存成横的、EXIF 方向 6，宽高和框按转正后的算。照片（M21-3）：照片页找到照片，盖章页没有。
 func TestImagingSeals(t *testing.T) {
 	t.Parallel()
 	model := os.Getenv("LAYOUT_MODEL_PATH")
@@ -399,6 +456,16 @@ func TestImagingSeals(t *testing.T) {
 	got := Decode[detectResult](detect(c, "seals", encodeJPEG(t, page)).Expect(http.StatusOK))
 	if s := got.Results.Seals; s == nil || s.Status != "ok" || s.Items == nil || len(s.Items) != 0 {
 		t.Fatalf("章涂掉以后（只剩红头）：%+v", got)
+	}
+	// 照片（M21-3）：照片页（合成的，照片占了大半页）找到一张照片、框盖住大半页；盖章页没有照片。印章、照片一起问。
+	got = Decode[detectResult](detect(c, "seals,photos", sampleBytes(t, "scans/scan-photo.jpg")).Expect(http.StatusOK))
+	if p := got.Results.Photos; p == nil || p.Status != "ok" || p.Model != "PP-DocLayoutV3" || len(p.Items) != 1 ||
+		p.Items[0].W*p.Items[0].H < 1240*1754/2 || got.Results.Seals == nil || len(got.Results.Seals.Items) != 0 {
+		t.Fatalf("照片页：%+v", got)
+	}
+	got = Decode[detectResult](detect(c, "photos", stamp).Expect(http.StatusOK))
+	if p := got.Results.Photos; p == nil || p.Status != "ok" || p.Items == nil || len(p.Items) != 0 {
+		t.Fatalf("盖章页不该有照片：%+v", got)
 	}
 	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
 		t.Fatalf("临时文件没删：%v", left)

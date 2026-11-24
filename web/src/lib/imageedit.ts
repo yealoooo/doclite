@@ -385,6 +385,8 @@ export function nothingText(type: OpType, value: number | null): string {
       return '没有成行的字，或本来就是平的'
     case 'seal':
       return '这一页没找到章'
+    case 'spine':
+      return '这一页没找到书脊阴影'
     default:
       return '没有可做的'
   }

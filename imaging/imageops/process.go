@@ -14,7 +14,7 @@ import (
 // [Prelim] 定初始参数（输出格式、内存预算按它）→ imageedit.Env.Generate：解码、转正，在预览的缩小图上 [Compose]（Prepare）→
 // 全尺寸生成、编码（格式、ICC、EXIF、DPI 同客户端保存）。差别：
 //   - 带【手动】的操作都生效（manual = true，同客户端单页编辑）；
-//   - 自动类的这张图自己测，检测器是缩小图的 Preview.Detector()（不缓存）；印章用 Env 的印章检测器；
+//   - 自动类的这张图自己测，检测器是缩小图的 Preview.Detector()（不缓存）；印章、照片用 Env 的版面检测器；
 //   - 模型用不了时那一步记 unavailable、照常出图（见 [NewJob]）。
 //
 // 调用方先 [NewJob]（读文件头、定初始参数），按 [Job.Need] 占好自己的内存预算，再 [Job.Run]。
@@ -50,7 +50,8 @@ type Processed struct {
 //     model_unavailable；生成时模型才出错（"没有跑出结果"）也这样，去掉它重做一次（[Job.Run]）。cur 里本来就有文字增强时
 //     生不成图：模型用不了（没装、加载不了）的 NewJob 就报 imageedit 的 model_unavailable（不用先占内存、解码、找印章），生成时
 //     才出错的 [Job.Run] 报；
-//   - 印章增强要 Env 的印章检测器（只在合成时找，[Compose]）：测不了时记 unavailable（M19-3）；
+//   - 印章增强要 Env 的版面检测器（只在合成时找，[Compose]）：测不了时记 unavailable（M19-3）；背景白化的照片框也由它找，测不了照常
+//     白化（M21-3）；
 //   - 自动摆正、纠斜、去黑边用模型更准，用不了时用规则法（同客户端），照常 applied / nothing；去装订孔、展平书页、去书脊阴影、
 //     去噪点、背景白化、锐化等不用模型。
 func NewJob(env *imageedit.Env, path string, cur imageedit.Settings, ops []Op) (*Job, error) {

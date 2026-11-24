@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -175,9 +176,10 @@ func loadRaster(t *testing.T, path string) *imageedit.Raster {
 func TestDetectSeals(t *testing.T) {
 	d := openModel(t)
 	img := loadRaster(t, filepath.Join("..", "docmodel", "testdata", "scan-stamp.jpg"))
-	seals, ok, reason := d.DetectSeals(img)
-	if !ok || len(seals) != 1 {
-		t.Fatalf("找到 %+v（%v，%s），应为一个章", seals, ok, reason)
+	found := d.DetectLayout(img, imageedit.LayoutWant{Seals: true})
+	seals := found.Seals.Boxes
+	if !found.Seals.OK || len(seals) != 1 {
+		t.Fatalf("找到 %+v，应为一个章", found)
 	}
 	s := seals[0]
 	// M19-2 记下的模型的框：(760, 1292)–(1011, 1538)，分数 0.93；每边放宽 8%（M19-6）是 (740, 1272)–(1031, 1558)。
@@ -190,8 +192,8 @@ func TestDetectSeals(t *testing.T) {
 			img.Pix[i], img.Pix[i+1], img.Pix[i+2] = 255, 255, 255
 		}
 	}
-	if seals, ok, _ := d.DetectSeals(img); !ok || len(seals) != 0 {
-		t.Fatalf("章涂掉以后还找到 %+v", seals)
+	if f := d.DetectLayout(img, imageedit.LayoutWant{Seals: true}); !f.Seals.OK || len(f.Seals.Boxes) != 0 {
+		t.Fatalf("章涂掉以后还找到 %+v", f.Seals)
 	}
 	if _, err := d.Detect(&imageedit.Raster{W: 1, H: 1, Ch: 3, Pix: make([]byte, 3)}, 0); err == nil {
 		t.Fatal("太小的图应该报错")
@@ -201,7 +203,7 @@ func TestDetectSeals(t *testing.T) {
 // 章框放宽：每边按框的宽、高放 SealMargin，超出图的部分裁掉，分数照旧。不要模型。
 func TestWiden(t *testing.T) {
 	got := widen(Region{Label: "seal", Score: 0.7, X0: 100, Y0: 200, X1: 200, Y1: 250}, 1000, 1000)
-	if want := (imageedit.FoundSeal{X: 92, Y: 196, W: 116, H: 58, Score: 0.7}); math.Abs(got.X-want.X) > 1e-9 || math.Abs(got.Y-want.Y) > 1e-9 ||
+	if want := (imageedit.FoundBox{X: 92, Y: 196, W: 116, H: 58, Score: 0.7}); math.Abs(got.X-want.X) > 1e-9 || math.Abs(got.Y-want.Y) > 1e-9 ||
 		math.Abs(got.W-want.W) > 1e-9 || math.Abs(got.H-want.H) > 1e-9 || got.Score != want.Score {
 		t.Errorf("放宽：%+v，应为 %+v", got, want)
 	}
@@ -212,12 +214,34 @@ func TestWiden(t *testing.T) {
 	}
 }
 
-// 宽或高不到 2 像素的图（1×N 的图缩成的预览）：不跑模型，当没有章（M19-4；原来报"印章检测出错"、每次记一条 Warn）。不要模型。
+// 宽或高不到 2 像素的图（1×N 的图缩成的预览）：不跑模型，当没有章、没有照片（M19-4；原来报"印章检测出错"、每次记一条 Warn）。
+// 没问的不给。不要模型。
 func TestDetectSealsTiny(t *testing.T) {
 	var d Detector // 没有会话：要是跑了模型就会出错
+	both := imageedit.LayoutWant{Seals: true, Photos: true}
 	for _, img := range []*imageedit.Raster{{W: 1, H: 2400, Ch: 3, Pix: make([]byte, 2400*3)}, {W: 2400, H: 1, Ch: 1, Pix: make([]byte, 2400)}} {
-		if seals, ok, reason := d.DetectSeals(img); !ok || len(seals) != 0 || reason != "" {
-			t.Errorf("%d×%d：%v %v %q", img.W, img.H, seals, ok, reason)
+		if f := d.DetectLayout(img, both); !f.Seals.OK || !f.Photos.OK || len(f.Seals.Boxes)+len(f.Photos.Boxes) != 0 ||
+			f.Seals.Reason+f.Photos.Reason != "" {
+			t.Errorf("%d×%d：%+v", img.W, img.H, f)
 		}
+		if f := d.DetectLayout(img, imageedit.LayoutWant{Seals: true}); !f.Seals.OK || f.Photos.OK {
+			t.Errorf("%d×%d 只问印章：%+v", img.W, img.H, f)
+		}
+		if f := d.DetectLayout(img, imageedit.LayoutWant{}); f.Seals.OK || f.Photos.OK {
+			t.Errorf("%d×%d 什么都没问：%+v", img.W, img.H, f)
+		}
+	}
+}
+
+// 一次找两样（M21-3）：印章、照片一起问和分开问结果一样（只跑一次模型，各按各的门槛和规则分）。照片框由 photoBox 定（photoclass.go）。
+func TestDetectLayoutBoth(t *testing.T) {
+	d := openModel(t)
+	img := loadRaster(t, filepath.Join("..", "docmodel", "testdata", "scan-stamp.jpg"))
+	both := d.DetectLayout(img, imageedit.LayoutWant{Seals: true, Photos: true})
+	seals := d.DetectLayout(img, imageedit.LayoutWant{Seals: true})
+	photos := d.DetectLayout(img, imageedit.LayoutWant{Photos: true})
+	if !both.Seals.OK || !both.Photos.OK || !reflect.DeepEqual(both.Seals, seals.Seals) || !reflect.DeepEqual(both.Photos, photos.Photos) ||
+		seals.Photos.OK || photos.Seals.OK || len(both.Seals.Boxes) != 1 {
+		t.Fatalf("一起问 %+v；只问印章 %+v；只问照片 %+v", both, seals, photos)
 	}
 }

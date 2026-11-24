@@ -21,8 +21,11 @@ type fakeDetector struct {
 	gridAt   func(deg int) *imageedit.Dewarp // 不为 nil 时网格按方向给
 	crop     func(deg int, angle float64) *imageedit.Crop
 	holes    []imageedit.EraseBox
-	seals    *imageedit.SealResult // nil：没有印章检测器（M19-3）
-	sealDeg  int                   // DetectSeals 收到的方向
+	seals    *imageedit.SealResult  // nil：没有版面检测器（M19-3）
+	photos   *imageedit.PhotoResult // nil：没有版面检测器（M21-3）
+	sealDeg  int                    // DetectLayout 收到的方向
+	noSpine  bool                   // DetectSpine 找不到书脊阴影（M21-3）
+	spineSt  *imageedit.Settings    // DetectSpine 收到的参数
 	calls    map[string]int
 }
 
@@ -56,13 +59,30 @@ func (f *fakeDetector) DetectHoles(int, float64, *imageedit.Dewarp) []imageedit.
 	f.count("holes")
 	return f.holes
 }
-func (f *fakeDetector) DetectSeals(deg int) imageedit.SealResult {
-	f.count("seals")
+func (f *fakeDetector) DetectLayout(deg int, want imageedit.LayoutWant) imageedit.LayoutResult {
+	f.count("layout")
 	f.sealDeg = deg
-	if f.seals == nil {
-		return imageedit.SealResult{Status: imageedit.SealsNoDetector}
+	var out imageedit.LayoutResult
+	pick := func(r *imageedit.SealResult) imageedit.SealResult {
+		if r == nil {
+			return imageedit.SealResult{Status: imageedit.SealsNoDetector}
+		}
+		return *r
 	}
-	return *f.seals
+	if want.Seals {
+		f.count("seals")
+		out.Seals = pick(f.seals)
+	}
+	if want.Photos {
+		f.count("photos")
+		out.Photos = pick(f.photos)
+	}
+	return out
+}
+func (f *fakeDetector) DetectSpine(st imageedit.Settings) bool {
+	f.count("spine")
+	f.spineSt = &st
+	return !f.noSpine
 }
 
 const w, h = 1000, 1400

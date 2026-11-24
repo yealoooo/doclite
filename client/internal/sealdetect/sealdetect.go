@@ -1,13 +1,15 @@
-// Package sealdetect 是客户端的印章检测器（M19-6；约定见 client/BRIDGE.md"图像处理的操作"的"找印章"）：实现共用模块的
-// imageedit.SealDetector，带会话调服务端的检测接口（POST /api/imaging/detect，what=seals）找章框，合成操作时记进参数的
-// seals（imaging/imageops），以后重新生成不再连服务端。
+// Package sealdetect 是客户端的版面检测器（M19-6 印章，M21-3 照片；约定见 client/BRIDGE.md"图像处理的操作"的"找印章""找照片"）：
+// 实现共用模块的 imageedit.LayoutDetector，带会话调服务端的检测接口（POST /api/imaging/detect，what=seals、photos）找章框、照片框，
+// 合成操作时记进参数的 seals、photos（imaging/imageops），以后重新生成不再连服务端。章和照片要一起找时只发一个请求
+// （what=seals,photos，服务端只跑一次版面模型）。
 //
-//   - 装在进程级的引擎环境里（internal/editenv 的 NewEnvWithSeals）。引擎环境是启动时建的，服务器地址和会话会变：每次调用时
+//   - 装在进程级的引擎环境里（internal/editenv 的 NewEnvWithLayout）。引擎环境是启动时建的，服务器地址和会话会变：每次调用时
 //     取会话代理当前的服务器和 Cookie 罐（请求头同页面，响应的 Set-Cookie 照样记）。
 //   - 送的图是交给它的预览缩小图，编码成 JPEG 质量 90（同一张图字节一样，比 PNG 小几倍）；服务端返回的框是这张图的像素。
 //   - 检测器接口没有 ctx：一次最多 [Timeout]。
 //   - 每次找之前先看最近一次能力查询的结果（[Detector.Status]，同一个服务器、[capsTTL] 以内；登录、退出、换服务器时 [Detector.Forget]）：
-//     服务端说不能、旧服务端（404）时直接测不了，不传图。
+//     服务端说不能、旧服务端（404）时直接测不了，不传图。能力里没列着照片（M21-3 之前的服务端）或照片用不了时不问照片——旧服务端
+//     不认识 photos，问了整个请求 400，印章也找不了。
 //   - 测不了时返回给人看的原因（不带路径、令牌），日志记一条。
 package sealdetect
 
@@ -24,6 +26,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +52,8 @@ const (
 	ReasonNoLogin   = "没有登录（或登录已过期），不能找印章"
 	ReasonOldServer = "服务器的版本太旧，不能找印章"
 	ReasonNoFeature = "服务器没有找印章的功能"
+	// ReasonNoPhotos：能力里没有照片（M21-3 之前的服务端）。照片测不了的原因不给人看（背景白化照常做），只写日志。
+	ReasonNoPhotos  = "服务器没有找照片的功能"
 	ReasonForbidden = "这个账号没有权限找印章"
 	ReasonBusy      = "服务器正忙，这次没找印章（稍后再试）"
 	ReasonTimeout   = "找印章超时（30 秒），这次没找"
@@ -56,11 +61,10 @@ const (
 	ReasonLocal = "本机图片不连服务器找印章"
 	// ReasonNoDetector：客户端没装印章检测器（imageops_seals 的回答；正常的壳、devshell 都装着）。
 	ReasonNoDetector = "这个客户端不能找印章"
-	reasonServerSide = "服务器上找印章用不了"
 	reasonChanged    = "服务器地址换了，这次没找印章"
 )
 
-// Detector 带会话调服务端找印章。可以并发用。
+// Detector 带会话调服务端找印章、照片。可以并发用。
 type Detector struct {
 	sess    *proxy.Proxy
 	http    *http.Client
@@ -71,10 +75,14 @@ type Detector struct {
 	caps *capsEntry
 }
 
-// capsEntry 是最近一次确定的能力查询结果。
+// capsEntry 是最近一次确定的能力查询结果：印章、照片各能不能找（不能时 reason 是原因）。
 type capsEntry struct {
-	server string
-	at     time.Time
+	server        string
+	at            time.Time
+	seals, photos availability
+}
+
+type availability struct {
 	ok     bool
 	reason string
 }
@@ -102,11 +110,16 @@ func (d *Detector) Forget() {
 	d.mu.Unlock()
 }
 
-// Status 是 imageops_seals：现问服务端现在能不能找印章（不能时 reason 是给人看的原因）。确定的回答记下来，找印章时先看它。
+// Status 是 imageops_seals：现问服务端现在能不能找印章（不能时 reason 是给人看的原因）。确定的回答（连同能不能找照片）记下来，
+// 找的时候先看它。
 func (d *Detector) Status(ctx context.Context) (ok bool, reason string) {
 	ctx, cancel := context.WithTimeout(ctx, d.timeout+5*time.Second) // 服务端后台还在加载时最多等 30 秒才回答
 	defer cancel()
-	return d.queryCaps(ctx)
+	caps, reason := d.queryCaps(ctx)
+	if caps == nil {
+		return false, reason
+	}
+	return caps.seals.ok, caps.seals.reason
 }
 
 // cachedCaps 是 server 上记下的能力（没有、过期了为 nil）。
@@ -120,33 +133,36 @@ func (d *Detector) cachedCaps(server string) *capsEntry {
 	return nil
 }
 
-func (d *Detector) rememberCaps(server string, ok bool, reason string) {
+func (d *Detector) rememberCaps(c capsEntry) {
+	c.at = time.Now()
 	d.mu.Lock()
-	d.caps = &capsEntry{server: server, at: time.Now(), ok: ok, reason: reason}
+	d.caps = &c
 	d.mu.Unlock()
 }
 
-// queryCaps 带会话问 GET /api/imaging/capabilities。确定的回答（能、不能、旧服务端）记下来；连不上、没登录、服务端出错时
-// 不记。
-func (d *Detector) queryCaps(ctx context.Context) (ok bool, reason string) {
+// queryCaps 带会话问 GET /api/imaging/capabilities：印章、照片各能不能找。确定的回答（能、不能、旧服务端）记下来、返回；连不上、
+// 没登录、服务端出错时不记，返回 nil 和原因。
+func (d *Detector) queryCaps(ctx context.Context) (*capsEntry, string) {
 	server := d.sess.Server()
 	switch {
 	case server == "":
-		return false, ReasonNoServer
+		return nil, ReasonNoServer
 	case !d.sess.HasSession():
-		return false, ReasonNoLogin
+		return nil, ReasonNoLogin
 	}
 	status, body, err := d.do(ctx, server, http.MethodGet, "/api/imaging/capabilities", nil, "")
 	if err != nil {
-		return false, d.netReason(ctx, err)
+		return nil, d.netReason(ctx, err)
 	}
+	c := capsEntry{server: server}
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		d.rememberCaps(server, false, ReasonOldServer)
-		return false, ReasonOldServer
+		c.seals, c.photos = availability{reason: ReasonOldServer}, availability{reason: ReasonOldServer}
+		d.rememberCaps(c)
+		return &c, ""
 	default:
-		return false, statusReason(status, "回答能不能找印章")
+		return nil, statusReason(status, "回答能不能找印章")
 	}
 	var caps struct {
 		Detectors []struct {
@@ -156,109 +172,187 @@ func (d *Detector) queryCaps(ctx context.Context) (ok bool, reason string) {
 		} `json:"detectors"`
 	}
 	if err := json.Unmarshal(body, &caps); err != nil {
-		return false, "服务器的回答格式不对，不能找印章"
+		return nil, "服务器的回答格式不对，不能找印章"
 	}
-	ok, reason = false, ReasonNoFeature
-	for _, c := range caps.Detectors {
-		if c.Name == "seals" {
-			ok, reason = c.Available, ""
-			if !ok {
-				reason = serverSide(c.Reason)
+	c.seals, c.photos = availability{reason: ReasonNoFeature}, availability{reason: ReasonNoPhotos}
+	for _, k := range caps.Detectors {
+		a := availability{ok: k.Available}
+		switch k.Name {
+		case kindSeals:
+			if !a.ok {
+				a.reason = serverSide("印章", k.Reason)
 			}
+			c.seals = a
+		case kindPhotos:
+			if !a.ok {
+				a.reason = serverSide("照片", k.Reason)
+			}
+			c.photos = a
 		}
 	}
-	d.rememberCaps(server, ok, reason)
-	return ok, reason
+	d.rememberCaps(c)
+	return &c, ""
 }
 
-// DetectSeals 实现 imageedit.SealDetector：把 img 编码成 JPEG，带会话交给服务端的检测接口找印章。框是 img 的像素。
-func (d *Detector) DetectSeals(img *imageedit.Raster) ([]imageedit.FoundSeal, bool, string) {
+// 检测接口的 what（能力查询的 detectors 里同样的名字）。
+const (
+	kindSeals  = "seals"
+	kindPhotos = "photos"
+)
+
+// DetectLayout 实现 imageedit.LayoutDetector：把 img 编码成 JPEG，带会话交给服务端的检测接口找 want 里服务端能找的几样（一个请求）。
+// 框是 img 的像素。
+func (d *Detector) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+	if !want.Seals && !want.Photos {
+		return imageedit.LayoutFound{}
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), d.timeout)
 	defer cancel()
 	started := time.Now()
-	found, reason, status := d.detect(ctx, img)
-	if reason != "" {
-		d.log.Info("找印章：测不了", "reason", reason, "status", status, "ms", time.Since(started).Milliseconds())
-		return nil, false, reason
+	out, status := d.detect(ctx, img, want)
+	ms := time.Since(started).Milliseconds()
+	for _, k := range []struct {
+		name  string
+		asked bool
+		f     imageedit.FoundSet
+	}{{"印章", want.Seals, out.Seals}, {"照片", want.Photos, out.Photos}} {
+		switch {
+		case !k.asked:
+		case !k.f.OK:
+			d.log.Info("找"+k.name+"：测不了", "reason", k.f.Reason, "status", status, "ms", ms)
+		default:
+			d.log.Debug("找"+k.name, "found", len(k.f.Boxes), "ms", ms)
+		}
 	}
-	d.log.Debug("找印章", "seals", len(found), "ms", time.Since(started).Milliseconds())
-	return found, true, ""
+	return out
 }
 
-// detect 是 DetectSeals 的过程；测不了时 reason 不为空，status 是服务端的 HTTP 状态（没发出去为 0）。
-func (d *Detector) detect(ctx context.Context, img *imageedit.Raster) (found []imageedit.FoundSeal, reason string, status int) {
+// detect 是 DetectLayout 的过程：问了的每样各一个结果（测不了时 Reason 不为空）；status 是服务端的 HTTP 状态（没发出去为 0）。
+func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want imageedit.LayoutWant) (out imageedit.LayoutFound, status int) {
+	var ask []string // 要问服务端的几样
+	if want.Seals {
+		ask = append(ask, kindSeals)
+	}
+	if want.Photos {
+		ask = append(ask, kindPhotos)
+	}
+	// fail：ask 里的几样都测不了、原因是 reason（已经定了的不动）。
+	fail := func(reason string) imageedit.LayoutFound {
+		for _, k := range ask {
+			*pick(&out, k) = imageedit.FoundSet{Reason: reason}
+		}
+		return out
+	}
 	server := d.sess.Server()
 	switch {
 	case server == "":
-		return nil, ReasonNoServer, 0
+		return fail(ReasonNoServer), 0
 	case !d.sess.HasSession():
-		return nil, ReasonNoLogin, 0
+		return fail(ReasonNoLogin), 0
 	}
-	if caps := d.cachedCaps(server); caps == nil {
-		if ok, reason := d.queryCaps(ctx); !ok {
-			return nil, reason, 0
+	caps := d.cachedCaps(server)
+	if caps == nil {
+		var reason string
+		if caps, reason = d.queryCaps(ctx); caps == nil {
+			return fail(reason), 0
 		}
-	} else if !caps.ok {
-		return nil, caps.reason, 0
+	}
+	// 服务端不能找的不问：旧服务端不认识 photos，问了整个请求 400，印章也找不了。
+	ask = slices.DeleteFunc(ask, func(k string) bool {
+		a := caps.seals
+		if k == kindPhotos {
+			a = caps.photos
+		}
+		if !a.ok {
+			*pick(&out, k) = imageedit.FoundSet{Reason: a.reason}
+		}
+		return !a.ok
+	})
+	if len(ask) == 0 {
+		return out, 0
 	}
 	if img == nil || img.W < 1 || img.H < 1 {
-		return []imageedit.FoundSeal{}, "", 0
+		for _, k := range ask {
+			*pick(&out, k) = imageedit.FoundSet{OK: true}
+		}
+		return out, 0
 	}
-	body, contentType, err := encodeRequest(img)
+	body, contentType, err := encodeRequest(img, strings.Join(ask, ","))
 	if err != nil {
-		d.log.Warn("找印章：编码送去的图出错", "err", err)
-		return nil, "客户端没能准备要送的图，这次没找印章", 0
+		d.log.Warn("找印章、照片：编码送去的图出错", "err", err)
+		return fail("客户端没能准备要送的图，这次没找印章"), 0
 	}
 	status, data, err := d.do(ctx, server, http.MethodPost, "/api/imaging/detect", body, contentType)
 	if err != nil {
-		return nil, d.netReason(ctx, err), 0
+		return fail(d.netReason(ctx, err)), 0
 	}
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		d.rememberCaps(server, false, ReasonOldServer)
-		return nil, ReasonOldServer, status
+		d.rememberCaps(capsEntry{server: server, seals: availability{reason: ReasonOldServer},
+			photos: availability{reason: ReasonOldServer}})
+		return fail(ReasonOldServer), status
 	case http.StatusServiceUnavailable:
-		return nil, ReasonBusy, status
+		return fail(ReasonBusy), status
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
 		if msg := apiMessage(data); msg != "" {
-			return nil, "服务器不收这张图：" + msg, status
+			return fail("服务器不收这张图：" + msg), status
 		}
-		return nil, fmt.Sprintf("服务器不收这张图（HTTP %d）", status), status
+		return fail(fmt.Sprintf("服务器不收这张图（HTTP %d）", status)), status
 	default:
-		return nil, statusReason(status, "找印章"), status
+		return fail(statusReason(status, "找印章")), status
+	}
+	type items struct {
+		Status string `json:"status"`
+		Reason string `json:"reason"`
+		Items  []struct {
+			X     float64 `json:"x"`
+			Y     float64 `json:"y"`
+			W     float64 `json:"w"`
+			H     float64 `json:"h"`
+			Score float64 `json:"score"`
+		} `json:"items"`
 	}
 	var res struct {
 		Width   int `json:"width"`
 		Height  int `json:"height"`
 		Results struct {
-			Seals *struct {
-				Status string `json:"status"`
-				Reason string `json:"reason"`
-				Items  []struct {
-					X     float64 `json:"x"`
-					Y     float64 `json:"y"`
-					W     float64 `json:"w"`
-					H     float64 `json:"h"`
-					Score float64 `json:"score"`
-				} `json:"items"`
-			} `json:"seals"`
+			Seals  *items `json:"seals"`
+			Photos *items `json:"photos"`
 		} `json:"results"`
 	}
-	if err := json.Unmarshal(data, &res); err != nil || res.Results.Seals == nil || res.Width < 1 || res.Height < 1 {
-		return nil, "服务器的回答格式不对，这次没找印章", status
-	}
-	s := res.Results.Seals
-	if s.Status != "ok" {
-		return nil, serverSide(s.Reason), status
+	if err := json.Unmarshal(data, &res); err != nil || res.Width < 1 || res.Height < 1 {
+		return fail("服务器的回答格式不对，这次没找印章"), status
 	}
 	// 框是送去的这张图的像素；宽高对不上（不会，保险起见）时按比例换。
 	fx, fy := float64(img.W)/float64(res.Width), float64(img.H)/float64(res.Height)
-	found = make([]imageedit.FoundSeal, 0, len(s.Items))
-	for _, it := range s.Items {
-		found = append(found, imageedit.FoundSeal{X: it.X * fx, Y: it.Y * fy, W: it.W * fx, H: it.H * fy, Score: it.Score})
+	for _, k := range ask {
+		r, name := res.Results.Seals, "印章"
+		if k == kindPhotos {
+			r, name = res.Results.Photos, "照片"
+		}
+		f := pick(&out, k)
+		switch {
+		case r == nil:
+			*f = imageedit.FoundSet{Reason: "服务器的回答格式不对，这次没找" + name}
+		case r.Status != "ok":
+			*f = imageedit.FoundSet{Reason: serverSide(name, r.Reason)}
+		default:
+			*f = imageedit.FoundSet{OK: true, Boxes: make([]imageedit.FoundBox, 0, len(r.Items))}
+			for _, it := range r.Items {
+				f.Boxes = append(f.Boxes, imageedit.FoundBox{X: it.X * fx, Y: it.Y * fy, W: it.W * fx, H: it.H * fy, Score: it.Score})
+			}
+		}
 	}
-	return found, "", status
+	return out, status
+}
+
+// pick 是 out 里 kind（seals、photos）那一样的结果。
+func pick(out *imageedit.LayoutFound, kind string) *imageedit.FoundSet {
+	if kind == kindPhotos {
+		return &out.Photos
+	}
+	return &out.Seals
 }
 
 // do 带会话发一个请求，读完响应（最多 maxResponse）。罐所属的服务器已经不是 server 时不发。
@@ -327,12 +421,12 @@ func statusReason(status int, what string) string {
 	return fmt.Sprintf("服务器没能%s（HTTP %d）", what, status)
 }
 
-// serverSide 是服务端说用不了时给人看的原因（带服务端的原因）。
-func serverSide(reason string) string {
+// serverSide 是服务端说找 what（印章、照片）用不了时给人看的原因（带服务端的原因）。
+func serverSide(what, reason string) string {
 	if reason = strings.TrimSpace(reason); reason == "" {
-		return reasonServerSide
+		return "服务器上找" + what + "用不了"
 	}
-	return reasonServerSide + "：" + reason
+	return "服务器上找" + what + "用不了：" + reason
 }
 
 // apiMessage 是服务端错误体 `{code, message}` 里的 message（没有为空）。
@@ -346,15 +440,15 @@ func apiMessage(body []byte) string {
 	return strings.TrimSpace(e.Message)
 }
 
-// encodeRequest 组检测请求：multipart 依次 what=seals、image（img 编成 JPEG，文件名 seals.jpg）。
-func encodeRequest(img *imageedit.Raster) ([]byte, string, error) {
+// encodeRequest 组检测请求：multipart 依次 what（seals、photos，逗号隔开）、image（img 编成 JPEG，文件名 seals.jpg）。
+func encodeRequest(img *imageedit.Raster, what string) ([]byte, string, error) {
 	var pic bytes.Buffer
 	if err := jpeg.Encode(&pic, img.Image(), &jpeg.Options{Quality: JPEGQuality}); err != nil {
 		return nil, "", err
 	}
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	if err := mw.WriteField("what", "seals"); err != nil {
+	if err := mw.WriteField("what", what); err != nil {
 		return nil, "", err
 	}
 	h := textproto.MIMEHeader{}

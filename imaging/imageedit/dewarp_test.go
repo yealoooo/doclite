@@ -466,8 +466,16 @@ func TestMergeM14(t *testing.T) {
 	f := &fakeDetector{grid: fresh, box: &Crop{X: 1, Y: 1, W: 10, H: 10}}
 	got := Merge(cur, Ops{Dewarp: true, Crop: &OpsCrop{Mode: CropCut}, Spine: true}, 1000, 600, imagehdr.ColorColor, f)
 	if !got.Dewarp.same(fresh) || !got.Spine || f.dewarpDeg != 90 || !f.gridSeen.same(fresh) ||
-		strings.Join(f.calls, ",") != "dewarp,crop" {
+		strings.Join(f.calls, ",") != "dewarp,crop,spine" {
 		t.Fatalf("开了弯曲矫正：%+v，调用 %v", got, f.calls)
+	}
+	// 书脊阴影找不到（M21-3）：不写，保持原来的（原来开着的照旧开着）。
+	for _, was := range []bool{false, true} {
+		c := cur.clone()
+		c.Spine = was
+		if got := Merge(c, Ops{Spine: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{noSpine: true}); got.Spine != was {
+			t.Errorf("找不到书脊阴影、原来 %v：%v", was, got.Spine)
+		}
 	}
 	if got = Merge(cur, Ops{Dewarp: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{}); got.Dewarp != nil {
 		t.Fatal("测不出时应不矫正")

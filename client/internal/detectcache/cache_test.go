@@ -11,13 +11,17 @@ import (
 	"doclite/imaging/imageops"
 )
 
-// fakeDetector 是假的检测器：记下被问了几次。seals 是找印章的结果（没给时是"没有检测器"）。
+// fakeDetector 是假的检测器：记下被问了几次。seals、photos 是找印章、照片的结果（没给时是"没有检测器"），asked 是每次 DetectLayout
+// 问了什么；noSpine 时找不到书脊阴影。
 type fakeDetector struct {
-	orient int
-	skew   float64
-	crop   *imageedit.Crop
-	seals  *imageedit.SealResult
-	calls  map[string]int
+	orient  int
+	skew    float64
+	crop    *imageedit.Crop
+	seals   *imageedit.SealResult
+	photos  *imageedit.PhotoResult
+	noSpine bool
+	asked   []imageedit.LayoutWant
+	calls   map[string]int
 }
 
 func (f *fakeDetector) count(k string) {
@@ -42,14 +46,32 @@ func (f *fakeDetector) DetectHoles(int, float64, *imageedit.Dewarp) []imageedit.
 	f.count("holes")
 	return nil
 }
-func (f *fakeDetector) DetectSeals(int) imageedit.SealResult {
-	f.count("seals")
-	if f.seals == nil {
-		return imageedit.SealResult{Status: imageedit.SealsNoDetector}
+func (f *fakeDetector) DetectLayout(_ int, want imageedit.LayoutWant) imageedit.LayoutResult {
+	f.asked = append(f.asked, want)
+	pick := func(p *imageedit.SealResult) imageedit.SealResult {
+		if p == nil {
+			return imageedit.SealResult{Status: imageedit.SealsNoDetector}
+		}
+		r := *p
+		r.Boxes = slices.Clone(r.Boxes)
+		return r
 	}
-	r := *f.seals
-	r.Boxes = slices.Clone(r.Boxes)
-	return r
+	var out imageedit.LayoutResult
+	if want.Seals {
+		f.count("seals")
+		out.Seals = pick(f.seals)
+	}
+	if want.Photos {
+		f.count("photos")
+		out.Photos = pick(f.photos)
+	}
+	return out
+}
+func (f *fakeDetector) DetectSpine(imageedit.Settings) bool { f.count("spine"); return !f.noSpine }
+
+// seals 是 d 找印章的结果（只问印章）。
+func seals(d imageedit.Detector, deg int) imageedit.SealResult {
+	return d.DetectLayout(deg, imageedit.LayoutWant{Seals: true}).Seals
 }
 
 func compose(t *testing.T, ops string, d imageedit.Detector) imageedit.Settings {
@@ -94,20 +116,20 @@ func TestCache(t *testing.T) {
 func TestCacheSeals(t *testing.T) {
 	c := NewCache(4)
 	d := &fakeDetector{seals: &imageedit.SealResult{Status: imageedit.SealsDetected, Boxes: []imageedit.SealBox{{X: 1, Y: 2, W: 3, H: 4}}}}
-	a := c.Detector("p1", d).DetectSeals(0)
+	a := seals(c.Detector("p1", d), 0)
 	a.Boxes[0].X = 99 // 改返回的结果不影响缓存
-	b := c.Detector("p1", d).DetectSeals(0)
+	b := seals(c.Detector("p1", d), 0)
 	if d.calls["seals"] != 1 || b.Status != imageedit.SealsDetected || b.Boxes[0] != (imageedit.SealBox{X: 1, Y: 2, W: 3, H: 4}) {
 		t.Fatalf("同一张原图同一个转角只测一次：%d 次，%+v", d.calls["seals"], b)
 	}
-	c.Detector("p1", d).DetectSeals(90)
+	seals(c.Detector("p1", d), 90)
 	if d.calls["seals"] != 2 {
 		t.Fatalf("换了转角要再测：%d 次", d.calls["seals"])
 	}
 
 	d.seals = &imageedit.SealResult{Status: imageedit.SealsDetected, Boxes: []imageedit.SealBox{}}
 	for range 2 {
-		if r := c.Detector("p2", d).DetectSeals(0); r.Boxes == nil || len(r.Boxes) != 0 {
+		if r := seals(c.Detector("p2", d), 0); r.Boxes == nil || len(r.Boxes) != 0 {
 			t.Fatalf("没有章应是空的、不是 nil：%#v", r.Boxes)
 		}
 	}
@@ -117,7 +139,7 @@ func TestCacheSeals(t *testing.T) {
 
 	d.seals = &imageedit.SealResult{Status: imageedit.SealsUnavailable, Reason: "服务器正忙"}
 	for range 2 {
-		if r := c.Detector("p3", d).DetectSeals(0); r.Status != imageedit.SealsUnavailable || r.Reason != "服务器正忙" {
+		if r := seals(c.Detector("p3", d), 0); r.Status != imageedit.SealsUnavailable || r.Reason != "服务器正忙" {
 			t.Fatalf("测不了：%+v", r)
 		}
 	}
@@ -127,11 +149,11 @@ func TestCacheSeals(t *testing.T) {
 
 	// 本机图片：没设时照旧问检测器（没装检测器的客户端，结果同 M18）。
 	d.seals = nil
-	if r := c.LocalDetector("local/x", d).DetectSeals(0); r.Status != imageedit.SealsNoDetector || d.calls["seals"] != 6 {
+	if r := seals(c.LocalDetector("local/x", d), 0); r.Status != imageedit.SealsNoDetector || d.calls["seals"] != 6 {
 		t.Fatalf("没设时本机图片照旧问：%+v，%d 次", r, d.calls["seals"])
 	}
 	c.SetLocalSeals("本机图片不连服务器找印章")
-	if r := c.LocalDetector("local/x", d).DetectSeals(0); r.Status != imageedit.SealsUnavailable || r.Reason != "本机图片不连服务器找印章" ||
+	if r := seals(c.LocalDetector("local/x", d), 0); r.Status != imageedit.SealsUnavailable || r.Reason != "本机图片不连服务器找印章" ||
 		d.calls["seals"] != 6 {
 		t.Fatalf("设了以后本机图片不问检测器：%+v，%d 次", r, d.calls["seals"])
 	}
@@ -161,5 +183,70 @@ func TestCacheSealsCompose(t *testing.T) {
 	st, res, err := imageops.Compose(imageedit.Settings{}, list, true, 1000, 1400, imagehdr.ColorColor, c.LocalDetector("local/y", d))
 	if err != nil || st.Seal != nil || st.Seals != nil || res[0].Status != imageops.StatusUnavailable || res[0].Reason != "本机图片不连服务器找印章" {
 		t.Fatalf("本机图片的印章增强：%+v %+v %v", st, res, err)
+	}
+}
+
+// 找照片（M21-3）：同印章，按来源 + 转角各自缓存、只记测成了的；章和照片一起要时，已经记着的不再问，没记着的几样一次问；本机图片
+// 不问检测器（测不了）。
+func TestCachePhotos(t *testing.T) {
+	c := NewCache(4)
+	box := []imageedit.PhotoBox{{X: 5, Y: 6, W: 70, H: 80}}
+	d := &fakeDetector{seals: &imageedit.SealResult{Status: imageedit.SealsDetected, Boxes: []imageedit.SealBox{}},
+		photos: &imageedit.PhotoResult{Status: imageedit.SealsDetected, Boxes: box}}
+	both := imageedit.LayoutWant{Seals: true, Photos: true}
+	r := c.Detector("p1", d).DetectLayout(0, both)
+	r.Photos.Boxes[0].X = 99 // 改返回的结果不影响缓存
+	r = c.Detector("p1", d).DetectLayout(0, both)
+	if len(d.asked) != 1 || d.asked[0] != both || !reflect.DeepEqual(r.Photos.Boxes, box) || r.Seals.Boxes == nil {
+		t.Fatalf("一起问、只问一次：%v %+v", d.asked, r)
+	}
+	// 只记着印章：一起要时只问照片。
+	seals(c.Detector("p2", d), 0)
+	c.Detector("p2", d).DetectLayout(0, both)
+	if len(d.asked) != 3 || d.asked[2] != (imageedit.LayoutWant{Photos: true}) {
+		t.Fatalf("已经记着的不再问：%v", d.asked)
+	}
+	// 测不了的不记。
+	d.photos = &imageedit.PhotoResult{Status: imageedit.SealsUnavailable, Reason: "服务器正忙"}
+	for range 2 {
+		if r := c.Detector("p3", d).DetectLayout(0, imageedit.LayoutWant{Photos: true}); r.Photos.Status != imageedit.SealsUnavailable {
+			t.Fatalf("测不了：%+v", r)
+		}
+	}
+	if d.calls["photos"] != 4 {
+		t.Fatalf("测不了的不记：问了 %d 次", d.calls["photos"])
+	}
+	c.SetLocalSeals("本机图片不连服务器找印章")
+	if r := c.LocalDetector("local/z", d).DetectLayout(0, both); r.Photos.Status != imageedit.SealsUnavailable ||
+		r.Seals.Status != imageedit.SealsUnavailable || len(d.asked) != 5 {
+		t.Fatalf("本机图片不问检测器：%+v %v", r, d.asked)
+	}
+	// 合成：本机图片的背景白化照常做、不写 photos。
+	list, _ := imageops.Parse(json.RawMessage(`[{"type":"whiten","level":"medium"}]`))
+	st, res, err := imageops.Compose(imageedit.Settings{}, list, true, 1000, 1400, imagehdr.ColorColor, c.LocalDetector("local/z", d))
+	if err != nil || st.Whiten == nil || st.Photos != nil || res[0].Status != imageops.StatusApplied || res[0].Reason != "" {
+		t.Fatalf("本机图片的背景白化：%+v %+v %v", st, res, err)
+	}
+}
+
+// 书脊阴影（M21-3）：按生成到书脊阴影之前的几何参数缓存，同样的参数只找一次，换了裁剪框重找。
+func TestCacheSpine(t *testing.T) {
+	c := NewCache(4)
+	d := &fakeDetector{noSpine: true}
+	st := imageedit.Settings{Rotate: 90, Crop: &imageedit.Crop{X: 1, Y: 2, W: 300, H: 400, Mode: imageedit.CropCut}}
+	for range 2 {
+		if c.Detector("p1", d).DetectSpine(st) {
+			t.Fatal("应当找不到")
+		}
+	}
+	st.Despeckle = new(string) // 书脊阴影之后的几项不影响
+	c.Detector("p1", d).DetectSpine(st)
+	if d.calls["spine"] != 1 {
+		t.Fatalf("同样的参数只找一次：%d 次", d.calls["spine"])
+	}
+	st.Crop.W = 299
+	c.Detector("p1", d).DetectSpine(st)
+	if d.calls["spine"] != 2 {
+		t.Fatalf("换了裁剪框要重找：%d 次", d.calls["spine"])
 	}
 }

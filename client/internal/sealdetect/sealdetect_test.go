@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -16,10 +17,11 @@ import (
 	"doclite/imaging/imageedit"
 )
 
-// fakeServer 是假的服务端：能力查询、检测接口的回答由测试定，记下各被问了几次。
+// fakeServer 是假的服务端：能力查询、检测接口的回答由测试定，记下各被问了几次、检测问的 what（没设 wantWhat 时应是 seals）。
 type fakeServer struct {
-	caps        func(w http.ResponseWriter) // nil：能找印章
+	caps        func(w http.ResponseWriter) // nil：能找印章（没有照片：M21-3 之前的服务端）
 	detect      func(w http.ResponseWriter, img *imageedit.Raster)
+	wantWhat    string
 	capsCalls   atomic.Int32
 	detectCalls atomic.Int32
 	t           *testing.T
@@ -45,8 +47,12 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.t.Fatalf("检测请求不是 multipart：%v", err)
 		}
 		what, _ := mr.NextPart()
-		if b, _ := io.ReadAll(what); what.FormName() != "what" || string(b) != "seals" {
-			f.t.Fatalf("第一段应是 what=seals：%s=%s", what.FormName(), b)
+		want := f.wantWhat
+		if want == "" {
+			want = "seals"
+		}
+		if b, _ := io.ReadAll(what); what.FormName() != "what" || string(b) != want {
+			f.t.Errorf("第一段应是 what=%s：%s=%s", want, what.FormName(), b)
 		}
 		part, _ := mr.NextPart()
 		if part.FormName() != "image" || part.FileName() != "seals.jpg" {
@@ -85,6 +91,12 @@ func page(w, h int) *imageedit.Raster {
 	return &imageedit.Raster{W: w, H: h, Ch: 3, Pix: make([]byte, w*h*3)}
 }
 
+// findSeals 只问印章。
+func findSeals(d *Detector, img *imageedit.Raster) ([]imageedit.FoundBox, bool, string) {
+	f := d.DetectLayout(img, imageedit.LayoutWant{Seals: true}).Seals
+	return f.Boxes, f.OK, f.Reason
+}
+
 func sealsOK(items ...map[string]any) func(http.ResponseWriter, *imageedit.Raster) {
 	return func(w http.ResponseWriter, img *imageedit.Raster) {
 		writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
@@ -97,8 +109,8 @@ func TestDetectFound(t *testing.T) {
 	f := &fakeServer{detect: sealsOK(map[string]any{"x": 10, "y": 20, "w": 30, "h": 40, "score": 0.9})}
 	d, _ := setup(t, f)
 	for range 2 {
-		found, ok, reason := d.DetectSeals(page(200, 300))
-		if !ok || reason != "" || len(found) != 1 || found[0] != (imageedit.FoundSeal{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}) {
+		found, ok, reason := findSeals(d, page(200, 300))
+		if !ok || reason != "" || len(found) != 1 || found[0] != (imageedit.FoundBox{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}) {
 			t.Fatalf("找到 %+v（%v，%q）", found, ok, reason)
 		}
 	}
@@ -107,7 +119,7 @@ func TestDetectFound(t *testing.T) {
 	}
 	// 没有章：ok、空的。
 	f.detect = sealsOK()
-	if found, ok, _ := d.DetectSeals(page(200, 300)); !ok || len(found) != 0 {
+	if found, ok, _ := findSeals(d, page(200, 300)); !ok || len(found) != 0 {
 		t.Fatalf("没有章：%+v %v", found, ok)
 	}
 	// 服务端说的宽高和送的不一样（不会，保险起见）：按比例换。
@@ -115,7 +127,7 @@ func TestDetectFound(t *testing.T) {
 		writeJSON(w, 200, map[string]any{"width": img.W * 2, "height": img.H * 2, "results": map[string]any{
 			"seals": map[string]any{"status": "ok", "items": []any{map[string]any{"x": 10, "y": 20, "w": 30, "h": 40, "score": 0.5}}}}})
 	}
-	if found, ok, _ := d.DetectSeals(page(200, 300)); !ok || found[0] != (imageedit.FoundSeal{X: 5, Y: 10, W: 15, H: 20, Score: 0.5}) {
+	if found, ok, _ := findSeals(d, page(200, 300)); !ok || found[0] != (imageedit.FoundBox{X: 5, Y: 10, W: 15, H: 20, Score: 0.5}) {
 		t.Fatalf("按比例换：%+v", found)
 	}
 }
@@ -159,7 +171,7 @@ func TestDetectUnavailable(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			f := &fakeServer{caps: c.caps, detect: c.detect}
 			d, _ := setup(t, f)
-			found, ok, reason := d.DetectSeals(page(100, 140))
+			found, ok, reason := findSeals(d, page(100, 140))
 			if ok || found != nil || reason != c.reason {
 				t.Fatalf("得到 %+v %v %q，应为测不了、%q", found, ok, reason, c.reason)
 			}
@@ -175,7 +187,7 @@ func TestCapsRemembered(t *testing.T) {
 	f := &fakeServer{caps: func(w http.ResponseWriter) { writeJSON(w, 404, map[string]any{"code": "not_found"}) }}
 	d, _ := setup(t, f)
 	for range 3 {
-		if _, ok, reason := d.DetectSeals(page(50, 50)); ok || reason != ReasonOldServer {
+		if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != ReasonOldServer {
 			t.Fatalf("旧服务端：%v %q", ok, reason)
 		}
 	}
@@ -188,18 +200,18 @@ func TestCapsRemembered(t *testing.T) {
 		t.Fatalf("Status：%v %q", ok, reason)
 	}
 	f.detect = sealsOK()
-	if _, ok, _ := d.DetectSeals(page(50, 50)); !ok || f.capsCalls.Load() != 2 {
+	if _, ok, _ := findSeals(d, page(50, 50)); !ok || f.capsCalls.Load() != 2 {
 		t.Fatalf("Status 问到能找之后：%v，能力问了 %d 次", ok, f.capsCalls.Load())
 	}
 	d.Forget()
-	if _, ok, _ := d.DetectSeals(page(50, 50)); !ok || f.capsCalls.Load() != 3 {
+	if _, ok, _ := findSeals(d, page(50, 50)); !ok || f.capsCalls.Load() != 3 {
 		t.Fatalf("Forget 之后：%v，能力问了 %d 次", ok, f.capsCalls.Load())
 	}
 	// 401 不记：下一次再问。
 	f.caps = func(w http.ResponseWriter) { writeJSON(w, 401, map[string]any{"code": "unauthorized"}) }
 	d.Forget()
 	for range 2 {
-		d.DetectSeals(page(50, 50))
+		findSeals(d, page(50, 50))
 	}
 	if f.capsCalls.Load() != 5 {
 		t.Fatalf("401 不该记下：能力问了 %d 次，应为 5", f.capsCalls.Load())
@@ -211,14 +223,14 @@ func TestDetectNoSession(t *testing.T) {
 	f := &fakeServer{detect: sealsOK()}
 	d, jar := setup(t, f)
 	jar.Apply(jar.Server(), []string{"doclite_session=; Max-Age=0; Path=/"}, time.Now())
-	if _, ok, reason := d.DetectSeals(page(50, 50)); ok || reason != ReasonNoLogin {
+	if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != ReasonNoLogin {
 		t.Fatalf("没登录：%v %q", ok, reason)
 	}
 	if ok, reason := d.Status(t.Context()); ok || reason != ReasonNoLogin {
 		t.Fatalf("没登录时 Status：%v %q", ok, reason)
 	}
 	jar.Reset("")
-	if _, ok, reason := d.DetectSeals(page(50, 50)); ok || reason != ReasonNoServer {
+	if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != ReasonNoServer {
 		t.Fatalf("没配置服务器：%v %q", ok, reason)
 	}
 	if f.capsCalls.Load()+f.detectCalls.Load() != 0 {
@@ -231,7 +243,7 @@ func TestDetectNoSession(t *testing.T) {
 	srv.Close()
 	jar.Reset(url)
 	jar.Apply(url, []string{"doclite_session=abc; Path=/"}, time.Now())
-	if _, ok, reason := d.DetectSeals(page(50, 50)); ok || !strings.HasPrefix(reason, "连不上服务器，不能找印章：") {
+	if _, ok, reason := findSeals(d, page(50, 50)); ok || !strings.HasPrefix(reason, "连不上服务器，不能找印章：") {
 		t.Fatalf("连不上：%v %q", ok, reason)
 	}
 }
@@ -243,7 +255,69 @@ func TestDetectTimeout(t *testing.T) {
 	}}
 	d, _ := setup(t, f)
 	d.timeout = 100 * time.Millisecond
-	if _, ok, reason := d.DetectSeals(page(50, 50)); ok || reason != ReasonTimeout {
+	if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != ReasonTimeout {
 		t.Fatalf("超时：%v %q", ok, reason)
+	}
+}
+
+// layoutCaps 是新服务端的能力（印章、照片都能找）。
+func layoutCaps(w http.ResponseWriter) {
+	writeJSON(w, 200, map[string]any{"detectors": []any{
+		map[string]any{"name": "seals", "available": true}, map[string]any{"name": "photos", "available": true}}})
+}
+
+// 找照片（M21-3）：章和照片一起要时一个请求（what=seals,photos），各给各的；只要照片时 what=photos；能力里没有照片（旧服务端）时
+// 不问照片（问了整个请求 400），印章照样找；照片用不了时只有照片测不了。
+func TestDetectPhotos(t *testing.T) {
+	both := imageedit.LayoutWant{Seals: true, Photos: true}
+	f := &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *imageedit.Raster) {
+		writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
+			"seals":  map[string]any{"status": "ok", "items": []any{}},
+			"photos": map[string]any{"status": "ok", "items": []any{map[string]any{"x": 10, "y": 20, "w": 30, "h": 40, "score": 0.9}}}}})
+	}}
+	d, _ := setup(t, f)
+	r := d.DetectLayout(page(200, 300), both)
+	if !r.Seals.OK || r.Seals.Boxes == nil || len(r.Seals.Boxes) != 0 || !r.Photos.OK ||
+		!reflect.DeepEqual(r.Photos.Boxes, []imageedit.FoundBox{{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}}) || f.detectCalls.Load() != 1 {
+		t.Fatalf("一起找：%+v，检测 %d 次", r, f.detectCalls.Load())
+	}
+	f.wantWhat = "photos"
+	if r := d.DetectLayout(page(200, 300), imageedit.LayoutWant{Photos: true}); !r.Photos.OK || r.Seals.OK || len(r.Photos.Boxes) != 1 {
+		t.Fatalf("只找照片：%+v", r)
+	}
+
+	// 旧服务端（能力里只有 seals）：只问印章，照片测不了、不传 photos。
+	f = &fakeServer{detect: sealsOK(map[string]any{"x": 1, "y": 2, "w": 3, "h": 4, "score": 0.5})}
+	d, _ = setup(t, f)
+	r = d.DetectLayout(page(100, 100), both)
+	if !r.Seals.OK || len(r.Seals.Boxes) != 1 || r.Photos.OK || r.Photos.Reason != ReasonNoPhotos || f.detectCalls.Load() != 1 {
+		t.Fatalf("旧服务端：%+v", r)
+	}
+	if r := d.DetectLayout(page(100, 100), imageedit.LayoutWant{Photos: true}); r.Photos.OK || f.detectCalls.Load() != 1 {
+		t.Fatalf("旧服务端只要照片时不传图：%+v，检测 %d 次", r, f.detectCalls.Load())
+	}
+
+	// 照片用不了：能力里写着；或检测结果里这一项 unavailable。
+	f = &fakeServer{caps: func(w http.ResponseWriter) {
+		writeJSON(w, 200, map[string]any{"detectors": []any{map[string]any{"name": "seals", "available": true},
+			map[string]any{"name": "photos", "available": false, "reason": "没有版面模型文件"}}})
+	}, detect: sealsOK()}
+	d, _ = setup(t, f)
+	if r := d.DetectLayout(page(100, 100), both); !r.Seals.OK || r.Photos.OK || r.Photos.Reason != "服务器上找照片用不了：没有版面模型文件" {
+		t.Fatalf("照片用不了：%+v", r)
+	}
+	f = &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *imageedit.Raster) {
+		writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
+			"seals":  map[string]any{"status": "ok", "items": []any{}},
+			"photos": map[string]any{"status": "unavailable", "reason": "模型还在加载", "items": []any{}}}})
+	}}
+	d, _ = setup(t, f)
+	if r := d.DetectLayout(page(100, 100), both); !r.Seals.OK || r.Photos.OK || r.Photos.Reason != "服务器上找照片用不了：模型还在加载" {
+		t.Fatalf("这一项用不了：%+v", r)
+	}
+	// 服务器正忙：两样都测不了。
+	f.detect = func(w http.ResponseWriter, _ *imageedit.Raster) { writeJSON(w, 503, map[string]any{"code": "busy"}) }
+	if r := d.DetectLayout(page(100, 100), both); r.Seals.OK || r.Photos.OK || r.Seals.Reason != ReasonBusy || r.Photos.Reason != ReasonBusy {
+		t.Fatalf("忙：%+v", r)
 	}
 }

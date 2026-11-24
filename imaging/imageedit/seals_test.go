@@ -122,8 +122,9 @@ func TestSealsSettings(t *testing.T) {
 	}
 }
 
-// edit_ops ≤ 4 KiB（server 的上限）：每项都开到最多（30 个擦除框、200 个点的网格、20 个章框、坐标 4 位数、带 batch_id）也放得下。
-func TestEditOpsSizeWithSeals(t *testing.T) {
+// edit_ops ≤ 4 KiB（server 的上限）：每项都开到最多（30 个擦除框、200 个点的网格、20 个章框、MaxPhotos 个照片框，坐标 4 位数、带
+// batch_id）也放得下；再多一个照片框就放不下了（MaxPhotos 是这么定的，M21-3）。
+func TestEditOpsSize(t *testing.T) {
 	st := Settings{Rotate: 270, Deskew: &Deskew{Angle: -14.9, Auto: true}, Spine: true, Grayscale: true,
 		Crop:      &Crop{X: 1234, Y: 1234, W: 6789, H: 9876, Mode: CropFill, Auto: true},
 		Despeckle: level("medium"), Whiten: level("medium"), Seal: level("medium"), TextEnhance: level("medium"),
@@ -138,14 +139,23 @@ func TestEditOpsSizeWithSeals(t *testing.T) {
 	for range MaxSeals {
 		st.Seals = append(st.Seals, SealBox{X: 9999, Y: 9999, W: 9999, H: 9999})
 	}
-	b, err := EditOps(st, "0199c3e0-0000-7000-8000-000000000000")
+	for range MaxPhotos + 1 {
+		st.Photos = append(st.Photos, PhotoBox{X: 9999, Y: 9999, W: 9999, H: 9999})
+	}
+	const batch = "0199c3e0-0000-7000-8000-000000000000"
+	over, err := EditOps(st, batch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b) > 4096 {
-		t.Fatalf("edit_ops %d 字节，超过 4 KiB", len(b))
+	st.Photos = st.Photos[:MaxPhotos]
+	b, err := EditOps(st, batch)
+	if err != nil {
+		t.Fatal(err)
 	}
-	t.Logf("edit_ops 最大约 %d 字节", len(b))
+	if len(b) > 4096 || len(over) <= 4096 {
+		t.Fatalf("edit_ops %d 字节（多一个照片框 %d 字节），应当正好放得下 MaxPhotos 个", len(b), len(over))
+	}
+	t.Logf("edit_ops 最大约 %d 字节（多一个照片框 %d 字节）", len(b), len(over))
 }
 
 // 章框跟着几何走（M19-3）：旋转 90/180/270、纠斜、弯曲矫正、裁掉、涂白、几样一起，以及预览的缩小图上，换过去的框都包住红章的
@@ -366,18 +376,30 @@ func TestTextEnhanceSealBoxes(t *testing.T) {
 	}
 }
 
-// fakeSeals 是假的印章检测器：在给它的图上找明显偏红的像素，外接框当一个章（分数 0.9），再加上 extra；down 时测不了（原因 fail）。
+// fakeSeals 是假的版面检测器：在给它的图上找明显偏红的像素，外接框当一个章（分数 0.9），再加上 extra；照片是 photos；down 时
+// 测不了（原因 fail）。
 type fakeSeals struct {
-	extra []FoundSeal
-	down  bool
-	fail  string
-	got   [2]int // 给它的图的宽高
+	extra  []FoundBox
+	photos []FoundBox
+	down   bool
+	fail   string
+	got    [2]int // 给它的图的宽高
+	want   []LayoutWant
 }
 
-func (f *fakeSeals) DetectSeals(img *Raster) ([]FoundSeal, bool, string) {
+func (f *fakeSeals) DetectLayout(img *Raster, want LayoutWant) LayoutFound {
 	f.got = [2]int{img.W, img.H}
+	f.want = append(f.want, want)
+	var out LayoutFound
 	if f.down {
-		return nil, false, f.fail
+		out.Seals.Reason, out.Photos.Reason = f.fail, f.fail
+		return out
+	}
+	if want.Photos {
+		out.Photos = FoundSet{OK: true, Boxes: f.photos}
+	}
+	if !want.Seals {
+		return out
 	}
 	x0, y0, x1, y1 := img.W, img.H, -1, -1
 	for y := 0; y < img.H; y++ {
@@ -387,11 +409,12 @@ func (f *fakeSeals) DetectSeals(img *Raster) ([]FoundSeal, bool, string) {
 			}
 		}
 	}
-	out := append([]FoundSeal(nil), f.extra...)
+	boxes := append([]FoundBox(nil), f.extra...)
 	if x1 >= 0 {
-		out = append(out, FoundSeal{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: float64(y1 - y0 + 1), Score: 0.9})
+		boxes = append(boxes, FoundBox{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: float64(y1 - y0 + 1), Score: 0.9})
 	}
-	return out, true, ""
+	out.Seals = FoundSet{OK: true, Boxes: boxes}
+	return out
 }
 
 // 在预览上找印章（M19-3）：缩小图按方向转过再给检测器，框换回原图转正后的全尺寸坐标（包住红章、差不多一样大），按分数取前
@@ -400,16 +423,16 @@ func TestDetectSealsMapsBack(t *testing.T) {
 	src := plain(600, 800, 255, 255, 255)
 	disk(src, 430, 610, 100, 210, 40, 40) // 全尺寸的外接框 [380, 480)×[560, 660)
 	small := downscale(src, 300, 400)
-	var junk []FoundSeal
+	var junk []FoundBox
 	for i := range 25 {
-		junk = append(junk, FoundSeal{X: float64(i * 5), Y: 3, W: 4, H: 4, Score: 0.1 + float64(i)*0.01})
+		junk = append(junk, FoundBox{X: float64(i * 5), Y: 3, W: 4, H: 4, Score: 0.1 + float64(i)*0.01})
 	}
-	junk = append(junk, FoundSeal{X: 1, Y: 1, W: 0, H: 5, Score: 1}, FoundSeal{X: math.NaN(), Y: 1, W: 5, H: 5, Score: 1},
-		FoundSeal{X: 500, Y: 1, W: 5, H: 5, Score: 1}) // 宽是 0、不是数、整个在图外
+	junk = append(junk, FoundBox{X: 1, Y: 1, W: 0, H: 5, Score: 1}, FoundBox{X: math.NaN(), Y: 1, W: 5, H: 5, Score: 1},
+		FoundBox{X: 500, Y: 1, W: 5, H: 5, Score: 1}) // 宽是 0、不是数、整个在图外
 	for _, deg := range []int{0, 90, 180, 270} {
 		fs := &fakeSeals{extra: junk}
-		env := NewEnv(EnvConfig{Seals: fs, Memory: plainEnv.memory})
-		res := (&Preview{env: env, Img: small, Info: sealInfo}).Detector().DetectSeals(deg)
+		env := NewEnv(EnvConfig{Layout: fs, Memory: plainEnv.memory})
+		res := (&Preview{env: env, Img: small, Info: sealInfo}).Detector().DetectLayout(deg, LayoutWant{Seals: true}).Seals
 		if res.Status != SealsDetected || len(res.Boxes) != MaxSeals {
 			t.Fatalf("转 %d°：%+v", deg, res)
 		}
@@ -427,16 +450,16 @@ func TestDetectSealsMapsBack(t *testing.T) {
 		}
 	}
 	// 分数从高到低，坏的框不要，最多 20 个。
-	got := sealsToOriginal(junk, 0, 300, 400, 600, 800)
+	got := sealsToOriginal(junk, 0, 300, 400, 600, 800, MaxSeals)
 	if len(got) != MaxSeals || got[0] != (SealBox{X: 240, Y: 6, W: 8, H: 8}) || got[19] != (SealBox{X: 50, Y: 6, W: 8, H: 8}) {
 		t.Errorf("取前 20 个：%v", got)
 	}
-	if got := sealsToOriginal(nil, 0, 300, 400, 600, 800); got == nil || len(got) != 0 {
+	if got := sealsToOriginal(nil, 0, 300, 400, 600, 800, MaxSeals); got == nil || len(got) != 0 {
 		t.Errorf("没有章应当是空的、不是 nil：%#v", got)
 	}
 	for _, tc := range []struct {
 		name   string
-		sd     SealDetector
+		sd     LayoutDetector
 		status string
 		reason string
 	}{
@@ -444,8 +467,8 @@ func TestDetectSealsMapsBack(t *testing.T) {
 		{"测不了", &fakeSeals{down: true, fail: "服务端没有版面模型"}, SealsUnavailable, "服务端没有版面模型"},
 		{"测不了、没说原因", &fakeSeals{down: true}, SealsUnavailable, "印章检测没有给出结果"},
 	} {
-		env := NewEnv(EnvConfig{Seals: tc.sd, Memory: plainEnv.memory})
-		res := (&Preview{env: env, Img: small, Info: sealInfo}).Detector().DetectSeals(0)
+		env := NewEnv(EnvConfig{Layout: tc.sd, Memory: plainEnv.memory})
+		res := (&Preview{env: env, Img: small, Info: sealInfo}).Detector().DetectLayout(0, LayoutWant{Seals: true}).Seals
 		if res.Status != tc.status || res.Reason != tc.reason || res.Boxes != nil {
 			t.Errorf("%s：%+v", tc.name, res)
 		}
@@ -458,31 +481,31 @@ func TestPreviewDetectSeals(t *testing.T) {
 	src := plain(600, 800, 255, 255, 255)
 	disk(src, 430, 610, 100, 210, 40, 40) // 全尺寸的外接框 [380, 480)×[560, 660)
 	small := downscale(src, 300, 400)
-	fs := &fakeSeals{extra: []FoundSeal{{X: 10, Y: 10, W: 4, H: 4, Score: 0.5}, {X: 1, Y: 1, W: 0, H: 5, Score: 1}}}
-	pv := &Preview{env: NewEnv(EnvConfig{Seals: fs, Memory: plainEnv.memory}), Img: small, Info: sealInfo}
-	res := pv.DetectSeals()
+	fs := &fakeSeals{extra: []FoundBox{{X: 10, Y: 10, W: 4, H: 4, Score: 0.5}, {X: 1, Y: 1, W: 0, H: 5, Score: 1}}}
+	pv := &Preview{env: NewEnv(EnvConfig{Layout: fs, Memory: plainEnv.memory}), Img: small, Info: sealInfo}
+	res := pv.DetectLayout(LayoutWant{Seals: true}).Seals
 	if fs.got != [2]int{300, 400} {
 		t.Errorf("给检测器的图 %v，应为缩小图本身 300×400", fs.got)
 	}
-	if res.Status != SealsDetected || res.Reason != "" || len(res.Seals) != 2 || res.Seals[0].Score != 0.9 ||
-		res.Seals[1] != (ScoredSeal{SealBox{X: 20, Y: 20, W: 8, H: 8}, 0.5}) {
+	if res.Status != SealsDetected || res.Reason != "" || len(res.Items) != 2 || res.Items[0].Score != 0.9 ||
+		res.Items[1] != (ScoredBox{SealBox{X: 20, Y: 20, W: 8, H: 8}, 0.5}) {
 		t.Fatalf("%+v", res)
 	}
-	if b := res.Seals[0].SealBox; b.X > 380 || b.Y > 560 || b.X+b.W < 480 || b.Y+b.H < 660 || b.X < 376 || b.Y < 556 ||
+	if b := res.Items[0].SealBox; b.X > 380 || b.Y > 560 || b.X+b.W < 480 || b.Y+b.H < 660 || b.X < 376 || b.Y < 556 ||
 		b.X+b.W > 484 || b.Y+b.H > 664 {
 		t.Errorf("换回来的框 %+v，应包住 (380,560)–(480,660)、差不多一样大", b)
 	}
-	if want := pv.Detector().DetectSeals(0).Boxes; len(want) != 2 || want[0] != res.Seals[0].SealBox || want[1] != res.Seals[1].SealBox {
-		t.Errorf("和合成时不转的结果不一样：%+v，%+v", want, res.Seals)
+	if want := pv.Detector().DetectLayout(0, LayoutWant{Seals: true}).Seals.Boxes; len(want) != 2 || want[0] != res.Items[0].SealBox || want[1] != res.Items[1].SealBox {
+		t.Errorf("和合成时不转的结果不一样：%+v，%+v", want, res.Items)
 	}
 	fs.extra = nil
 	blank := &Preview{env: pv.env, Img: plain(300, 400, 255, 255, 255), Info: sealInfo}
-	if r := blank.DetectSeals(); r.Status != SealsDetected || r.Seals == nil || len(r.Seals) != 0 {
+	if r := blank.DetectLayout(LayoutWant{Seals: true}).Seals; r.Status != SealsDetected || r.Items == nil || len(r.Items) != 0 {
 		t.Errorf("没有章应当是空的、不是 nil：%#v", r)
 	}
 	for _, tc := range []struct {
 		name   string
-		sd     SealDetector
+		sd     LayoutDetector
 		status string
 		reason string
 	}{
@@ -490,9 +513,9 @@ func TestPreviewDetectSeals(t *testing.T) {
 		{"测不了", &fakeSeals{down: true, fail: "服务端没有版面模型"}, SealsUnavailable, "服务端没有版面模型"},
 		{"测不了、没说原因", &fakeSeals{down: true}, SealsUnavailable, "印章检测没有给出结果"},
 	} {
-		env := NewEnv(EnvConfig{Seals: tc.sd, Memory: plainEnv.memory})
-		if r := (&Preview{env: env, Img: small, Info: sealInfo}).DetectSeals(); r.Status != tc.status || r.Reason != tc.reason ||
-			r.Seals != nil {
+		env := NewEnv(EnvConfig{Layout: tc.sd, Memory: plainEnv.memory})
+		if r := (&Preview{env: env, Img: small, Info: sealInfo}).DetectLayout(LayoutWant{Seals: true}).Seals; r.Status != tc.status || r.Reason != tc.reason ||
+			r.Items != nil {
 			t.Errorf("%s：%+v", tc.name, r)
 		}
 	}

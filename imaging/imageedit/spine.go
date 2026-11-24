@@ -122,6 +122,22 @@ func spineShadow(r *Raster, owned bool, mm float64) *Raster {
 	return r
 }
 
+// DetectSpine 在缩小图按 st 生成到书脊阴影这一步的输入（旋转、纠斜、弯曲矫正、擦除、裁剪，同 [Env.Render]）上找书脊阴影（合成时
+// 书脊阴影的"没找到"，M21-3）：找得到时 true。1 位黑白的原图不做书脊阴影，总是 false。保存时在全尺寸上重新找，挨着门槛的页可能
+// 不一样（M21-3a 的遗留）。
+func (d *previewDetector) DetectSpine(st Settings) bool {
+	info := d.p.Info
+	if isBilevelSource(info) {
+		return false
+	}
+	img, _ := d.geometry(st.Rotate, deskewAngle(st.Deskew), st.Dewarp, false)
+	gw, gh := GeometrySize(info.Width, info.Height, st.Rotate)
+	scale := float64(img.W) / float64(gw)
+	r, _ := eraseCrop(img, false, st, info, gw, gh, scale)
+	_, _, _, ok := spineFind(r, pxPerMM(info.DPI, scale))
+	return ok
+}
+
 // spineFind 找书脊阴影（见文件开头的 1–3）：找到的带、它那个方向（和那几段）的曲线、格子的边长（像素）。找不到时 ok 为
 // false（M21-3：内部分得出找没找到）。
 func spineFind(r *Raster, mm float64) (spineBand, *spineProfile, int, bool) {

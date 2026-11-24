@@ -111,7 +111,7 @@ func sealEnhance(r *Raster, level string, mm float64, zones *sealZones) {
 	if r.Ch != 3 || zones.empty() {
 		return
 	}
-	base := estimatePaper(r, mm, true).rows(r.W, r.H)
+	base := estimatePaper(r, mm, true, nil).rows(r.W, r.H)
 	lo := sealChromaFloor(r, base)
 	gain := sealGain[level]
 	whole := [][2]int{{0, r.W}}

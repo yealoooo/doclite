@@ -716,7 +716,7 @@ func TestBatchCleanup(t *testing.T) {
 }
 
 // 1 位黑白的原图：锐化、背景白化、书脊阴影对它没有效果，批量不写，参数没变化就跳过（不出像素不变的新版本，驳回的页不会
-// 因此回到待审）；去噪点照写。
+// 因此回到待审）；去噪点照写。书脊阴影找不到的页也不写（M21-3）。
 func TestBatchBilevelSource(t *testing.T) {
 	bw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "samples", "bmp-1bit.bmp"))
 	if err != nil {
@@ -737,7 +737,8 @@ func TestBatchBilevelSource(t *testing.T) {
 		len(f.files[bwPage].edits) != 0 {
 		t.Fatalf("1 位黑白的原图应跳过：%+v", st.Counts)
 	}
-	if p := pageOf(st, grayPage).Settings; !p.Spine || *p.Whiten != "medium" || *p.Sharpen != "large" {
+	// 灰度原图照写背景白化、锐化；这一页上没有书脊阴影，书脊阴影不写（M21-3：找不到不写）。
+	if p := pageOf(st, grayPage).Settings; p.Spine || *p.Whiten != "medium" || *p.Sharpen != "large" {
 		t.Fatalf("灰度原图的 settings：%+v", p)
 	}
 	if _, err := e.Start(projectID, "黑白", []string{bwPage}, json.RawMessage(`{"despeckle":"small","sharpen":"small"}`)); err != nil {

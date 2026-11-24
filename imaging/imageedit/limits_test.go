@@ -160,7 +160,7 @@ func TestDespeckleLimits(t *testing.T) {
 	bg := estimateBackground(salt, pxPerMM(300, 1))
 	var why string
 	start := time.Now()
-	got := allocated(func() { why = despeckle(salt, bg, despeckleMM["large"]*pxPerMM(300, 1), pxPerMM(300, 1)) })
+	got := allocated(func() { why = despeckle(salt, bg, despeckleMM["large"]*pxPerMM(300, 1), pxPerMM(300, 1), nil) })
 	labels := int64(4 * 1200 * 1200)
 	if why == "" || !bytes.Equal(salt.Pix, orig) || time.Since(start) > 2*time.Second {
 		t.Errorf("撒盐的图：%q，图变了 %v，用了 %v", why, !bytes.Equal(salt.Pix, orig), time.Since(start))
@@ -176,7 +176,7 @@ func TestDespeckleLimits(t *testing.T) {
 		}
 	}
 	mm := pxPerMM(300, 1)
-	if why := despeckle(sparse, estimateBackground(sparse, mm), despeckleMM["small"]*mm, mm); why != "" || sparse.Pix[6*600+6] < 200 {
+	if why := despeckle(sparse, estimateBackground(sparse, mm), despeckleMM["small"]*mm, mm, nil); why != "" || sparse.Pix[6*600+6] < 200 {
 		t.Errorf("稀的点：%q，(6,6) = %d", why, sparse.Pix[6*600+6])
 	}
 	// 封顶的 DPI、每 12 像素一个点：每个候选要看周围约 190×190 的范围，检查的量超过上限，停下。
@@ -187,7 +187,7 @@ func TestDespeckleLimits(t *testing.T) {
 		}
 	}
 	mm = pxPerMM(MaxAlgorithmDPI, 1)
-	if why := despeckle(dense, estimateBackground(dense, mm), despeckleMM["large"]*mm, mm); why == "" {
+	if why := despeckle(dense, estimateBackground(dense, mm), despeckleMM["large"]*mm, mm, nil); why == "" {
 		t.Error("检查的量超过上限时应当停下")
 	}
 }

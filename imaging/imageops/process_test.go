@@ -68,8 +68,8 @@ func procPage(t *testing.T, w, h int) string {
 	return path
 }
 
-func procEnv(m imageedit.Models, seals imageedit.SealDetector, limit int64) *imageedit.Env {
-	return imageedit.NewEnv(imageedit.EnvConfig{Models: m, Seals: seals, Memory: membudget.New(limit), MaxPixels: imagehdr.DefaultMaxPixels})
+func procEnv(m imageedit.Models, seals imageedit.LayoutDetector, limit int64) *imageedit.Env {
+	return imageedit.NewEnv(imageedit.EnvConfig{Models: m, Layout: seals, Memory: membudget.New(limit), MaxPixels: imagehdr.DefaultMaxPixels})
 }
 
 // direct 是"客户端的做法"：Prelim → Generate，Prepare 里 Compose（带【手动】的都做）；返回生成的图和合成的结果。
@@ -262,9 +262,10 @@ func TestProcessModelUnavailable(t *testing.T) {
 	}
 }
 
-// downSeals 是测不了的印章检测器。
+// downSeals 是测不了的版面检测器。
 type downSeals struct{}
 
-func (downSeals) DetectSeals(*imageedit.Raster) ([]imageedit.FoundSeal, bool, string) {
-	return nil, false, "没有版面模型"
+func (downSeals) DetectLayout(*imageedit.Raster, imageedit.LayoutWant) imageedit.LayoutFound {
+	down := imageedit.FoundSet{Reason: "没有版面模型"}
+	return imageedit.LayoutFound{Seals: down, Photos: down}
 }

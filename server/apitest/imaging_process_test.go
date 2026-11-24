@@ -35,7 +35,7 @@ import (
 //
 // 结果和在测试里直接用 imaging 生成的（客户端的做法：Prelim → Generate，Prepare 里 Compose，带【手动】的都做）逐字节一样，
 // 用的是 server 自己的引擎环境（env.App.Imaging.Env()：同一组修图模型、同一个印章检测器）。默认跑法用假的印章检测器
-// （imaging.Options.Seals），要版面模型的 TestImagingProcessSeals 从 LAYOUT_MODEL_PATH 找模型，没有就跳过。
+// （imaging.Options.Layout），要版面模型的 TestImagingProcessSeals 从 LAYOUT_MODEL_PATH 找模型，没有就跳过。
 
 // processed 是处理接口的响应：JSON 段（edit_ops、results 留原文，方便逐字节比）和图。
 type processed struct {
@@ -199,9 +199,10 @@ func checkSame(t *testing.T, c *Client, env *imageedit.Env, name string, data []
 // 再生成同一张图；自动的按样本上已知的结果测出来；测不出的记 nothing；格式、ICC、EXIF 同客户端保存；临时文件都删了。
 func TestImagingProcess(t *testing.T) {
 	t.Parallel()
-	fake := &fakeSeals{found: []imageedit.FoundSeal{{X: 700, Y: 1200, W: 320, H: 300, Score: 0.9}}}
+	fake := &fakeLayout{found: []imageedit.FoundBox{{X: 700, Y: 1200, W: 320, H: 300, Score: 0.9}},
+		photos: []imageedit.FoundBox{{X: 100, Y: 150, W: 200, H: 260, Score: 0.8}}}
 	env, tmp := newImagingEnv(t, "", func(o *app.Options) {
-		o.Imaging = imaging.Options{RuntimeDir: t.TempDir(), Seals: fake}
+		o.Imaging = imaging.Options{RuntimeDir: t.TempDir(), Layout: fake}
 	})
 	c := env.As("image")
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
@@ -226,7 +227,7 @@ func TestImagingProcess(t *testing.T) {
 				// 已经是正的（value 0）、没有装订孔；章框是假检测器给的。
 				return r[0].Status == "nothing" && near(r[0].Value, 0) && r[1].Status == "nothing" && r[4].Status == "applied" &&
 					r[5].Status == "applied" && r[6].Status == "applied" && r[7].Status == "applied" &&
-					strings.Contains(st, `"seals":[{"x":700,"y":1200,"w":320,"h":300}]`)
+					strings.Contains(st, `"seals":[{"x":700,"y":1200,"w":320,"h":300}],"photos":[{"x":100,"y":150,"w":200,"h":260}]`)
 			}},
 		{"彩色歪页：纠斜、旋转、手拖角度、亮度", "scans/scan-skew.jpg", "",
 			`[{"type":"deskew"},{"type":"rotate","by":90},{"type":"deskew_by","angle":0.5},{"type":"adjust","brightness":10,"contrast":-5}]`,
@@ -270,9 +271,16 @@ func TestImagingProcess(t *testing.T) {
 			"image/jpeg", func(r []opResult, _ string) bool { return r[0].Status == "applied" }},
 	} {
 		data := sampleBytes(t, tc.sample)
+		fake.runs()
 		got := checkSame(t, c, ie, tc.name, data, tc.settings, tc.ops)
 		if got.Output.MIME != tc.mime || !tc.check(got.results(t), got.settings(t)) {
 			t.Errorf("%s：%s %s %+v", tc.name, got.EditOps, got.Results, got.Output)
+		}
+		// 印章增强、背景白化都有的这一页：每次合成只问一次版面模型、两样一起（接口一次，测试里直接生成一次；按返回的参数再处理
+		// 时已经有框，不再问）。
+		if runs := fake.runs(); tc.sample == "scans/scan-stamp.jpg" &&
+			(len(runs) != 2 || runs[0] != (imageedit.LayoutWant{Seals: true, Photos: true}) || runs[1] != runs[0]) {
+			t.Errorf("%s：问版面模型 %v", tc.name, runs)
 		}
 		if tc.sample == "scans/scan-blur.jpg" && (!bytes.Contains(got.Image, []byte("ICC_PROFILE")) ||
 			!bytes.Contains(got.Image, []byte("Doclite Test"))) {
@@ -295,6 +303,15 @@ func TestImagingProcess(t *testing.T) {
 	got = checkSame(t, c, ie, "没有章", sampleBytes(t, "scans/scan-stamp.jpg"), "", `[{"type":"seal","level":"medium"}]`)
 	if r := got.results(t); r[0].Status != "nothing" || got.settings(t) != `{"rotate":0}` {
 		t.Errorf("没有章：%s %s", got.EditOps, got.Results)
+	}
+	// 书脊阴影（M21-3）：平的页上找不到，记 nothing、不写进参数；书页的阴影找得到。
+	got = checkSame(t, c, ie, "没有书脊阴影", sampleBytes(t, "scans/scan-stamp.jpg"), "", `[{"type":"spine"}]`)
+	if r := got.results(t); r[0].Status != "nothing" || got.settings(t) != `{"rotate":0}` {
+		t.Errorf("没有书脊阴影：%s %s", got.EditOps, got.Results)
+	}
+	got = checkSame(t, c, ie, "书脊阴影", sampleBytes(t, "scans/scan-book.jpg"), "", `[{"type":"spine"}]`)
+	if r := got.results(t); r[0].Status != "applied" || got.settings(t) != `{"rotate":0,"spine":true}` {
+		t.Errorf("书脊阴影：%s %s", got.EditOps, got.Results)
 	}
 	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
 		t.Fatalf("临时文件没删：%v", left)

@@ -214,7 +214,9 @@ type fakeDetector struct {
 	holesTilt float64
 	grid      *Dewarp // DetectDewarp 的结果（M14）
 	dewarpDeg int
-	gridSeen  *Dewarp // DetectCrop、DetectHoles 收到的网格
+	gridSeen  *Dewarp     // DetectCrop、DetectHoles 收到的网格
+	noSpine   bool        // DetectSpine 找不到（M21-3）
+	photos    PhotoResult // DetectLayout 的照片（M21-3；Status 为空：没有检测器）
 }
 
 func (f *fakeDetector) DetectDewarp(deg int, angle float64) *Dewarp {
@@ -228,9 +230,25 @@ func (f *fakeDetector) DetectOrient() (int, bool) {
 	return f.orient, f.orientOK
 }
 
-func (f *fakeDetector) DetectSeals(int) SealResult {
-	f.calls = append(f.calls, "seals")
-	return SealResult{Status: SealsNoDetector}
+func (f *fakeDetector) DetectLayout(_ int, want LayoutWant) LayoutResult {
+	f.calls = append(f.calls, "layout")
+	var out LayoutResult
+	if want.Seals {
+		out.Seals.Status = SealsNoDetector
+	}
+	if want.Photos {
+		out.Photos = f.photos
+		if out.Photos.Status == "" {
+			out.Photos.Status = SealsNoDetector
+		}
+	}
+	return out
+}
+
+// DetectSpine：noSpine 时找不到书脊阴影（M21-3），否则找得到。
+func (f *fakeDetector) DetectSpine(Settings) bool {
+	f.calls = append(f.calls, "spine")
+	return !f.noSpine
 }
 
 func (f *fakeDetector) DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox {

@@ -20,6 +20,7 @@
 | 服务端图像接口 | 两套，功能拆开【用户 2026-11-23】：**检测接口**只看不改图，返回数据（先做印章在哪）；**图片处理接口**传图和操作进去、拿处理好的图回来。见第 5 节 |
 | 共用模块 | 修图引擎、推理层、模型的前后处理挪到仓库根下的共用模块 `imaging/`，server、client 都引用，两边同样的图、同样的参数出一样的结果【用户 2026-11-23】 |
 | 印章在哪 | 由服务端的检测接口给（版面模型，太大放不进客户端），记进参数的 `seals`；客户端的印章增强、文字增强按章框区分印章和红字（M19-3、M19-6）【用户 2026-11-23：只按颜色分不开章和红头、红笔字】 |
+| 照片在哪 | 同一个版面模型、同一个检测接口（`what=photos`），记进参数的 `photos`；背景白化、去噪点按照片框保住照片（M21-3）【用户 2026-11-24：背景白化把照片拉白】，以后黑白（M21-4）也用 |
 
 ## 2. 引入的东西
 
@@ -33,7 +34,7 @@
 | 文档展平 UVDoc | 客户端 | 未核实（印象几十 MB） | 授权、大小、效果都要查 |
 | 印章文字检测 | 服务端 | 未核实 | M19 靠后（印章上的单位名） |
 | ONNX Runtime Linux x64 | 服务端（Docker） | 34,824,680 字节，gzip 后 13,107,284 字节（同一个 NuGet 包的 `runtimes/linux-x64/native/libonnxruntime.so`） | **M19-2 已放**；Linux 上真的加载没验证（M8） |
-| 版面模型 PP-DocLayoutV3 | 服务端：找印章（M19-4），以后版面分析 | 130,502,049 字节，只放本地（`server/models/`） | **M19-2 和 PP-DocLayout_plus-L 比过、选了它**，见 3.3 |
+| 版面模型 PP-DocLayoutV3 | 服务端：找印章（M19-4）、找照片（M21-3：image 框里分出照片），以后版面分析 | 130,502,049 字节，只放本地（`server/models/`） | **M19-2 和 PP-DocLayout_plus-L 比过、选了它**，见 3.3 |
 
 **下载源的问题（2026-11-22）**：（M18-1 已按下面的办法取到 1.32.0，核对了 NuGet 登记的 SHA-512 和包里微软的签名。）ONNX Runtime 官方登记的下载地址 `github.com/microsoft/onnxruntime` 从开发机访问返回 404（微软的其他仓库正常），原因没查清。替代的官方渠道：NuGet 的 `Microsoft.ML.OnnxRuntime`（`https://api.nuget.org/v3-flatcontainer/microsoft.ml.onnxruntime/<版本>/microsoft.ml.onnxruntime.<版本>.nupkg`，是个 zip，里面 `runtimes/<平台>/native/` 是库文件，`build/native/include/` 是头文件）。用哪个版本、文件的 SHA-256 记在仓库里。授权以包里的 LICENSE 为准（印象是 MIT）。
 
@@ -100,6 +101,9 @@
   0.1 s、跑一次多占约 0.3 GB（版面模型一次只跑一个）。门槛 0.3：找到的章最低 0.59（白文方章），不是章的最高 0.09，离两边都远；宁可
   漏掉（印章增强只是加深不到），不往下压。对比页（每页画了两个模型的框和真值）在 M19-2 的临时目录 `compare/index.html`，不含 0068 的图。
 - M19-6 拿用户的 6 张真实扫描件（成绩单：落款上压着红色圆章、章压字，有证件照、蓝色签字，没有红头）核对：6 个章都找到，0.68～0.87；不是章的候选最高 0.12（章的一部分），照片 0.06，门槛 0.3 不改。模型的框贴着章的外沿，章外圈上下的弧常露出框外十几到二十几个像素（预览上），印章增强加深不到、文字增强还会把它当普通的字加深，所以框每边放宽 8%（`layout.SealMargin`，见 5.6）。还没验证的：真实的淡章、小章、蓝章、红头文件和红笔批注（用户以后有样本再比）。
+- **找照片**（M21-3）：同一个模型的 `image` 类框。模型把照片、图纸、地图都标成 `image`（M21-1：真实件 202 页里成绩单的证件照 0.91～0.96，
+  整页的效果图 0.93，图纸、地图也是 0.3～0.97），照片怎么从 `image` 框里分出来在 `imaging/layout/photoclass.go`（`PhotoMinScore`、`photoBox`）。
+  章和照片一起问时只跑一次模型（`layout.Detector.DetectLayout`：门槛取两者里低的，各按各的门槛、规则分）。用途见 5.3 的"照片框"。
 - 模型文件约 130 MB，超过 GitHub 单个文件的上限，只放本地（用户 2026-11-23）：`server/models/PP-DocLayoutV3.onnx`，来源、校验值、怎么取见
   `server/models/README.md`；`imaging/layout` 按代码里记的大小、SHA-256 核对后加载，对不上就不可用。
 
@@ -314,10 +318,21 @@
   - `edit_ops` 每项都写满（30 个擦除框、200 个点的网格全是 ±1000、20 个章框，坐标 4 位数，带 batch_id）是 3932 字节；坐标到 5 位数
     （边长 ≥ 10000 像素）又都写满时会超过 4 KiB 一点，实际网格的位移远小于 ±1000，不会碰到。
   - 测试 `imageedit/seals_test.go`、`imageops/seals_test.go`；M19-1 的逐字节对照（5519 条，有模型、没模型各一轮）全部一样。
+- **M21-3 改的**：检测器的接口换成 `imageedit.LayoutDetector`（`DetectLayout(img, want) LayoutFound`，`want` 是要找印章、照片里的哪几样，
+  一次找完：服务端只跑一次版面模型，客户端只发一个请求 `what=seals,photos`），`EnvConfig.Seals` 改成 `EnvConfig.Layout`，合成时经
+  `imageedit.Detector.DetectLayout(deg, want)` 调；印章的规则不变。
+- **照片框 `photos`**（M21-3，`imaging/imageedit/photos.go`；写法、坐标系、换算、校验同 `seals`，最多 4 个：edit_ops 各项写满时只剩约 160
+  字节）：合成时记下了背景白化、参数里还没有 `photos`、原图不是 1 位黑白时找（和章一起找）；找到写框，没有写 `[]`，测不了不写（背景白化照常）。
+  不写和 `[]` 生成的结果一样。有框时背景白化的纸色里和框重叠的格子当作不知道、由框外补上，框里只按这个纸色归一（照片的深浅、颜色不变；
+  归一后和纸一样亮的照常白化、稍暗的逐渐过渡，框里夹着的纸和框外一样白），
+  框外 1 mm 逐渐过渡到照常白化；去噪点不改框里的像素。客户端只在服务端能力查询里列着 `photos`、能用时才问照片（旧服务端不认识 `photos`，
+  会让整个检测请求 400）。
 
 ### 5.4 能力查询和检测接口（M19-4，已做）
 
-约定（路径、字段、错误码）在 requirements 5.14"接口约定"，用户 2026-11-23 确认过；这里记做法。
+约定（路径、字段、错误码）在 requirements 5.14"接口约定"，用户 2026-11-23 确认过；这里记做法。M21-3 加了照片：能力查询的 `detectors`
+多一项 `photos`（同一个版面模型，能不能用和 `seals` 一样），检测接口的 `what` 认 `photos`，结果 `results.photos` 和 `seals` 同一个写法（最多
+4 个）；同一个请求问了 `seals` 和 `photos` 只跑一次版面模型。
 
 - **能力查询** `GET /api/imaging/capabilities` → `{engine, edit_models: {available, reason?}, detectors: [{name: "seals", available, reason?,
   model}]}`。`engine` 是修图引擎的版本；`edit_models` 是和客户端同一组的修图模型（处理接口 M19-5 的自动类、文字增强要它们）；`detectors`

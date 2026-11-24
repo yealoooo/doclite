@@ -1,6 +1,6 @@
 // Package layout 是服务端的版面模型（requirements 5.14，M19-2；docs/design-models-ocr.md 3.3、5.2）：从调用方给的路径读模型文件
 // （核对大小和 SHA-256，不嵌进可执行文件）、用调用方给的推理库建会话、做前后处理，找出页面上的版面元素（[Detector.Detect]）；
-// 现在只用来找印章（[Detector.DetectSeals]，实现 imageedit.SealDetector）。只有服务端引用（客户端不引用，可执行文件不变大）；
+// 用来找印章、照片（[Detector.DetectLayout]，实现 imageedit.LayoutDetector；照片 M21-3）。只有服务端引用（客户端不引用，可执行文件不变大）；
 // 不读配置、环境变量，没有全局状态。
 package layout
 

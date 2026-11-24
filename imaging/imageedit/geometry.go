@@ -211,7 +211,8 @@ func threshold(r *Raster) {
 // 亮度对比度、灰度、锐化见 cleanup.go、seal.go、textenhance.go、adjust.go、sharpen.go）。r 是转正后的原图（全尺寸，或预览用的
 // 缩小图），info 是原图的文件头（宽高是转正后的全尺寸）：
 // 裁剪框、擦除框是全尺寸上的坐标，按比例换算到 r 上（r 是全尺寸时就是原值）；清理、擦除的尺寸按 info.DPI 和缩小的比例换算，
-// 弯曲矫正的网格按比例；章框（M19-3）是原图转正后的坐标，换到印章增强这一步的图上（[Settings.sealZonesAt]）。beforeCrop 时停在
+// 弯曲矫正的网格按比例；章框（M19-3）、照片框（M21-3）是原图转正后的坐标，换到裁剪之后的图上（[Settings.sealZonesAt]、
+// [Settings.photoZonesAt]）。beforeCrop 时停在
 // 擦除、裁剪之前（修图窗口框选时看的图：转过、纠斜、弯曲矫正之后，不擦、不清理）。
 // 不改 r（没有要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化实际用的阈值（没开为 0）。开了文字增强
 // 而 e 的文字检测模型用不了时返回 model_unavailable（[CodeModelUnavailable]）。
@@ -241,6 +242,29 @@ func (e *Env) Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool
 	if st.Seal != nil || st.TextEnhance != nil {
 		seals = st.sealZonesAt(info, r.W, r.H)
 	}
+	var photos *photoZones // 没有照片框、没开背景白化和去噪点时不用（nil：照旧）
+	if st.Whiten != nil || st.Despeckle != nil {
+		photos = st.photoZonesAt(info, r.W, r.H, pxPerMM(info.DPI, scale))
+	}
+	r, owned = eraseCrop(r, owned, st, info, gw, gh, scale)
+	if st.Spine && !isBilevelSource(info) {
+		step(spineShadow(r, owned, pxPerMM(info.DPI, scale)))
+	}
+	if !st.hasCleanup() {
+		return r, 0, nil
+	}
+	return e.cleanup(r, owned, st, info, scale, seals, photos)
+}
+
+// eraseCrop 是 [Env.Render] 里的擦除、裁剪 / 涂白两步，结果就是书脊阴影这一步的输入（合成时找书脊阴影也用它，[Detector.DetectSpine]）。
+// r 是旋转、纠斜、弯曲矫正之后的图（gw×gh 是它的全尺寸，scale 是缩小的比例），owned 是 r 能不能就地改；返回结果和它能不能就地改
+// （没有要做的时候原样返回 r）。
+func eraseCrop(r *Raster, owned bool, st Settings, info imagehdr.Info, gw, gh int, scale float64) (*Raster, bool) {
+	step := func(next *Raster) {
+		if next != r {
+			r, owned = next, true
+		}
+	}
 	if len(st.Erase) > 0 {
 		if !owned {
 			step(r.clone())
@@ -255,13 +279,7 @@ func (e *Env) Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool
 			step(fill(r, x0, y0, x1, y1))
 		}
 	}
-	if st.Spine && !isBilevelSource(info) {
-		step(spineShadow(r, owned, pxPerMM(info.DPI, scale)))
-	}
-	if !st.hasCleanup() {
-		return r, 0, nil
-	}
-	return e.cleanup(r, owned, st, info, scale, seals)
+	return r, owned
 }
 
 // scaleRect 把全尺寸 gw×gh 上的裁剪框换算到 w×h 的图上：左上取下整、右下取上整（框里的内容不会少），

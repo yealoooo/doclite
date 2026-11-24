@@ -140,9 +140,13 @@ type Detector interface {
 	DetectCrop(deg int, angle float64, dw *Dewarp) *Crop
 	// DetectHoles 在同 DetectCrop 的图上找装订孔（全尺寸的框，Auto 为 true）；没找到为空。
 	DetectHoles(deg int, angle float64, dw *Dewarp) []EraseBox
-	// DetectSeals 用 [Env] 的印章检测器在按 deg 转过、没纠斜的图上找印章（M19-3，seals.go）：框是原图转正后的全尺寸坐标
-	// （settings.seals 的坐标系），分数高的在前、最多 MaxSeals 个。没给检测器、测不了时见 [SealResult]。
-	DetectSeals(deg int) SealResult
+	// DetectLayout 用 [Env] 的版面检测器在按 deg 转过、没纠斜的图上找 want 里的几样（印章 M19-3，照片 M21-3；layoutdetect.go），
+	// 一次找完：框是原图转正后的全尺寸坐标（settings.seals、settings.photos 的坐标系），分数高的在前、印章最多 MaxSeals 个、照片
+	// 最多 MaxPhotos 个。没给检测器、测不了时见 [SealResult]。
+	DetectLayout(deg int, want LayoutWant) LayoutResult
+	// DetectSpine 在按 st 的旋转、纠斜、弯曲矫正、擦除、裁剪生成到书脊阴影这一步的输入上找书脊阴影（M21-3，spine.go）：找得到
+	// 时 true。1 位黑白的原图总是 false（不做书脊阴影）。
+	DetectSpine(st Settings) bool
 }
 
 // RotateSettings 在 st 上再顺时针转 delta 度（0、90、180、270）：原来有裁剪框、擦除框的，框跟着转（和 web 的 rotateCrop
@@ -187,8 +191,9 @@ func DewarpStale(cur Settings, rotate int, angle float64) bool {
 // 测不出不变；框都跟着转），再自动纠斜（在转过、没纠斜的图上测；|角度| < 0.3 → 不纠斜，测不出 → 不变），再弯曲矫正（M14：
 // 在转过、纠斜之后的图上测，测不出、行本来就直 → 不矫正；没开弯曲矫正、但原来的网格对不上了的（[DewarpStale]）同样重测），
 // 再自动去黑边（在转过、纠斜、弯曲矫正之后的图上测；找不到 → 不变），再去装订孔（同去黑边的图上找；找到的换掉原来 auto 的
-// 擦除框，手动的保留，合起来最多 MaxErase 个；没找到 → 不变），再书脊阴影（M14），最后写上去噪点、背景白化、亮度对比度、
-// 灰度、锐化、二值化（[WithCleanup]）。纠斜的角度或网格变了时（M14-4a），原来自动测出的裁剪框、擦除框框的是挪动之前的内容：
+// 擦除框，手动的保留，合起来最多 MaxErase 个；没找到 → 不变），再书脊阴影（M14；M21-3 起在书脊阴影这一步的输入上找不到时不写，
+// 保持原来的），再写上去噪点、背景白化、亮度对比度、灰度、锐化、二值化（[WithCleanup]），最后开了背景白化、原来没有照片框时找一次
+// 照片（M21-3：测了写进 photos，没有照片写 `[]`，测不了不写）。纠斜的角度或网格变了时（M14-4a），原来自动测出的裁剪框、擦除框框的是挪动之前的内容：
 // 没开去黑边、去装订孔也按新的图重测（裁剪的方式不变；找不到、没找到不变），手画的框不动。检测都在清理之前的图上做。w×h 是
 // 转正后原图的全尺寸；mode 是原图的颜色（文件头的 ColorMode）：1 位黑白的原图不写书脊阴影（和背景白化、锐化一样对它没有
 // 效果，写了只会出一个像素不变的新版本）。不改 cur。
@@ -215,10 +220,16 @@ func Merge(cur Settings, ops Ops, w, h int, mode imagehdr.ColorMode, d Detector)
 		mode0 = ops.Crop.Mode
 	}
 	st = settle(cur, st, ops.Dewarp, mode0, ops.Holes, d)
-	if ops.Spine && mode != imagehdr.ColorBW {
+	if ops.Spine && mode != imagehdr.ColorBW && d.DetectSpine(st) { // 找不到书脊阴影：不写（保持原来的，M21-3）
 		st.Spine = true
 	}
-	return WithCleanup(st, ops, mode)
+	st = WithCleanup(st, ops, mode)
+	if ops.Whiten != nil && mode != imagehdr.ColorBW && st.Photos == nil { // 照片框（M21-3）：测了才写，测不了照旧
+		if found := d.DetectLayout(st.Rotate, LayoutWant{Photos: true}).Photos; found.Status == SealsDetected {
+			st.Photos = append([]PhotoBox{}, found.Boxes...)
+		}
+	}
+	return st
 }
 
 // Resettle：st 是在 prev 上改了方向、纠斜角度之后的参数（M17 的操作列表，imaging/imageops），按 [Merge] 的同一套规则把跟着
@@ -309,7 +320,8 @@ func WithCleanup(st Settings, ops Ops, mode imagehdr.ColorMode) Settings {
 }
 
 // Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样，擦除框不看先后，亮度对比度都是 0 和不调一样，弯曲矫正的
-// 网格按值比；章框（M19-3）只在开了印章增强或文字增强时比（不看先后，没有和空的不一样）。批量里一样的页跳过（参数没有变化）。
+// 网格按值比；章框（M19-3）只在开了印章增强或文字增强时比（不看先后，没有和空的不一样）；照片框（M21-3）只在开了背景白化或去噪点
+// 时比（不看先后，没有和空的一样：都不保住什么）。批量里一样的页跳过（参数没有变化）。
 func Same(a, b Settings) bool {
 	if a.Rotate != b.Rotate || deskewAngle(a.Deskew) != deskewAngle(b.Deskew) || !a.Dewarp.same(b.Dewarp) ||
 		a.Spine != b.Spine {
@@ -349,7 +361,8 @@ func Same(a, b Settings) bool {
 	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && str(a.Seal) == str(b.Seal) &&
 		str(a.TextEnhance) == str(b.TextEnhance) && adj(a.Adjust) == adj(b.Adjust) &&
 		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize) &&
-		(a.Seal == nil && a.TextEnhance == nil || sameSeals(a.Seals, b.Seals))
+		(a.Seal == nil && a.TextEnhance == nil || sameSeals(a.Seals, b.Seals)) &&
+		(a.Whiten == nil && a.Despeckle == nil || samePhotos(a.Photos, b.Photos))
 }
 
 // deskewAngle 是纠斜的角度（不纠斜是 0）。
@@ -409,6 +422,7 @@ func (st Settings) clone() Settings {
 		out.TextEnhance = &v
 	}
 	out.Seals = slices.Clone(st.Seals) // nil 还是 nil，空的还是空的
+	out.Photos = slices.Clone(st.Photos)
 	if st.Adjust != nil {
 		v := *st.Adjust
 		out.Adjust = &v

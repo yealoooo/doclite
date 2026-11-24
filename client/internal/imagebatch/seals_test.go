@@ -18,12 +18,13 @@ import (
 	"doclite/imaging/membudget"
 )
 
-// unavailableSeals 是测不了的印章检测器（像服务器正忙）：记下被问了几次。
+// unavailableSeals 是测不了的版面检测器（像服务器正忙）：记下被问了几次。
 type unavailableSeals struct{ calls atomic.Int32 }
 
-func (u *unavailableSeals) DetectSeals(*imageedit.Raster) ([]imageedit.FoundSeal, bool, string) {
+func (u *unavailableSeals) DetectLayout(*imageedit.Raster, imageedit.LayoutWant) imageedit.LayoutFound {
 	u.calls.Add(1)
-	return nil, false, "服务器正忙，这次没找印章（稍后再试）"
+	down := imageedit.FoundSet{Reason: "服务器正忙，这次没找印章（稍后再试）"}
+	return imageedit.LayoutFound{Seals: down, Photos: down}
 }
 
 // colorPage 是一张彩色的页（几行黑字、一个红圈），JPEG。
@@ -65,7 +66,7 @@ func TestOpsSealsUnavailable(t *testing.T) {
 	defer e.Shutdown()
 	seals := &unavailableSeals{}
 	log := slog.New(slog.DiscardHandler)
-	e.cfg.Engine = editenv.NewEnvWithSeals(membudget.New(editenv.MemoryLimit), nil, log, seals)
+	e.cfg.Engine = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit), nil, log, seals)
 	e.cfg.Detect = detectcache.NewCache(8)
 	e.cfg.Detect.SetLocalSeals("本机图片不连服务器找印章")
 

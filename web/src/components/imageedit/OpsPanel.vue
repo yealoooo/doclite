@@ -9,7 +9,8 @@
 // - 做不了的按钮置灰，说明气泡（title）写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
 //   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。印章增强、文字增强要能力 imageops2，没有就不显示。
 //   印章增强只加深服务器找到的章（M19-6，能力 imageops3）：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
-//   说不能时置灰、写原因；能点时说明气泡写"只加深印章"。文字增强照常能点。行上：印章增强没找到章标"这一页没找到章"，测不了标原因。
+//   说不能时置灰、写原因；能点时说明气泡写"只加深印章"。文字增强照常能点。行上：印章增强没找到章标"这一页没找到章"，测不了标原因；
+//   去书脊阴影没找到（M21-3，能力 imageops4 的客户端才给出）标"这一页没找到书脊阴影"。
 // 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；op-btn（data-op）；op-slider（data-kind）、
 // slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status）、op-level（data-level）、
 // op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、op-nothing（这一页没有 / 用不上）、op-caution；
@@ -208,10 +209,10 @@ function rowValue(r: OpRow): string {
   if (op.type === 'erase') return `${op.boxes.length} 处`
   return ''
 }
-/** 这一行在眼前这张图上没起作用（/image 换了一页时）：写在行下面。印章增强没找到章、找不了（M19-6）另说。 */
+/** 这一行在眼前这张图上没起作用（/image 换了一页时）：写在行下面。印章增强没找到章、找不了（M19-6），没找到书脊阴影（M21-3）另说。 */
 function rowNote(r: OpRow, index: number): string {
   const st = ed.rowStatus(index)
-  if (st === 'nothing') return r.op.type === 'seal' ? nothingText('seal', null) : '这一页没有'
+  if (st === 'nothing') return r.op.type === 'seal' || r.op.type === 'spine' ? nothingText(r.op.type, null) : '这一页没有'
   if (st === 'not_applicable') return '这一页用不上'
   if (st === 'unavailable') return `这一页测不了：${ed.rowReason(index) || SEALS_UNAVAILABLE}`
   return ''

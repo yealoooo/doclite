@@ -80,7 +80,7 @@ type Shell struct {
 	memory *membudget.Budget
 	models *docmodel.Models
 	engine *imageedit.Env
-	// seals 是印章检测器（M19-6，带会话调服务端；装在 engine 里，imageops_seals 也用它）。
+	// seals 是版面检测器（找印章 M19-6、照片 M21-3，带会话调服务端；装在 engine 里，imageops_seals 也用它）。
 	seals *sealdetect.Detector
 
 	// navGuard：导航保护装上了（macOS）。navBlocked：这个平台必须有导航保护却没装上，界面不开（assets.go）。

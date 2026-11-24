@@ -14,36 +14,68 @@ const SealMinScore = 0.3
 // 小块）。放宽到 6%～8% 时露在框外的章基本都包进来了，再大只多进来黑字扫描时的彩色毛边。取 8%，超出图的部分不要。
 const SealMargin = 0.08
 
-// ReasonFailed 是推理出错时 [Detector.DetectSeals] 给的原因（详情只写日志）。
-const ReasonFailed = "印章检测出错（详情见日志）"
+// 推理出错时 [Detector.DetectLayout] 给的原因（详情只写日志）。
+const (
+	ReasonFailed       = "印章检测出错（详情见日志）"
+	ReasonPhotosFailed = "照片检测出错（详情见日志）"
+)
 
-var _ imageedit.SealDetector = (*Detector)(nil)
+var _ imageedit.LayoutDetector = (*Detector)(nil)
 
-// DetectSeals 找 img 上的印章（imageedit.SealDetector）：img 是转正的预览图（M19-3：预览的缩小图按这一页的旋转转过、没纠斜），
-// 返回分数不低于 [SealMinScore] 的 seal 框（img 的像素，每边按 [SealMargin] 放宽）和分数。推理出错时 ok 为 false。宽或高不到 2 像素的图（1×N 的图缩成的
-// 预览）不可能有章，不跑模型，当没有章（M19-4）。
-func (d *Detector) DetectSeals(img *imageedit.Raster) ([]imageedit.FoundSeal, bool, string) {
-	if img != nil && (img.W < 2 || img.H < 2) {
-		return nil, true, ""
+// DetectLayout 找 img 上的印章、照片（imageedit.LayoutDetector；M19-3 印章，M21-3 照片）：img 是转正的预览图（合成时是预览的缩小图
+// 按这一页的旋转转过、没纠斜）。要的几样只跑一次模型：
+//   - 印章：分数不低于 [SealMinScore] 的 seal 框（每边按 [SealMargin] 放宽）；
+//   - 照片：分数不低于 [PhotoMinScore]、[photoBox] 说是照片的框（版面模型把照片、图纸、地图都标成 image，照片怎么分出来见
+//     photoclass.go）。
+//
+// 框是 img 的像素、带分数。推理出错时问了的都是测不了（OK 为 false）。宽或高不到 2 像素的图（1×N 的图缩成的预览）不可能有章、
+// 照片，不跑模型，当没有（M19-4）。
+func (d *Detector) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+	var out imageedit.LayoutFound
+	if !want.Seals && !want.Photos {
+		return out
 	}
-	regs, err := d.Detect(img, SealMinScore)
+	if img != nil && (img.W < 2 || img.H < 2) {
+		out.Seals.OK, out.Photos.OK = want.Seals, want.Photos
+		return out
+	}
+	minScore := 1.0
+	if want.Seals {
+		minScore = min(minScore, SealMinScore)
+	}
+	if want.Photos {
+		minScore = min(minScore, PhotoMinScore)
+	}
+	regs, err := d.Detect(img, minScore)
 	if err != nil {
 		d.log.Warn("版面模型出错", "err", err)
-		return nil, false, ReasonFailed
+		if want.Seals {
+			out.Seals.Reason = ReasonFailed
+		}
+		if want.Photos {
+			out.Photos.Reason = ReasonPhotosFailed
+		}
+		return out
 	}
-	var out []imageedit.FoundSeal
+	out.Seals.OK, out.Photos.OK = want.Seals, want.Photos
 	for _, r := range regs {
-		if r.Label == "seal" {
-			out = append(out, widen(r, img.W, img.H))
+		if want.Seals && r.Label == "seal" && r.Score >= SealMinScore {
+			out.Seals.Boxes = append(out.Seals.Boxes, widen(r, img.W, img.H))
+		}
+		if !want.Photos || r.Score < PhotoMinScore {
+			continue
+		}
+		if x0, y0, x1, y1, ok := photoBox(img, r); ok && x1 > x0 && y1 > y0 {
+			out.Photos.Boxes = append(out.Photos.Boxes, imageedit.FoundBox{X: x0, Y: y0, W: x1 - x0, H: y1 - y0, Score: r.Score})
 		}
 	}
-	return out, true, ""
+	return out
 }
 
 // widen 把模型的框每边按 [SealMargin] 放宽，裁到 w×h 的图里。
-func widen(r Region, w, h int) imageedit.FoundSeal {
+func widen(r Region, w, h int) imageedit.FoundBox {
 	mx, my := SealMargin*(r.X1-r.X0), SealMargin*(r.Y1-r.Y0)
 	x0, y0 := max(r.X0-mx, 0), max(r.Y0-my, 0)
 	x1, y1 := min(r.X1+mx, float64(w)), min(r.Y1+my, float64(h))
-	return imageedit.FoundSeal{X: x0, Y: y0, W: x1 - x0, H: y1 - y0, Score: r.Score}
+	return imageedit.FoundBox{X: x0, Y: y0, W: x1 - x0, H: y1 - y0, Score: r.Score}
 }

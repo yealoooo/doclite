@@ -74,9 +74,10 @@ func handle[A any](s *Shell, name string, fn func(ctx context.Context, args A) (
 type noArgs struct{}
 
 // capabilities 是这个客户端的能力（shell_info 的 capabilities），页面按它决定显示哪些本机功能。每一项对应哪些命令、
-// 事件、地址见 client/BRIDGE.md；加命令时要么归进已有的一项，要么加一项新的（页面没看到这一项就隐藏或提示升级）。
+// 事件、地址见 client/BRIDGE.md；加命令时要么归进已有的一项，要么加一项新的（页面没看到这一项就隐藏或提示升级）。imageops4（M21-3）
+// 没有新命令：认 settings.photos（照片框），书脊阴影找不到时结果是 nothing。
 var capabilities = []string{"api", "server", "pages", "external", "tray", "upload", "rescan", "images", "settings",
-	"imageedit", "imageops", "imageops2", "imageops3"}
+	"imageedit", "imageops", "imageops2", "imageops3", "imageops4"}
 
 func (s *Shell) registerCommands() {
 	s.commands = map[string]command{}

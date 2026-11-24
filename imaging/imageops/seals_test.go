@@ -99,8 +99,11 @@ func TestComposeSeals(t *testing.T) {
 // sealSource 是假的印章检测器：在给它的图上找明显偏红的像素，外接框当一个章（分数 0.9），另给 25 个分数低的小框。
 type sealSource struct{ got [2]int }
 
-func (s *sealSource) DetectSeals(img *imageedit.Raster) ([]imageedit.FoundSeal, bool, string) {
+func (s *sealSource) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
 	s.got = [2]int{img.W, img.H}
+	if !want.Seals {
+		return imageedit.LayoutFound{Photos: imageedit.FoundSet{OK: want.Photos}}
+	}
 	x0, y0, x1, y1 := img.W, img.H, -1, -1
 	for y := 0; y < img.H; y++ {
 		for x := 0; x < img.W; x++ {
@@ -109,12 +112,12 @@ func (s *sealSource) DetectSeals(img *imageedit.Raster) ([]imageedit.FoundSeal, 
 			}
 		}
 	}
-	var out []imageedit.FoundSeal
+	var out []imageedit.FoundBox
 	for i := range 25 {
-		out = append(out, imageedit.FoundSeal{X: float64(i), Y: 1, W: 2, H: 2, Score: 0.01 * float64(i)})
+		out = append(out, imageedit.FoundBox{X: float64(i), Y: 1, W: 2, H: 2, Score: 0.01 * float64(i)})
 	}
-	return append(out, imageedit.FoundSeal{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: float64(y1 - y0 + 1),
-		Score: 0.9}), true, ""
+	out = append(out, imageedit.FoundBox{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: float64(y1 - y0 + 1), Score: 0.9})
+	return imageedit.LayoutFound{Seals: imageedit.FoundSet{OK: true, Boxes: out}}
 }
 
 // 从真的预览上找（M19-3）：转过 90° 的缩小图给检测器，框换回原图转正后的全尺寸坐标、按分数留 20 个；Env 没给检测器时结果和
@@ -142,8 +145,8 @@ func TestComposeSealsFromPreview(t *testing.T) {
 	f.Close()
 	ops := parse(t, `[{"type":"rotate","by":90},{"type":"seal","level":"medium"}]`)
 	src := &sealSource{}
-	for _, sd := range []imageedit.SealDetector{nil, src} {
-		env := imageedit.NewEnv(imageedit.EnvConfig{Seals: sd, Memory: membudget.New(1 << 30)})
+	for _, sd := range []imageedit.LayoutDetector{nil, src} {
+		env := imageedit.NewEnv(imageedit.EnvConfig{Layout: sd, Memory: membudget.New(1 << 30)})
 		pv, err := env.LoadPreview(context.Background(), path, 300) // 225×300，全尺寸是它的 8/3 倍
 		if err != nil {
 			t.Fatal(err)

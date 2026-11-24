@@ -9,7 +9,8 @@
 // （erase.go、holes.go）、亮度对比度和灰度（adjust.go）；M14 加了弯曲矫正（dewarp.go）、书脊阴影（spine.go）、锐化（sharpen.go）、
 // 黑白存 TIFF G4（g4.go）、保留 ICC 和 EXIF（meta.go）；M18-4a 加了印章增强（seal.go），背景白化的纸色改成能跟上阴影
 // （cleanup.go，引擎版本因此换成 doclite-client/2）；M18-4b 加了文字增强（textenhance.go，用文字检测模型找文字行）；M19-3 加了
-// 章框 seals（seals.go：印章增强、文字增强按框分哪里是印章，框由调用方给的印章检测器找）。
+// 章框 seals（seals.go：印章增强、文字增强按框分哪里是印章，框由调用方给的版面检测器找）；M21-3 加了照片框 photos（photos.go：
+// 背景白化、去噪点保住照片），合成时书脊阴影找不到记 nothing。
 // 同一组参数生成两次结果逐字节一样：几何变换、清理全用整数运算（纠斜的三角函数只在开头算一次、换成定点数；清理用
 // 查表和定点数），多线程只按行分工，压缩器是确定的。
 package imageedit
@@ -63,6 +64,9 @@ type Settings struct {
 	// 全图按颜色加深，文字增强印章色都不加深）；空的 = 测过、没有章（印章增强什么都不加深，文字增强红字当普通的字加深）；有框 =
 	// 印章增强只加深框里的，文字增强只有框里的印章色不加深。nil 和空的意思不一样：空的照样写成 `[]`（omitzero），规整时不变成 nil。
 	Seals []SealBox `json:"seals,omitzero"`
+	// Photos 是照片框（M21-3，photos.go）：背景白化、去噪点按它保住照片（框里不拉白、不去噪点）。写法、坐标系同 Seals，最多
+	// MaxPhotos 个。nil（不写）= 没测过，空的 = 测过、没有照片，两种生成的结果一样（白化照旧）；空的照样写成 `[]`（omitzero）。
+	Photos []PhotoBox `json:"photos,omitzero"`
 	// Adjust 是亮度、对比度（M13，各 −100～100）：两项都是 0 时规整成 nil（不写）。
 	Adjust *Adjust `json:"adjust,omitempty"`
 	// Grayscale：彩色转灰度（M13）；false 不写。
@@ -217,6 +221,9 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 	if err := validSeals(st.Seals); err != nil {
 		return Settings{}, err
 	}
+	if err := validPhotos(st.Photos); err != nil {
+		return Settings{}, err
+	}
 	return st.normalized(), nil
 }
 
@@ -282,8 +289,8 @@ func jsonField(t reflect.Type, key string) (reflect.StructField, bool) {
 	return reflect.StructField{}, false
 }
 
-// normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust、位移全是 0 的 dewarp 是 nil（edit_ops 里不写）；空的 seals 不动
-// （`[]` 和不写意思不一样）。不改 st 指向的值。
+// normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust、位移全是 0 的 dewarp 是 nil（edit_ops 里不写）；空的 seals、photos
+// 不动（`[]` 是"测过、没有"，和不写意思不一样）。不改 st 指向的值。
 func (st Settings) normalized() Settings {
 	if d := st.Dewarp; d != nil && d.zero() {
 		st.Dewarp = nil

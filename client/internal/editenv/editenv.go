@@ -1,6 +1,6 @@
 // Package editenv 是客户端的修图环境（M19-1）：修图引擎（imaging/imageedit）、模型（imaging/docmodel）、内存预算
 // （imaging/membudget）在共用模块里，没有全局状态；客户端启动时（壳、devshell）建一份进程级的默认传下去——一个内存预算
-// （封面、切块、修图共用）、一套模型、印章检测器（M19-6，走服务端，internal/sealdetect）、一个 imageedit.Env。另外把引擎、
+// （封面、切块、修图共用）、一套模型、版面检测器（找印章 M19-6、照片 M21-3，走服务端，internal/sealdetect）、一个 imageedit.Env。另外把引擎、
 // 模型中性的说明换成客户端界面上的说法。
 package editenv
 
@@ -19,17 +19,17 @@ import (
 const MemoryLimit = 3 << 29
 
 // NewEnv 建客户端的引擎环境：memory 是进程共用的预算；models 是修图用的模型（nil 时没有模型：自动类只用规则法，文字增强
-// 报 model_unavailable），log 记模型和规则法测得不一样的页；像素上限同上传（imagehdr.DefaultMaxPixels）。不装印章检测器
-// （合成时不找印章，印章增强照 M18 按颜色），结果和 M19-6 之前逐字节一样。
+// 报 model_unavailable），log 记模型和规则法测得不一样的页；像素上限同上传（imagehdr.DefaultMaxPixels）。不装版面检测器
+// （合成时不找印章、照片，印章增强照 M18 按颜色，背景白化照旧），结果和 M19-6 之前逐字节一样。
 func NewEnv(memory *membudget.Budget, models *docmodel.Models, log *slog.Logger) *imageedit.Env {
-	return NewEnvWithSeals(memory, models, log, nil)
+	return NewEnvWithLayout(memory, models, log, nil)
 }
 
-// NewEnvWithSeals 同 NewEnv，另装印章检测器 seals（M19-6：带会话调服务端的检测接口，internal/sealdetect；合成时找章框记进
-// settings.seals）。seals 为 nil 时同 NewEnv。
-func NewEnvWithSeals(memory *membudget.Budget, models *docmodel.Models, log *slog.Logger,
-	seals imageedit.SealDetector) *imageedit.Env {
-	cfg := imageedit.EnvConfig{Memory: memory, MaxPixels: imagehdr.DefaultMaxPixels, Seals: seals}
+// NewEnvWithLayout 同 NewEnv，另装版面检测器 layout（M19-6 印章、M21-3 照片：带会话调服务端的检测接口，internal/sealdetect；
+// 合成时找章框、照片框记进 settings.seals、settings.photos）。layout 为 nil 时同 NewEnv。
+func NewEnvWithLayout(memory *membudget.Budget, models *docmodel.Models, log *slog.Logger,
+	layout imageedit.LayoutDetector) *imageedit.Env {
+	cfg := imageedit.EnvConfig{Memory: memory, MaxPixels: imagehdr.DefaultMaxPixels, Layout: layout}
 	if models != nil {
 		cfg.Models, cfg.Log = clientModels{models}, log
 	}

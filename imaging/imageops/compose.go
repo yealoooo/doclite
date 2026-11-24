@@ -142,10 +142,11 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 }
 
 // Compose 把一串操作依次叠到一页当前的参数 cur 上（BRIDGE.md"合成"）。w×h 是转正后原图的全尺寸，mode 是原图的颜色，
-// d 是这张图的检测器（自动的由它测，印章也由它找（[imageedit.Detector.DetectSeals]，用的是建它的 Env 里的印章检测器）；要结果
-// 稳定由调用方包一层缓存）。manual 为 false 时跳过带【手动】的操作（批量里不是 current 的页）。返回合成后的参数（规整的写法，
+// d 是这张图的检测器（自动的由它测，印章、照片也由它找（[imageedit.Detector.DetectLayout]，用的是建它的 Env 里的版面检测器）；
+// 要结果稳定由调用方包一层缓存）。manual 为 false 时跳过带【手动】的操作（批量里不是 current 的页）。返回合成后的参数（规整的写法，
 // 过了 Check）和每个操作的结果（和 ops 一一对应）；框出了图、手画的框交集为空、手画的擦除框太多是 [*Error]（自动的不报错：记
-// nothing 或丢掉多出的）。不改 cur。印章增强、文字增强和章框（settings.seals）的规则见 [withSeals]。
+// nothing 或丢掉多出的）。不改 cur。书脊阴影的"没找到"见 [withSpine]，印章增强、文字增强和章框（settings.seals）、背景白化和照片框
+// （settings.photos）的规则见 [withLayout]。
 func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode imagehdr.ColorMode,
 	d imageedit.Detector) (imageedit.Settings, []Result, error) {
 	return composeSkip(cur, ops, w, h, mode, d, func(op Op) (Result, bool) {
@@ -189,7 +190,8 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 			}
 		}
 	}
-	st = withSeals(cur, st, ops, results, mode, d)
+	st = withSpine(cur, st, ops, results, d)
+	st = withLayout(cur, st, ops, results, mode, d)
 	if len(st.Erase) == 0 {
 		st.Erase = nil
 	}
@@ -199,16 +201,34 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 	return st, results, nil
 }
 
-// withSeals 按章框收尾印章增强、文字增强（M19-3；BRIDGE.md"合成"）。st 是叠完操作之后的参数（调用方自己的副本），results
-// 是各操作的结果（就地改）。记下了（applied）印章增强或文字增强、参数里还没有 seals、原图是彩色的时候，用 d 在按最后的旋转转正
-// 的图上找印章：
-//   - 没有印章检测器 → 照 M18（不写 seals，印章增强按颜色）；
-//   - 测不了 → 印章增强记 unavailable（带原因）、不写进参数（seal 回到 cur 的），文字增强照 M18 做、不写 seals；
-//   - 找到了框 → 写进 seals；
-//   - 测了、没有章 → 印章增强记 nothing、不写进参数；记下了文字增强时写 `seals: []`（红字当普通的字加深），否则不写。
-//
-// 参数里已经有 seals（cur 带来的）时不再找；那是空的（测过、没有章）时印章增强同样记 nothing、不写进参数。
-func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, mode imagehdr.ColorMode,
+// withSpine 收尾书脊阴影（M21-3；BRIDGE.md"合成"）：记下了（applied）书脊阴影时，在预览上按最后的参数生成到书脊阴影这一步的
+// 输入（旋转、纠斜、弯曲矫正、擦除、裁剪之后）找一次（[imageedit.Detector.DetectSpine]）；找不到 → 这些操作记 nothing、不写进参数
+// （spine 回到 cur 的：起点开着的照旧开着，没开的不开）。起点已经开着、这次又点了的同样找，找不到同样记 nothing。st 是调用方自己的
+// 副本，results 就地改。
+func withSpine(cur, st imageedit.Settings, ops []Op, results []Result, d imageedit.Detector) imageedit.Settings {
+	var idx []int
+	for i, op := range ops {
+		if op.Type == TypeSpine && results[i].Status == StatusApplied {
+			idx = append(idx, i)
+		}
+	}
+	if len(idx) == 0 || d.DetectSpine(st) {
+		return st
+	}
+	for _, i := range idx {
+		results[i] = nothing()
+	}
+	st.Spine = cur.Spine
+	return st
+}
+
+// withLayout 按版面检测收尾印章增强、文字增强（章框，M19-3）和背景白化（照片框，M21-3；BRIDGE.md"合成"）。st 是叠完操作之后的
+// 参数（调用方自己的副本），results 是各操作的结果（就地改）。要找的一次找完（[imageedit.Detector.DetectLayout]，在按最后的旋转
+// 转正的图上）：
+//   - 章框：记下了印章增强或文字增强、参数里还没有 seals、原图是彩色时找，结果的规则见 [withSeals]；
+//   - 照片框：记下了背景白化、参数里还没有 photos、原图不是 1 位黑白时找。找到了写进 photos；没有照片写 `photos: []`；没有检测器、
+//     测不了时不写（背景白化照常做、照常 applied，不带原因、不报错）。参数里已经有 photos（cur 带来的）时不再找。
+func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, mode imagehdr.ColorMode,
 	d imageedit.Detector) imageedit.Settings {
 	recorded := func(typ string) bool {
 		for i, op := range ops {
@@ -219,6 +239,30 @@ func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, mode imag
 		return false
 	}
 	seal, text := recorded(TypeSeal), recorded(TypeTextEnhance)
+	want := imageedit.LayoutWant{
+		Seals:  (seal || text) && st.Seals == nil && mode == imagehdr.ColorColor,
+		Photos: recorded(TypeWhiten) && st.Photos == nil && mode != imagehdr.ColorBW,
+	}
+	var found imageedit.LayoutResult
+	if want.Seals || want.Photos {
+		found = d.DetectLayout(st.Rotate, want)
+	}
+	if want.Photos && found.Photos.Status == imageedit.SealsDetected {
+		st.Photos = append([]imageedit.PhotoBox{}, found.Photos.Boxes...) // 没有照片时是空的（不是 nil）
+	}
+	return withSeals(cur, st, ops, results, seal, text, want.Seals, found.Seals)
+}
+
+// withSeals 按章框收尾印章增强、文字增强（M19-3；BRIDGE.md"合成"）。seal、text 是记下了（applied）印章增强、文字增强；searched
+// 是这次找了章（记下了其中一个、参数里还没有 seals、原图是彩色），found 是找的结果：
+//   - 没有版面检测器 → 照 M18（不写 seals，印章增强按颜色）；
+//   - 测不了 → 印章增强记 unavailable（带原因）、不写进参数（seal 回到 cur 的），文字增强照 M18 做、不写 seals；
+//   - 找到了框 → 写进 seals；
+//   - 测了、没有章 → 印章增强记 nothing、不写进参数；记下了文字增强时写 `seals: []`（红字当普通的字加深），否则不写。
+//
+// 参数里已经有 seals（cur 带来的）时不找；那是空的（测过、没有章）时印章增强同样记 nothing、不写进参数。
+func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, text, searched bool,
+	found imageedit.SealResult) imageedit.Settings {
 	if !seal && !text {
 		return st
 	}
@@ -235,8 +279,7 @@ func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, mode imag
 			st.Seal = &v
 		}
 	}
-	if st.Seals == nil && mode == imagehdr.ColorColor {
-		found := d.DetectSeals(st.Rotate)
+	if searched {
 		switch found.Status {
 		case imageedit.SealsUnavailable:
 			if seal {
