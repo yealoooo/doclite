@@ -7,16 +7,23 @@ package imageedit
 // 纠斜（[detectSkew]）：灰度 → 阈值（Otsu，且至少比纸面暗 40）→ 去掉贴着图边的深色区域（黑边、底板；从图边泛洪）和
 // 红色（印章）→ 只留字大小的连通块（照片、大片深色、印章、表格框线不算）→ 这些像素在 −15°～15° 上做投影：每个角度把像素
 // 投到"转正之后的行"上，分数是相邻两行像素数之差的平方和（文字行转正时行的上下沿最陡，分数最高）。先 0.5° 一档粗找，再在
-// 最好的附近 0.1° 一档细找，三点抛物线插值后按 0.1° 取整。测不出：字太少（空白页）、太多（大片深色），或分数的峰不够高
-// （最好的分数 < 各角度分数中位数的 skewMinPeak 倍：照片、没有成行的字）。
+// 最好的附近 0.1° 一档细找，三点抛物线插值后按 0.1° 取整。测不出：字太少（空白页）、太多（大片深色），分数的峰不够高
+// （最好的分数 < 各角度分数中位数的 skewMinPeak 倍：照片、没有成行的字），或峰顶在 ±15° 的边上（离边不到 skewEdge，M21-2：
+// 真正的峰多半在范围外，歪得超出范围或是照片、图案的纹路；真实扫描件里整页照片在这里测出 −15°）。有文字检测模型时和模型
+// 找到的文字行互相印证（[chooseSkew]；和没把握的文字行差 2° 以上时测不出，M21-2）。
 //
-// 去黑边（[detectCrop]）：在转过、纠斜之后的缩小图上，纸面亮度 P 取中间一块的 75% 分位；比 0.75P 暗、和图边（或纠斜后角上
-// 补白的地方）连着的像素算"纸外"。每条边逐行（逐列）看纸外有多宽：至少 4 成的行有 ≥ minBorder 的深色、纸边是陡的（离纸边
-// 3% 以内有比 0.5P 还暗的像素；书脊、折痕的阴影是慢慢变暗的），而且这些行上纸边的位置排成一条直线（稳健拟合的残差小；
-// 照片、图案不会）才算这条边有黑边。框的这条边取纸边位置的 90% 分位（偏里），再往里跳过纸边的阴影（亮度回到 0.9P 为止），
-// 但不越过字（比 0.7P 暗、不在纸外的像素）。四条边都没有黑边时为 null。
+// 去黑边（[detectCrop]）：在转过、纠斜之后的缩小图上，纸面亮度 P 取中间一块的 75% 分位；比 0.75P 暗（或纠斜后角上补白）的
+// 像素算"纸外"。每条边逐行（逐列）从图边往里看：先跳过一圈不暗的边（扫描软件补的白框、盖板的白边，最宽 cropMaxFrame，M21-2：
+// 真实扫描件的黑条和图边之间普遍隔着这样一圈，原来要黑边贴着图边，都找不到），再往里连着的纸外有多宽：至少 4 成的行有
+// ≥ minBorder 的深色、纸边是陡的（离纸边 3% 以内有比 0.5P 还暗的像素；书脊、折痕的阴影是慢慢变暗的），而且这些行上纸边的
+// 位置排成一条直线（稳健拟合的残差小；照片、图案不会）才算这条边有黑边；和图边隔着白框的还要真的黑（每条线上黑边里最暗的
+// 像素，中位数 ≤ cropFrameCore·P；复印件底边的灰条、书口不算，灰条上可能印着页码，M21-2）。框的这条边取纸边位置的 90% 分位
+// （偏里），再往里跳过纸边的阴影（亮度回到 0.9P 为止），但不越过字：比 0.7P 暗、不和图边或黑边连着的像素（孤立的一个像素
+// 是噪点，黑边外面白框里的不算，M21-2）。框边切过和黑边连着的字（压在黑条上的页码）时这条边不裁（[cropSide.cutsGlyph]，
+// M21-2）。四条边都没有黑边、或有黑边但都不能裁时为 null。
 //
-// 参数是在合成的公文扫描件上调的（M12-4，还没有真实样本）；拿到真实扫描件后重调这些常量。
+// 参数是在合成的公文扫描件上调的（M12-4）；M21-2 在用户的真实扫描件（一卷档案 202 页）上加了白框、灰条、噪点、压在黑条上的
+// 字几条。
 
 import (
 	"cmp"
@@ -33,6 +40,8 @@ const (
 	skewFine   = 0.1
 	// skewMinPeak：最好的分数至少是各角度分数中位数的这么多倍，才算测得出（成行的字）。
 	skewMinPeak = 2.0
+	// skewEdge：测出的角度离 ±skewRange 不到这么多（度）算峰顶在范围的边上，测不出（M21-2）。
+	skewEdge = 0.25
 	// skewMaxPoints：投影最多用这么多个深色像素（多了按扫描顺序等间隔抽取）。
 	skewMaxPoints = 400_000
 	// textPaperQ、textMinContrast：取字的阈值至少比纸面（亮度的这个分位）暗这么多（[textMask]）。
@@ -119,6 +128,20 @@ func otsu(h *[256]int) int {
 
 // floodFromEdges：从图的四条边出发，沿 pass 为 true 的像素（4 连通）能走到的地方。
 func floodFromEdges(w, h int, pass []bool) []bool {
+	return flood(w, h, pass, func(push func(int)) {
+		for x := 0; x < w; x++ {
+			push(x)
+			push((h-1)*w + x)
+		}
+		for y := 0; y < h; y++ {
+			push(y * w)
+			push(y*w + w - 1)
+		}
+	})
+}
+
+// flood：从 seeds 给出的像素出发，沿 pass 为 true 的像素（4 连通）能走到的地方（起点本身也要 pass）。
+func flood(w, h int, pass []bool, seeds func(push func(int))) []bool {
 	seen := make([]bool, w*h)
 	stack := make([]int32, 0, 4096)
 	push := func(i int) {
@@ -127,14 +150,7 @@ func floodFromEdges(w, h int, pass []bool) []bool {
 			stack = append(stack, int32(i))
 		}
 	}
-	for x := 0; x < w; x++ {
-		push(x)
-		push((h-1)*w + x)
-	}
-	for y := 0; y < h; y++ {
-		push(y * w)
-		push(y*w + w - 1)
-	}
+	seeds(push)
 	for len(stack) > 0 {
 		i := int(stack[len(stack)-1])
 		stack = stack[:len(stack)-1]
@@ -225,7 +241,11 @@ func detectSkew(r *Raster) (angle float64, ok bool) {
 		}
 	}
 	a = math.Round(a*10) / 10
-	a = max(-skewRange, min(skewRange, a))
+	// 峰顶在范围的边上（离 ±15° 不到 skewEdge）：真正的峰多半在范围外——歪得超出 ±15°，或者是照片、图案的纹路（M21-2：整页
+	// 照片在这里测出 −15°），测不出。
+	if math.Abs(a) > skewRange-skewEdge {
+		return 0, false
+	}
 	if a == 0 {
 		a = 0 // 去掉 -0
 	}
@@ -356,6 +376,17 @@ const (
 	cropShadowEnd     = 0.90 // 纸边的阴影：亮度回到纸面的这个比例为止
 	cropMinRows       = 0.4  // 至少这么多比例的行（列）上有黑边，这条边才算有黑边
 	cropMaxScan       = 0.4  // 从边往里最多找这么远（图宽、高的比例）的纸边
+	// cropMaxFrame：黑边和图边之间可以隔着一圈不暗的边（扫描软件补的白框、扫描仪盖板的白边），最宽这么多（长边的千分之一，
+	// 缩小图上约 60 像素）。M21-2：真实扫描件的黑条外面普遍有 10～40 像素（缩小图上）的白框，原来要黑边贴着图边，都找不到。
+	cropMaxFrame = 25
+	// cropFrameCore：和图边隔着白框的黑边要真的黑，每条线上最暗的像素（中位数）不超过纸面的这个比例（M21-2：黑条、黑底板
+	// 0～0.25P；复印件底边的灰条、书口 0.31～0.48P，复印件底边的灰条上印着页码）。
+	cropFrameCore = 0.28
+	// cropGlyphMin、cropGlyphInk：框边切过的和黑边连着的一块算字（这条边不裁，[cropSide.cutsGlyph]）要横着至少这么多条线、
+	// 里面很暗的像素至少这么多，伸进纸面至少 minBorder（M21-2：压在黑条上的页码伸进纸面 20 多像素、很暗的像素一百多个；
+	// 黑条边上的毛刺只伸进几个像素）。
+	cropGlyphMin = 3
+	cropGlyphInk = 5
 )
 
 // detectCrop 在 r（转过、纠斜之后的缩小图）上找纸面：返回框 [x0, x1)×[y0, y1)（r 上的坐标）。outside 标出纠斜后角上补白的
@@ -378,60 +409,127 @@ func detectCrop(r *Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
 		return 0, 0, 0, 0, false
 	}
 	tb, tt, ts, tv := int(paper*cropBorderDark), int(paper*cropTextDark), int(paper*cropShadowEnd), int(paper*cropVeryDark)
+	tc := int(paper * cropFrameCore)
 	pass := make([]bool, w*h)
 	for i, v := range g {
 		pass[i] = int(v) < tb || (outside != nil && outside[i])
 	}
-	off := floodFromEdges(w, h, pass) // 纸外：黑边（含和它连着的阴影）、补白的角
-	dark := func(i int) bool { return off[i] && int(g[i]) < tb && (outside == nil || !outside[i]) }
+	dark := func(i int) bool { return int(g[i]) < tb && (outside == nil || !outside[i]) }
 
-	// 字的范围（框不能越过）：比 0.7P 暗、不在纸外的像素。
-	tx0, ty0, tx1, ty1 := w, h, 0, 0
-	for y := 0; y < h; y++ {
-		for x, v := range g[y*w : y*w+w] {
-			if int(v) < tt && !off[y*w+x] {
-				tx0, tx1 = min(tx0, x), max(tx1, x+1)
-				ty0, ty1 = min(ty0, y), max(ty1, y+1)
+	// 四条边。左：第 line 行从左往右第 k 个；右：从右往左；上、下同理。
+	sides := [4]cropSide{
+		{h, w, func(y, k int) int { return y*w + k }},
+		{h, w, func(y, k int) int { return y*w + w - 1 - k }},
+		{w, h, func(x, k int) int { return k*w + x }},
+		{w, h, func(x, k int) int { return (h-1-k)*w + x }},
+	}
+	long := max(w, h)
+	minBorder := max(3, (long*3+500)/1000)
+	frame := max(4, (long*cropMaxFrame+500)/1000)
+	var bands [4][]cropObs
+	found := false
+	for i, sd := range sides {
+		bands[i] = sd.band(pass, dark, g, tv, tc, minBorder, frame)
+		found = found || bands[i] != nil
+	}
+	if !found {
+		return 0, 0, 0, 0, false
+	}
+
+	// 纸外：和图边（或纠斜补白的角）连着的深色，加上找到的黑边（和图边隔着白框的也算）和它连着的深色。
+	off := flood(w, h, pass, func(push func(int)) {
+		for x := 0; x < w; x++ {
+			push(x)
+			push((h-1)*w + x)
+		}
+		for y := 0; y < h; y++ {
+			push(y * w)
+			push(y*w + w - 1)
+		}
+		for i, band := range bands {
+			for _, o := range band {
+				for k := o.start; k < o.pos; k++ {
+					push(sides[i].at(o.line, k))
+				}
+			}
+		}
+	})
+	// 字（框不能越过）：比 0.7P 暗、不在纸外的像素，上下左右至少有一个也是（孤立的一个像素是噪点：M21-2，白框里零星的噪点
+	// 原来会让整条边不裁）。
+	ink := func(i int) bool { return int(g[i]) < tt && !off[i] }
+	text := func(i int) bool {
+		x, y := i%w, i/w
+		return ink(i) && (x > 0 && ink(i-1) || x < w-1 && ink(i+1) || y > 0 && ink(i-w) || y < h-1 && ink(i+w))
+	}
+	var e [4]int
+	for i, band := range bands {
+		if band != nil {
+			e[i] = sides[i].edge(band, g, ts, sides[i].textLimit(band, text))
+		}
+	}
+	// 框边切过和黑边连着的字的，这条边不裁；不裁了以后框变大，别的边再看一遍。
+	glyphMax := max(8, long/25)
+	var seen []bool
+	for changed := true; changed; {
+		changed = false
+		for i := range e {
+			if e[i] == 0 {
+				continue
+			}
+			// 这条边在框里的那一段：左右两边是 [上, 下)，上下两边是 [左, 右)。
+			lo, hi := e[2], h-e[3]
+			if i >= 2 {
+				lo, hi = e[0], w-e[1]
+			}
+			if seen == nil {
+				seen = make([]bool, w*h)
+			} else {
+				clear(seen)
+			}
+			if sides[i].cutsGlyph(e[i], lo, hi, off, seen, g, tv, minBorder, glyphMax) {
+				e[i], changed = 0, true
 			}
 		}
 	}
-
-	minBorder := max(3, (max(w, h)*3+500)/1000)
-	edge := func(lines, length int, at func(line, k int) int, textLimit int) (int, bool) {
-		return sideEdge(lines, length, at, dark, off, g, tv, ts, minBorder, textLimit)
+	x0, y0, x1, y1 = e[0], e[2], w-e[1], h-e[3]
+	if x0 == 0 && y0 == 0 && x1 == w && y1 == h {
+		return 0, 0, 0, 0, false // 黑边都没法裁（找到了但会切到字）
 	}
-	var found bool
-	x0, y0, x1, y1 = 0, 0, w, h
-	// 左：第 line 行从左往右第 k 个；右：从右往左；上、下同理。textLimit 是这一侧字的最外沿到边的距离。
-	if e, ok := edge(h, w, func(y, k int) int { return y*w + k }, tx0); ok {
-		x0, found = e, true
-	}
-	if e, ok := edge(h, w, func(y, k int) int { return y*w + w - 1 - k }, w-tx1); ok {
-		x1, found = w-e, true
-	}
-	if e, ok := edge(w, h, func(x, k int) int { return k*w + x }, ty0); ok {
-		y0, found = e, true
-	}
-	if e, ok := edge(w, h, func(x, k int) int { return (h-1-k)*w + x }, h-ty1); ok {
-		y1, found = h-e, true
-	}
-	if !found || x1-x0 < w*3/10 || y1-y0 < h*3/10 {
+	if x1-x0 < w*3/10 || y1-y0 < h*3/10 {
 		return 0, 0, 0, 0, false
 	}
 	return x0, y0, x1, y1, true
 }
 
-// sideEdge 看一条边（lines 条线，每条从边往里 length 个像素，at 给出下标）：有没有黑边，有的话框的这条边离图边多远。
-func sideEdge(lines, length int, at func(line, k int) int, dark func(int) bool, off []bool, g []byte, veryDark,
-	shadowEnd, minBorder, textLimit int) (int, bool) {
+// cropSide 是图的一条边：lines 条线，每条从边往里 length 个像素，at 给出第 line 条线上离边第 k 个像素的下标。
+type cropSide struct {
+	lines, length int
+	at            func(line, k int) int
+}
+
+// cropObs 是一条线上的黑边：从离边 start 个像素到 pos（不含）是纸外，pos 是纸边。
+type cropObs struct{ line, start, pos int }
+
+// band 看这条边有没有黑边：有的话返回排成直线的那些线上的黑边（[cropSide.edge] 由它定框），没有为 nil。pass 是"纸外"的像素
+// （比 0.75P 暗、补白的角），dark 是其中真的暗的（不算补白的角）。
+func (sd cropSide) band(pass []bool, dark func(int) bool, g []byte, veryDark, coreDark, minBorder, frame int) []cropObs {
+	lines, length, at := sd.lines, sd.length, sd.at
 	scan := int(float64(length) * cropMaxScan)
 	maxTransition := max(4, length*cropMaxTransition/100)
-	type obs struct{ line, pos int }
-	var bordered []obs
+	var bordered []cropObs
 	valid := 0
 	for l := 0; l < lines; l++ {
-		k, dk := 0, 0
-		for k < scan && off[at(l, k)] {
+		// 先跳过图边上一圈不暗的边（白框，最多 frame 个像素），再往里连着的都是纸外。
+		start := 0
+		for start < min(frame, scan) && !pass[at(l, start)] {
+			start++
+		}
+		if start == min(frame, scan) {
+			valid++ // 这条线上没有黑边
+			continue
+		}
+		k, dk := start, 0
+		for k < scan && pass[at(l, k)] {
 			if dark(at(l, k)) {
 				dk++
 			}
@@ -445,22 +543,18 @@ func sideEdge(lines, length int, at func(line, k int) int, dark func(int) bool, 
 			continue
 		}
 		// 纸边要陡：离纸边 maxTransition 以内有很暗（< 0.5P）的像素。书脊、折痕的阴影是慢慢变暗的，不算黑边。
-		sharp := false
-		for j := k - 1; j >= max(0, k-maxTransition); j-- {
+		for j := k - 1; j >= max(start, k-maxTransition); j-- {
 			if i := at(l, j); dark(i) && int(g[i]) < veryDark {
-				sharp = true
+				bordered = append(bordered, cropObs{l, start, k})
 				break
 			}
 		}
-		if sharp {
-			bordered = append(bordered, obs{l, k})
-		}
 	}
 	if valid < lines*3/10 || len(bordered) < max(8, int(cropMinRows*float64(valid))) {
-		return 0, false
+		return nil
 	}
 	// 纸边要是一条直线：pos = a + b·line，斜率取相隔半数的两点的斜率的中位数、截距取中位数（角上转到另一条边的线不影响），
-	// 残差的中位数要小；框的这条边取直线附近的那些线上纸边位置的 90% 分位（偏里）。
+	// 残差的中位数要小；留下直线附近的那些线。
 	n := len(bordered)
 	half := n / 2
 	slopes := make([]float64, 0, n-half)
@@ -482,34 +576,114 @@ func sideEdge(lines, length int, at func(line, k int) int, dark func(int) bool, 
 	}
 	medRes := median(res)
 	if medRes > int64(max(2, length/200)) {
-		return 0, false
+		return nil
 	}
-	var pos []int64
 	inliers := bordered[:0:0]
 	for i, o := range bordered {
 		if res[i] <= max(3, 3*medRes) {
-			pos = append(pos, int64(o.pos))
 			inliers = append(inliers, o)
 		}
+	}
+	// 和图边隔着白框的，要真的黑：每条线上黑边里最暗的像素，中位数不超过 coreDark（扫描仪盖板、书外的黑底）。灰的条（复印件
+	// 的边、书口）上可能印着页码，不裁（M21-2）。
+	starts, cores := make([]int, len(inliers)), make([]int, len(inliers))
+	for i, o := range inliers {
+		starts[i], cores[i] = o.start, 255
+		for k := o.start; k < o.pos; k++ {
+			cores[i] = min(cores[i], int(g[at(o.line, k)]))
+		}
+	}
+	if median(starts) > 0 && median(cores) > coreDark {
+		return nil
+	}
+	return inliers
+}
+
+// cutsGlyph：框的这条边（离图边 e，框里的一段是第 [lo, hi) 条线）切过一个和黑边连着的字（压在黑条上的页码……）。从框边上
+// 纸外的像素往里，沿纸外的像素（4 连通，只看框里）连成块：有一块伸进纸面至少 minReach 个像素、横着至少 cropGlyphMin 条线、
+// 里面比 0.5P 还暗的像素至少 cropGlyphInk 个，长宽都不超过 glyphMax（字的大小；更大的是另一条边的黑边、底板），而且不碰到
+// 框的角（角上连着的是另一条边的黑条）时为 true。字和黑条连在一起，分不出字在黑条里的那一半，所以这条边不裁（M21-2）。
+func (sd cropSide) cutsGlyph(e, lo, hi int, off, seen []bool, g []byte, veryDark, minReach, glyphMax int) bool {
+	if e >= sd.length {
+		return false
+	}
+	type pt struct{ line, k int }
+	var stack []pt
+	for l := lo; l < hi; l++ {
+		i := sd.at(l, e)
+		if !off[i] || seen[i] {
+			continue
+		}
+		seen[i] = true
+		first, last, reach, ink := l, l, e, 0
+		stack = append(stack[:0], pt{l, e})
+		for len(stack) > 0 {
+			p := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			first, last, reach = min(first, p.line), max(last, p.line), max(reach, p.k)
+			if p.k > e && int(g[sd.at(p.line, p.k)]) < veryDark {
+				ink++
+			}
+			for _, q := range [4]pt{{p.line - 1, p.k}, {p.line + 1, p.k}, {p.line, p.k - 1}, {p.line, p.k + 1}} {
+				if q.line < lo || q.line >= hi || q.k < e || q.k >= sd.length {
+					continue
+				}
+				if i := sd.at(q.line, q.k); off[i] && !seen[i] {
+					seen[i] = true
+					stack = append(stack, q)
+				}
+			}
+		}
+		if first > lo && last < hi-1 && reach-e >= minReach && last-first+1 >= cropGlyphMin && ink >= cropGlyphInk &&
+			last-first < glyphMax && reach-e < glyphMax {
+			return true
+		}
+	}
+	return false
+}
+
+// textLimit 是这一侧离边最近的字到边的距离。有黑边的线上黑边外面（白框里）的不算：那是纸外的东西（M21-2）。
+func (sd cropSide) textLimit(band []cropObs, text func(int) bool) int {
+	skip := make([]int, sd.lines)
+	for _, o := range band {
+		skip[o.line] = o.start
+	}
+	best := sd.length
+	for l := 0; l < sd.lines; l++ {
+		for k := skip[l]; k < best; k++ {
+			if text(sd.at(l, k)) {
+				best = k
+				break
+			}
+		}
+	}
+	return best
+}
+
+// edge 是框的这条边离图边多远：黑边上纸边位置的 90% 分位（偏里），再往里跳过纸边的阴影，但不越过字（字离这条边 textLimit）。
+func (sd cropSide) edge(band []cropObs, g []byte, shadowEnd, textLimit int) int {
+	pos := make([]int64, len(band))
+	for i, o := range band {
+		pos[i] = int64(o.pos)
 	}
 	slices.Sort(pos)
 	e := int(pos[len(pos)*9/10])
 	// 纸边的阴影：从纸边往里，亮度回到 0.9P 为止（各线取中位数，最多 2% 的长度）。
-	maxShadow := max(2, length/50)
-	sh := make([]int64, 0, len(inliers))
-	for _, o := range inliers {
+	maxShadow := max(2, sd.length/50)
+	sh := make([]int64, 0, len(band))
+	for _, o := range band {
 		k := 0
-		for k < maxShadow && e+k < length && int(g[at(o.line, e+k)]) < shadowEnd {
+		for k < maxShadow && e+k < sd.length && int(g[sd.at(o.line, e+k)]) < shadowEnd {
 			k++
 		}
 		sh = append(sh, int64(k))
 	}
 	e += int(median(sh)) + 1
-	// 不越过字：字离这条边 textLimit，框至少留 2 个像素。
+	// 不越过字：框至少留 2 个像素。
 	if textLimit-2 < e {
 		e = max(0, textLimit-2)
 	}
-	return e, true
+	return e
 }
 
 // Detector 是这张缩小图上的自动检测（[Detector] 的实现）。转过、纠斜、弯曲矫正之后的图和图外掩码按（方向, 角度, 网格）
@@ -593,7 +767,7 @@ func (d *previewDetector) DetectDeskew(deg int) (float64, bool) {
 	a, aok, mixed := chooseSkew(angle, ok, ts)
 	if log := d.p.env.log; mixed && log != nil {
 		log.Info("自动纠斜：文字框和投影法测得不一样", "text", ts.Angle, "n", ts.N, "lines", ts.FromLines,
-			"strong", ts.Strong, "projection", angle, "use", a)
+			"strong", ts.Strong, "projection", angle, "use", a, "ok", aok)
 	}
 	return a, aok
 }

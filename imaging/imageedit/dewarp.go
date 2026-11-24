@@ -12,7 +12,7 @@ package imageedit
 //
 // 检测（[detectDewarp]，长边 2400 的缩小图上，在转过、纠斜之后的图上测）：宁可测不出，不把没弯的页拉坏。
 //  1. 取字同自动纠斜（[textMask]、只留字大小的连通块），字高 em 取连通块高度的 dewarpEmQ 分位；很小的块（噪点、阴影里的斑）
-//     不要。块不到 dewarpMinBlobs 个、墨超过 dewarpMaxInk% 测不出。
+//     不要。块不到 dewarpMinBlobs 个、墨超过 dewarpMaxInk%、em 不到 dewarpMinEm 像素（字太小，行中心量不准）测不出。
 //  2. 连成行：每行像素里相隔不超过 dewarpSmear 个 em 的墨连起来（横着抹），8 连通分块；太厚（每列厚度的中位数 >
 //     dewarpMaxThick 个 em：几行连在一起、竖排、图）的块不算。块里每列的上沿、下沿按 1 个 em 一段取中位数，中点是这一段的
 //     行中心（太薄的列——标点、一横——不算）。被标点隔开的几段（相隔不到 dewarpLink 个 em、接口处的中心差不到 dewarpLinkDY
@@ -20,19 +20,23 @@ package imageedit
 //     个 em、或不到最长那行 dewarpMinFrac 的行不用（表格里一格格的字、标题、段末的短行）。
 //  3. 去掉整页的倾斜（[dewarpDetilt]：各行局部斜率最集中的值），每行的目标高度 T 取它各段中心的中位数，位移 = 中心 − T。
 //  4. 拟合网格：网格点的值用最小二乘拟合各行的位移（基函数就是生成时的插值），加上相邻网格点二阶差分（平滑）和一阶差分
-//     （没有字的地方——书脊旁、页边、两页之间——平着延续）的惩罚；稳健：残差超过 dewarpOutlierK 倍均方根的去掉再拟合，共三遍。
+//     （没有字的地方——书脊旁、两页之间——平着延续）的惩罚；有字的范围（最左、最右的段，最上、最下的行）外面的相邻网格点之间
+//     一阶差分的惩罚是 dewarpHoldOut（拉平，页边不外推：M21-2，原来按二阶差分顺着往外延，平扫的页上页边被挪 1～2 mm、
+//     表格页的角被拉起 2% 图高）；稳健：残差超过 dewarpOutlierK 倍均方根的去掉再拟合，共三遍。
 //     拟合完把不超过 dewarpMaxTilt（0.3°）的倾斜加回去（矫正后的行是水平的）；更歪的不加，网格里随 x 线性变的部分（倾斜估得
 //     不准剩下的）也去掉：只拉弯、不拉斜，不然竖笔画被错切、字成斜体。
 //  5. 测不出（null，[dewarpDetail] 给出是哪一条）：行不到 dewarpMinLines；相邻行的间距不在 dewarpMinPitch～dewarpMaxPitch 个
 //     em（竖排的字排整齐了也连成"行"但只隔一个字距；表格、照片的纹路隔得远）；离群的超过 dewarpMaxOutliers%；有邻行的行不到
 //     dewarpMinPaired%；用上下邻行预测的位移误差超过位移的 dewarpMaxNeighbor 倍（相邻行弯得不一样：手写、图案）；残差超过弯曲
 //     幅度的 dewarpMaxResidual 倍；行本来就直：弯曲幅度（拟合值去掉平面 a + b·x + c·y——倾斜、整体挪动和缩放——之后的
-//     dewarpBendPct% 分位）< dewarpMinBend（图高的万分之一）。
+//     dewarpBendPct% 分位）< dewarpMinBend（图高的万分之一），或不到 dewarpMinBendEm 个 em（M21-2：真实的平扫页上行中心有
+//     0.1～0.15 em 的起伏，原来 12 页被当成弯的）。
 //
 // 检测用浮点（最小二乘、Cholesky 分解），arm64 上编译器会把乘加融合成一条指令（FMA），x86 上不会，所以不同 CPU 上临界的页
 // 可能差一点（测得出、测不出，或网格差 1）；保存时按记下的网格生成（整数），是确定的。
 //
-// 参数是在合成的书页扫描件上调的（M14-2a），拿到真实扫描件后重调这些常量。
+// 参数是在合成的书页扫描件上调的（M14-2a）；M21-2 在用户的真实扫描件（一卷档案 202 页，都是平扫的）上加了页边不外推、
+// dewarpMinBendEm，提高了 dewarpMinEm。弯的书页还没有真实样本（M21-5）。
 
 import (
 	"cmp"
@@ -66,10 +70,12 @@ const (
 	// 取字（1）
 	dewarpEmQ      = 0.80 // 字高 em 是字块高度的这个分位
 	dewarpEmMinPix = 6    // 算字高的块至少这么多像素
-	dewarpMinEm    = 5    // em 至少这么多像素（字太小测不出）
-	dewarpMinBlobs = 50   // 字块至少这么多个
-	dewarpMaxInk   = 30   // 墨最多占全图的这个百分比
-	dewarpMinBlob  = 0.2  // 连行的块（外接框的长边）至少这么多个 em（更小的是噪点、阴影里的斑）
+	// dewarpMinEm：em 至少这么多像素（字太小测不出：行中心差 1 像素就是 0.15 em，量不准）。M21-2 从 5 提高：超长折页缩到长边
+	// 2400 后字高 7 像素，误测成弯的。
+	dewarpMinEm    = 8
+	dewarpMinBlobs = 50  // 字块至少这么多个
+	dewarpMaxInk   = 30  // 墨最多占全图的这个百分比
+	dewarpMinBlob  = 0.2 // 连行的块（外接框的长边）至少这么多个 em（更小的是噪点、阴影里的斑）
 
 	// 连成行（2）
 	dewarpSmear         = 1.5  // 横着抹：相隔不超过这么多个 em 的墨连起来
@@ -98,6 +104,7 @@ const (
 	dewarpSmoothX      = 0.005  // 横向二阶差分的惩罚（相对每个网格点平均的观测数）
 	dewarpSmoothY      = 0.05   // 竖向二阶差分的惩罚
 	dewarpHold         = 0.0005 // 一阶差分的惩罚（没有字的地方往外延续）
+	dewarpHoldOut      = 0.3    // 有字的范围外（页边、行的两头外面、第一行上面、最后一行下面）一阶差分的惩罚：拉平，不外推（M21-2）
 	dewarpFitPasses    = 3      // 稳健拟合的遍数
 	dewarpOutlierK     = 3      // 残差超过这么多倍均方根的算离群
 	dewarpOutlierFloor = 0.15   // 离群的残差至少这么多个 em
@@ -115,6 +122,7 @@ const (
 	dewarpMaxResidual  = 0.35 // 残差的均方根最多是弯曲幅度的这么多倍
 	dewarpBendPct      = 99   // 弯曲幅度取偏离的这个百分位
 	dewarpMinBend      = 12   // 弯曲幅度（去掉倾斜、整体挪动之后的最大偏离）至少这么多（图高的万分之一）
+	dewarpMinBendEm    = 0.25 // 弯曲幅度还要至少是字高的这么多倍（M21-2：平扫的页行中心的起伏有 0.1～0.15 em，不算弯）
 	// dewarpMaxTilt：测出的整页倾斜不超过这么多度才加回网格（纠斜之后剩下的、批量里不到 0.3° 不纠的）。
 	dewarpMaxTilt = DeskewMin
 )
@@ -597,6 +605,7 @@ type dewarpStats struct {
 	pitch     float64 // 相邻行的间距（中位数，em 的倍数）
 	res       float64 // 残差的均方根（图高的万分之一）
 	bend      float64 // 网格去掉平面（倾斜、整体的上下挪和缩放）之后的最大偏离（同上，在有字的地方取）
+	bendEm    float64 // 同 bend，按字高 em 算
 	pairs     int     // 有邻行的行数
 	nbErr     float64 // 用邻行预测的误差的均方根（图高的万分之一）
 	nbSig     float64 // 位移的均方根
@@ -611,7 +620,7 @@ func (st *dewarpStats) reject(lines int) string {
 		return dewarpOutliers
 	case st.pairs*100 < lines*dewarpMinPaired:
 		return dewarpUnpaired
-	case st.bend < dewarpMinBend:
+	case st.bend < dewarpMinBend || st.bendEm < dewarpMinBendEm:
 		return dewarpStraight
 	case st.res > dewarpMaxResidual*st.bend:
 		return dewarpPoorFit
@@ -756,6 +765,14 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 		}
 	}
 	st.obs = len(data)
+	// 有字的范围（网格坐标）：各行最左、最右一段的横坐标，最上、最下一行的目标高度。范围外的网格点拉平（[dewarpSolve]）。
+	span := dewarpSpan{ulo: math.Inf(1), uhi: math.Inf(-1), vlo: math.Inf(1), vhi: math.Inf(-1)}
+	for _, l := range lines {
+		span.ulo = min(span.ulo, (l.xs[0]+0.5)/float64(w)*float64(cols-1))
+		span.uhi = max(span.uhi, (l.xs[len(l.xs)-1]+0.5)/float64(w)*float64(cols-1))
+		span.vlo = min(span.vlo, (l.t+0.5)/H*float64(rows-1))
+		span.vhi = max(span.vhi, (l.t+0.5)/H*float64(rows-1))
+	}
 	fitted := func(g []float64, o *dewarpObs) float64 {
 		f := 0.0
 		for p := 0; p < 16; p++ {
@@ -768,7 +785,7 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 	floor := dewarpOutlierFloor * em / H * 10000
 	for pass := 0; pass < dewarpFitPasses; pass++ {
 		var ok bool
-		if g, ok = dewarpSolve(data, cols, rows); !ok {
+		if g, ok = dewarpSolve(data, cols, rows, span); !ok {
 			return nil, st, dewarpNoSolve
 		}
 		var ss float64
@@ -821,6 +838,7 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 		}
 		slices.Sort(dev)
 		st.bend = dev[len(dev)*dewarpBendPct/100]
+		st.bendEm = st.bend * H / 10000 / em
 	}
 	// 把不超过 dewarpMaxTilt 的倾斜加回去（矫正后的行是水平的）：网格点 i 在 x = i / (cols − 1) × 宽 − ½ 处（插值能原样还原
 	// 直线）。更歪的（没纠斜的页）不加：加回去是竖直方向的错切，竖笔画跟着斜了、字成了斜体——只拉弯，不拉斜；倾斜估得不准
@@ -899,8 +917,16 @@ func dewarpSlopeMode(v []float64) float64 {
 	return sum / float64(cnt)
 }
 
-// dewarpSolve 是网格的最小二乘：观测（不算离群的）加上平滑的惩罚（见文件开头的 4）。
-func dewarpSolve(data []dewarpObs, cols, rows int) ([]float64, bool) {
+// dewarpSpan 是有字的范围（网格坐标：横着 [ulo, uhi]、竖着 [vlo, vhi]）。
+type dewarpSpan struct{ ulo, uhi, vlo, vhi float64 }
+
+// outX、outY：网格点 a、a+1 之间整段在有字的范围外面（横着、竖着）。
+func (s dewarpSpan) outX(a int) bool { return float64(a+1) <= s.ulo || float64(a) >= s.uhi }
+func (s dewarpSpan) outY(a int) bool { return float64(a+1) <= s.vlo || float64(a) >= s.vhi }
+
+// dewarpSolve 是网格的最小二乘：观测（不算离群的）加上平滑的惩罚（见文件开头的 4）；span 外的相邻网格点之间按 dewarpHoldOut
+// 拉平（页边、行的两头外面不外推）。
+func dewarpSolve(data []dewarpObs, cols, rows int, span dewarpSpan) ([]float64, bool) {
 	n := cols * rows
 	A := make([]float64, n*n)
 	b := make([]float64, n)
@@ -940,10 +966,18 @@ func dewarpSolve(data []dewarpObs, cols, rows int) ([]float64, bool) {
 				add(dewarpSmoothY, []int{i, i + cols, i + 2*cols}, []float64{1, -2, 1})
 			}
 			if x+1 < cols {
-				add(dewarpHold, []int{i, i + 1}, []float64{1, -1})
+				lam := dewarpHold
+				if span.outX(x) {
+					lam = dewarpHoldOut
+				}
+				add(lam, []int{i, i + 1}, []float64{1, -1})
 			}
 			if y+1 < rows {
-				add(dewarpHold, []int{i, i + cols}, []float64{1, -1})
+				lam := dewarpHold
+				if span.outY(y) {
+					lam = dewarpHoldOut
+				}
+				add(lam, []int{i, i + cols}, []float64{1, -1})
 			}
 		}
 	}

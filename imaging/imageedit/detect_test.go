@@ -76,6 +76,12 @@ func TestDetectSkew(t *testing.T) {
 			t.Errorf("歪 %.1f°：测出 %.1f°（%v）", a, got, ok)
 		}
 	}
+	// 歪得超出 ±15°：峰顶在范围的边上，不当成 15°（M21-2）。
+	far := fillRaster(900, 1250, 3, 245)
+	textPage(far, 0, 0, 900, 1250, 7)
+	if a, ok := detectSkew(deskew(far, -19)); ok {
+		t.Errorf("歪 19°（超出范围）不该测出：%.1f°", a)
+	}
 	blank := fillRaster(900, 1250, 1, 240)
 	rng := rand.New(rand.NewSource(3))
 	for i := range blank.Pix {
@@ -152,6 +158,35 @@ func TestDetectCrop(t *testing.T) {
 	if c == nil || c.X < 100 || c.X > 118 || c.Y < 100 || c.Y > 118 || c.X+c.W > 1000 || c.X+c.W < 982 ||
 		c.Y+c.H > 1350 || c.Y+c.H < 1332 {
 		t.Fatalf("底板上的纸：框 %+v", c)
+	}
+}
+
+// 黑边和图边之间隔着一圈白框（扫描软件补的，M21-2）：照样找得到，框住纸面；黑条上压着页码（伸进纸面）时那条边不裁；
+// 只有白框、没有黑条的不裁。
+func TestDetectCropFrame(t *testing.T) {
+	const w, h = 960, 1290
+	page := func(glyph bool) *Raster {
+		r := fillRaster(w, h, 3, 252)
+		textPage(r, 26, 0, w-26, h-24, 11)
+		rect(r, 12, 0, 26, h, 20, 20, 20)     // 左边：12 像素白框、14 像素黑条
+		rect(r, 0, h-24, w, h-10, 20, 20, 20) // 下边：10 像素白框、14 像素黑条
+		if glyph {
+			rect(r, 470, h-60, 486, h-18, 20, 20, 20) // 页码压在下边的黑条上
+		}
+		return r
+	}
+	x0, y0, x1, y1, ok := detectCrop(page(false), nil)
+	if !ok || x0 < 26 || x0 > 26+12 || y0 != 0 || x1 != w || y1 > h-24 || y1 < h-24-12 {
+		t.Fatalf("隔着白框的黑条：框 (%d,%d)-(%d,%d) %v", x0, y0, x1, y1, ok)
+	}
+	x0, y0, x1, y1, ok = detectCrop(page(true), nil)
+	if !ok || x0 < 26 || x0 > 26+12 || y1 != h {
+		t.Fatalf("黑条上压着页码：框 (%d,%d)-(%d,%d) %v，下边应不裁", x0, y0, x1, y1, ok)
+	}
+	plain := fillRaster(w, h, 3, 252)
+	textPage(plain, 12, 10, w-24, h-20, 11)
+	if _, _, _, _, ok := detectCrop(plain, nil); ok {
+		t.Fatal("只有白框不该给框")
 	}
 }
 

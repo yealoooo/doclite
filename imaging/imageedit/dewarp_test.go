@@ -131,8 +131,9 @@ func gridShear(d *Dewarp, w, h int, x0, x1, y0, y1 float64) float64 {
 	return b
 }
 
-// 检测：画的书页在书脊（左边）旁弯了，测出的网格和画的位移差不到 2 像素，按它生成后行是直的；没弯的、歪了一点没弯的、
-// 竖排、空白、每行各弯各的页测不出（看是哪一条挡的）。弯页歪着、没纠斜：不超过 0.3° 的倾斜一起拉平，更歪的只拉弯、不错切。
+// 检测：画的书页在书脊（左边）旁弯了，测出的网格和画的位移差不到 2 像素，按它生成后行是直的；没弯的、弯得很少的
+// （M21-2）、歪了一点没弯的、竖排、空白、每行各弯各的页测不出（看是哪一条挡的）。弯页歪着、没纠斜：不超过 0.3° 的倾斜
+// 一起拉平，更歪的只拉弯、不错切。
 func TestDetectDewarp(t *testing.T) {
 	bend := func(x, y float64) float64 { return 22 * math.Exp(-x/150) * (y - 650) / 650 }
 	page := bentPage(1, bend)
@@ -173,6 +174,8 @@ func TestDetectDewarp(t *testing.T) {
 		why  []string
 	}{
 		{"没弯的", bentPage(2, func(x, y float64) float64 { return 0 }), []string{dewarpStraight}},
+		{"弯得很少（不到 0.25 个字高）", bentPage(7, func(x, y float64) float64 { return 8 * math.Exp(-x/150) * (y - 650) / 650 }),
+			[]string{dewarpStraight}},
 		{"歪 0.25°", deskew(bentPage(3, func(x, y float64) float64 { return 0 }), 0.25), []string{dewarpStraight}},
 		{"竖排", docPage(true, 4), []string{dewarpBadPitch, dewarpFewLines}},
 		{"空白", plain(1000, 1400, 240), []string{dewarpNoText, dewarpFewBlobs}},
@@ -205,6 +208,42 @@ func TestDetectDewarp(t *testing.T) {
 				break
 			}
 		}
+	}
+}
+
+// 页边不外推（M21-2）：字只在右边七成，弯在字的左头；网格在字左边（页边）拉平，不顺着弯往外延；有字的地方照样拉直。
+func TestDewarpNoExtrapolation(t *testing.T) {
+	bend := func(x, y float64) float64 { return 22 * math.Exp(-(x-250)/150) * (y - 650) / 650 }
+	r := plain(1000, 1400, 245)
+	rng := rand.New(rand.NewSource(8))
+	for line := 0; line < 26; line++ {
+		for cell := 0; cell < 26; cell++ {
+			x, y := 250+cell*26, 100+line*44
+			hanzi(r, x, y+int(math.Round(bend(float64(x+11), float64(y+11)))), rng)
+		}
+	}
+	g := detectDewarp(r)
+	if g == nil {
+		t.Fatal("没测出")
+	}
+	// 字从 x≈250 起（网格坐标约 6.2）：0～6 号网格点之间都在字外，值和 6 号的差不多（差不到图高的万分之五；原来顺着弯
+	// 往外延，差到八十多）。
+	for j := 0; j < g.Rows; j++ {
+		for i := 0; i < 6; i++ {
+			if d := g.DY[j*g.Cols+i] - g.DY[j*g.Cols+6]; d < -5 || d > 5 {
+				t.Fatalf("第 %d 行第 %d 个网格点 %d，字边上的是 %d：页边外推了", j, i, g.DY[j*g.Cols+i], g.DY[j*g.Cols+6])
+			}
+		}
+	}
+	var worst float64
+	for line := 0; line < 26; line++ {
+		for cell := 0; cell < 26; cell += 2 {
+			x, y := float64(250+cell*26+11), float64(100+line*44+11)
+			worst = max(worst, math.Abs(gridShift(g, r.W, r.H, x, y)-bend(x, y)))
+		}
+	}
+	if worst > 3.5 {
+		t.Fatalf("有字的地方测出的位移和画的最多差 %.1f 像素", worst)
 	}
 }
 

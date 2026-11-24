@@ -81,7 +81,8 @@ func TestTextSkew(t *testing.T) {
 	}
 }
 
-// 纠斜的判定（M18-2）：文字框测不出用投影法的，投影法测不出用文字框的；一致用投影法的；不一致时文字框有把握才用它的。
+// 纠斜的判定（M18-2）：文字框测不出用投影法的，投影法测不出用文字框的；一致用投影法的；不一致时文字框有把握才用它的；
+// 没把握的文字行（至少 3 行）差 2° 以上时测不出，连线的不否决（M21-2）。
 func TestChooseSkew(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -97,6 +98,8 @@ func TestChooseSkew(t *testing.T) {
 		{"一致", 1.3, true, textSkewResult{Angle: 1.7, N: 9, OK: true, Strong: true, FromLines: true}, 1.3, true, false},
 		{"不一致、文字框有把握", 1.3, true, textSkewResult{Angle: -0.2, N: 9, OK: true, Strong: true, FromLines: true}, -0.2, true, true},
 		{"不一致、文字框没把握", 1.3, true, textSkewResult{Angle: -0.2, N: 2, OK: true, FromLines: true}, 1.3, true, true},
+		{"差 2° 以上、文字行没把握", 4, true, textSkewResult{Angle: 0, N: 13, OK: true, FromLines: true}, 0, false, true},
+		{"差 2° 以上、只有连线", 4, true, textSkewResult{Angle: 0, N: 13, OK: true}, 4, true, true},
 	} {
 		a, ok, mix := chooseSkew(tc.angle, tc.ok, tc.ts)
 		if a != tc.want || ok != tc.wantOK || mix != tc.mix {
