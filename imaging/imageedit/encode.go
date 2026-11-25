@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"image"
+	"image/color"
 	"image/jpeg"
 	"image/png"
 	"io"
@@ -86,27 +87,44 @@ func (o Output) ColorMode() imagehdr.ColorMode {
 	return imagehdr.ColorColor
 }
 
-// Encode 按输出格式编码 r（r.Ch 要等于 out.Channels()）。img 是 r.Image()（彩色的 JPEG、PNG 要用；
-// 调用方已经有了时传进来，免得再复制一份），可以为 nil。dpi 为 0 表示不写。meta 是原图的 ICC 和 EXIF（[ReadMeta]；
-// ICC 和结果的颜色不一样时不写）。
-func Encode(r *Raster, img image.Image, out Output, dpi int, meta Meta) ([]byte, error) {
+// Encode 按输出格式编码 r（r.Ch 要等于 out.Channels()）。彩色的 JPEG 就地把 r 换成 YCbCr（[yCbCrInPlace]，不另占整张的内存），
+// 之后 r 不能再用；别的不改 r。dpi 为 0 表示不写。meta 是原图的 ICC 和 EXIF（[ReadMeta]；ICC 和结果的颜色不一样时不写）。
+func Encode(r *Raster, out Output, dpi int, meta Meta) ([]byte, error) {
 	if r.Ch != out.Channels() {
 		return nil, fmt.Errorf("图是 %d 个通道，输出要 %d 个", r.Ch, out.Channels())
 	}
 	meta = meta.forOutput(out)
-	if out.Bilevel {
+	switch {
+	case out.Bilevel:
 		return encodeG4TIFF(r, dpi, meta)
-	}
-	if out.Format == imagehdr.TIFF {
+	case out.Format == imagehdr.TIFF:
 		return encodeTIFF(r, dpi, meta)
+	case out.Format == imagehdr.JPEG && r.Ch == 3:
+		return encodeJPEG(yCbCrInPlace(r), JPEGQuality, dpi, meta)
+	case out.Format == imagehdr.JPEG:
+		return encodeJPEG(r.Image(), JPEGQuality, dpi, meta)
 	}
-	if img == nil {
-		img = r.Image()
-	}
-	if out.Format == imagehdr.JPEG {
-		return encodeJPEG(img, JPEGQuality, dpi, meta)
-	}
-	return encodePNG(img, dpi, meta)
+	return encodePNG(r.Image(), dpi, meta)
+}
+
+// yCbCrInPlace 把 RGB 的 r 就地换成 JPEG 编码器的快速路径认的 *image.YCbCr（4:4:4）：每行原地改成一行 Y、一行 Cb、一行 Cr
+// （三个平面共用 r.Pix，行距都是 3W），只用每段一行的临时缓冲（M21：原来先复制成整张 RGBA，每像素多 4 字节）。每个像素用
+// color.RGBToYCbCr 换算，和编码器从 *image.RGBA 换算的一样；4:2:0 的抽样（2×2 取平均、边上重复最后一个像素）编码器两条路径
+// 都按像素做，所以编出来的字节和从 RGBA 编的一样。
+func yCbCrInPlace(r *Raster) *image.YCbCr {
+	w := r.W
+	parallelRows(r.H, func(y0, y1 int) {
+		tmp := make([]byte, 3*w)
+		for y := y0; y < y1; y++ {
+			row := r.Pix[y*3*w : (y+1)*3*w]
+			copy(tmp, row)
+			for x := range w {
+				row[x], row[w+x], row[2*w+x] = color.RGBToYCbCr(tmp[3*x], tmp[3*x+1], tmp[3*x+2])
+			}
+		}
+	})
+	return &image.YCbCr{Y: r.Pix, Cb: r.Pix[w:], Cr: r.Pix[2*w:], YStride: 3 * w, CStride: 3 * w,
+		SubsampleRatio: image.YCbCrSubsampleRatio444, Rect: image.Rect(0, 0, w, r.H)}
 }
 
 // EncodePreview 把预览图编成 JPEG（质量 85；黑白的原图也是灰度 JPEG）。

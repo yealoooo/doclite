@@ -46,20 +46,19 @@ func (e *Env) Open(path string) (*Source, error) {
 // 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有每像素 1 字节：彩色的亮度，或灰度在复制过的图上另写的新图；二值化
 // （M21-4）另有每像素 1 字节：按纸色归一后的亮度；文字增强（M18-4b）另有每像素 2 字节（笔画深浅、挨着印章色）和给模型的缩小图，
 // 模型自己的内存 textModelMem 不归 Go 的垃圾回收管，单算、不 ×2）
-// → 编码：JPEG、PNG 彩色要一份
-// RGBA（4·px，封面也用它）加输出（约 R），TIFF 是 R 加各条带和拼好的文件（约 2R，封面的 RGBA 在编码之前用完）。取最大的
+// → 编码：R 加输出（约 R；彩色 JPEG 就地换成 YCbCr，M21），PNG 彩色另要一份 RGBA（4·px），TIFF 是 R 加各条带和拼好的文件
+// （约 2R；封面直接读 R，不复制）。取最大的
 // 那段 ×2（Go 的垃圾回收留的余量）+ 16 MB，和边长成正比的缓冲超出 16 MB 的部分另加（M19-5）。
 func (s *Source) Estimate(out Output, st Settings) int64 {
 	px := min(int64(s.Info.Width)*int64(s.Info.Height), 1<<40)
 	work := px * int64(workChannels(s.Info, st))
 	r := px * int64(out.Channels())
-	var conv int64
-	if !out.Gray {
-		conv = 4 * px
-	}
-	encode := r + conv + r
-	if out.Format == imagehdr.TIFF && !out.Bilevel {
-		encode = r + max(conv, 2*r)
+	encode := r + r
+	switch {
+	case out.Format == imagehdr.TIFF && !out.Bilevel:
+		encode = r + 2*r
+	case out.Format == imagehdr.PNG && !out.Gray:
+		encode = r + 4*px + r
 	}
 	geo := 2 * work
 	var clean, model int64
@@ -231,8 +230,8 @@ const (
 type GenerateOptions struct {
 	// Progress 在每个阶段开始时调用（可为 nil）。
 	Progress func(phase string)
-	// Cover 在生成之后、编码之前调用，拿到生成的图（灰度 *image.Gray、彩色 *image.RGBA；1 位黑白输出时是二值化后的
-	// 灰度图），这时还占着内存预算（客户端用它生成封面）。可为 nil。
+	// Cover 在生成之后、编码之前调用，拿到生成的图（灰度 *image.Gray、彩色 *imgdecode.RGB，都不复制像素，只在调用期间
+	// 有效：编码彩色 JPEG 时就地改掉；1 位黑白输出时是二值化后的灰度图），这时还占着内存预算（客户端用它生成封面）。可为 nil。
 	Cover func(img image.Image)
 	// Prepare（可为 nil）在解码之后、生成之前调用，拿到预览用的缩小图（长边 PreviewLongEdge，和 [Env.LoadPreview] 得到的
 	// 逐像素一样，所以在它上面自动测的结果和修图窗口里一样），返回最终的参数（批量处理：合并、自动测）。返回错误时不再生成
@@ -317,23 +316,13 @@ func (e *Env) Generate(ctx context.Context, path string, st Settings, opt Genera
 		runtime.GC()
 	}
 
-	var img image.Image
-	if opt.Cover != nil || !(out.Gray || out.Format == imagehdr.TIFF) {
-		img = r.Image()
-	}
 	if opt.Cover != nil {
 		progress(PhaseCover)
-		opt.Cover(img)
-	}
-	if out.Format == imagehdr.TIFF && !out.Gray && img != nil {
-		img = nil // TIFF 直接从 r 写，封面用的 RGBA 先放掉
-		if big {
-			runtime.GC()
-		}
+		opt.Cover(r.view())
 	}
 	progress(PhaseEncoding)
 	t = time.Now()
-	data, err := Encode(r, img, out, p.DPI, ReadMeta(path, s.Info.Format))
+	data, err := Encode(r, out, p.DPI, ReadMeta(path, s.Info.Format))
 	if err != nil {
 		return nil, &Error{Code: string(imgdecode.KindIO), Msg: err.Error()}
 	}

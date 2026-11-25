@@ -8,6 +8,7 @@ import (
 	"errors"
 	"hash/crc32"
 	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -210,8 +211,8 @@ const decodeOverhead = 1 << 20
 func TestEstimateProgressiveJPEG(t *testing.T) {
 	src, _, got := decodeAlloc(t, filepath.Join(samplesDir, "jpeg-progressive.jpg"))
 	decoded, raw := src.DecodeBytes()
-	if px := int64(595 * 842); raw != 12*px || decoded != 3*px {
-		t.Errorf("渐进式彩色：decoded %d、raw %d，应为每像素 3、12 字节", decoded, raw)
+	if ppx := int64(608 * 864); decoded != ppx+2*(ppx/4) || raw != 4*decoded { // 宽高按 32 补齐
+		t.Errorf("渐进式彩色（4:2:0）：decoded %d、raw %d，应为每像素 1.5、6 字节", decoded, raw)
 	}
 	if got > decoded+raw+decodeOverhead {
 		t.Errorf("解码分配了 %d 字节，估算的 decoded + raw 只有 %d", got, decoded+raw)
@@ -336,5 +337,59 @@ func TestEstimateWidePNG(t *testing.T) {
 	decoded, _, lines = src.decodeParts()
 	if est := src.DecodeEstimate(); est != 2*decoded+Slack+2*lines-Slack || est < 2*(decoded+lines) {
 		t.Errorf("3000 万宽：估算 %d，应盖住 2×（图 %d + 两行 %d）", est, decoded, lines)
+	}
+}
+
+// 彩色 JPEG 按色度抽样估（M21：大扫描件多是 4:2:0，原来按每像素 3 字节估多了一倍）：Go 的编码器写的是 4:2:0，decoded 是每像素
+// 1.5 字节，要盖住解码实际分配的；把分量编号改成 R、G、B，解码器另转一份 RGBA，decoded 加每像素 4 字节，也要盖住。
+func TestEstimateJPEGSubsampling(t *testing.T) {
+	const w, h = 1000, 700
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range img.Pix {
+		img.Pix[i] = byte(i*7 + i/3000)
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatal(err)
+	}
+	ycc := buf.Bytes()
+	rgb := bytes.Clone(ycc)
+	sof, sos := bytes.Index(rgb, []byte{0xFF, 0xC0}), bytes.Index(rgb, []byte{0xFF, 0xDA})
+	for i := range 3 {
+		rgb[sof+10+3*i], rgb[sos+5+2*i] = "RGB"[i], "RGB"[i]
+	}
+	px, ppx := int64(w*h), int64(1024*704) // 宽高按 32 补齐
+	for _, c := range []struct {
+		name string
+		data []byte
+		want int64
+	}{
+		{"4:2:0", ycc, ppx + 2*(ppx/4)},
+		{"RGB", rgb, ppx + 2*(ppx/4) + 4*px},
+	} {
+		path := filepath.Join(t.TempDir(), "a.jpg")
+		if err := os.WriteFile(path, c.data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		src, img, got := decodeAlloc(t, path)
+		decoded, raw := src.DecodeBytes()
+		if decoded != c.want || raw != 0 {
+			t.Errorf("%s：decoded %d、raw %d，应为 %d、0", c.name, decoded, raw, c.want)
+		}
+		if got > decoded+decodeOverhead {
+			t.Errorf("%s：解码分配了 %d 字节，估算的 decoded 只有 %d", c.name, got, decoded)
+		}
+		if _, isRGBA := img.(*image.RGBA); isRGBA != (c.name == "RGB") {
+			t.Errorf("%s：解出来是 %T", c.name, img)
+		}
+	}
+}
+
+// 基线的 CMYK JPEG（M21 审查：原来按每像素 3 字节估，实际约 8）：YCbCr 加 K、拼出来的 CMYK 都算上，盖住解码实际分配的。
+func TestEstimateBaselineCMYK(t *testing.T) {
+	src, _, got := decodeAlloc(t, filepath.Join(samplesDir, "jpeg-cmyk.jpg"))
+	decoded, raw := src.DecodeBytes()
+	if got > decoded+raw+decodeOverhead {
+		t.Errorf("解码分配了 %d 字节，估算的 decoded + raw 只有 %d", got, decoded+raw)
 	}
 }

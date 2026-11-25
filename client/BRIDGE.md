@@ -574,7 +574,7 @@ ResolutionUnit），原图没写就不写。
 | `invalid_request` | `not_found` | 快照不在来源记录里 |
 | `invalid_request` | `invalid_settings` | settings 不对（见上），包括裁剪框超出旋转、纠斜之后的图 |
 | `invalid_request` | `not_supported_yet` | 去噪点、背景白化、二值化：M12-4 及以前的客户端还没有（界面提示升级客户端）；M12-5 起不再报 |
-| `invalid_request` | `too_large` | **这张图太大，不能在本机修**：整张处理要的内存超过客户端的预算（和封面、切块共用 1.5 GB），或像素超过 3 亿、原图超过 512 MB |
+| `invalid_request` | `too_large` | **这张图太大，不能在本机修**：整张处理要的内存超过客户端的预算（和封面、切块共用：这台电脑内存的四分之一，至少 1.5 GB），或像素超过 3 亿、原图超过 512 MB |
 | `invalid_request` | `model_unavailable` | settings 里有 `text_enhance`，但这台电脑上文字检测模型用不了（推理库加载失败，M18-4b）：这一页生成不了，`message` 写原因（不带路径）。界面在 `imageops_models` 说用不了时不让点文字增强 |
 | `invalid_request` | `unsupported_format`、`unsupported`、`corrupt` | 原图解不了（格式、写法不支持，文件坏了） |
 | `invalid_request` | `canceled` | 超时（解码、生成超过 3 分钟）或页面取消了调用 |

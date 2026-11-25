@@ -80,7 +80,7 @@ func main() {
 	target, _ := url.Parse(origin)
 
 	// 进程共用的内存预算（切块、修图共用，同打包的壳）。
-	memory := membudget.New(editenv.MemoryLimit)
+	memory := membudget.New(editenv.MemoryLimit())
 	images := imagecache.New(imagecache.Config{Dir: *cacheDir, Log: log, Server: func() string { return origin },
 		Memory: memory})
 	defer images.Close()

@@ -381,7 +381,7 @@ func newExecutor(t *testing.T, f *fakeServer, dir string, events *[]Event, mu *s
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), f.srv.URL), log)
-	mem := membudget.New(editenv.MemoryLimit)
+	mem := membudget.New(editenv.MemoryLimit())
 	images := imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: f.server,
 		Memory: mem})
 	t.Cleanup(images.Close)

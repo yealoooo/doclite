@@ -10,13 +10,14 @@ func isSOF(m byte) bool {
 	return m >= 0xC0 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC
 }
 
-// readJPEG 从 SOI 起逐个读标记段的段头，读到第一个 SOF 就停（JFIF、EXIF 按规范在 SOF 之前）。
-// 段的内容只读用得到的那几个字节，其余按段长跳过。
+// readJPEG 从 SOI 起逐个读标记段的段头，读到第一个 SOF 就停（JFIF、EXIF 按规范在 SOF 之前）；3 个分量的另往后看到第一个
+// SOS，判断存的是不是 RGB（[jpegRGBUntilSOS]，只影响估内存）。段的内容只读用得到的那几个字节，其余按段长跳过。
 func readJPEG(s *source) (header, error) {
 	be := binary.BigEndian
 	pos := int64(2) // SOI 之后
 	jfifSeen := false
 	jfifDPI := 0
+	var color jpegColor
 	var exif *exifInfo
 	for range maxJPEGMarkers {
 		if pos+2 > s.size {
@@ -55,6 +56,7 @@ func readJPEG(s *source) (header, error) {
 			return header{}, invalidf("标记段 FF %02X 的长度是 %d，不对", marker, length)
 		}
 		payload, plen := pos+4, length-2
+		color.segment(s, marker, payload, plen)
 		switch {
 		case marker == 0xE0 && !jfifSeen && plen >= 12:
 			// "JFIF\0"、版本（2 字节）、单位、X 密度、Y 密度……
@@ -91,12 +93,21 @@ func readJPEG(s *source) (header, error) {
 				return header{}, err
 			}
 			h := header{
-				bits:   int(p[0]),
-				height: uint32(be.Uint16(p[1:3])),
-				width:  uint32(be.Uint16(p[3:5])),
-				dpi:    jfifDPI,
-				sof:    marker,
-				comps:  int(p[5]),
+				bits:      int(p[0]),
+				height:    uint32(be.Uint16(p[1:3])),
+				width:     uint32(be.Uint16(p[3:5])),
+				dpi:       jfifDPI,
+				sof:       marker,
+				comps:     int(p[5]),
+				subsample: 1,
+			}
+			if h.comps == 3 && plen >= 6+9 {
+				c, err := s.bytes(payload+6, 9)
+				if err != nil {
+					return header{}, err
+				}
+				h.subsample = jpegSubsample(c)
+				h.jpegRGB = jpegRGBUntilSOS(s, payload+plen, color, string([]byte{c[0], c[3], c[6]}) == "RGB")
 			}
 			// 分量数：1 灰度，3 YCbCr / RGB，4 CMYK / YCCK；其他少见的值颜色模式留空。
 			if c := int(p[5]); c == 1 || c == 3 || c == 4 {
@@ -124,4 +135,78 @@ func jfifDensity(units byte, density uint16) int {
 		return roundDPI(float64(density) * cmPerInch)
 	}
 	return 0
+}
+
+// jpegSubsample 是 3 个分量的 SOF 里每个色度样本对应几个亮度样本（4:4:4 是 1，4:2:2、4:4:0 是 2，4:2:0 是 4）：c 是三个分量
+// 各 3 字节（编号、横竖抽样因子、量化表）。Go 的解码器要求 Cb、Cr 一样、亮度的因子是色度的整数倍，不是这样（解不了）或因子是 0
+// 的按 1 算（估内存时按最多的算）。
+func jpegSubsample(c []byte) int {
+	h0, v0 := int(c[1]>>4), int(c[1]&15)
+	h1, v1 := int(c[4]>>4), int(c[4]&15)
+	if h1 == 0 || v1 == 0 || c[7] != c[4] || h0%h1 != 0 || v0%v1 != 0 {
+		return 1
+	}
+	return max(1, (h0/h1)*(v0/v1))
+}
+
+// jpegColor 是 Go 的解码器判断 3 个分量的 JPEG 存的是不是 RGB（它的 isRGB；是的话另转一份 RGBA）要看的段：最后一个不短于
+// 5 字节的 APP0 是不是 JFIF，最后一个 Adobe 段（APP14，不短于 12 字节）的颜色变换是不是 0。unsure：有这样的段读不出来。
+type jpegColor struct{ jfif, adobeRGB, unsure bool }
+
+// segment 看一个标记段（marker，内容从 payload 起 plen 字节）。
+func (c *jpegColor) segment(s *source, marker byte, payload, plen int64) {
+	switch {
+	case marker == 0xE0 && plen >= 5:
+		p, err := s.bytes(payload, 5)
+		if err != nil {
+			c.unsure = true
+			return
+		}
+		c.jfif = string(p) == "JFIF\x00"
+	case marker == 0xEE && plen >= 12:
+		// "Adobe"、版本、两个标志（各 2 字节）、颜色变换（0 是 RGB 或 CMYK，1 YCbCr，2 YCCK）。
+		p, err := s.bytes(payload, 12)
+		if err != nil {
+			c.unsure = true
+			return
+		}
+		if string(p[:5]) == "Adobe" {
+			c.adobeRGB = p[11] == 0
+		}
+	}
+}
+
+// rgb：没有 JFIF，并且 Adobe 段的颜色变换是 0 或分量编号是 R、G、B（ids）；有段读不出来的按是。
+func (c jpegColor) rgb(ids bool) bool { return c.unsure || (!c.jfif && (c.adobeRGB || ids)) }
+
+// jpegRGBUntilSOS 判断 3 个分量的 JPEG 存的是不是 RGB（[jpegColor]）：APP0、Adobe 段也可以在 SOF 之后（Go 的解码器读到
+// 最后），所以从 SOF 之后（pos）接着读段头到第一个 SOS；c 是 SOF 之前读到的，ids：分量编号是 R、G、B。读不下去（段坏了、没有
+// SOS）按是 RGB 算（估内存按多的算；这样的图本来也解不了）。第一个 SOS 之后（几个扫描之间、扫描数据之后）的段不看：要找得
+// 读完整个文件，正常的文件不会把这些段放在那里。
+func jpegRGBUntilSOS(s *source, pos int64, c jpegColor, ids bool) bool {
+	for range maxJPEGMarkers {
+		b, err := s.bytes(pos, 4)
+		if err != nil || b[0] != 0xFF {
+			return true
+		}
+		switch m := b[1]; {
+		case m == 0xFF: // 标记前的 FF 填充
+			pos++
+			continue
+		case m == 0xDA:
+			return c.rgb(ids)
+		case m == 0x01 || (m >= 0xD0 && m <= 0xD7):
+			pos += 2
+			continue
+		case m == 0x00 || m == 0xD8 || m == 0xD9:
+			return true
+		}
+		plen := int64(binary.BigEndian.Uint16(b[2:])) - 2
+		if plen < 0 {
+			return true
+		}
+		c.segment(s, b[1], pos+4, plen)
+		pos += 4 + plen
+	}
+	return true
 }

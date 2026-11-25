@@ -98,6 +98,18 @@ func RowReader(img image.Image, ch int) func(y int, dst []byte) {
 				put(dst, x, uint32(r), uint32(g), uint32(bl))
 			}
 		}
+	case *RGB:
+		return func(y int, dst []byte) {
+			off := m.PixOffset(b.Min.X, b.Min.Y+y)
+			src := m.Pix[off : off+w*3]
+			if ch == 3 {
+				copy(dst, src)
+				return
+			}
+			for x := range w {
+				dst[x] = luma(uint32(src[x*3]), uint32(src[x*3+1]), uint32(src[x*3+2]))
+			}
+		}
 	case *image.RGBA:
 		// 预乘过 alpha：c + (255 − a)。
 		return func(y int, dst []byte) {

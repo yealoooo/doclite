@@ -218,6 +218,12 @@ type Coding struct {
 	Progressive bool
 	// Components 是 JPEG 的分量数（SOF 里写的）。
 	Components int
+	// Subsample 是 3 个分量的 JPEG 每个色度样本对应几个亮度样本（4:4:4 是 1，4:2:0 是 4；Go 的解码器按它分配 Cb、Cr）；
+	// 别的是 1。
+	Subsample int
+	// RGB：3 个分量的 JPEG 存的可能是 RGB（照 Go 的解码器：没有 JFIF，Adobe 段的颜色变换是 0 或分量编号是 R、G、B；看到第一个
+	// SOS 为止，读不全的按是）：Go 的解码器另转一份 RGBA。
+	RGB bool
 	// Depth、ColorType 是 PNG 的位深、颜色类型（IHDR）。
 	Depth, ColorType int
 	// Transparency：PNG 在 IDAT 之前有 tRNS（灰度图带它时 Go 解成 NRGBA、NRGBA64，每像素 4、8 字节）。
@@ -232,7 +238,7 @@ func ReadCoding(r io.ReaderAt, size int64) (Coding, error) {
 	}
 	switch h.format {
 	case JPEG:
-		return Coding{Progressive: h.sof == 0xC2, Components: h.comps}, nil
+		return Coding{Progressive: h.sof == 0xC2, Components: h.comps, Subsample: max(1, h.subsample), RGB: h.jpegRGB}, nil
 	case PNG:
 		return Coding{Depth: h.bits, ColorType: h.pngColor, Transparency: h.trns}, nil
 	}
@@ -292,8 +298,11 @@ type header struct {
 	// 给 [ParseUpload] 查编码方式用的：JPEG 的 SOF 标记和分量数（不限于 1、3、4），TIFF 的结构和第一个 IFD。
 	sof   byte
 	comps int
-	tiff  *tiffBlock
-	ifd0  ifd
+	// 3 个分量的 JPEG 的色度抽样（[Coding] 的 Subsample）、是不是存的 RGB（给 [ReadCoding] 用）。
+	subsample int
+	jpegRGB   bool
+	tiff      *tiffBlock
+	ifd0      ifd
 	// reject 是 BMP、GIF、WebP 读文件头时顺便判断出的"Go 解码不了"的写法（给 [ParseUpload] 用，空串表示能解）。
 	reject string
 	// PNG 的颜色类型、IDAT 之前有没有 tRNS（给 [ReadCoding] 用）。

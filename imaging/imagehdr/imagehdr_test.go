@@ -502,9 +502,9 @@ func TestReadCoding(t *testing.T) {
 		return c
 	}
 	for name, want := range map[string]Coding{
-		"jpeg-progressive.jpg": {Progressive: true, Components: 3},
-		"jpeg-gray.jpg":        {Components: 1},
-		"jpeg-cmyk.jpg":        {Components: 4},
+		"jpeg-progressive.jpg": {Progressive: true, Components: 3, Subsample: 4},
+		"jpeg-gray.jpg":        {Components: 1, Subsample: 1},
+		"jpeg-cmyk.jpg":        {Components: 4, Subsample: 1},
 		"png-alpha.png":        {Depth: 8, ColorType: 6},
 		"png-1bit.png":         {Depth: 1, ColorType: 0},
 		"tiff-lzw-rgb.tif":     {},
@@ -513,6 +513,53 @@ func TestReadCoding(t *testing.T) {
 			t.Errorf("%s：%+v，应为 %+v", name, got, want)
 		}
 	}
+	// 3 个分量的抽样（Y、Cb、Cr 的横竖因子）、存的是不是 RGB（M21）。
+	sof3 := func(ids string, y, c byte) []byte {
+		p := []byte{8, 0, 30, 0, 40, 3}
+		for i := range 3 {
+			f := c
+			if i == 0 {
+				f = y
+			}
+			p = append(p, ids[i], f, 0)
+		}
+		return segment(0xC0, p)
+	}
+	adobe := func(transform byte) []byte {
+		return segment(0xEE, []byte{'A', 'd', 'o', 'b', 'e', 0, 100, 0, 0, 0, 0, transform})
+	}
+	app0 := func(id string) []byte { return segment(0xE0, append([]byte(id), 1, 2, 0, 0, 1, 0, 1, 0, 0)) }
+	sos := segment(0xDA, []byte{3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0})
+	ycc, rgbIDs := sof3("\x01\x02\x03", 0x11, 0x11), sof3("RGB", 0x11, 0x11)
+	for _, c := range []struct {
+		name string
+		b    []byte
+		want Coding
+	}{
+		{"4:2:0", buildJPEG(sof3("\x01\x02\x03", 0x22, 0x11), sos), Coding{Components: 3, Subsample: 4}},
+		{"4:2:2", buildJPEG(sof3("\x01\x02\x03", 0x21, 0x11), sos), Coding{Components: 3, Subsample: 2}},
+		{"Cb、Cr 不一样按不抽样", buildJPEG(segment(0xC0, []byte{8, 0, 30, 0, 40, 3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x21, 0}), sos),
+			Coding{Components: 3, Subsample: 1}},
+		{"分量编号 RGB", buildJPEG(rgbIDs, sos), Coding{Components: 3, Subsample: 1, RGB: true}},
+		{"Adobe 变换 0", buildJPEG(adobe(0), ycc, sos), Coding{Components: 3, Subsample: 1, RGB: true}},
+		{"Adobe 变换 1", buildJPEG(adobe(1), ycc, sos), Coding{Components: 3, Subsample: 1}},
+		{"有 JFIF 不是 RGB", buildJPEG(jfif(1, 300), adobe(0), rgbIDs, sos), Coding{Components: 3, Subsample: 1}},
+		// 照 Go 的解码器：最后一个 APP0 算数，SOF 之后、SOS 之前的段也算（M21 审查）。
+		{"JFIF 后面又有别的 APP0", buildJPEG(jfif(1, 300), app0("AVI1\x00"), rgbIDs, sos), Coding{Components: 3, Subsample: 1, RGB: true}},
+		{"SOF 之后的 Adobe 段", buildJPEG(ycc, adobe(0), sos), Coding{Components: 3, Subsample: 1, RGB: true}},
+		{"SOF 之后的 JFIF", buildJPEG(adobe(0), ycc, jfif(1, 300), sos), Coding{Components: 3, Subsample: 1}},
+		{"没有 SOS 按是 RGB", buildJPEG(ycc), Coding{Components: 3, Subsample: 1, RGB: true}},
+	} {
+		if got := read(c.b); got != c.want {
+			t.Errorf("%s：%+v，应为 %+v", c.name, got, c.want)
+		}
+	}
+	// SOF 之后的段只影响 RGB 这一项：宽高、DPI、方向照旧从 SOF 之前读。
+	lateJFIF := buildJPEG(jfif(1, 300), ycc, jfif(1, 600), sos)
+	if info, err := Parse(bytes.NewReader(lateJFIF), int64(len(lateJFIF)), 0); err != nil || info.DPI != 300 {
+		t.Errorf("SOF 之后的 JFIF 不改 DPI：%+v，%v", info, err)
+	}
+
 	trns := pngChunk("tRNS", []byte{0, 0})
 	if got := read(buildPNG(40, 30, 16, 0, trns)); got != (Coding{Depth: 16, ColorType: 0, Transparency: true}) {
 		t.Errorf("带 tRNS 的 16 位灰度：%+v", got)

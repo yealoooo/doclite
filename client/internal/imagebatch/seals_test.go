@@ -67,7 +67,7 @@ func TestOpsSealsUnavailable(t *testing.T) {
 	defer e.Shutdown()
 	seals := &unavailableSeals{}
 	log := slog.New(slog.DiscardHandler)
-	e.cfg.Engine = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit), nil, log, seals)
+	e.cfg.Engine = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit()), nil, log, seals)
 	e.cfg.Detect = detectcache.NewCache(8)
 	e.cfg.Detect.SetLocal("本机图片不连服务器找印章", "本机图片不连服务器找照片")
 
@@ -145,7 +145,7 @@ func TestBatchOpsPhotosCached(t *testing.T) {
 	e := newExecutor(t, f, t.TempDir(), nil, nil)
 	defer e.Shutdown()
 	lay := &countLayout{}
-	e.cfg.Engine = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit), nil, slog.New(slog.DiscardHandler), lay)
+	e.cfg.Engine = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit()), nil, slog.New(slog.DiscardHandler), lay)
 	e.cfg.Detect = detectcache.NewCache(8)
 	if _, err := e.Start(projectID, "白化", []string{a}, json.RawMessage(`{"whiten":"medium"}`)); err != nil {
 		t.Fatal(err)

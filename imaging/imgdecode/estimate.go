@@ -23,6 +23,13 @@ func (s *Source) DecodeEstimate() int64 {
 	return 2*(decoded+raw) + Slack + BeyondSlack(2*lines)
 }
 
+// paddedPixels 是宽高各补齐到 n 的倍数后的像素数（封顶同 [pixelCount]）。
+func paddedPixels(info imagehdr.Info, n int64) int64 {
+	w := (int64(info.Width) + n - 1) / n * n
+	h := (int64(info.Height) + n - 1) / n * n
+	return min(w*h, 1<<40)
+}
+
 // pixelCount 是像素总数（封顶 2⁴⁰：没有像素上限时乘上每像素的字节数也不溢出，照样远超预算）。
 func pixelCount(info imagehdr.Info) int64 {
 	return min(int64(info.Width)*int64(info.Height), 1<<40)
@@ -30,14 +37,19 @@ func pixelCount(info imagehdr.Info) int64 {
 
 // DecodeBytes 是整张解码时同时存活的数据（字节）：decoded 是解码出来的图，raw 是解码器的临时数据（TIFF 读一个条带的缓冲，
 // 最多整张；渐进式 JPEG 的系数），解码完就放掉。
-// 解码出来的每像素字节数按 Go 的解码器：JPEG 灰度 1、彩色 YCbCr 最多 3；PNG 灰度 1（16 位 2；带 tRNS 的灰度解成 NRGBA 4、
-// 16 位 NRGBA64 8）、调色板 1、其余 RGBA 4（16 位 8）；TIFF 黑白和灰度 1（16 位 2）、彩色 RGBA 4（16 位 RGBA64 8），条带缓冲是
-// 样本数 × 位数 ÷ 8。JPEG 压缩的 TIFF 也是这样：整张 RGBA 或 CMYK，加上一个条带的解码结果——最多是整张 YCbCr 每像素 3 字节，
-// 算在 raw 里；只有一个条带的 YCbCr、灰度直接用解码结果，更省。渐进式 JPEG（M19-4）另把整张的系数留到最后：每个分量每个样本
-// 一个 int32（按不抽样算，4:4:4 时正好），算在 raw 里；4 个分量（CMYK）的最后还要从 YCbCr 加 K 另拼出一份 CMYK，raw 再加每像素
-// 5 字节（基线的 CMYK 不改：×2 的余量够）。位深、颜色类型、tRNS、SOF 从文件头读（imagehdr.ReadCoding、TIFF 的第一个 IFD），读
-// 不出来按最大的估。BMP 不超过 8 位的（黑白、灰度一定是）是调色板 1，其余按 RGBA 4；GIF 是调色板 1；WebP 按无损的估：解码器内部
-// 每像素 4 字节（算在 raw 里）+ NRGBA 4（有损的 YCbCr 加透明度更少）。
+// 解码出来的每像素字节数按 Go 的解码器：
+//   - JPEG（宽高按整的 MCU 补齐）：灰度 1；彩色 YCbCr 是 Y 1 加 Cb、Cr 按色度抽样（4:4:4 共 3，4:2:0 共 1.5；SOF 里的抽样
+//     因子），存的是 RGB 的（imagehdr.Coding 的 RGB）另加转出来的 RGBA 4；4 个分量（CMYK、YCCK）是 YCbCr 加 K 4 再加拼出来的
+//     CMYK 4（M21 审查：原来按 3）。渐进式（M19-4）另把整张的系数留到最后：每个分量每个样本一个 int32（3 个分量的按色度抽样后
+//     的样本数），算在 raw 里；
+//   - PNG：灰度 1（16 位 2；带 tRNS 的灰度解成 NRGBA 4、16 位 NRGBA64 8）、调色板 1、其余 RGBA 4（16 位 8）；
+//   - TIFF：黑白和灰度 1（16 位 2）、彩色 RGBA 4（16 位 RGBA64 8），条带缓冲是样本数 × 位数 ÷ 8。JPEG 压缩的 TIFF 也是这样：
+//     整张 RGBA 或 CMYK，加上一个条带的解码结果——最多是整张 YCbCr 每像素 3 字节，算在 raw 里；只有一个条带的 YCbCr、灰度
+//     直接用解码结果，更省；
+//   - BMP 不超过 8 位的（黑白、灰度一定是）是调色板 1，其余按 RGBA 4；GIF 是调色板 1；WebP 按无损的估：解码器内部每像素 4 字节
+//     （算在 raw 里）+ NRGBA 4（有损的 YCbCr 加透明度更少）。
+//
+// 位深、颜色类型、tRNS、SOF 从文件头读（imagehdr.ReadCoding、TIFF 的第一个 IFD），读不出来按最大的估。
 func (s *Source) DecodeBytes() (decoded, raw int64) {
 	decoded, raw, _ = s.decodeParts()
 	return decoded, raw
@@ -50,20 +62,33 @@ func (s *Source) decodeParts() (decoded, raw, lines int64) {
 	w := int64(info.Width)
 	switch info.Format {
 	case imagehdr.JPEG:
-		decoded = px * 3
-		if info.ColorMode == imagehdr.ColorGray {
-			decoded = px
-		}
 		c, err := s.coding()
 		if err != nil {
 			c = imagehdr.Coding{Progressive: true, Components: 4}
 		}
-		if c.Progressive {
-			comps := int64(min(max(c.Components, 1), 4))
-			raw = px * 4 * comps
-			if comps == 4 {
-				raw += px * 5
+		// Go 的解码器按整的 MCU 分配各个平面（最大 32×32，按 32 补齐估；M21 审查：很窄的长条差得多）；3 个分量的 Cb、Cr 按色度
+		// 抽样（M21：4:2:0 各是亮度的 1/4，大扫描件多是这样）。转出来的 RGBA、CMYK 是原尺寸。
+		ppx := paddedPixels(info, 32)
+		samples := ppx * int64(min(max(c.Components, 1), 4))
+		if c.Components == 3 {
+			sub := int64(max(c.Subsample, 1))
+			samples = ppx + 2*((ppx+sub-1)/sub)
+		}
+		switch {
+		case c.Components == 1:
+			decoded = samples
+		case c.Components == 3:
+			decoded = samples
+			if c.RGB {
+				decoded += px * 4
 			}
+		case c.Components >= 4:
+			decoded = samples + px*4
+		default:
+			decoded = ppx * 3
+		}
+		if c.Progressive {
+			raw = samples * 4
 		}
 	case imagehdr.PNG:
 		c, err := s.coding()

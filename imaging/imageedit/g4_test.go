@@ -104,7 +104,7 @@ func TestG4TIFF(t *testing.T) {
 	}
 	textPage(r, 10, 10, 280, 180, 3)
 	threshold(r)
-	data, err := Encode(r, nil, Output{Format: imagehdr.TIFF, Gray: true, Bilevel: true}, 300, Meta{})
+	data, err := Encode(r, Output{Format: imagehdr.TIFF, Gray: true, Bilevel: true}, 300, Meta{})
 	if err != nil {
 		t.Fatal(err)
 	}

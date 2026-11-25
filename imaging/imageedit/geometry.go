@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/imgdecode"
 )
 
 // Raster 是一张转正后、合成到白底的图：按行存，每像素 Ch 个字节（1 灰度、3 RGB），没有 alpha。
@@ -25,7 +26,7 @@ func (r *Raster) clone() *Raster {
 	return &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: slices.Clone(r.Pix)}
 }
 
-// Image 换成 image.Image（编码、生成封面用）：灰度是 *image.Gray（共用像素），RGB 是 *image.RGBA（复制一份）。
+// Image 换成 image.Image（编码 PNG、灰度 JPEG、预览用）：灰度是 *image.Gray（共用像素），RGB 是 *image.RGBA（复制一份）。
 func (r *Raster) Image() image.Image {
 	rect := image.Rect(0, 0, r.W, r.H)
 	if r.Ch == 1 {
@@ -39,6 +40,15 @@ func (r *Raster) Image() image.Image {
 		}
 	})
 	return out
+}
+
+// view 是不复制像素的 image.Image（交给调用方生成封面）：灰度 *image.Gray，RGB 是 *imgdecode.RGB。
+func (r *Raster) view() image.Image {
+	rect := image.Rect(0, 0, r.W, r.H)
+	if r.Ch == 1 {
+		return &image.Gray{Pix: r.Pix, Stride: r.W, Rect: rect}
+	}
+	return &imgdecode.RGB{Pix: r.Pix, Stride: r.W * 3, Rect: rect}
 }
 
 // parallelRows 把 [0, h) 按行分成几段并行处理（最多 8 个协程，每段至少 64 行）。每行的结果只取决于输入，

@@ -132,7 +132,7 @@ func Run(cfg Config) (int, error) {
 		s.smoke = newSmokeRun(s, cfg.Smoke)
 		s.smoke.install()
 	}
-	s.initEngine(membudget.New(editenv.MemoryLimit))
+	s.initEngine(membudget.New(editenv.MemoryLimit()))
 	s.registerCommands()
 	s.startModels()
 	s.proxy.Observe(s.observeResponse)

@@ -22,7 +22,7 @@ func TestImageOpsSeals(t *testing.T) {
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), ""), log)
 	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
-	s.memory = membudget.New(editenv.MemoryLimit)
+	s.memory = membudget.New(editenv.MemoryLimit())
 	s.layout = layoutdetect.New(sess, log)
 	s.engine = editenv.NewEnvWithLayout(s.memory, nil, log, s.layout)
 	s.uploads = &uploadState{api: upload.NewClient(sess, s.memory)}

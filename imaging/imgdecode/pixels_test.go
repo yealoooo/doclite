@@ -110,3 +110,31 @@ func TestDecodeEstimateBitDepth(t *testing.T) {
 		}
 	}
 }
+
+// RGB（M21：修图引擎交给封面的图）按行读出来和同样像素的不透明 RGBA 一样（三通道、灰度，左上角不在原点）。
+func TestRowReaderRGB(t *testing.T) {
+	rect := image.Rect(3, 5, 3+37, 5+11)
+	rgba := image.NewRGBA(rect)
+	m := &RGB{Pix: make([]byte, 3*37*11), Stride: 3 * 37, Rect: rect}
+	for y := rect.Min.Y; y < rect.Max.Y; y++ {
+		for x := rect.Min.X; x < rect.Max.X; x++ {
+			c := color.RGBA{R: byte(x * 7), G: byte(y * 13), B: byte(x * y), A: 255}
+			rgba.SetRGBA(x, y, c)
+			i := m.PixOffset(x, y)
+			m.Pix[i], m.Pix[i+1], m.Pix[i+2] = c.R, c.G, c.B
+			if m.At(x, y) != c {
+				t.Fatalf("At(%d,%d) = %v，应为 %v", x, y, m.At(x, y), c)
+			}
+		}
+	}
+	for _, ch := range []int{1, 3} {
+		got, want := make([]byte, 37*ch), make([]byte, 37*ch)
+		for y := range 11 {
+			RowReader(m, ch)(y, got)
+			RowReader(rgba, ch)(y, want)
+			if !bytes.Equal(got, want) {
+				t.Fatalf("%d 通道第 %d 行不一样", ch, y)
+			}
+		}
+	}
+}

@@ -163,7 +163,7 @@ func TestTilesEditedG4(t *testing.T) {
 			r.Pix[y*r.W+x] = 0
 		}
 	}
-	data, err := imageedit.Encode(r, nil, imageedit.Output{Format: imagehdr.TIFF, Gray: true, Bilevel: true}, 300,
+	data, err := imageedit.Encode(r, imageedit.Output{Format: imagehdr.TIFF, Gray: true, Bilevel: true}, 300,
 		imageedit.Meta{})
 	if err != nil {
 		t.Fatal(err)

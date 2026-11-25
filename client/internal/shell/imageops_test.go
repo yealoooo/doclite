@@ -23,7 +23,7 @@ import (
 
 // withEngine 给测试用的壳装上进程级的默认（M19-1）：内存预算、没有模型的引擎环境。返回预算。
 func withEngine(s *Shell) *membudget.Budget {
-	s.memory = membudget.New(editenv.MemoryLimit)
+	s.memory = membudget.New(editenv.MemoryLimit())
 	s.engine = editenv.NewEnv(s.memory, nil, s.log)
 	return s.memory
 }
