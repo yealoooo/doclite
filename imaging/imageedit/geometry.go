@@ -222,7 +222,7 @@ func threshold(r *Raster) {
 // 原图（全尺寸，或预览用的缩小图），info 是原图的文件头（宽高是转正后的全尺寸）：
 // 裁剪框、擦除框是全尺寸上的坐标，按比例换算到 r 上（r 是全尺寸时就是原值）；清理、擦除的尺寸按 info.DPI 和缩小的比例换算，
 // 弯曲矫正的网格按比例；章框（M19-3）、照片框（M21-3）是原图转正后的坐标，换到裁剪之后的图上（[Settings.sealZonesAt]、
-// [Settings.photoZonesAt]）。beforeCrop 时停在
+// [Settings.photoZonesAt]），局部处理的框（M22-3）也是，逐像素换回原图（areas.go）。beforeCrop 时停在
 // 擦除、裁剪之前（修图窗口框选时看的图：转过、纠斜、弯曲矫正之后，不擦、不清理）。
 // 不改 r（没有要做的时候原样返回 r）。框先用 [Settings.Check] 核对过。第二个返回值是二值化的阈值（没开为 0；自动时是整页一个阈值的
 // 等价值，实际按局部定，见 binarize.go）。开了文字增强而 e 的文字检测模型用不了时返回 model_unavailable（[CodeModelUnavailable]）。
@@ -236,6 +236,7 @@ func (e *Env) Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool
 			r, owned = next, true
 		}
 	}
+	pw, ph := r.W, r.H // 旋转之前（局部处理的框按它换算，M22-3）
 	step(rotate(r, st.Rotate))
 	if d := st.Deskew; d != nil {
 		step(deskew(r, d.Angle))
@@ -249,12 +250,16 @@ func (e *Env) Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool
 		return r, 0, nil
 	}
 	var seals *sealZones // 没有 seals、没开印章增强和文字增强时不用（nil：按颜色）
-	if st.Seal != nil || st.TextEnhance != nil {
+	if st.Seal != nil || st.textOn() {
 		seals = st.sealZonesAt(info, r.W, r.H)
 	}
 	var photos *photoZones // 没有照片框、没开背景白化、去噪点、二值化时不用（nil：照旧）
-	if st.Whiten != nil || st.Despeckle != nil || st.Binarize != nil {
+	if st.Whiten != nil || st.despeckleOn() || st.Binarize != nil {
 		photos = st.photoZonesAt(info, r.W, r.H, pxPerMM(info.DPI, scale))
+	}
+	var areas *areaMap // 局部处理的框（M22-3）；没有 areas 时是 nil（照原来的做）
+	if st.Areas != nil {
+		areas = st.areaMapAt(info, pw, ph)
 	}
 	r, owned = eraseCrop(r, owned, st, info, gw, gh, scale)
 	if st.Spine && !isBilevelSource(info) {
@@ -263,7 +268,7 @@ func (e *Env) Render(r *Raster, st Settings, info imagehdr.Info, beforeCrop bool
 	if !st.hasCleanup() {
 		return r, 0, nil
 	}
-	return e.cleanup(r, owned, st, info, scale, seals, photos)
+	return e.cleanup(r, owned, st, info, scale, seals, photos, areas)
 }
 
 // eraseCrop 是 [Env.Render] 里的擦除、裁剪 / 涂白两步，结果就是书脊阴影这一步的输入（合成时找书脊阴影也用它，[Detector.DetectSpine]）。

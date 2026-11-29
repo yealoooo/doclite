@@ -260,11 +260,17 @@ func (pv *pageVersions) stepsOf(v *verInfo, depth int) (inferred bool, steps []s
 	if v.geo != nil {
 		prev.geo = imageedit.NewGeometry(prev.st, v.w, v.h)
 	}
+	// 记下的几步里有改照片框、章框的（M22-3）：photos、seals 的变化算在它们上面。
+	var own boxOwners
+	for _, s := range v.steps {
+		own.photos = own.photos || s.Type == TypePhotoBoxes
+		own.seals = own.seals || s.Type == TypeSealBoxes
+	}
 	diffs := map[string]groupResult{}
 	diffOf := func(g string) groupResult {
 		r, ok := diffs[g]
 		if !ok {
-			r = compareGroup(g, prev, cur)
+			r = compareGroup(g, prev, cur, own)
 			diffs[g] = r
 		}
 		return r
@@ -333,17 +339,22 @@ type frame struct {
 	w, h int
 }
 
-// groupResult 是一种参数和上一版比的结果。
+// groupResult 是一种参数和上一版比的结果。notPage：只改了 areas 那一组、整页那一项没变（M22-3，StepInfo.Page 为 false）。
 type groupResult struct {
-	change string
-	detail StepDetail
-	marks  []markSource
+	change  string
+	detail  StepDetail
+	marks   []markSource
+	notPage bool
 }
 
 func (r groupResult) step(typ string, status *string, extra bool) stepCalc {
-	return stepCalc{StepInfo: StepInfo{Type: typ, Status: status, Change: r.change, Page: pageTypes[typ], Detail: r.detail,
-		Extra: extra}, marks: r.marks}
+	return stepCalc{StepInfo: StepInfo{Type: typ, Status: status, Change: r.change, Page: pageTypes[typ] && !r.notPage,
+		Detail: r.detail, Extra: extra}, marks: r.marks}
 }
+
+// boxOwners：记下的几步里有 photo_boxes（photos）、seal_boxes（seals）——照片框、章框的变化算在它们上面，背景白化、二值化、印章增强
+// 只看各自的键（M22-3，BRIDGE.md"同一种操作的参数怎么比"）。
+type boxOwners struct{ photos, seals bool }
 
 // changeOf：had、has 是上一版、这一版开着这一种，differ 是参数不一样。
 func changeOf(had, has, differ bool) string {
@@ -358,8 +369,8 @@ func changeOf(had, has, differ bool) string {
 	return ChangeChanged
 }
 
-// compareGroup 比一种参数（BRIDGE.md"同一种操作的参数怎么比"）。
-func compareGroup(g string, prev, cur frame) groupResult {
+// compareGroup 比一种参数（BRIDGE.md"同一种操作的参数怎么比"）。own 是照片框、章框的变化算在哪（[boxOwners]）。
+func compareGroup(g string, prev, cur frame, own boxOwners) groupResult {
 	p, c := prev.st, cur.st
 	var r groupResult
 	switch g {
@@ -414,24 +425,126 @@ func compareGroup(g string, prev, cur frame) groupResult {
 		r.change = changeOf(p.Grayscale, c.Grayscale, p.Grayscale != c.Grayscale)
 	case TypeDespeckle, TypeTextEnhance, TypeSharpen:
 		a, b := levelOf(p, g), levelOf(c, g)
-		r.change = changeOf(a != nil, b != nil, strOf(a) != strOf(b))
+		r = compareAreas(g, p, c, a != nil, b != nil, strOf(a) != strOf(b))
 		r.detail.Level = b
-	case TypeWhiten, TypeSeal, TypeBinarize:
-		r = compareBoxed(g, prev, cur)
+	case TypeWhiten, TypeBinarize:
+		r = compareBoxed(g, prev, cur, own.photos)
+	case TypeSeal:
+		r = compareBoxed(g, prev, cur, own.seals)
 	case TypeAdjust:
-		r.change = changeOf(p.Adjust != nil, c.Adjust != nil, adjustOf(p) != adjustOf(c))
+		r = compareAreas(g, p, c, p.Adjust != nil, c.Adjust != nil, adjustOf(p) != adjustOf(c))
 		if a := c.Adjust; a != nil {
 			r.detail.Brightness, r.detail.Contrast = ptrTo(a.Brightness), ptrTo(a.Contrast)
 		}
+	case TypePhotoBoxes:
+		r = compareEdited(p.Photos, c.Photos)
+	case TypeSealBoxes:
+		r = compareEdited(p.Seals, c.Seals)
 	default:
 		r.change = ChangeNone
 	}
 	return r
 }
 
+// compareAreas 比去噪点、文字增强、锐化、亮度对比度（M22-3）：整页那一项（had、has：上一版、这一版开着；pageDiff：不一样）加上
+// areas 里同名的那一组（逐项比：框和档或亮度、对比度，不看先后）。areas 那一组变了时 detail 的 added、removed 是加的、去掉的框数，
+// 位置是这些框（原图坐标）；只改了那一组（整页那一项没变）的 notPage。
+func compareAreas(g string, p, c imageedit.Settings, had, has, pageDiff bool) groupResult {
+	pa, ca := areaItems(p, g), areaItems(c, g)
+	added, removed := itemDiff(pa, ca)
+	var r groupResult
+	r.change = changeOf(had || len(pa) > 0, has || len(ca) > 0, pageDiff || len(added)+len(removed) > 0)
+	if len(added)+len(removed) > 0 {
+		r.notPage = !pageDiff
+		r.detail.Added, r.detail.Removed = ptrTo(len(added)), ptrTo(len(removed))
+	}
+	for _, it := range added {
+		r.marks = append(r.marks, originalBox(it.box, false))
+	}
+	for _, it := range removed {
+		r.marks = append(r.marks, originalBox(it.box, true))
+	}
+	return r
+}
+
+// areaItem 是 areas 里的一项：框，和档或亮度、对比度（比的时候一起比）。
+type areaItem struct {
+	box        imageedit.Box
+	level      string
+	brightness int
+	contrast   int
+}
+
+// areaItems 是 st 的 areas 里 g 那一组。
+func areaItems(st imageedit.Settings, g string) []areaItem {
+	a := st.Areas
+	if a == nil {
+		return nil
+	}
+	var out []areaItem
+	var list []imageedit.AreaLevel
+	switch g {
+	case TypeTextEnhance:
+		list = a.TextEnhance
+	case TypeDespeckle:
+		list = a.Despeckle
+	case TypeSharpen:
+		list = a.Sharpen
+	case TypeAdjust:
+		for _, b := range a.Adjust {
+			out = append(out, areaItem{box: b.Box(), brightness: b.Brightness, contrast: b.Contrast})
+		}
+	}
+	for _, b := range list {
+		out = append(out, areaItem{box: b.Box(), level: b.Level})
+	}
+	return out
+}
+
+// itemDiff 是 cur 比 prev 加的、去掉的项（不看先后；去掉的按位置排）。
+func itemDiff(prev, cur []areaItem) (added, removed []areaItem) {
+	count := map[areaItem]int{}
+	for _, it := range prev {
+		count[it]++
+	}
+	for _, it := range cur {
+		if count[it] > 0 {
+			count[it]--
+		} else {
+			added = append(added, it)
+		}
+	}
+	for _, it := range prev { // 按 prev 的先后数出剩下的
+		if count[it] > 0 {
+			count[it]--
+			removed = append(removed, it)
+		}
+	}
+	return added, removed
+}
+
+// compareEdited 比改照片框、章框的一步（photo_boxes、seal_boxes，M22-3）：加的、去掉的框（不看先后）；位置是这些框。
+func compareEdited(pb, cb []imageedit.Box) groupResult {
+	added, removed := boxDiff(pb, cb)
+	var r groupResult
+	r.change = changeOf(len(pb) > 0, len(cb) > 0, len(added)+len(removed) > 0)
+	if r.change == ChangeNone {
+		return r
+	}
+	r.detail.Added, r.detail.Removed = ptrTo(len(added)), ptrTo(len(removed))
+	for _, b := range added {
+		r.marks = append(r.marks, originalBox(b, false))
+	}
+	for _, b := range removed {
+		r.marks = append(r.marks, originalBox(b, true))
+	}
+	return r
+}
+
 // compareBoxed 比带框的几种：印章增强和章框（seals：没有和 [] 不一样），背景白化、二值化和照片框（photos：没有和 [] 一样）。
-// 框变了只在这一种开着（上一版或这一版）时才算它变了；位置是这一版的框（开着时）和去掉的框。
-func compareBoxed(g string, prev, cur frame) groupResult {
+// 框变了只在这一种开着（上一版或这一版）时才算它变了；位置是这一版的框（开着时）和去掉的框。boxesOwned：框的变化算在改框的那一步上
+// （M22-3，[boxOwners]），这里只看自己的键，位置不画去掉的框。
+func compareBoxed(g string, prev, cur frame, boxesOwned bool) groupResult {
 	p, c := prev.st, cur.st
 	var had, has bool
 	var differ bool
@@ -454,7 +567,7 @@ func compareBoxed(g string, prev, cur frame) groupResult {
 		had, has, pb, cb = p.Binarize != nil, c.Binarize != nil, p.Photos, c.Photos
 		differ = (p.Binarize == nil) != (c.Binarize == nil) || (had && p.Binarize.Threshold != c.Binarize.Threshold)
 	}
-	differ = differ || ((had || has) && !sameBoxes())
+	differ = differ || (!boxesOwned && (had || has) && !sameBoxes())
 	var r groupResult
 	r.change = changeOf(had, has, differ)
 	switch g {
@@ -471,6 +584,9 @@ func compareBoxed(g string, prev, cur frame) groupResult {
 		return r
 	}
 	_, removed := boxDiff(pb, cb)
+	if boxesOwned {
+		removed = nil
+	}
 	if has && len(cb) > 0 {
 		r.detail.Added = ptrTo(len(cb))
 		for _, b := range cb {

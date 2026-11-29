@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 
 	"doclite/imaging/imageedit"
 )
@@ -47,6 +48,8 @@ const (
 	TypeGrayscale   = "grayscale"
 	TypeBinarize    = "binarize"
 	TypeAdjust      = "adjust"
+	TypePhotoBoxes  = "photo_boxes" // 手画、删照片框（M22-3）
+	TypeSealBoxes   = "seal_boxes"  // 手画、删章框（M22-3）
 )
 
 // Box 是一个框（做这个操作时用户看到的那张图上的整数像素）。
@@ -71,21 +74,32 @@ type Op struct {
 	Y *int `json:"y,omitempty"`
 	W *int `json:"w,omitempty"`
 	H *int `json:"h,omitempty"`
-	// Boxes：erase 的框。
+	// Boxes：erase 的框；despeckle、text_enhance、sharpen、adjust 带它时是框选（M22-3，只处理框里的）。
 	Boxes []Box `json:"boxes,omitempty"`
+	// Add、Remove：photo_boxes、seal_boxes 这次画的框（看到的图上的像素）、要删的框（原图坐标，预览结果 boxes 里的 box 原样给）。
+	Add    []Box `json:"add,omitempty"`
+	Remove []Box `json:"remove,omitempty"`
 	// Level：despeckle、whiten、seal、text_enhance、sharpen 的档（small、medium、large）。
 	Level string `json:"level,omitempty"`
 	// Threshold：binarize 的阈值（0 = 自动）。
 	Threshold *int `json:"threshold,omitempty"`
-	// Brightness、Contrast：adjust 在原来的值上再加的量。
+	// Brightness、Contrast：adjust 在原来的值上再加的量（框选的是框里的值，不是"再加"）。
 	Brightness *int `json:"brightness,omitempty"`
 	Contrast   *int `json:"contrast,omitempty"`
 }
 
-// Manual：带【手动】的操作（手拖的角度、手画的裁剪框和擦除框），批量里只对 current 那一页生效。
+// Manual：带【手动】的操作（手拖的角度、手画的裁剪框和擦除框；M22-3 起还有框选的四种、手画和删照片框、章框），批量里只对 current
+// 那一页生效。
 func (o Op) Manual() bool {
-	return o.Type == TypeDeskewBy || o.Type == TypeCrop || o.Type == TypeErase
+	return o.Type == TypeDeskewBy || o.Type == TypeCrop || o.Type == TypeErase || o.Boxed() ||
+		o.Type == TypePhotoBoxes || o.Type == TypeSealBoxes
 }
+
+// Boxed：带 boxes 的去噪点、文字增强、锐化、亮度对比度（框选，M22-3）。
+func (o Op) Boxed() bool { return areaTypes[o.Type] && o.Boxes != nil }
+
+// areaTypes 是可以框选的几种（M22-3）。
+var areaTypes = map[string]bool{TypeDespeckle: true, TypeTextEnhance: true, TypeSharpen: true, TypeAdjust: true}
 
 var levelRank = map[string]int{"small": 1, "medium": 2, "large": 3}
 
@@ -95,6 +109,7 @@ var fields = map[string][]string{
 	TypeCrop: {"x", "y", "w", "h", "mode"}, TypeDewarp: {}, TypeSpine: {}, TypeHoles: {}, TypeErase: {"boxes"},
 	TypeDespeckle: {"level"}, TypeWhiten: {"level"}, TypeSeal: {"level"}, TypeTextEnhance: {"level"},
 	TypeSharpen: {"level"}, TypeGrayscale: {}, TypeBinarize: {"threshold"}, TypeAdjust: {"brightness", "contrast"},
+	TypePhotoBoxes: {}, TypeSealBoxes: {}, // add、remove 可选（至少一个框），见 parseOp
 }
 
 // Parse 解析、校验页面给的 ops（JSON 数组，可以是空的）：不认识的操作和键、缺字段、取值不对、超过 [MaxOps] 个是
@@ -140,7 +155,24 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 	if !ok {
 		return op, invalid("不认识的操作 %q", op.Type)
 	}
-	if len(keys) != len(want)+1 {
+	// 可选的键（M22-3）：框选的 boxes，photo_boxes、seal_boxes 的 add、remove。写了就不能是 null。
+	var optional []string
+	switch {
+	case areaTypes[op.Type]:
+		optional = []string{"boxes"}
+	case op.Type == TypePhotoBoxes || op.Type == TypeSealBoxes:
+		optional = []string{"add", "remove"}
+	}
+	extra := 0
+	for _, k := range optional {
+		if v, ok := keys[k]; ok {
+			if string(bytes.TrimSpace(v)) == "null" {
+				return op, invalid("%s 的 %s 不能是 null", op.Type, k)
+			}
+			extra++
+		}
+	}
+	if len(keys) != len(want)+1+extra {
 		return op, invalid("%s 的字段不对", op.Type)
 	}
 	for _, k := range want {
@@ -149,6 +181,17 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 		}
 	}
 	badBox := func(x, y, w, h int) bool { return x < 0 || y < 0 || w <= 0 || h <= 0 }
+	badBoxes := func(list []Box) bool {
+		return slices.ContainsFunc(list, func(b Box) bool { return badBox(b.X, b.Y, b.W, b.H) })
+	}
+	if _, ok := keys["boxes"]; ok && op.Type != TypeErase {
+		if len(op.Boxes) < 1 || len(op.Boxes) > imageedit.MaxAreas {
+			return op, invalid("%s 的框选要有 1–%d 个框", op.Type, imageedit.MaxAreas)
+		}
+		if badBoxes(op.Boxes) {
+			return op, invalid("框选的框不对（x、y 不能是负数，宽高要大于 0）")
+		}
+	}
 	switch op.Type {
 	case TypeRotate:
 		if *op.By != 90 && *op.By != 270 {
@@ -183,9 +226,30 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 			return op, invalid("二值化的阈值要在 0（自动）到 255 之间")
 		}
 	case TypeAdjust:
-		if b, c := *op.Brightness, *op.Contrast; b < -2*imageedit.MaxAdjust || b > 2*imageedit.MaxAdjust ||
-			c < -2*imageedit.MaxAdjust || c > 2*imageedit.MaxAdjust {
+		b, c := *op.Brightness, *op.Contrast
+		if op.Boxes != nil {
+			if b < -imageedit.MaxAdjust || b > imageedit.MaxAdjust || c < -imageedit.MaxAdjust || c > imageedit.MaxAdjust {
+				return op, invalid("框选的亮度、对比度要在 −100 到 100 之间")
+			}
+			if b == 0 && c == 0 {
+				return op, invalid("框选的亮度、对比度不能都是 0")
+			}
+		} else if b < -2*imageedit.MaxAdjust || b > 2*imageedit.MaxAdjust || c < -2*imageedit.MaxAdjust || c > 2*imageedit.MaxAdjust {
 			return op, invalid("亮度、对比度每次加的量要在 −200 到 200 之间")
+		}
+	case TypePhotoBoxes, TypeSealBoxes:
+		limit := imageedit.MaxPhotos
+		if op.Type == TypeSealBoxes {
+			limit = imageedit.MaxSeals
+		}
+		if len(op.Add)+len(op.Remove) == 0 {
+			return op, invalid("%s 的 add、remove 至少要有一个框", op.Type)
+		}
+		if len(op.Add) > limit || len(op.Remove) > limit {
+			return op, invalid("%s 的 add、remove 各最多 %d 个框", op.Type, limit)
+		}
+		if badBoxes(op.Add) || badBoxes(op.Remove) {
+			return op, invalid("%s 的框不对（x、y 不能是负数，宽高要大于 0）", op.Type)
 		}
 	}
 	return op, nil

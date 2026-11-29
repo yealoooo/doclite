@@ -148,7 +148,15 @@ func (s *markSides) place(ms []markSource, base string) *StepMarks {
 
 // to 把原图是 base 的位置换到 t 那一版的图上；换不过去（不是同一张原图、不知道几何）、整个在图外、裁剪整张都留下时 ok 为 false。
 func (m markSource) to(base string, t *verInfo) (Mark, bool) {
-	if t.geo == nil || base != t.base || (!m.original && m.geo == nil) {
+	if t.geo == nil || base != t.base {
+		return Mark{}, false
+	}
+	return m.on(t.geo)
+}
+
+// on 把位置换到几何是 tg 的那一版的图上（同一张原图）；换不过去（不知道这个位置的几何）、整个在图外、裁剪整张都留下时 ok 为 false。
+func (m markSource) on(tg *imageedit.Geometry) (Mark, bool) {
+	if !m.original && m.geo == nil {
 		return Mark{}, false
 	}
 	conv := func(x, y float64) [2]float64 {
@@ -156,16 +164,16 @@ func (m markSource) to(base string, t *verInfo) (Mark, bool) {
 		var o imageedit.Point
 		switch {
 		case m.original:
-			o, _ = t.geo.FromOriginal(p)
-		case m.geo.SameFrame(t.geo):
-			o = t.geo.SettingsToOutput(p)
+			o, _ = tg.FromOriginal(p)
+		case m.geo.SameFrame(tg):
+			o = tg.SettingsToOutput(p)
 		default:
 			q, _ := m.geo.SettingsToOriginal(p)
-			o, _ = t.geo.FromOriginal(q)
+			o, _ = tg.FromOriginal(q)
 		}
 		return [2]float64{round2(o.X), round2(o.Y)}
 	}
-	w, h := t.geo.Size()
+	w, h := tg.Size()
 	var mk Mark
 	switch m.shape {
 	case ShapeGrid:

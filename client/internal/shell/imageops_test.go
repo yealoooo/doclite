@@ -97,6 +97,20 @@ func TestImageOpsLocal(t *testing.T) {
 		pv.Results[3].Value == nil || pv.Preview.ColorMode != "bw" {
 		t.Fatalf("预览：%+v，预览图 %+v", pv, pv.Preview)
 	}
+	// 局部处理（M22-3，能力 imageops6）：右转之后框选的亮度对比度、手画的照片框（本机图片找不了照片：当作没有框）；结果的 boxes 在
+	// 这张预览对应的全尺寸输出上，就是画的地方。
+	res, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[{"type":"rotate","by":90},
+		{"type":"adjust","brightness":-20,"contrast":0,"boxes":[{"x":10,"y":20,"w":300,"h":200}]},
+		{"type":"photo_boxes","add":[{"x":400,"y":500,"w":100,"h":80}]}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boxes, _ := json.Marshal(res.(*OpsPreview).Boxes)
+	if a := res.(*OpsPreview).SettingsAfter.Areas; a == nil || len(a.Adjust) != 1 || !strings.Contains(string(boxes),
+		`"photos":[{"box":{"x":500,"y":`) || !strings.Contains(string(boxes), `"points":[[400,500],[500,580]]`) ||
+		!strings.Contains(string(boxes), `"points":[[10,20],[310,220]]},"type":"adjust","brightness":-20,"contrast":0}]`) {
+		t.Fatalf("局部处理的预览：%s", boxes)
+	}
 	if res, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[]}`); err != nil ||
 		res.(*OpsPreview).Changed || !res.(*OpsPreview).Preview.Cached {
 		t.Fatalf("ops 为空是打开时的样子：%+v %v", res, err)

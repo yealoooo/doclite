@@ -142,7 +142,9 @@ type OpsPreview struct {
 	SettingsAfter  imageedit.Settings `json:"settings_after"`
 	Results        []imageops.Result  `json:"results"`
 	Preview        *EditPreview       `json:"preview"`
-	ElapsedMS      int64              `json:"elapsed_ms"`
+	// Boxes 是 settings_after 里的照片框、章框、局部处理的框在这张预览对应的全尺寸输出上的位置（M22-3，能力 imageops6）。
+	Boxes     imageops.PreviewBoxes `json:"boxes"`
+	ElapsedMS int64                 `json:"elapsed_ms"`
 }
 
 // OpsSaveOutcome 是 imageops_save 的结果：同 imageedit_save，另带 changed（false 时什么都没传，result、error 都是 null）。
@@ -755,6 +757,7 @@ func (s *Shell) opsPreview(ctx context.Context, src opsSource, rawOps json.RawMe
 	if res.Preview, err = e.renderPreview(pg.pv, after, false, pg.cached, stillLatest); err != nil {
 		return nil, err
 	}
+	res.Boxes = imageops.BoxesOn(after, pg.pv.Info.Width, pg.pv.Info.Height)
 	// binarize 的 value 是这次预览的阈值（自动时是整页一个阈值的等价值）。
 	if t := res.Preview.BinarizeThreshold; t != nil {
 		for i, op := range ops {

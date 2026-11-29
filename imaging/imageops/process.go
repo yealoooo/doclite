@@ -50,8 +50,8 @@ type Processed struct {
 //
 // 模型用不了时：
 //   - 文字增强要文字检测模型（Env 的 Models）：原图不是 1 位黑白、ops 里有文字增强、模型用不了（[imageedit.Env.TextEnhanceAvailable]）
-//     → 文字增强的操作跳过（合成时当作没有这一步：不写进参数、不为它找印章），结果记 unavailable、原因同生成时的
-//     model_unavailable；生成时模型才出错（"没有跑出结果"）也这样，去掉它重做一次（[Job.Run]）。cur 里本来就有文字增强时
+//     → 文字增强的操作（含框选的，M22-3）跳过（合成时当作没有这一步：不写进参数、不为它找印章），结果记 unavailable、原因同生成时的
+//     model_unavailable；生成时模型才出错（"没有跑出结果"）也这样，去掉它重做一次（[Job.Run]）。cur 里本来就有文字增强（含 areas 的）时
 //     生不成图：模型用不了（没装、加载不了）的 NewJob 就报 imageedit 的 model_unavailable（不用先占内存、解码、找印章），生成时
 //     才出错的 [Job.Run] 报；
 //   - 印章增强要 Env 的版面检测器（只在合成时找，[Compose]）：测不了时记 unavailable（M19-3）；背景白化、二值化的照片框也由它找，测不了
@@ -64,9 +64,9 @@ func NewJob(env *imageedit.Env, path string, cur imageedit.Settings, ops []Op) (
 		return nil, err
 	}
 	j := &Job{env: env, path: path, src: src, cur: cur, ops: ops}
-	if src.Info.ColorMode != imagehdr.ColorBW && (cur.TextEnhance != nil || slices.ContainsFunc(ops, isTextEnhance)) {
+	if src.Info.ColorMode != imagehdr.ColorBW && (curText(cur) || slices.ContainsFunc(ops, isTextEnhance)) {
 		if ok, reason := env.TextEnhanceAvailable(); !ok {
-			if cur.TextEnhance != nil {
+			if curText(cur) {
 				return nil, &imageedit.Error{Code: imageedit.CodeModelUnavailable, Msg: reason}
 			}
 			j.noText = reason
@@ -78,6 +78,11 @@ func NewJob(env *imageedit.Env, path string, cur imageedit.Settings, ops []Op) (
 }
 
 func isTextEnhance(op Op) bool { return op.Type == TypeTextEnhance }
+
+// curText：参数里开着文字增强（整页的，或局部处理的框，M22-3）。
+func curText(st imageedit.Settings) bool {
+	return st.TextEnhance != nil || st.Areas != nil && len(st.Areas.TextEnhance) > 0
+}
 
 // plan 按要做的操作（跳过的不算）定初始参数。
 func (j *Job) plan() {
@@ -99,15 +104,16 @@ func (j *Job) Info() imagehdr.Info { return j.src.Info }
 // Initial 是生成的初始参数（[Prelim]）：[Job.PreDetect] 用的缩小图要按它读（[imageedit.Env.LoadWorkPreview]）。
 func (j *Job) Initial() imageedit.Settings { return j.initial }
 
-// NeedsLayout：合成时可能要版面检测（找印章：彩色原图、起点没有 seals、有印章增强或做得了的文字增强；找照片：不是 1 位黑白、起点
-// 没有 photos、有背景白化或二值化）。宁可多说：说了要而合成时没用上，只是多读一次缩小图。
+// NeedsLayout：合成时可能要版面检测（找印章：彩色原图、起点没有 seals、有印章增强、做得了的文字增强（含框选的）或改章框的；找照片：
+// 不是 1 位黑白、起点没有 photos、有背景白化、二值化或改照片框的，M22-3）。宁可多说：说了要而合成时没用上，只是多读一次缩小图。
 func (j *Job) NeedsLayout() bool {
 	mode := j.src.Info.ColorMode
 	has := func(typ string) bool {
 		return slices.ContainsFunc(j.ops, func(op Op) bool { return op.Type == typ })
 	}
-	seals := mode == imagehdr.ColorColor && j.cur.Seals == nil && (has(TypeSeal) || has(TypeTextEnhance) && j.noText == "")
-	photos := mode != imagehdr.ColorBW && j.cur.Photos == nil && (has(TypeWhiten) || has(TypeBinarize))
+	seals := mode == imagehdr.ColorColor && j.cur.Seals == nil &&
+		(has(TypeSeal) || has(TypeTextEnhance) && j.noText == "" || has(TypeSealBoxes))
+	photos := mode != imagehdr.ColorBW && j.cur.Photos == nil && (has(TypeWhiten) || has(TypeBinarize) || has(TypePhotoBoxes))
 	return seals || photos
 }
 
@@ -138,7 +144,7 @@ func (j *Job) Run(ctx context.Context) (*Processed, error) {
 	p, err := j.generate(ctx)
 	var ie *imageedit.Error
 	if err != nil && errors.As(err, &ie) && ie.Code == imageedit.CodeModelUnavailable && j.noText == "" &&
-		j.cur.TextEnhance == nil && slices.ContainsFunc(j.ops, isTextEnhance) {
+		!curText(j.cur) && slices.ContainsFunc(j.ops, isTextEnhance) {
 		// 模型说能用、生成时才出错：去掉文字增强重做一次。
 		j.noText = ie.Msg
 		j.plan()

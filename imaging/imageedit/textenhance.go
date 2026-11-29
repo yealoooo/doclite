@@ -121,26 +121,39 @@ var textGain = func() map[string]*[256]int32 {
 	return out
 }()
 
-// textEnhance 就地做文字增强（算法见文件开头）。mm 是每毫米的像素数，scale 是 r 相对全尺寸的比例（[Env.Render]），info 是原图的
-// 文件头（按它算预览的比例）。zones 是章框（M19-3）：不为 nil 时只有框里的印章色不加深，nil 时整张的印章色都不加深。
-func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info imagehdr.Info, zones *sealZones) error {
+// textEnhance 就地做文字增强（算法见文件开头）。level 是整页的档（nil：整页没开，只做局部处理的框里的），layers 是局部处理的框
+// （M22-3，[levelLayers]，已经和整页的档取大的；areas 是它们的换算）：框里每个像素加深的倍数从整页那一档的按权重往框那一档的混
+// （从小到大一层层混，框外不变）。mm 是每毫米的像素数，scale 是 r 相对全尺寸的比例（[Env.Render]），info 是原图的文件头（按它算
+// 预览的比例）。zones 是章框（M19-3）：不为 nil 时只有框里的印章色不加深，nil 时整张的印章色都不加深。
+func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *areaMap, mm, scale float64,
+	info imagehdr.Info, zones *sealZones) error {
 	boxes, err := e.textLines(r, scale, info)
-	if err != nil || len(boxes) == 0 {
+	if err != nil || len(boxes) == 0 || (level == nil && len(layers) == 0) {
 		return err
 	}
 	spans := textSpans(boxes, r.W, r.H)
 	bg := estimateBackground(r, mm).rows(r.W, r.H)
 	local := newTextLocal(r, spans, mm)
 	rad := max(1, int(math.Round(textCoreMM*mm)))
-	// paperAt 把第 y 行的纸色 b（同 [bgRows.at]）在文字行里换成跟得上局部阴影的（文件开头第 2 条，M21-3），每个像素的门槛写进
-	// gate（低 16 位）和加深的比例（高位，0～256：深的阴影里逐渐不加深）。
-	paperAt := func(y int, b []int32, gate []int32, lr *textLocalRow) {
-		lr.at(y, spans[y])
+	// 两遍看的字行：整页没开时只看框附近的（第一遍多看 rad，框里的结果和看整张一样）。纸色、局部纸面照样按整张的字行算。
+	spans1, spans2 := spans, spans
+	var roi [4]int
+	if len(layers) > 0 {
+		roi = layersBound(layers)
+	}
+	if level == nil {
+		spans1 = clipSpans(spans, roi[0]-rad, roi[1]-rad, roi[2]+rad, roi[3]+rad)
+		spans2 = clipSpans(spans, roi[0], roi[1], roi[2], roi[3])
+	}
+	// paperAt 把第 y 行的纸色 b（同 [bgRows.at]）在文字行里（这一遍看的 row）换成跟得上局部阴影的（文件开头第 2 条，M21-3），每个
+	// 像素的门槛写进 gate（低 16 位）和加深的比例（高位，0～256：深的阴影里逐渐不加深）。
+	paperAt := func(y int, row [][2]int, b []int32, gate []int32, lr *textLocalRow) {
+		lr.at(y, row)
 		nc := r.Ch
 		if nc == 3 {
 			nc = 4
 		}
-		for _, sp := range spans[y] {
+		for _, sp := range row {
 			for x := sp[0]; x < sp[1]; x++ {
 				bl := b[x*nc+nc-1]
 				p := min(bl, lr.v[x]+bl*textShadowSlack>>8)
@@ -189,15 +202,15 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 	parallelRows(r.H, func(y0, y1 int) {
 		br, lr, gate := bg.clone(), local.row(), make([]int32, r.W)
 		for y := y0; y < y1; y++ {
-			if len(spans[y]) == 0 {
+			if len(spans1[y]) == 0 {
 				continue
 			}
 			b := br.at(y)
-			paperAt(y, b, gate, lr)
+			paperAt(y, spans1[y], b, gate, lr)
 			row := r.Pix[y*r.W*r.Ch : (y+1)*r.W*r.Ch]
 			out, sout := core[y*r.W:(y+1)*r.W], seal[y*r.W:(y+1)*r.W]
 			zc := zones.cursor(y)
-			for _, sp := range spans[y] {
+			for _, sp := range spans1[y] {
 				for x := sp[0]; x < sp[1]; x++ {
 					gt := int(gate[x] & 0xffff)
 					a, keep := inkAt(row, b, x, zc.in(x), gt)
@@ -220,20 +233,43 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 			}
 		}
 	})
-	// 第二遍：加深（每个像素只读 core、seal，只改自己）。
-	gain := textGain[level]
+	// 第二遍：加深（每个像素只读 core、seal，只改自己）。框里（M22-3）每一层的权重逐行算。
+	var gain *[256]int32
+	if level != nil {
+		gain = textGain[*level]
+	}
+	gains := make([]*[256]int32, len(layers))
+	for i, l := range layers {
+		gains[i] = textGain[l.level]
+	}
 	parallelRows(r.H, func(y0, y1 int) {
 		br, lr, gate := bg.clone(), local.row(), make([]int32, r.W)
+		var ar *areaRow
+		wts, lo, hi := make([][]int32, len(layers)), make([]int, len(layers)), make([]int, len(layers))
+		if len(layers) > 0 {
+			ar = areas.row()
+			for i := range wts {
+				wts[i] = make([]int32, r.W)
+			}
+		}
 		for y := y0; y < y1; y++ {
-			if len(spans[y]) == 0 {
+			if len(spans2[y]) == 0 {
 				continue
 			}
 			b := br.at(y)
-			paperAt(y, b, gate, lr)
+			paperAt(y, spans2[y], b, gate, lr)
 			row := r.Pix[y*r.W*r.Ch : (y+1)*r.W*r.Ch]
 			ya, yb := max(0, y-rad), min(r.H-1, y+rad)
 			zc := zones.cursor(y)
-			for _, sp := range spans[y] {
+			clear(lo)
+			clear(hi)
+			if ar != nil && y >= roi[1] && y < roi[3] {
+				ar.at(y, roi[0], roi[2])
+				for i, l := range layers {
+					lo[i], hi[i] = l.weights(ar, y, wts[i])
+				}
+			}
+			for _, sp := range spans2[y] {
 				for x := sp[0]; x < sp[1]; x++ {
 					gt, fade := int(gate[x]&0xffff), int64(gate[x]>>16)
 					a, keep := inkAt(row, b, x, zc.in(x), gt)
@@ -248,7 +284,15 @@ func (e *Env) textEnhance(r *Raster, level string, mm, scale float64, info image
 						continue
 					}
 					w := int64(min(256, (a-gt)*256/textRamp)*keep>>8) * fade >> 8
-					g := 256 + (int64(gain[d])-256)*w>>8 // 这个像素的倍数（×256）
+					g := int64(256) // 这个像素的倍数（×256）
+					if gain != nil {
+						g = 256 + (int64(gain[d])-256)*w>>8
+					}
+					for i := range layers { // 框里往框那一档的倍数混
+						if x >= lo[i] && x < hi[i] && wts[i][x] > 0 {
+							g = int64(mix(int32(g), int32(256+(int64(gains[i][d])-256)*w>>8), wts[i][x]))
+						}
+					}
 					if g <= 256 {
 						continue
 					}
@@ -429,6 +473,19 @@ func (lr *textLocalRow) at(y int, spans [][2]int) {
 			lr.n[x] = (top*(256-wy) + bot*wy + 1<<15) >> 16
 		}
 	}
+}
+
+// clipSpans 是每一行的字行区间截到 [x0, x1)×[y0, y1) 里的（新的一份）。
+func clipSpans(spans [][][2]int, x0, y0, x1, y1 int) [][][2]int {
+	out := make([][][2]int, len(spans))
+	for y := max(0, y0); y < min(len(spans), y1); y++ {
+		for _, sp := range spans[y] {
+			if a, b := max(sp[0], x0), min(sp[1], x1); a < b {
+				out[y] = append(out[y], [2]int{a, b})
+			}
+		}
+	}
+	return out
 }
 
 // textChroma 是 RGB 像素 p 按纸色 paper（×16，每通道一个）归一后三个通道的最大减最小。

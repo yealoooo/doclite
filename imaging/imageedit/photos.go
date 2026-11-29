@@ -26,9 +26,9 @@ import (
 type PhotoBox = Box
 
 // MaxPhotos 是照片框的个数上限：M21-3 时 edit_ops 的上限是 4 KiB，30 个擦除框、200 个点的网格、20 个章框和别的各项都写满
-// （坐标 4 位数、带 batch_id）是 3932 字节，照片框一个 38 字节，4 个正好放得下。M22-1 起上限是 32 KiB（seals_test.go 的
-// TestEditOpsSize），照片框改成能手画时（M22-3）再放宽。
-const MaxPhotos = 4
+// （坐标 4 位数、带 batch_id）是 3932 字节，照片框一个 38 字节，4 个正好放得下。M22-1 起上限是 32 KiB，M22-3 照片框改成能手画，
+// 放宽到 10 个（找照片也留前 10 个；写满的大小见 seals_test.go 的 TestEditOpsSize）。
+const MaxPhotos = 10
 
 // photoFeatherMM：照片框外这么宽的一圈从只按纸色归一逐渐过渡到照常白化（毫米，按原图 DPI 换算）。
 const photoFeatherMM = 1.0

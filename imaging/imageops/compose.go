@@ -69,10 +69,19 @@ func intersect(a, b Box) (Box, bool) {
 
 // Prelim 是生成之前就能定的那部分（imageedit.Generate 的初始参数：输出格式、内存预算按它定）：cur 加上不用看图的几项
 // （去噪点、背景白化、印章增强、文字增强、锐化、灰度、二值化、亮度对比度、书脊阴影），这时还不知道原图的颜色，都按彩色写上。[Compose] 的结果里
-// 这几项和它一样或者少写（对原图没有效果的不写）。不改 cur。
+// 这几项和它一样或者少写（对原图没有效果的不写）。框选的操作（M22-3）还换不了坐标：框原样（看到的图上的）占位加进 areas 那一组（内存
+// 按框的大小估，[Compose] 的结果里 areas 的组和它一样或者少）。不改 cur。
 func Prelim(cur imageedit.Settings, ops []Op) imageedit.Settings {
 	st := cur.Clone()
 	for _, op := range ops {
+		if op.Boxed() {
+			var boxes []imageedit.Box
+			for _, b := range op.Boxes {
+				boxes = append(boxes, imageedit.Box{X: b.X, Y: b.Y, W: b.W, H: b.H})
+			}
+			st.Areas = addAreas(st.Areas, op, boxes)
+			continue
+		}
 		tone(&st, op, imagehdr.ColorColor)
 	}
 	return st
@@ -147,7 +156,7 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 // 要结果稳定由调用方包一层缓存）。manual 为 false 时跳过带【手动】的操作（批量里不是 current 的页）。返回合成后的参数（规整的写法，
 // 过了 Check）和每个操作的结果（和 ops 一一对应）；框出了图、手画的框交集为空、手画的擦除框太多是 [*Error]（自动的不报错：记
 // nothing 或丢掉多出的）。不改 cur。书脊阴影的"没找到"见 [withSpine]，印章增强、文字增强和章框（settings.seals）、背景白化、二值化
-// 和照片框（settings.photos）的规则见 [withLayout]。
+// 和照片框（settings.photos）的规则见 [withLayout]；框选的操作和改照片框、章框（M22-3）见 areas.go（[area]、[editBoxes]、[applyEdits]）。
 func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode imagehdr.ColorMode,
 	d imageedit.Detector) (imageedit.Settings, []Result, error) {
 	return composeSkip(cur, ops, w, h, mode, d, func(op Op) (Result, bool) {
@@ -161,17 +170,29 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 	skip func(Op) (Result, bool)) (imageedit.Settings, []Result, error) {
 	st := cur.Clone()
 	results := make([]Result, len(ops))
+	var edits []boxEdit // 手画、删照片框和章框（M22-3）：坐标按做这一步时的参数换好，叠完、找完之后再按先后做
 	for i, op := range ops {
 		if res, ok := skip(op); ok {
 			results[i] = res
 			continue
 		}
-		if res, ok := tone(&st, op, mode); ok {
-			results[i] = res
-			continue
-		}
 		var err *Error
-		if st, results[i], err = geometry(st, op, w, h, d); err != nil {
+		switch {
+		case op.Boxed():
+			st, results[i], err = area(st, op, w, h, mode)
+		case op.Type == TypePhotoBoxes || op.Type == TypeSealBoxes:
+			var e *boxEdit
+			if results[i], e, err = editBoxes(st, op, w, h, mode); e != nil {
+				edits = append(edits, *e)
+			}
+		default:
+			if res, ok := tone(&st, op, mode); ok {
+				results[i] = res
+				continue
+			}
+			st, results[i], err = geometry(st, op, w, h, d)
+		}
+		if err != nil {
 			return imageedit.Settings{}, nil, invalid("第 %d 个操作（%s）：%s", i+1, op.Type, err.Msg)
 		}
 	}
@@ -192,7 +213,10 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 		}
 	}
 	st = withSpine(cur, st, ops, results, d)
-	st = withLayout(cur, st, ops, results, mode, d)
+	var err *Error
+	if st, err = withLayout(cur, st, ops, results, edits, mode, d); err != nil {
+		return imageedit.Settings{}, nil, err
+	}
 	if len(st.Erase) == 0 {
 		st.Erase = nil
 	}
@@ -223,14 +247,18 @@ func withSpine(cur, st imageedit.Settings, ops []Op, results []Result, d imageed
 	return st
 }
 
-// withLayout 按版面检测收尾印章增强、文字增强（章框，M19-3）和背景白化、二值化（照片框，M21-3、M21-4；BRIDGE.md"合成"）。st 是
-// 叠完操作之后的参数（调用方自己的副本），results 是各操作的结果（就地改）。要找的一次找完（[imageedit.Detector.DetectLayout]，在按
-// 最后的旋转转正的图上）：
-//   - 章框：记下了印章增强或文字增强、参数里还没有 seals、原图是彩色时找，结果的规则见 [withSeals]；
-//   - 照片框：记下了背景白化或二值化、参数里还没有 photos、原图不是 1 位黑白时找。找到了写进 photos；没有照片写 `photos: []`；没有
-//     检测器、测不了时不写（背景白化、二值化照常做、照常 applied，不带原因、不报错）。参数里已经有 photos（cur 带来的）时不再找。
-func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, mode imagehdr.ColorMode,
-	d imageedit.Detector) imageedit.Settings {
+// withLayout 按版面检测收尾印章增强、文字增强（章框，M19-3）和背景白化、二值化（照片框，M21-3、M21-4；BRIDGE.md"合成"），再按先后做
+// 手画、删照片框和章框（edits，M22-3，[applyEdits]）。st 是叠完操作之后的参数（调用方自己的副本），results 是各操作的结果（就地改）。
+// 要找的一次找完（[imageedit.Detector.DetectLayout]，在按最后的旋转转正的图上）：
+//   - 章框：记下了印章增强或文字增强（文字增强的框选也算，M22-3）、有改章框的、参数里还没有 seals、原图是彩色时找，结果的规则见
+//     [withSeals]；
+//   - 照片框：记下了背景白化或二值化、有改照片框的、参数里还没有 photos、原图不是 1 位黑白时找。找到了写进 photos；没有照片写
+//     `photos: []`；没有检测器、测不了时不写（背景白化、二值化照常做、照常 applied，不带原因、不报错）。参数里已经有 photos（cur
+//     带来的）时不再找。
+//
+// 改的照片框超过 MaxPhotos 个、章框超过 MaxSeals 个是 [*Error]。
+func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, edits []boxEdit, mode imagehdr.ColorMode,
+	d imageedit.Detector) (imageedit.Settings, *Error) {
 	recorded := func(typ string) bool {
 		for i, op := range ops {
 			if op.Type == typ && results[i].Status == StatusApplied {
@@ -240,9 +268,11 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, mode ima
 		return false
 	}
 	seal, text := recorded(TypeSeal), recorded(TypeTextEnhance)
+	editPhotos := slices.ContainsFunc(edits, func(e boxEdit) bool { return !e.seals })
+	editSeals := slices.ContainsFunc(edits, func(e boxEdit) bool { return e.seals })
 	want := imageedit.LayoutWant{
-		Seals:  (seal || text) && st.Seals == nil && mode == imagehdr.ColorColor,
-		Photos: (recorded(TypeWhiten) || recorded(TypeBinarize)) && st.Photos == nil && mode != imagehdr.ColorBW,
+		Seals:  (seal || text || editSeals) && st.Seals == nil && mode == imagehdr.ColorColor,
+		Photos: (recorded(TypeWhiten) || recorded(TypeBinarize) || editPhotos) && st.Photos == nil && mode != imagehdr.ColorBW,
 	}
 	var found imageedit.LayoutResult
 	if want.Seals || want.Photos {
@@ -251,7 +281,8 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, mode ima
 	if want.Photos && found.Photos.Status == imageedit.FindDetected {
 		st.Photos = append([]imageedit.PhotoBox{}, found.Photos.Boxes...) // 没有照片时是空的（不是 nil）
 	}
-	return withSeals(cur, st, ops, results, seal, text, want.Seals, found.Seals)
+	st = withSeals(cur, st, ops, results, seal, text, want.Seals, found.Seals)
+	return applyEdits(st, edits, want.Seals, found.Seals)
 }
 
 // withSeals 按章框收尾印章增强、文字增强（M19-3；BRIDGE.md"合成"）。seal、text 是记下了（applied）印章增强、文字增强；searched

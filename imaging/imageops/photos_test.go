@@ -159,7 +159,7 @@ func (s *photoSource) DetectLayout(img *imageedit.Raster, want imageedit.LayoutW
 		}
 	}
 	var boxes []imageedit.FoundBox
-	for i := range 6 {
+	for i := range imageedit.MaxPhotos + 2 { // 比上限多：按分数留前 MaxPhotos 个
 		boxes = append(boxes, imageedit.FoundBox{X: float64(i * 3), Y: 1, W: 2, H: 2, Score: 0.01 * float64(i)})
 	}
 	boxes = append(boxes, imageedit.FoundBox{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: float64(y1 - y0 + 1), Score: 0.9})

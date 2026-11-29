@@ -166,10 +166,10 @@ func lumaOf(r, g, b byte) int {
 }
 
 // hasCleanup：开了去噪点、背景白化、印章增强（M18-4a）、文字增强（M18-4b）、亮度对比度、灰度、锐化（M14）、二值化中的哪一项
-// （裁剪之后的几步）。
+// （裁剪之后的几步），或有局部处理的框（M22-3）。
 func (st Settings) hasCleanup() bool {
 	return st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.TextEnhance != nil || st.Binarize != nil ||
-		st.Adjust != nil || st.Grayscale || st.Sharpen != nil
+		st.Adjust != nil || st.Grayscale || st.Sharpen != nil || st.Areas != nil
 }
 
 // pxPerMM 是图上每毫米的像素数：原图 DPI（没有按 300，超过 MaxAlgorithmDPI 的按它）× 缩小的比例（全尺寸是 1）。
@@ -197,25 +197,34 @@ func algorithmDPI(dpi int) int {
 // 印章增强因此不做）；只开了灰度的彩色图在亮度对比度之后才转。只有文字增强会出错（模型用不了：model_unavailable）。seals 是
 // 章框在这张图上的位置（M19-3；nil：参数里没有 seals，按颜色），背景白化保住淡章、印章增强、文字增强不加深印章色都只在框里。
 // photos 是照片框在这张图上的位置（M21-3；nil：没有照片框，照旧），纸色、去噪点、背景白化按它保住照片（见文件开头），二值化在框里
-// 用误差扩散的点（M21-4，binarize.go）。返回的阈值：手动是参数里的，自动是整页一个阈值的等价值（切到手动时的起点）。
+// 用误差扩散的点（M21-4，binarize.go）。areas 是局部处理的框换到这张图上的换算（M22-3，areas.go；nil：参数里没有 areas）：去噪点、
+// 文字增强、亮度对比度、锐化在各自那一步按框做。返回的阈值：手动是参数里的，自动是整页一个阈值的等价值（切到手动时的起点）。
 func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64, seals *sealZones,
-	photos *photoZones) (*Raster, int, error) {
+	photos *photoZones, areas *areaMap) (*Raster, int, error) {
 	mm, bilevelSrc := pxPerMM(info.DPI, scale), isBilevelSource(info)
 	if st.Binarize != nil && r.Ch == 3 {
 		r, owned = toGray(r), true
 	}
+	var boxes Areas // 局部处理的框（没有时是空的，下面各步照原来的做）
+	if areas != nil && st.Areas != nil {
+		boxes = *st.Areas
+	}
 	whiten := st.Whiten != nil && !bilevelSrc
 	seal := st.Seal != nil && r.Ch == 3
-	text := st.TextEnhance != nil && !bilevelSrc
-	if !owned && (st.Despeckle != nil || whiten || seal || text || st.Adjust != nil || st.Binarize != nil) {
+	text := st.textOn() && !bilevelSrc
+	despeck := st.despeckleOn()
+	if !owned && (despeck || whiten || seal || text || st.adjustOn() || st.Binarize != nil) {
 		r, owned = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}, true
 	}
-	if st.Despeckle != nil || whiten {
+	if despeck || whiten {
 		bg := estimatePaper(r, mm, false, photos)
 		if st.Despeckle != nil {
 			if why := despeckle(r, bg, despeckleMM[*st.Despeckle]*mm, mm, photos); why != "" && e.log != nil {
 				e.log.Info("去噪点："+why, "w", r.W, "h", r.H)
 			}
+		}
+		if len(boxes.Despeckle) > 0 {
+			e.despeckleAreas(r, bg, st.Despeckle, boxes.Despeckle, mm, photos, areas)
 		}
 		if whiten {
 			whitenRaster(r, bg, whitenLUT[*st.Whiten], whitenCurve[*st.Whiten].white, seal, seals, photos)
@@ -225,18 +234,28 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 		sealEnhance(r, *st.Seal, mm, seals)
 	}
 	if text {
-		if err := e.textEnhance(r, *st.TextEnhance, mm, scale, info, seals); err != nil {
+		var layers []*areaLayer
+		if len(boxes.TextEnhance) > 0 {
+			layers = levelLayers(st.TextEnhance, boxes.TextEnhance, areas, textRampMM10)
+		}
+		if err := e.textEnhance(r, st.TextEnhance, layers, areas, mm, scale, info, seals); err != nil {
 			return nil, 0, err
 		}
 	}
-	if a := st.Adjust; a != nil {
+	if len(boxes.Adjust) > 0 {
+		adjustAreas(r, st.Adjust, boxes.Adjust, areas)
+	} else if a := st.Adjust; a != nil {
 		applyLUT(r, adjustLUT(a.Brightness, a.Contrast))
 	}
 	if st.Grayscale && r.Ch == 3 {
 		r, owned = toGray(r), true
 	}
-	if st.Sharpen != nil && !bilevelSrc {
-		r = sharpen(r, owned, *st.Sharpen, info.DPI, scale)
+	if !bilevelSrc {
+		if len(boxes.Sharpen) > 0 {
+			r = sharpenAreas(r, owned, st.Sharpen, boxes.Sharpen, info.DPI, scale, areas)
+		} else if st.Sharpen != nil {
+			r = sharpen(r, owned, *st.Sharpen, info.DPI, scale)
+		}
 	}
 	t := 0
 	if b := st.Binarize; b != nil {
@@ -932,17 +951,24 @@ type component struct {
 // mm 是每毫米的像素数。墨块太多、检查的量太大时（despeckleBlobArea、despeckleWorkPerPx）不做或只做了一部分，返回原因（记日志用）。
 // photos 不为 nil 时（M21-3）要填的点、斑碰到照片框（连同填色时带上的一圈）就不填：框里的像素一个都不改。
 func despeckle(r *Raster, bg *background, maxSize, mm float64, photos *photoZones) (skipped string) {
+	return despeckleIn(r, bg, maxSize, mm, photos, nil)
+}
+
+// despeckleIn 同 [despeckle]，allow 不为 nil 时（局部处理，M22-3）只去要改的像素（点连同外面一圈、斑连同它带上的一圈的外接框
+// [x0, x1]×[y0, y1]，含两头）allow 说可以的。
+func despeckleIn(r *Raster, bg *background, maxSize, mm float64, photos *photoZones,
+	allow func(x0, y0, x1, y1 int) bool) (skipped string) {
 	w, h := r.W, r.H
 	labels := make([]int32, w*h)
 	if r.Ch == 3 { // 先去黄褐色的斑（M21-3）：斑中间的几个墨点不留给下面
-		skipped = despeckleStains(r, bg, labels, maxSize*stainK, mm, photos)
+		skipped = despeckleStains(r, bg, labels, maxSize*stainK, mm, photos, allow)
 		clear(labels)
 	}
 	comps, ok := labelInk(r, bg, labels, max(1<<12, w*h/despeckleBlobArea))
 	if !ok {
 		return "墨块太多（网点、底纹或满是噪点），这一页不去噪点"
 	}
-	if why := despeckleDots(r, bg, labels, comps, maxSize, mm, photos); why != "" {
+	if why := despeckleDots(r, bg, labels, comps, maxSize, mm, photos, allow); why != "" {
 		skipped = why
 	}
 	return skipped
@@ -951,7 +977,7 @@ func despeckle(r *Raster, bg *background, maxSize, mm float64, photos *photoZone
 // despeckleDots 去掉孤立的小墨点（算法见文件开头）。labels、comps 是 [labelInk] 的结果，去掉的点在 labels 里记成不是墨。
 // 碰到照片框的点（[fillComponent] 改的是外接框外扩 1 像素）不去。
 func despeckleDots(r *Raster, bg *background, labels []int32, comps []component, maxSize, mm float64,
-	photos *photoZones) (skipped string) {
+	photos *photoZones, allow func(x0, y0, x1, y1 int) bool) (skipped string) {
 	w, h := r.W, r.H
 	if len(comps) <= 1 {
 		return ""
@@ -1074,7 +1100,8 @@ func despeckleDots(r *Raster, bg *background, labels []int32, comps []component,
 		}
 		c := comps[id]
 		if isolated(id) && !chained(id) && !paired(id) &&
-			!photos.touches(int(c.x0)-1, int(c.y0)-1, int(c.x1)+1, int(c.y1)+1) {
+			!photos.touches(int(c.x0)-1, int(c.y0)-1, int(c.x1)+1, int(c.y1)+1) &&
+			(allow == nil || allow(int(c.x0)-1, int(c.y0)-1, int(c.x1)+1, int(c.y1)+1)) {
 			fillComponent(r, labels, id, c, bg)
 		}
 	}
@@ -1096,7 +1123,8 @@ func abs32(v int32) int32 {
 // 周围是平的纸，就连同边上淡的一圈填成周围的颜色（[fillStain]）。黑、灰、蓝、红的字和标点不是黄褐色，碰不到；靠着字的斑留着。
 // 在去小墨点之前做（斑中间的几个墨点先被当成小点填掉的话，剩下的一圈不够明显，斑就去不掉了）。bg 只用来按纸色归一；labels 是
 // 全是 0 的缓冲（用完是乱的）。斑太多、检查的量太大时停下，返回原因。碰到照片框的斑（[fillStain] 改的是外接框外扩 H）不去。
-func despeckleStains(r *Raster, bg *background, labels []int32, maxSize, mm float64, photos *photoZones) (skipped string) {
+func despeckleStains(r *Raster, bg *background, labels []int32, maxSize, mm float64, photos *photoZones,
+	allow func(x0, y0, x1, y1 int) bool) (skipped string) {
 	w, h := r.W, r.H
 	// labels（全是 0 的缓冲）：斑记成 1 + 归一后的亮度，下面再编号；别的墨（比纸色暗 20% 以上）记成 −1。纸色用像素所在格子的
 	// （不插值：这里只分哪儿是斑、哪儿是墨，省时间），比纸色暗不到 8% 的像素（绝大多数）只算一下亮度。
@@ -1149,7 +1177,8 @@ func despeckleStains(r *Raster, bg *background, labels []int32, maxSize, mm floa
 			}
 		}
 		if H := stainHaloOf(c); isolated &&
-			!photos.touches(int(c.x0-H), int(c.y0-H), int(c.x1+H), int(c.y1+H)) {
+			!photos.touches(int(c.x0-H), int(c.y0-H), int(c.x1+H), int(c.y1+H)) &&
+			(allow == nil || allow(int(c.x0-H), int(c.y0-H), int(c.x1+H), int(c.y1+H))) {
 			fillStain(r, labels, id, c)
 		}
 	}

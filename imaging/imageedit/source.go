@@ -45,7 +45,8 @@ func (e *Env) Open(path string) (*Source, error) {
 // 做完就放掉，见 [Env.Render]；没转的图擦除前复制一份）→ 书脊阴影（2P，同下）→ 清理、亮度对比度、灰度、锐化（开了任何一项：上一步的图 +
 // 自己的一份，2P；去噪点另有每像素 4 字节的块号，锐化另有每像素 1 字节：彩色的亮度，或灰度在复制过的图上另写的新图；二值化
 // （M21-4）另有每像素 1 字节：按纸色归一后的亮度；文字增强（M18-4b）另有每像素 2 字节（笔画深浅、挨着印章色）和给模型的缩小图，
-// 模型自己的内存 textModelMem 不归 Go 的垃圾回收管，单算、不 ×2）
+// 模型自己的内存 textModelMem 不归 Go 的垃圾回收管，单算、不 ×2；局部处理（M22-3）的去噪点、锐化另有框附近裁出来的几块，
+// [Settings.areaBuffers]；文字增强、去噪点的框同开了这一项）
 // → 编码：R 加输出（约 R；彩色 JPEG 就地换成 YCbCr，M21），PNG 彩色另要一份 RGBA（4·px），TIFF 是 R 加各条带和拼好的文件
 // （约 2R；封面直接读 R，不复制）。取最大的
 // 那段 ×2（Go 的垃圾回收留的余量）+ 16 MB，和边长成正比的缓冲超出 16 MB 的部分另加（M19-5）。
@@ -70,7 +71,8 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 		if st.Binarize != nil {
 			clean += px
 		}
-		text := st.TextEnhance != nil && !isBilevelSource(s.Info)
+		clean += st.areaBuffers(s.Info, workChannels(s.Info, st)) // 局部处理（M22-3）裁出来的几块
+		text := st.textOn() && !isBilevelSource(s.Info)
 		if text {
 			clean += 2*px + textSmallMax
 			model = textModelMem
@@ -92,7 +94,12 @@ func (s *Source) Estimate(out Output, st Settings) int64 {
 	if st.Sharpen != nil && !isBilevelSource(s.Info) {
 		lines = max(lines, sharpenBuffers(gw, gh, *st.Sharpen, s.Info.DPI))
 	}
-	if st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.TextEnhance != nil || st.Binarize != nil {
+	if st.Areas != nil && !isBilevelSource(s.Info) {
+		for _, a := range st.Areas.Sharpen { // 框里的锐化裁出来的一块不比整张大
+			lines = max(lines, sharpenBuffers(gw, gh, a.Level, s.Info.DPI))
+		}
+	}
+	if st.despeckleOn() || st.Whiten != nil || st.Seal != nil || st.textOn() || st.Binarize != nil {
 		lines = max(lines, paperRowBuffers(gw, gh, st.Binarize != nil))
 	}
 	return max(s.src.DecodeEstimate()+2*work, 2*max(geo, encode, clean)+16<<20+model+imgdecode.BeyondSlack(2*lines))
@@ -241,8 +248,8 @@ type GenerateOptions struct {
 	// Prepare（可为 nil）在解码之后、生成之前调用，拿到预览用的缩小图（长边 PreviewLongEdge，和 [Env.LoadPreview] 得到的
 	// 逐像素一样，所以在它上面自动测的结果和修图窗口里一样），返回最终的参数（批量处理：合并、自动测）。返回错误时不再生成
 	// （批量里"参数没有变化"用它跳过）。返回的参数的输出格式、处理的通道数要和 st 一样，st 没开清理（去噪点、背景白化、
-	// 印章增强、亮度对比度、灰度、锐化、二值化）时它也不能开，st 没开去噪点时它也不能开（输出格式、内存预算按 st 定；批量要先把这几项合进
-	// st，见 [WithCleanup]）。
+	// 印章增强、亮度对比度、灰度、锐化、二值化）时它也不能开，st 没开去噪点时它也不能开，st 的 areas 里没有的那一组它也不能有（M22-3）
+	// （输出格式、内存预算按 st 定；批量要先把这几项合进 st，见 [WithCleanup]，操作列表见 imageops.Prelim）。
 	Prepare func(pv *Preview) (Settings, error)
 }
 
@@ -301,7 +308,8 @@ func (e *Env) Generate(ctx context.Context, path string, st Settings, opt Genera
 			return nil, err
 		}
 		if OutputFor(s.Info, next) != out || workChannels(s.Info, next) != r.Ch ||
-			(next.hasCleanup() && !st.hasCleanup()) || (next.Despeckle != nil && st.Despeckle == nil) {
+			(next.hasCleanup() && !st.hasCleanup()) || (next.Despeckle != nil && st.Despeckle == nil) ||
+			next.areaKinds()&^st.areaKinds() != 0 {
 			return nil, invalid("自动处理不能改输出格式、不能另开清理的几项")
 		}
 		if err := next.Check(s.Info.Width, s.Info.Height); err != nil {

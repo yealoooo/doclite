@@ -195,7 +195,8 @@ func checkSame(t *testing.T, c *Client, env *imageedit.Env, name string, data []
 }
 
 // TestImagingProcess（有修图模型、假的印章检测器）：彩色、灰度、1 位黑白的几页，自动的、手动的操作（旋转、摆正、纠斜、去黑边、
-// 去装订孔、去底色、去噪、印章增强、文字增强、裁剪、擦除、锐化、二值化），结果和直接用 imaging 生成的逐字节一样，返回的参数能原样
+// 去装订孔、去底色、去噪、印章增强、文字增强、裁剪、擦除、锐化、二值化，M22-3 起还有局部处理：settings 里的 areas、框选的操作），
+// 结果和直接用 imaging 生成的逐字节一样，返回的参数能原样
 // 再生成同一张图；自动的按样本上已知的结果测出来；测不出的记 nothing；格式、ICC、EXIF 同客户端保存；临时文件都删了。
 func TestImagingProcess(t *testing.T) {
 	t.Parallel()
@@ -269,6 +270,17 @@ func TestImagingProcess(t *testing.T) {
 			}},
 		{"带 ICC、EXIF 的彩色页：锐化", "scans/scan-blur.jpg", "", `[{"type":"sharpen","level":"medium"}]`,
 			"image/jpeg", func(r []opResult, _ string) bool { return r[0].Status == "applied" }},
+		// 局部处理（M22-3）：settings 里带 areas，框选的锐化、文字增强在右转之后的图上画，框换回原图转正后的坐标加进 areas。
+		{"淡字页：局部处理", "scans/scan-faint.jpg",
+			`{"areas":{"adjust":[{"x":200,"y":300,"w":600,"h":400,"brightness":-20,"contrast":15}]}}`,
+			`[{"type":"rotate","by":90},{"type":"sharpen","level":"large","boxes":[{"x":100,"y":200,"w":500,"h":300}]},` +
+				`{"type":"text_enhance","level":"medium","boxes":[{"x":300,"y":100,"w":600,"h":400}]}]`,
+			"image/jpeg", func(r []opResult, st string) bool {
+				return r[1].Status == "applied" && r[2].Status == "applied" && strings.Contains(st,
+					`"areas":{"text_enhance":[{"x":100,"y":854,"w":400,"h":600,"level":"medium"}],`+
+						`"sharpen":[{"x":200,"y":1154,"w":300,"h":500,"level":"large"}],`+
+						`"adjust":[{"x":200,"y":300,"w":600,"h":400,"brightness":-20,"contrast":15}]}`)
+			}},
 	} {
 		data := sampleBytes(t, tc.sample)
 		fake.runs()

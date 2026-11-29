@@ -322,7 +322,8 @@ func WithCleanup(st Settings, ops Ops, mode imagehdr.ColorMode) Settings {
 
 // Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样，擦除框不看先后，亮度对比度都是 0 和不调一样，弯曲矫正的
 // 网格按值比；章框（M19-3）只在开了印章增强或文字增强时比（不看先后，没有和空的不一样）；照片框（M21-3）只在开了背景白化、去噪点或
-// 二值化（M21-4）时比（不看先后，没有和空的一样：都不保住什么）。批量里一样的页跳过（参数没有变化）。
+// 二值化（M21-4）时比（不看先后，没有和空的一样：都不保住什么）；局部处理的框（M22-3）逐项比（文字增强、去噪点的框也算开了这一项）。
+// 批量里一样的页跳过（参数没有变化）。
 func Same(a, b Settings) bool {
 	if a.Rotate != b.Rotate || deskewAngle(a.Deskew) != deskewAngle(b.Deskew) || !a.Dewarp.same(b.Dewarp) ||
 		a.Spine != b.Spine {
@@ -362,8 +363,9 @@ func Same(a, b Settings) bool {
 	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && str(a.Seal) == str(b.Seal) &&
 		str(a.TextEnhance) == str(b.TextEnhance) && adj(a.Adjust) == adj(b.Adjust) &&
 		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize) &&
-		(a.Seal == nil && a.TextEnhance == nil || sameBoxSet(a.Seals, b.Seals)) &&
-		(a.Whiten == nil && a.Despeckle == nil && a.Binarize == nil || samePhotos(a.Photos, b.Photos))
+		(a.Seal == nil && !a.textOn() || sameBoxSet(a.Seals, b.Seals)) &&
+		(a.Whiten == nil && !a.despeckleOn() && a.Binarize == nil || samePhotos(a.Photos, b.Photos)) &&
+		sameAreas(a.Areas, b.Areas)
 }
 
 // deskewAngle 是纠斜的角度（不纠斜是 0）。
@@ -424,6 +426,7 @@ func (st Settings) clone() Settings {
 	}
 	out.Seals = slices.Clone(st.Seals) // nil 还是 nil，空的还是空的
 	out.Photos = slices.Clone(st.Photos)
+	out.Areas = st.Areas.Clone()
 	if st.Adjust != nil {
 		v := *st.Adjust
 		out.Adjust = &v

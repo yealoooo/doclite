@@ -10,7 +10,8 @@
 // 黑白存 TIFF G4（g4.go）、保留 ICC 和 EXIF（meta.go）；M18-4a 加了印章增强（seal.go），背景白化的纸色改成能跟上阴影
 // （cleanup.go，引擎版本因此换成 doclite-client/2）；M18-4b 加了文字增强（textenhance.go，用文字检测模型找文字行）；M19-3 加了
 // 章框 seals（seals.go：印章增强、文字增强按框分哪里是印章，框由调用方给的版面检测器找）；M21-3 加了照片框 photos（photos.go：
-// 背景白化、去噪点保住照片），合成时书脊阴影找不到记 nothing。
+// 背景白化、去噪点保住照片），合成时书脊阴影找不到记 nothing；M22-3 加了局部处理 areas（areas.go：文字增强、去噪点、锐化、亮度对比度
+// 只处理框里的，没有 areas 时结果逐字节不变）。
 // 同一组参数生成两次结果逐字节一样：几何变换、清理全用整数运算（纠斜的三角函数只在开头算一次、换成定点数；清理用
 // 查表和定点数），多线程只按行分工，压缩器是确定的。
 package imageedit
@@ -70,6 +71,9 @@ type Settings struct {
 	// 写法、坐标系同 Seals，最多 MaxPhotos 个。nil（不写）= 没测过，空的 = 测过、没有照片，两种生成的结果一样（白化、二值化照旧）；
 	// 空的照样写成 `[]`（omitzero）。
 	Photos []PhotoBox `json:"photos,omitzero"`
+	// Areas 是局部处理的框（M22-3，areas.go）：文字增强、去噪点、锐化、亮度对比度只处理框里的（框里的效果是整页的加上框的）。坐标系同
+	// Seals，四种合起来最多 MaxAreas 个。规整后空的组去掉、全空的是 nil（不写）；没有时和没有这一项逐字节一样。
+	Areas *Areas `json:"areas,omitempty"`
 	// Adjust 是亮度、对比度（M13，各 −100～100）：两项都是 0 时规整成 nil（不写）。
 	Adjust *Adjust `json:"adjust,omitempty"`
 	// Grayscale：彩色转灰度（M13）；false 不写。
@@ -227,6 +231,9 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 	if err := validPhotos(st.Photos); err != nil {
 		return Settings{}, err
 	}
+	if err := validAreas(st.Areas); err != nil {
+		return Settings{}, err
+	}
 	return st.normalized(), nil
 }
 
@@ -292,9 +299,10 @@ func jsonField(t reflect.Type, key string) (reflect.StructField, bool) {
 	return reflect.StructField{}, false
 }
 
-// normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust、位移全是 0 的 dewarp 是 nil（edit_ops 里不写）；空的 seals、photos
-// 不动（`[]` 是"测过、没有"，和不写意思不一样）。不改 st 指向的值。
+// normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust、位移全是 0 的 dewarp 是 nil（edit_ops 里不写）；areas 里空的组去掉、
+// 全空的是 nil（M22-3）；空的 seals、photos 不动（`[]` 是"测过、没有"，和不写意思不一样）。不改 st 指向的值。
 func (st Settings) normalized() Settings {
+	st.Areas = st.Areas.normalized()
 	if d := st.Dewarp; d != nil && d.zero() {
 		st.Dewarp = nil
 	}

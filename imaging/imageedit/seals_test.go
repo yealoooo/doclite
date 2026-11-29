@@ -122,9 +122,10 @@ func TestSealsSettings(t *testing.T) {
 	}
 }
 
-// edit_ops ≤ 32 KiB（server 的上限，M22-1 起；原来 4 KiB）：每项都开到最多（30 个擦除框、200 个点的网格、20 个章框、MaxPhotos
-// 个照片框，坐标 4 位数、带 batch_id），再带最长的处理记录（50 项）也远放得下；不带处理记录时仍在原来的 4 KiB 以内（M21-3 定
-// MaxPhotos 时的算法）。
+// edit_ops ≤ 32 KiB（server 的上限，M22-1 起；原来 4 KiB）：每项都开到最多（30 个擦除框、200 个点的网格、20 个章框、4 个照片框，
+// 坐标 4 位数、带 batch_id），再带最长的处理记录（50 项）也远放得下；不带处理记录时仍在原来的 4 KiB 以内（M21-3 定照片框 4 个时的
+// 算法）。M22-3 起照片框 10 个、再加 30 个局部处理的框（最长的写法：亮度对比度 −100、−100）都写满，带不带处理记录各是多少
+// （BRIDGE.md 的"写满约 … KB"按这里的数写）。
 func TestEditOpsSize(t *testing.T) {
 	st := Settings{Rotate: 270, Deskew: &Deskew{Angle: -14.9, Auto: true}, Spine: true, Grayscale: true,
 		Crop:      &Crop{X: 1234, Y: 1234, W: 6789, H: 9876, Mode: CropFill, Auto: true},
@@ -140,26 +141,55 @@ func TestEditOpsSize(t *testing.T) {
 	for range MaxSeals {
 		st.Seals = append(st.Seals, SealBox{X: 9999, Y: 9999, W: 9999, H: 9999})
 	}
-	for range MaxPhotos {
+	for range 4 {
 		st.Photos = append(st.Photos, PhotoBox{X: 9999, Y: 9999, W: 9999, H: 9999})
 	}
 	const batch = "0199c3e0-0000-7000-8000-000000000000"
-	b, err := EditOps(st, batch)
-	if err != nil {
-		t.Fatal(err)
-	}
 	steps := make([]Step, 50) // imageops.MaxOps 项，最长的种类和结果
 	for i := range steps {
 		steps[i] = Step{Type: "text_enhance", Status: "not_applicable"}
 	}
-	full, err := EditOpsSteps(st, steps, batch)
-	if err != nil {
+	sizes := func(st Settings) (int, int) {
+		b, err := EditOps(st, batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		full, err := EditOpsSteps(st, steps, batch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ParseSettings(mustSettingsJSON(t, b)); err != nil {
+			t.Fatalf("写满的参数读不回来：%v", err)
+		}
+		return len(b), len(full)
+	}
+	b, full := sizes(st)
+	if b > 4<<10 || full > 8<<10 {
+		t.Fatalf("edit_ops %d 字节、带处理记录 %d 字节", b, full)
+	}
+	t.Logf("照片框 4 个：edit_ops 最大约 %d 字节，带处理记录 %d 字节", b, full)
+
+	for len(st.Photos) < MaxPhotos {
+		st.Photos = append(st.Photos, PhotoBox{X: 9999, Y: 9999, W: 9999, H: 9999})
+	}
+	st.Areas = &Areas{}
+	for range MaxAreas {
+		st.Areas.Adjust = append(st.Areas.Adjust, AreaAdjust{X: 9999, Y: 9999, W: 9999, H: 9999, Brightness: -100, Contrast: -100})
+	}
+	b, full = sizes(st)
+	if full > 32<<10 {
+		t.Fatalf("edit_ops %d 字节、带处理记录 %d 字节，超过 32 KiB", b, full)
+	}
+	t.Logf("照片框 10 个、局部处理的框 30 个：edit_ops 最大约 %d 字节，带处理记录 %d 字节（上限 32 KiB）", b, full)
+}
+
+// mustSettingsJSON 是 edit_ops 里的 settings。
+func mustSettingsJSON(t *testing.T, editOps []byte) json.RawMessage {
+	var v struct{ Settings json.RawMessage }
+	if err := json.Unmarshal(editOps, &v); err != nil {
 		t.Fatal(err)
 	}
-	if len(b) > 4<<10 || len(full) > 8<<10 {
-		t.Fatalf("edit_ops %d 字节、带处理记录 %d 字节", len(b), len(full))
-	}
-	t.Logf("edit_ops 最大约 %d 字节，带处理记录 %d 字节（上限 32 KiB）", len(b), len(full))
+	return v.Settings
 }
 
 // 章框跟着几何走（M19-3）：旋转 90/180/270、纠斜、弯曲矫正、裁掉、涂白、几样一起，以及预览的缩小图上，换过去的框都包住红章的
