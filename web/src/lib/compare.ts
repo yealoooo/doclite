@@ -323,6 +323,9 @@ export function noStepsText(v: Pick<VersionSteps, 'snapshot_type'>): string {
       return '重扫的扫描件，没有处理'
     case 'copy':
       return '复制来的'
+    case 'restore':
+      // 几步是被恢复那一版的：恢复成没有处理过的版本（原图、重扫件、复制来的）时是空的。
+      return '那一版没有处理'
     default:
       return '没有记下的改动'
   }
