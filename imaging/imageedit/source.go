@@ -143,6 +143,11 @@ func (s *Source) downscaleExtra(ch int) int64 {
 // 大小档向上取整，多算 1/8）和每个缩小后像素的记录。不用缩小时是 0。
 func downscaleBuffers(w, h, ch int) int64 {
 	tw, th := PreviewSize(w, h, PreviewLongEdge)
+	return downscaleBuffersTo(w, h, ch, tw, th)
+}
+
+// downscaleBuffersTo 同 [downscaleBuffers]，缩到 tw×th。
+func downscaleBuffersTo(w, h, ch, tw, th int) int64 {
 	if tw >= w && th >= h {
 		return 0
 	}

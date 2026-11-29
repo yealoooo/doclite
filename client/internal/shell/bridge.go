@@ -75,9 +75,9 @@ type noArgs struct{}
 
 // capabilities 是这个客户端的能力（shell_info 的 capabilities），页面按它决定显示哪些本机功能。每一项对应哪些命令、
 // 事件、地址见 client/BRIDGE.md；加命令时要么归进已有的一项，要么加一项新的（页面没看到这一项就隐藏或提示升级）。imageops4（M21-3）
-// 没有新命令：认 settings.photos（照片框），书脊阴影找不到时结果是 nothing。
+// 没有新命令：认 settings.photos（照片框），书脊阴影找不到时结果是 nothing。imageops5（M22-2）是版本对比的三个命令。
 var capabilities = []string{"api", "server", "pages", "external", "tray", "upload", "rescan", "images", "settings",
-	"imageedit", "imageops", "imageops2", "imageops3", "imageops4"}
+	"imageedit", "imageops", "imageops2", "imageops3", "imageops4", "imageops5"}
 
 func (s *Shell) registerCommands() {
 	s.commands = map[string]command{}
@@ -287,6 +287,7 @@ func (s *Shell) applyServer(server string) error {
 	if s.ops != nil {
 		s.ops.clearLocal() // 这一组本机图片跟着清掉（M17-2）
 		s.ops.forgetCurrent("")
+		s.ops.diffs.clear()   // 算过的版本差异是原来那个服务器的（M22-2）
 		s.ops.detect.Forget() // 记着的"这一页测不了印章、照片"是原来那个服务器的（M21-3 审查）
 	}
 	if s.layout != nil {

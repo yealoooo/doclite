@@ -37,6 +37,10 @@ type Snapshot struct {
 	EditOps          json.RawMessage `json:"edit_ops"`
 	// OriginalURL 是原图的下载地址；存储停用等生成不了地址时为 null。
 	OriginalURL *string `json:"original_url"`
+	// WidthPx、HeightPx、DPI 是这一版的图的规格（版本对比用，M22-2；不知道为 null）。
+	WidthPx  *int `json:"width_px"`
+	HeightPx *int `json:"height_px"`
+	DPI      *int `json:"dpi"`
 }
 
 // Snapshots 是一页的全部版本。

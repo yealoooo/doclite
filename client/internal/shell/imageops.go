@@ -65,6 +65,8 @@ type opsState struct {
 	current map[string]currentEntry
 	// userID 是上次登录成功的用户（换了用户时丢掉不存盘的批）。
 	userID string
+	// diffs 是算过的版本差异（M22-2，versions.go）。
+	diffs diffCache
 }
 
 type currentEntry struct {
@@ -84,11 +86,12 @@ func (o *opsState) forgetCurrent(fid string) {
 	delete(o.current, fid)
 }
 
-// endSession：退出登录、换了用户。这一组本机图片、选过的输出文件夹、读到的当前版本都清掉，不存盘的批取消并丢弃。
+// endSession：退出登录、换了用户。这一组本机图片、选过的输出文件夹、读到的当前版本、算过的版本差异都清掉，不存盘的批取消并丢弃。
 func (s *Shell) endImageOpsSession() {
 	o := s.ops
 	o.clearLocal()
 	o.forgetCurrent("")
+	o.diffs.clear()
 	o.mu.Lock()
 	o.dirs, o.dirOrder = map[string]string{}, nil
 	o.mu.Unlock()
@@ -305,6 +308,9 @@ func (s *Shell) registerImageOpsCommands() {
 		}
 		return res, nil
 	})
+
+	// M22-2（能力 imageops5）：版本对比（versions.go）。
+	s.registerVersionCommands()
 
 	handle(s, "imageops_pick_output_dir", func(context.Context, noArgs) (any, error) {
 		dir, err := s.pickOutputDir()

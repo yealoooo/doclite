@@ -1433,6 +1433,44 @@ StepRef = { version_no: number, type: string }
 - 算过的两版（left、right 的 snapshot_id）在这次运行里记住最近 16 对，再问直接给（`cached: true`）；换服务器、退出登录时清掉。
 - 和 `imageops_preview`、保存共用内存预算（按预算排队），不占"同时只做一个"（`busy`）。
 
+**错误**（三个命令；`cause` 同"修图"的写法）：`fileId`、`left`、`right` 的格式不对 → `invalid_request`（不带 code）；不是这一页的版本 →
+`not_found`；某一版的 settings 这个客户端读不了（更新的客户端存的写法）→ `invalid_settings`；只有 `imageops_diff`：`not_aligned`、
+`source_unavailable`、`too_large`、`canceled`（超过 3 分钟、页面取消了调用：算的照样算完、记下）和原图解不了的 `unsupported_format`、
+`unsupported`、`corrupt`。读 snapshots 时的错误同 `imageops_preview`（`not_configured`、`network`、404 → `not_found`）。
+
+**实现说明**（M22-2a，客户端；不改上面的约定）：
+
+- **代码**：几何（每一版的点 ↔ 原图，`transform`）在 `imaging/imageedit/align.go`（`Geometry`、`Align`），按像素比在
+  `imaging/imageedit/diff.go`（`Diff`），几步、位置、差异的 cause 在 `imaging/imageops/history.go`、`compare.go`（`History`、`Compare`、
+  `Explain`），壳在 `client/internal/shell/versions.go`。生成修图结果的算法没动。
+- **几步**：
+  - 每步的 `change`、`detail` 只写在带着这一种参数变化的那一步上（同一种参数有两步时是最后那一步）；前面的那步 `change: none`、
+    `detail: {}`。`detail.rotate`、`detail.angle` 在带着变化的 rotate/orient、deskew/deskew_by 上总是写（没变是 0 和现在的角度）；
+    holes、erase 的 `added`、`removed` 都写（可以是 0）；seal 的 `added` 是这一版的章框数，whiten、binarize 的是这一版的照片框数，
+    0 不写；`removed` 是去掉的框数，0 不写。
+  - 擦除框、裁剪框按 rotate 0 的坐标系比（同 `RotateSettings` 的换算）：只转了方向、框跟着转的不算变。章框、照片框是原图坐标，直接比
+    （不看先后）。
+  - 按参数补出来的一步（`inferred` 的、`extra` 的）：纠斜按 `auto` 写 `deskew` 或 `deskew_by`，裁剪按 `auto` 写 `crop_auto` 或
+    `crop`，转角写 `rotate`；`extra` 的排在记下的几步后面，按固定的生效顺序。
+- **位置**（`change` 是 `none` 的没有位置）：holes、erase 画这一版加的框和去掉的框（没变的框不画）；seal、whiten、binarize 画这一版
+  开着时的全部章框、照片框，加上去掉的（`removed`）；crop、crop_auto 画这一版的裁剪框（去掉了裁剪画上一版的，`removed`）；dewarp 的
+  网格点在展平过的那一版上是均匀的（铺满旋转、纠斜之后的图，同 settings.dewarp 的网格点），换到没展平的一版上按网格挪回去（弯的）。
+  点按 0.01 像素取整；四个角换过去还是横平竖直的给 `box`，否则 `polygon`。
+- **差异**：两版按同一个比例缩小（大的那版约 400 万像素，小的不另放大），按灰度读；右边每个像素中心换到左边、双线性取值，换不过去的
+  两边都当白，两版都有的部分边上再往里收 0.3 mm；墨的位置差 0.25 mm 以内不算差异；"约 1 mm 以内并成一处"是相隔不到 1 mm 的
+  （所以擦掉几行字时每行一处：行距大于 1 mm）；`faint` 是这一处少了的墨里最暗的 1/10 按纸色归一后不暗于 140（纸是 255），看的是
+  缩小时每个像素覆盖的原图区域里最暗的那个（大图纸上细的深线缩小后按面积平均会变浅，不算淡字迹）。`more`、`less` 是 `regions` 里
+  两种各几处（截断之后的）。`left` 和 `right` 是同一版时不取图，没有差异。
+- **已知的局限**：按自动黑白比，比纸色的约 75% 还淡的笔画两边都不算墨，被拉白了也比不出来（大档背景白化拉白的、比得出来的淡字是纸色
+  的约 70%～75%）；亮度调高、手动阈值、去噪点弄没的淡字比得出来。
+- **大图**：整张解码（灰度）的估算超过内存预算时，用切块里宽高都不小于比的尺寸的最小一层（`imagecache.WithTileLevel`，没切过的先切）。
+  切块本身也要整张解码、估算比这里大，所以超过预算的图一般也切不了（`too_large`）；只有切块的估算比这里小的（例如只有一个条带的
+  8 位灰度 TIFF）才走得到这一条。
+- **缓存**：键是 `left`、`right` 的 snapshot_id（有先后）；同一对同时只算一次（后来的等它）。再问时照样现读 snapshots（检查是不是这一页
+  的版本），`elapsed_ms` 是这一次调用的耗时。退出登录、换了用户、换服务器时清掉。
+- **耗时**（M3 Pro，壳里整个调用：现读 snapshots、本机缓存里的两版解码、比）：A4 300 dpi 彩色 JPEG 一对（纠斜、去底色、擦除、裁掉）
+  约 0.2 秒（仓库里最大的样本 `jpeg-rgb.jpg` 也是 A4 300 dpi，同样约 0.2 秒），A1 300 dpi（7016×9933）彩色一对约 0.85 秒。
+
 ### 设置页（能力 `settings`）
 
 客户端的设置页（web 的 `/settings`，只在客户端里出现）用：
