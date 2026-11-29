@@ -29,6 +29,7 @@ export type ShellCapability =
   | 'imageops2'
   | 'imageops3'
   | 'imageops4'
+  | 'imageops5'
   | 'smoke'
 
 let capabilities: Set<string> | null = null
@@ -61,6 +62,7 @@ export function commandCapability(cmd: string): ShellCapability | null {
   if (cmd.startsWith('imageedit_')) return 'imageedit'
   if (cmd === 'imageops_models') return 'imageops2'
   if (cmd === 'imageops_seals') return 'imageops3'
+  if (cmd === 'imageops_history' || cmd === 'imageops_compare' || cmd === 'imageops_diff') return 'imageops5'
   if (cmd.startsWith('imageops_')) return 'imageops'
   if (cmd.startsWith('upload_') || cmd.startsWith('hotfolder_') || cmd === 'pick_and_enqueue_upload') return 'upload'
   if (cmd.startsWith('smoke_')) return 'smoke'

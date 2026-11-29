@@ -6,6 +6,9 @@
 // - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句（已驳回的回去再审、锁定的件会标记）：
 //   这里取它的 snapshots 和归类信息。历史版本里点一版在中间看它（imageedit_preview），"恢复为当前"调 restore 接口。
 // - 有没保存的操作时进历史版本先确认放弃。
+// - 历史版本（M22-2，客户端有能力 imageops5）：每版的几步（imageops_history）；中间正在看的那一版一步一行，指着一步在图上亮出位置
+//   （imageops_compare(上一版, 这一版) 的 right marks，按版本记住），点一下放大过去；每版的"对比"发 compare（它和它的上一版），
+//   编辑器里打开对比。
 // - 做不了的按钮置灰，说明气泡（title）写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
 //   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。印章增强、文字增强要能力 imageops2，没有就不显示。
 //   印章增强只加深服务器找到的章（M19-6，能力 imageops3）：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
@@ -24,6 +27,15 @@ import { getFileSnapshots, restoreFile } from '@/api/files'
 import { errorMessage, HANDLE_ALL, isApiError, toastOpError } from '@/api/http'
 import type { CatalogPlacement, EditResponse, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
+import {
+  type CompareVersion,
+  fetchCompare,
+  fetchHistory,
+  imageOps5Available,
+  markShape,
+  shapesBounds,
+  type VersionSteps,
+} from '@/lib/compare'
 import {
   ADJUST_MAX,
   angleText,
@@ -71,6 +83,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** 恢复了旧版本（出了新版本）。 */
   restored: [event: { fileId: string; result: EditResponse }]
+  /** 对比两版（M22-2，编辑器里打开对比）。 */
+  compare: [left: SnapshotItem, right: SnapshotItem, snapshots: SnapshotItem[]]
 }>()
 
 const ed = props.ed
@@ -268,10 +282,17 @@ async function loadFile() {
     if (my !== loadSeq) return
     snapshots.value = snaps.snapshots
     placement.value = cat
+    if (pane.value === 'versions') void loadHistory()
   } catch {
     if (my === loadSeq) snapshots.value = null
   }
 }
+
+/** 客户端有版本对比（M22-2）：每版的几步、位置、对比。 */
+const rich = imageOps5Available()
+const history = shallowRef<Map<string, VersionSteps> | null>(null)
+/** 每一版的位置（它和它的上一版比；按 snapshot_id 记住）。 */
+const marksCache = new Map<string, Promise<CompareVersion | null>>()
 
 const pane = ref<'ops' | 'versions'>('ops')
 const viewing = ref<string | null>(null)
@@ -283,6 +304,8 @@ watch(
     placement.value = null
     pane.value = 'ops'
     viewing.value = null
+    history.value = null
+    marksCache.clear()
     void loadFile()
   },
   { immediate: true },
@@ -344,15 +367,109 @@ function openVersions() {
     ed.clearOps()
     void ed.reload()
     pane.value = 'versions'
+    void loadHistory()
   }
   if (ed.dirty.value) confirm('放弃没保存的操作？', '', '放弃', go)
-  else pane.value = 'versions'
+  else {
+    pane.value = 'versions'
+    void loadHistory()
+  }
 }
 
 function closeVersions() {
   pane.value = 'ops'
   viewing.value = null
   ed.viewVersion(null)
+  hoverStep.value = null
+  pickedStep.value = null
+}
+
+// ---------- 历史版本的几步、位置（M22-2） ----------
+
+/** 亮着的那一步（中间正在看的那一版的第几步）：指着的，或者点过的。 */
+const hoverStep = ref<number | null>(null)
+const pickedStep = ref<number | null>(null)
+const activeStep = computed(() => hoverStep.value ?? pickedStep.value)
+let historySeq = 0
+
+async function loadHistory() {
+  const fid = props.file?.file_id
+  if (!rich || !fid) return
+  const my = ++historySeq
+  try {
+    const h = await fetchHistory(fid)
+    if (my === historySeq && props.file?.file_id === fid) history.value = new Map(h.versions.map((v) => [v.snapshot_id, v]))
+  } catch {
+    // 取不到就不写几步（历史版本照常）。
+    if (my === historySeq) history.value = null
+  }
+}
+
+/** 中间正在显示的那一版（点了一版看的是它，否则是当前版本）。 */
+const expanded = computed(() => viewing.value ?? current.value?.snapshot_id ?? null)
+
+/** 某一版的上一版（按版本号）。 */
+function previousOf(s: SnapshotItem): SnapshotItem | null {
+  const list = snapshots.value ?? []
+  const i = list.findIndex((x) => x.snapshot_id === s.snapshot_id)
+  return i > 0 ? list[i - 1]! : null
+}
+
+function marksOf(s: SnapshotItem): Promise<CompareVersion | null> {
+  const fid = props.file?.file_id
+  const prev = previousOf(s)
+  if (!fid || !prev) return Promise.resolve(null)
+  let p = marksCache.get(s.snapshot_id)
+  if (!p) {
+    p = fetchCompare(fid, prev.snapshot_id, s.snapshot_id).then(
+      (c) => c.versions.find((v) => v.snapshot_id === s.snapshot_id) ?? null,
+      () => {
+        marksCache.delete(s.snapshot_id)
+        return null
+      },
+    )
+    marksCache.set(s.snapshot_id, p)
+  }
+  return p
+}
+
+/** 把第 index 步的位置画上（没有位置的只亮列表里的那一行）；返回它的外框。 */
+async function showStep(s: SnapshotItem, index: number) {
+  const v = await marksOf(s)
+  if (activeStep.value !== index || expanded.value !== s.snapshot_id) return null
+  const marks = v?.steps[index]?.marks.right ?? []
+  ed.versionMarks.value = marks.length ? marks.map((m) => markShape(m, 'strong')) : null
+  return shapesBounds(marks)
+}
+
+function onHoverStep(s: SnapshotItem, index: number | null) {
+  if (s.snapshot_id !== expanded.value) return
+  hoverStep.value = index
+  const i = activeStep.value
+  if (i === null) {
+    ed.versionMarks.value = null
+    return
+  }
+  void showStep(s, i)
+}
+
+async function onFocusStep(s: SnapshotItem, index: number) {
+  if (s.snapshot_id !== expanded.value) return
+  pickedStep.value = index
+  const box = await showStep(s, index)
+  if (box) ed.requestFocus(box)
+}
+
+// 中间换了一版：亮着的一步作废。
+watch(expanded, () => {
+  hoverStep.value = null
+  pickedStep.value = null
+  ed.versionMarks.value = null
+})
+
+function onCompare(s: SnapshotItem) {
+  const prev = previousOf(s)
+  if (prev && snapshots.value) emit('compare', prev, s, snapshots.value)
 }
 
 let viewSeq = 0
@@ -567,7 +684,21 @@ async function doRestore(s: SnapshotItem) {
       </div>
       <div class="min-h-0 flex-1 overflow-y-auto px-4 pb-3.5">
         <h4 class="mt-1!">历史版本</h4>
-        <EditVersions v-if="snapshots" :snapshots="snapshots" :viewing="viewing" :restoring="restoring" @view="viewVersion" @restore="askRestore" />
+        <EditVersions
+          v-if="snapshots"
+          :snapshots="snapshots"
+          :viewing="viewing"
+          :restoring="restoring"
+          :history="history"
+          :expanded="expanded"
+          :active-step="activeStep"
+          :can-compare="rich"
+          @view="viewVersion"
+          @restore="askRestore"
+          @hover-step="onHoverStep"
+          @focus-step="onFocusStep"
+          @compare="onCompare"
+        />
       </div>
     </template>
 

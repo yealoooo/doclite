@@ -4,8 +4,9 @@
 // 截图脚本用的属性：data-testid=edit-canvas（data-state：idle、loading、ready、error；data-preview：ready、loading、error；
 // data-showing：ops、original、version；data-frame：crop、erase）；frame-bar、frame-confirm、frame-cancel；edit-zoom-in、
 // edit-zoom-out、edit-zoom-fit；edit-error、edit-retry。
+// 历史版本里指着一步（M22-2）：ed.versionMarks 画在图上，ed.focusRequest 放大过去（都是看到的这一版全尺寸的像素）。
 import { LoaderCircleIcon, MinusIcon, PlusIcon } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
 
@@ -25,6 +26,18 @@ const zoomText = computed(() => {
 })
 const showing = computed(() => (ed.versionView.value ? 'version' : ed.holding.value ? 'original' : 'ops'))
 const previewState = computed(() => (ed.previewError.value ? 'error' : ed.stale.value || ed.busy.value ? 'loading' : 'ready'))
+
+// 放大到一处：全尺寸的像素换成预览图的像素。
+watch(
+  () => ed.focusRequest.value,
+  (r) => {
+    const p = ed.display.value
+    if (!r || !p || !p.output_width || !p.output_height) return
+    const kx = p.width / p.output_width
+    const ky = p.height / p.output_height
+    stage.value?.focusRect({ x: r.x * kx, y: r.y * ky, w: r.w * kx, h: r.h * ky })
+  },
+)
 </script>
 
 <template>
@@ -46,6 +59,9 @@ const previewState = computed(() => (ed.previewError.value ? 'error' : ed.stale.
       :erasing="ed.frame.value === 'erase'"
       :boxes="ed.eraseBoxes.value"
       :selected="ed.selectedBox.value"
+      :marks="ed.versionMarks.value"
+      :full-width="ed.display.value?.output_width ?? 0"
+      :full-height="ed.display.value?.output_height ?? 0"
       @update:crop="(r) => (ed.cropRect.value = r)"
       @add-box="ed.addBox"
       @update-box="ed.updateBox"

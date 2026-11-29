@@ -9,6 +9,8 @@
 // - 409 conflict："这一页已经有新版本（vN），请重新打开再修"，什么都不存，要"重新打开"才能接着修；too_large 等照常提示。
 // - files 不止一页时（/files）工具栏有 ‹ ›：换一页接着修；有没保存的操作先确认放弃。离开页面（点别的菜单）同样先确认。
 // - 历史版本里恢复了旧版本也发 saved（kind: restore），留在编辑器里。
+// - 历史版本里的"对比"（M22-2，客户端有能力 imageops5）：盖住编辑器打开版本对比（VersionCompare，同审核台、看原图的），返回按钮
+//   "‹ 编辑器"（或 Esc）回到历史版本；对比开着时编辑器的键不管。
 // 截图脚本用的属性：data-testid=image-editor（data-file-id、data-version（打开时的版本号）、data-dirty、data-save：idle、saving、
 // conflict）；edit-cancel、edit-prev、edit-next、edit-title、edit-undo、edit-redo、edit-hold-original、edit-done、edit-progress、
 // edit-message、edit-reopen；画布见 EditCanvas，操作栏见 OpsPanel。
@@ -17,10 +19,15 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { toast } from 'vue-sonner'
 
+import { getFileSnapshots } from '@/api/files'
 import { ApiError, failResponse, HANDLE_ALL } from '@/api/http'
-import type { EditResponse } from '@/api/types'
+import type { EditResponse, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
+import VersionCompare from '@/components/viewer/VersionCompare.vue'
+import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
+import { openOriginal } from '@/lib/original'
+import type { ViewerImageInfo } from '@/lib/viewer/load-original'
 import { EDIT_PHASE_LABEL, type EditPhase, type EditTarget, editShellErrorText, saveOps } from '@/lib/imageedit'
 import { useImageInfoStore } from '@/stores/image-info'
 
@@ -185,7 +192,31 @@ onBeforeRouteLeave(async () => {
   return confirmDiscard('放弃这次的操作？')
 })
 
-ed.bindKeys({ enabled: () => !discard.open && save.state !== 'saving', onSave: () => void done() })
+// ---------- 对比（M22-2） ----------
+
+const cmp = useSnapshotCompare({
+  refetch: (fid) => getFileSnapshots(fid, HANDLE_ALL).then((r) => r.snapshots, () => null),
+  onStale: (fid) => images.reportBroken(fid),
+})
+
+/** 打开两版的对比（历史版本里的"对比"、对比里换两版）。 */
+function openCompare(left: SnapshotItem, right: SnapshotItem, snapshots: SnapshotItem[]) {
+  const fid = fileId.value
+  const cur = snapshots[snapshots.length - 1]?.snapshot_id
+  const side = (s: SnapshotItem) => ({ info: s as ViewerImageInfo, versionNo: s.version_no, label: s.snapshot_id === cur ? '当前' : '' })
+  void cmp.open(async () => ({ fileId: fid, left: side(left), right: side(right), snapshots }))
+}
+
+function pickCompare(l: string, r: string) {
+  const list = cmp.pair.value?.snapshots
+  const left = list?.find((s) => s.snapshot_id === l)
+  const right = list?.find((s) => s.snapshot_id === r)
+  if (list && left && right) openCompare(left, right, list)
+}
+
+watch(fileId, () => cmp.close())
+
+ed.bindKeys({ enabled: () => !discard.open && save.state !== 'saving' && !cmp.active.value, onSave: () => void done() })
 </script>
 
 <template>
@@ -231,7 +262,26 @@ ed.bindKeys({ enabled: () => !discard.open && save.state !== 'saving', onSave: (
       </header>
       <div class="flex min-h-0 flex-1">
         <EditCanvas :ed="ed" />
-        <OpsPanel :ed="ed" :file="target" :disabled="save.state !== 'idle'" @restored="onRestored" />
+        <OpsPanel :ed="ed" :file="target" :disabled="save.state !== 'idle'" @restored="onRestored" @compare="openCompare" />
+      </div>
+      <div v-if="cmp.active.value" class="absolute inset-0 z-20 flex bg-background" data-testid="edit-compare">
+        <VersionCompare
+          v-if="cmp.pair.value"
+          :cmp="cmp"
+          back-label="编辑器"
+          :title="target?.file_name"
+          key-v
+          key-esc
+          @close="cmp.close()"
+          @pick="pickCompare"
+          @status="(_side, s) => cmp.onSideStatus(s)"
+          @download="async (side) => openOriginal(await cmp.sideOriginal(side))"
+        />
+        <div v-else class="flex flex-1 flex-col items-center justify-center gap-3 text-sm text-muted-foreground">
+          <LoaderCircleIcon v-if="cmp.loading.value" class="size-4 animate-spin" />
+          <span v-if="cmp.error.value" class="text-destructive">{{ cmp.error.value }}</span>
+          <Button variant="outline" size="sm" data-testid="compare-back" @click="cmp.close()">返回编辑器</Button>
+        </div>
       </div>
       <ConfirmDialog v-model:open="discard.open" :title="discard.title" confirm-text="放弃" destructive @confirm="answer(true)" />
     </div>

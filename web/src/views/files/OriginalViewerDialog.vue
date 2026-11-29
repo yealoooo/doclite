@@ -6,6 +6,8 @@
 //   被驳回的版本（文件日志里最近一条 reject 的 version_no，比当前小），没有驳回记录时取前一个版本；两侧的驳回原因也取自文件日志。
 // - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、对比、修图（editable 时，发 edit，调用方进编辑器）、
 //   下载原图。键盘只有 Esc 关闭（审核台的键位在 M2-6）。
+// - 版本对比（M22-2，客户端有能力 imageops5 时）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置，在它上面一行选两版；
+//   V 在洋葱皮里切换），工具栏只留"退出对比"。
 import {
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -22,6 +24,7 @@ import { computed, ref, watch } from 'vue'
 import { getFileLogs, getFileSnapshots } from '@/api/files'
 import type { FileEntry, FileLog, SnapshotItem } from '@/api/types'
 import CompareViewer, { type CompareSide, type CompareSideKey } from '@/components/viewer/CompareViewer.vue'
+import VersionCompare from '@/components/viewer/VersionCompare.vue'
 import ImageViewer, { type ViewerStatus, type ViewerView } from '@/components/viewer/ImageViewer.vue'
 import { staleInfo, viewerModeLabel, viewerStatusText } from '@/components/viewer/viewer-status'
 import ViewerToolbar from '@/components/viewer/ViewerToolbar.vue'
@@ -103,6 +106,8 @@ function go(delta: number) {
 
 const viewerRef = ref<InstanceType<typeof ImageViewer> | null>(null)
 const compareRef = ref<InstanceType<typeof CompareViewer> | null>(null)
+/** M22-2 的版本对比（客户端有能力 imageops5 时代替 compareRef）。 */
+const richRef = ref<InstanceType<typeof VersionCompare> | null>(null)
 const status = ref<ViewerStatus | null>(null)
 const view = ref<ViewerView | null>(null)
 
@@ -116,7 +121,8 @@ function onStatus(s: ViewerStatus) {
 
 /** 工具栏的操作发给当前显示的查看器（对比时两侧一起）。 */
 function target() {
-  return compare.value ? compareRef.value : viewerRef.value
+  if (!compare.value) return viewerRef.value
+  return cmp.rich ? richRef.value : compareRef.value
 }
 
 const statusText = computed(() => viewerStatusText(status.value))
@@ -132,7 +138,8 @@ function sideOf(s: SnapshotItem, label: string, logs: FileLog[]): CompareSide {
   return { info: s as ViewerImageInfo, versionNo: s.version_no, label, rejectReasons: reasons, rejectComment: comment }
 }
 
-function openCompare() {
+/** 打开对比：不给 pair 时左边是上一轮被驳回的版本（没有时前一版），右边是当前版本；给了是选的两版（M22-2）。 */
+function openCompare(pair?: [string, string]) {
   const fid = currentId.value
   if (!fid) return
   void cmp.open(async () => {
@@ -149,12 +156,19 @@ function openCompare() {
     const list = snaps.snapshots
     const cur = list[list.length - 1]
     if (!cur || list.length < 2) return '这个文件只有一个版本，没有可以对比的'
+    if (pair) {
+      const l = list.find((s) => s.snapshot_id === pair[0])
+      const r = list.find((s) => s.snapshot_id === pair[1])
+      if (!l || !r) return '取不到选的版本，请重新打开对比'
+      const label = (s: SnapshotItem) => (s.snapshot_id === cur.snapshot_id ? '当前' : '')
+      return { fileId: fid, left: sideOf(l, label(l), logs), right: sideOf(r, label(r), logs), snapshots: list }
+    }
     const lastReject = logs.find(
       (l) => l.action === 'reject' && typeof l.detail.version_no === 'number' && l.detail.version_no < cur.version_no,
     )
     const prevNo = (lastReject?.detail.version_no as number | undefined) ?? cur.version_no - 1
     const prev = list.find((s) => s.version_no === prevNo) ?? list[list.length - 2]!
-    return { fileId: fid, left: sideOf(prev, lastReject ? '上一轮' : '上一版', logs), right: sideOf(cur, '当前', logs) }
+    return { fileId: fid, left: sideOf(prev, lastReject ? '上一轮' : '上一版', logs), right: sideOf(cur, '当前', logs), snapshots: list }
   })
 }
 
@@ -245,6 +259,9 @@ const spec = computed(() => (info.value ? formatSpec(info.value) : ''))
                 <Columns2Icon class="size-3.5" />对比上一版
               </button>
             </template>
+            <template v-else-if="cmp.rich">
+              <button type="button" class="viewer-tool" data-testid="compare-close" @click="cmp.close()">退出对比</button>
+            </template>
             <template v-else>
               <button
                 type="button"
@@ -299,6 +316,16 @@ const spec = computed(() => (info.value ? formatSpec(info.value) : ''))
             <div v-else-if="compareError" class="flex flex-1 items-center justify-center bg-canvas text-sm text-destructive">
               {{ compareError }}
             </div>
+            <VersionCompare
+              v-else-if="compareSides && cmp.rich"
+              ref="richRef"
+              :cmp="cmp"
+              key-v
+              @pick="(l, r) => openCompare([l, r])"
+              @status="onCompareStatus"
+              @view="(v) => (view = v)"
+              @download="onCompareDownload"
+            />
             <CompareViewer
               v-else-if="compareSides"
               ref="compareRef"

@@ -3,11 +3,16 @@
 // 放大后拖动平移。框选裁剪时在图上拖出一个框（拖角调整、拖框移动）；框选擦除时在空白处拖出新框（可以连续拖多个），拖框移动、
 // 拖角调整，框角上的 × 删掉，点一下选中（Delete / Backspace 删它，由编辑器管）。拖的时候只在这里画，松手才交出去。
 // 坐标都是预览图的像素，换算成全尺寸像素由 useOpsEditor 做。
+// 历史版本里指着一步（M22-2）：marks 是这一步的位置（看到的这一版全尺寸的像素，fullWidth 是它的宽），画在图上（MarksSvg）；
+// focusRect 放大到一处（预览图的像素）。
 // 截图脚本用的属性：data-testid=edit-stage（data-cropping、data-erasing、data-scale）；edit-preview-img；crop-box（data-x/y/w/h，
 // 预览像素）；erase-box（data-index、data-selected、data-x/y/w/h，预览像素；正在拖出的新框 data-index="new"）、
 // erase-remove（data-index）。
 import { useResizeObserver } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
+
+import MarksSvg, { type Matrix } from '@/components/viewer/MarksSvg.vue'
+import type { Shape } from '@/lib/compare'
 
 import type { StageRect } from './useOpsEditor'
 
@@ -26,6 +31,11 @@ const props = defineProps<{
   boxes?: StageRect[]
   /** 选中的擦除框（boxes 的下标）。 */
   selected?: number | null
+  /** 历史版本里指着的一步的位置（M22-2；看到的这一版全尺寸的像素）。 */
+  marks?: readonly Shape[] | null
+  /** 看到的这一版全尺寸的宽高（marks 的坐标系）。 */
+  fullWidth?: number
+  fullHeight?: number
 }>()
 
 const emit = defineEmits<{
@@ -86,7 +96,26 @@ function zoomOut() {
   zoomAt(1 / 1.25)
 }
 
-defineExpose({ fit, zoomIn, zoomOut })
+/** 放大到一处（预览图的像素）：这一处约占可见范围的 4 成，太小的不放到太近。 */
+function focusRect(r: StageRect) {
+  const { w, h } = size()
+  if (!w || !h || !props.width) return
+  const span = Math.max(Math.max(r.w, r.h) * 2.6, props.width * 0.12)
+  const next = Math.max(MIN, Math.min(MAX, Math.min((w - PAD * 2) / span, (h - PAD * 2) / span)))
+  s.value = next
+  tx.value = w / 2 - (r.x + r.w / 2) * next
+  ty.value = h / 2 - (r.y + r.h / 2) * next
+  fitted.value = false
+}
+
+defineExpose({ fit, zoomIn, zoomOut, focusRect })
+
+/** marks 的坐标（全尺寸像素）→ 这一层的像素。 */
+const marksMatrix = computed<Matrix | null>(() => {
+  if (!props.fullWidth || !props.width) return null
+  const k = (s.value * props.width) / props.fullWidth
+  return [k, 0, 0, k, tx.value, ty.value]
+})
 
 useResizeObserver(box, () => {
   if (fitted.value) fit()
@@ -371,6 +400,14 @@ function knobStyle(c: string) {
         </template>
       </div>
     </div>
+    <MarksSvg
+      v-if="props.src && props.marks?.length"
+      :matrix="marksMatrix"
+      :width="props.fullWidth ?? 0"
+      :height="props.fullHeight ?? 0"
+      :shapes="props.marks"
+      data-testid="edit-marks"
+    />
     <slot />
   </div>
 </template>

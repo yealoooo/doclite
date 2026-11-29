@@ -34,6 +34,9 @@
 // 审的必须是看到的那一版（验收第 1 轮，用户决定；design §4.4）：原图和封面都没显示出来时不能审；原图加载失败、
 // 只显示了封面时先确认再审；原图太大或看不了、只显示了封面时可以审，画面上醒目标出"只看了封面"；对比时右边不是
 // 当前版本、同位切换正在看左边（上一轮）时不能审（并排时第一次按 V 直接显示左边）。见下面的 seen、canAct。
+// 版本对比（M22-2，客户端有能力 imageops5 时，cmp.rich）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置），
+// 当前版在两边之一就能审（不在时照旧不能审）；在滑动、洋葱皮、差异里按通过（A 或按钮）先切回并排、提示"再按一次 A"，不提交；V 交给它
+// （洋葱皮里两版之间切换）。已修图的页（edited）图上方的小条写"修过 比上一版：<几步>"（imageops_history，按版本记住）和"对比"。
 //
 // 提交审核带上看到的 snapshot_id（batch 的当前版本）。403 `not_assignee`、409 `invalid_state`、409 `conflict` 时提示、
 // 重新取这个文件并整体刷新列表；`conflict`（刚重扫出新版本）另外重取图片信息。通过、驳回成功后跳到下一张待审。
@@ -92,6 +95,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import CompareViewer, { type CompareSide, type CompareSideKey } from '@/components/viewer/CompareViewer.vue'
+import VersionCompare from '@/components/viewer/VersionCompare.vue'
 import ImageViewer, { type ViewerStatus, type ViewerView } from '@/components/viewer/ImageViewer.vue'
 import { staleInfo } from '@/components/viewer/viewer-status'
 import PageHeader from '@/components/app/PageHeader.vue'
@@ -100,6 +104,8 @@ import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { useSelection } from '@/composables/useSelection'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { shellImages } from '@/lib/client'
+import { cachedHistory, stepsSummary } from '@/lib/compare'
+import { isEdited } from '@/lib/files'
 import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
 import { prepareTiles } from '@/lib/image-cache'
 import { currentOriginalUrl, openOriginal, urlFresh } from '@/lib/original'
@@ -487,6 +493,8 @@ const prevReject = computed(() =>
 
 const viewerRef = ref<InstanceType<typeof ImageViewer> | null>(null)
 const compareRef = ref<InstanceType<typeof CompareViewer> | null>(null)
+/** M22-2 的版本对比（客户端有能力 imageops5 时代替 compareRef）。 */
+const richRef = ref<InstanceType<typeof VersionCompare> | null>(null)
 const view = ref<ViewerView | null>(null)
 /** 当前文件的原图状态（对比时取右侧，即当前版本那一侧）。 */
 const viewerStatus = ref<{ fileId: string; status: ViewerStatus } | null>(null)
@@ -512,7 +520,8 @@ const loadStep = computed(() => (viewerStatus.value && viewerStatus.value.fileId
 
 /** 工具栏的操作发给当前显示的查看器。 */
 function target() {
-  return compare.value ? compareRef.value : viewerRef.value
+  if (!compare.value) return viewerRef.value
+  return cmp.rich ? richRef.value : compareRef.value
 }
 
 // ---------- 对比（C） ----------
@@ -525,6 +534,8 @@ const cmp = useSnapshotCompare({
   onStale: (fid) => images.reportBroken(fid),
 })
 const { pair: compare, mode: compareMode, showing: compareShowing, loading: compareLoading } = cmp
+/** M22-2：对比是新的那一种（四种看法）。 */
+const rich = cmp.rich
 /** 对比的两个版本（左、右）。 */
 const compareSids = computed(() => {
   const c = compare.value
@@ -581,6 +592,7 @@ function openCompare(pair?: [string, string]) {
       // 角标是"v<n> · 说明"：自选的两个版本里不是当前版本的只显示 v<n>，不再重复版本号。
       left: sideOf(left, pair ? labelOf(left, '') : leftLabel),
       right: sideOf(right, labelOf(right, '')),
+      snapshots: snaps,
     }
   })
 }
@@ -598,11 +610,16 @@ function toggleCompare() {
 
 watch(currentId, () => closeCompare())
 
-/** 对比时某一侧的状态：右侧（当前版本）算作当前文件的原图状态；地址过期时重取版本（30 秒内最多一次）。 */
+/**
+ * 对比时某一侧的状态：当前版本那一侧（老样子是右侧；M22-2 起当前版在左边时是左侧）算作当前文件的原图状态；地址过期时重取版本
+ * （30 秒内最多一次）。
+ */
 function onCompareStatus(side: CompareSideKey, s: ViewerStatus) {
   const c = compare.value
   if (!c || c.fileId !== currentId.value) return
-  if (side === 'right') viewerStatus.value = { fileId: c.fileId, status: s }
+  const cur = info.value?.snapshot_id
+  const currentSide: CompareSideKey = rich && c.right.info?.snapshot_id !== cur && c.left.info?.snapshot_id === cur ? 'left' : 'right'
+  if (side === currentSide) viewerStatus.value = { fileId: c.fileId, status: s }
   cmp.onSideStatus(s)
 }
 
@@ -643,9 +660,16 @@ watch(currentId, () => {
 
 /**
  * 对比时右边显示的不是当前版本（在快照时间线上挑了两个旧版本，或对比期间重扫出了新版本）：这时不能审，审的必须是
- * 看到的那一版（审查第 1 轮）。
+ * 看到的那一版（审查第 1 轮）。M22-2 的对比：当前版不在两边之一时不能审。
  */
-const compareHidesCurrent = computed(() => !!compareSids.value && compareSids.value[1] !== info.value?.snapshot_id)
+const compareHidesCurrent = computed(() => {
+  const s = compareSids.value
+  if (!s) return false
+  const cur = info.value?.snapshot_id
+  return rich ? s[0] !== cur && s[1] !== cur : s[1] !== cur
+})
+/** M22-2：在滑动、洋葱皮、差异里（当前版没有完整显示）。 */
+const compareNotSide = computed(() => rich && !!compare.value && compareMode.value !== 'side')
 /** 对比的同位切换正在显示左边（旧版本）：当前版本没在看，不能审（验收第 1 轮）。 */
 const compareShowsOld = computed(() => !!compare.value && compareMode.value === 'toggle' && compareShowing.value === 'left')
 
@@ -690,7 +714,7 @@ const actionHint = computed<{ text: string; warn?: boolean } | null>(() => {
   if (!it || !isPending(it)) return null
   if (busyIds.has(it.file_id)) return { text: '正在提交…' }
   if (!info.value) return null
-  if (compareHidesCurrent.value) return { text: '右边不是当前版本，退出对比再审', warn: true }
+  if (compareHidesCurrent.value) return { text: rich ? '当前版不在对比里：把一边选成当前版，或退出对比再审' : '右边不是当前版本，退出对比再审', warn: true }
   if (compareShowsOld.value) return { text: '正在看上一轮，切回当前版本再审', warn: true }
   if (seen.value === 'loading') return { text: '原图加载中' }
   if (seen.value === 'none') return { text: '没看到这一版，不能审', warn: true }
@@ -709,6 +733,12 @@ function needCoverConfirm(): boolean {
 /** A、"通过"按钮。 */
 function requestApprove() {
   if (!canAct.value) return
+  // M22-2：滑动、洋葱皮、差异里当前版没有完整显示，先切回并排，再按一次才通过。
+  if (compareNotSide.value) {
+    compareMode.value = 'side'
+    toast.info('已切回并排：当前版完整显示时才能通过，再按一次 A', { id: 'compare-approve' })
+    return
+  }
   if (needCoverConfirm()) {
     Object.assign(coverConfirm, { open: true, action: 'approve', key: currentKey() })
     return
@@ -777,7 +807,7 @@ async function onReviewError(e: unknown, it: MyReviewItem) {
 async function approve() {
   const it = current.value
   const sid = info.value?.snapshot_id
-  if (!it || !sid || !canAct.value || needCoverConfirm()) return
+  if (!it || !sid || !canAct.value || needCoverConfirm() || compareNotSide.value) return
   const fid = it.file_id
   busyIds.add(fid)
   try {
@@ -1025,6 +1055,11 @@ useReviewKeys({
   // 并排时第一次按 V：切到同位切换，直接显示左边（上一轮）；之后在两边之间切换（验收第 1 轮）。
   toggleSide: () => {
     if (!compare.value) return
+    // M22-2：洋葱皮里两版之间切换（别的看法先换成洋葱皮、显示左边那版）。
+    if (rich) {
+      richRef.value?.pressV()
+      return
+    }
     if (compareMode.value === 'side') {
       compareMode.value = 'toggle'
       compareShowing.value = 'left'
@@ -1227,6 +1262,42 @@ const zoomText = computed(() => {
   return `${Math.round(view.value.zoom * 100)}%`
 })
 const showPrevReject = computed(() => !!prevReject.value && (current.value?.review_round ?? 1) > 1)
+
+// ---------- 修过的页：比上一版做了什么（M22-2） ----------
+
+/** 当前这一页是修过的（edited），客户端有版本对比。 */
+const showEdited = computed(() => rich && !!currentId.value && isEdited(info.value))
+const editedSteps = ref<{ key: string; text: string } | null>(null)
+let editedTimer: ReturnType<typeof setTimeout> | null = null
+watch(
+  () => [currentId.value, info.value?.snapshot_id ?? null, showEdited.value] as const,
+  ([fid, sid, on]) => {
+    if (editedTimer) clearTimeout(editedTimer)
+    editedTimer = null
+    if (!on || !fid || !sid) return
+    const key = `${fid}|${sid}`
+    if (editedSteps.value?.key === key) return
+    // 停一下再问（快速翻页时中间那几张不问）。
+    editedTimer = setTimeout(() => {
+      editedTimer = null
+      cachedHistory(fid, sid).then(
+        (h) => {
+          const v = h.versions.find((x) => x.snapshot_id === sid)
+          if (v) editedSteps.value = { key, text: stepsSummary(v) }
+        },
+        () => {
+          // 取不到就只写"修过"。
+        },
+      )
+    }, DETAIL_SETTLE_MS)
+  },
+  { immediate: true },
+)
+/** "比上一版：<几步>"（还没取到、取不到时为 null）。 */
+const editedText = computed(() => {
+  const e = editedSteps.value
+  return e && e.key === `${currentId.value}|${info.value?.snapshot_id}` ? e.text : null
+})
 const coverOnly = computed(() => seen.value === 'cover' || seen.value === 'cover-confirm')
 const reloadFailed = computed(() => list.state.value === 'ready' && !!list.error.value)
 /** 图上方的小条有没有东西可放。 */
@@ -1234,8 +1305,9 @@ const hintVisible = computed(
   () =>
     !!currentId.value &&
     !missing.value &&
-    (!!compare.value ||
+    ((!!compare.value && !rich) ||
       compareLoading.value ||
+      (showEdited.value && !compare.value) ||
       showPrevReject.value ||
       currentLowDpi.value != null ||
       coverOnly.value ||
@@ -1441,6 +1513,17 @@ const hintVisible = computed(
             <div v-else-if="missing" class="flex flex-1 items-center justify-center text-sm text-muted-foreground">
               文件已不存在（可能刚被删除或移走）
             </div>
+            <VersionCompare
+              v-else-if="compare && rich"
+              ref="richRef"
+              :cmp="cmp"
+              back-label="审核"
+              @close="closeCompare()"
+              @pick="(l, r) => openCompare([l, r])"
+              @status="onCompareStatus"
+              @view="(v) => (view = v)"
+              @download="(side) => downloadOriginal(side)"
+            />
             <CompareViewer
               v-else-if="compare"
               ref="compareRef"
@@ -1468,11 +1551,11 @@ const hintVisible = computed(
             <div
               v-if="hintVisible"
               class="absolute left-1/2 z-20 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2.5 rounded-full bg-background/85 px-3 py-[3px] text-xs whitespace-nowrap text-muted-foreground shadow-float backdrop-blur-xl"
-              :class="compare ? 'bottom-3' : 'top-3'"
+              :class="compare ? (rich ? 'bottom-14' : 'bottom-3') : 'top-3'"
               data-testid="review-hint"
             >
-              <!-- 对比中：并排 / 切换、退出 -->
-              <template v-if="compare">
+              <!-- 对比中：并排 / 切换、退出（M22-2 的对比这些在它自己的上面一行） -->
+              <template v-if="compare && !rich">
                 <div class="ui-seg sm -ml-2" role="radiogroup" aria-label="对比方式">
                   <button type="button" role="radio" :aria-checked="compareMode === 'side'" data-testid="compare-mode-side" @mousedown.prevent @click="compareMode = 'side'">
                     并排
@@ -1485,9 +1568,13 @@ const hintVisible = computed(
                   退出对比<kbd class="font-sans text-2xs opacity-55">C</kbd>
                 </button>
               </template>
-              <!-- 第 2 轮起：上次因为什么被驳回（Q2），点"对比"或按 C -->
-              <template v-else-if="showPrevReject && prevReject">
-                <span class="min-w-0 truncate" data-testid="viewer-prev-reject">
+              <!-- 修过的页（M22-2）：比上一版做了什么；第 2 轮起：上次因为什么被驳回（Q2）。点"对比"或按 C -->
+              <template v-else-if="!compare && ((showPrevReject && prevReject) || showEdited)">
+                <span v-if="showEdited" class="min-w-0 truncate" data-testid="review-edited">
+                  <b class="font-medium text-foreground">修过</b>
+                  <span v-if="editedText" data-testid="review-edited-steps"> 比上一版：{{ editedText }}</span>
+                </span>
+                <span v-if="showPrevReject && prevReject" class="min-w-0 truncate" data-testid="viewer-prev-reject">
                   上次驳回 <b class="font-medium text-foreground">{{ rejectReasonsText(prevReject.reject_reasons) }}</b>
                 </span>
                 <button type="button" class="hint-btn -mr-2" data-testid="review-compare" @mousedown.prevent @click="openCompare()">

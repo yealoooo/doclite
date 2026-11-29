@@ -23,7 +23,7 @@ import { deflateSync } from 'node:zlib'
 import jpeg from 'jpeg-js'
 
 import { coverSize, makeScanPage } from './scan-pages.mjs'
-import { installWailsMock } from './wails-mock.mjs'
+import { BEFORE_IMAGEOPS5, installWailsMock } from './wails-mock.mjs'
 
 export const PROJECT = 'DEMO-A'
 export const SAMPLES_FOLDER = '格式样本'
@@ -514,7 +514,8 @@ function trackShellImages() {
  * cacheDir 不再用（缓存在 devshell 的 -cache 目录里），留着参数是为了调用处不用改。
  */
 export async function installShellMock(page, { fail = new Map(), dziDelayMs = 0 } = {}) {
-  await installWailsMock(page, { serverUrl: 'http://127.0.0.1:9080', dataDir: 'C:\\Users\\review01\\AppData\\Local\\Doclite' })
+  // 这些脚本断言的是老样子的对比（并排、同位切换），客户端当作 M22-2 之前的（没有 imageops5）。
+  await installWailsMock(page, { serverUrl: 'http://127.0.0.1:9080', dataDir: 'C:\\Users\\review01\\AppData\\Local\\Doclite', capabilities: BEFORE_IMAGEOPS5 })
   await page.evaluateOnNewDocument(trackShellImages)
   await page.setRequestInterception(true)
 

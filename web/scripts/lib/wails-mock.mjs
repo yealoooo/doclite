@@ -22,7 +22,8 @@
 //      上传队列和热文件夹的空状态；prepare_tiles、cache_stats、cache_clear 转给 devshell 的真实实现；设置页的
 //      local_dirs（数据目录下的 logs、image-cache，大小是假的）、open_local_dir（和壳一样只认 data、logs、cache，
 //      记在 `window.__shell.openedDirs`，不打开任何东西）。抛出的错误带 code 时一起交给页面（和壳的 cause.code 一样）。
-//    - 修图（M17，能力 imageedit、imageops、imageops2、imageops3）不在页面里模拟：`installImageOpsBridge(page)`（在 installWailsMock 之后）把
+//    - 修图（M17，能力 imageedit、imageops、imageops2、imageops3；M22-2 起 imageops5 的版本对比 imageops_history、imageops_compare、
+//      imageops_diff）不在页面里模拟：`installImageOpsBridge(page)`（在 installWailsMock 之后）把
 //      imageedit_*、imageops_* 全部转给 devshell 的真实现（`POST /__devshell/invoke`，client/internal/shell 的 DevBridge：
 //      合成、检测、预览、保存、批量都是客户端的 Go 代码，上传真的发到 server）。系统对话框用 `setDevshellPicks(base, …)` 事先
 //      给路径；事件 imageedit:batch、imageedit:progress 也是壳发的（devshell 把壳发事件的地方注入成发到 `GET /__devshell/events`，
@@ -37,8 +38,17 @@
 //    页面之外登录拿到的 Cookie 要设在 shellOrigin(base) 上（`useShellSession`）。
 // 以后 Windows 上（M8）照样能用：只要本机有 Chrome、node 和 devshell。
 
-/** 当前客户端的能力，见 client/BRIDGE.md（settings 是 M7-11 加的，imageedit 是 M12-2 加的，imageops2 是 M18 加的，imageops3 是 M19-6 加的）。 */
-export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops', 'imageops2', 'imageops3']
+/**
+ * 当前客户端的能力，见 client/BRIDGE.md（settings 是 M7-11 加的，imageedit 是 M12-2 加的，imageops2 是 M18 加的，imageops3 是 M19-6 加的，
+ * imageops4 是 M21-3 加的，imageops5 是 M22-2 加的：版本对比的三个命令）。
+ */
+export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops', 'imageops2', 'imageops3', 'imageops4', 'imageops5']
+
+/**
+ * 没有版本对比的客户端（M22-2 之前）：对比只有并排和同位切换。M22-2 之前写的、断言老样子的对比的脚本（m2-viewer、m2-review、m2-accept
+ * 的壳模式，经 viewer-shots.mjs 的 installShellMock）用它；要在没有 imageops5 时跑别的脚本，传 `capabilities: BEFORE_IMAGEOPS5`。
+ */
+export const BEFORE_IMAGEOPS5 = ALL_CAPABILITIES.filter((c) => c !== 'imageops5')
 
 /** 壳模式的地址：把 base 的主机换成 wails.localhost（端口不变）。 */
 export function shellOrigin(base) {
@@ -414,6 +424,8 @@ export async function installImageOpsBridge(page) {
       'imageops_models',
       // M19-6：能不能找印章（壳现问 server 的能力查询）。
       'imageops_seals',
+      // M22-2：版本对比（能力 imageops5）。
+      'imageops_history', 'imageops_compare', 'imageops_diff',
     ]) {
       shell.commands[cmd] = (args) => real(cmd, args)
     }

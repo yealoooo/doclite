@@ -16,7 +16,7 @@
 //   data-rotation、data-file-id、data-snapshot-id、data-tile-requests（这张图请求过的块数）、
 //   data-tile-failures（这张图没取到的块数）、data-view-zoom、data-view-center（OpenSeadragon 的视口缩放和中心）。
 import { AlertTriangleIcon, DownloadIcon, ImageOffIcon, LoaderCircleIcon, RotateCwIcon } from '@lucide/vue'
-import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, type StyleValue, watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
 import { imageSrc } from '@/lib/image-url'
@@ -63,6 +63,10 @@ const props = defineProps<{
   fileId: string | null
   /** batch 的一项或 snapshots 的一个版本；没有时显示空白。 */
   info: ViewerImageInfo | null | undefined
+  /** 画布的样式（M22-2 的对比：滑动时裁掉一半、洋葱皮的透明度、差异时变灰）。 */
+  canvasStyle?: StyleValue
+  /** 不显示加载中、失败、封面这些提示（M22-2：叠在下面的那一版，提示由上面那一版显示）。 */
+  quiet?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -529,73 +533,75 @@ const problemHint = computed(() => {
     :data-view-zoom="viewportAttrs.zoom"
     :data-view-center="viewportAttrs.center"
   >
-    <div ref="canvasEl" class="absolute inset-0" data-testid="viewer-canvas" />
+    <div ref="canvasEl" class="absolute inset-0" :style="props.canvasStyle" data-testid="viewer-canvas" />
 
-    <!-- 没有封面、还没有原图时的占位 -->
-    <div
-      v-if="status.phase !== 'ready' && status.phase !== 'empty' && status.cover !== 'loaded'"
-      class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-muted-foreground"
-    >
-      <ImageOffIcon v-if="status.phase !== 'loading'" class="size-8 opacity-60" :stroke-width="1.5" />
-      <span v-if="status.phase !== 'loading'" class="text-xs">{{ status.cover === 'failed' ? '封面也加载失败' : '没有封面' }}</span>
-    </div>
-
-    <span
-      v-if="showingCover"
-      class="pointer-events-none absolute top-2 right-2 rounded bg-foreground/70 px-1.5 text-2xs leading-5 text-background"
-      data-testid="viewer-cover-badge"
-    >封面（长边 400 像素）</span>
-
-    <!-- 加载中 -->
-    <div
-      v-if="status.phase === 'loading'"
-      class="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-background/95 py-1.5 pr-3.5 pl-3 text-xs text-foreground shadow-float"
-      data-testid="viewer-loading"
-    >
-      <LoaderCircleIcon class="size-3.5 animate-spin text-muted-foreground" />
-      <span>{{ loadingText }}</span>
-      <span v-if="status.cover === 'loaded'" class="text-muted-foreground">· 先显示封面</span>
-    </div>
-
-    <!-- 原图画出来了，但有块没取到（那里发虚或空白） -->
-    <div
-      v-else-if="status.phase === 'ready' && status.tileFailures >= TILE_FAILURE_NOTICE"
-      class="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-background/95 py-1 pr-1.5 pl-3 text-xs text-foreground shadow-float"
-      data-testid="viewer-tile-failures"
-      :data-count="status.tileFailures"
-    >
-      <AlertTriangleIcon class="size-3.5 shrink-0 text-warn" />
-      <span>有 {{ status.tileFailures }} 块原图没取到，那里可能发虚或空白</span>
-      <Button variant="outline" size="xs" data-testid="viewer-tile-retry" @click="reload()">
-        <RotateCwIcon />重试
-      </Button>
-    </div>
-
-    <!-- 失败、太大、解不了 -->
-    <div
-      v-else-if="status.phase === 'failed' || status.phase === 'too_large' || status.phase === 'unsupported'"
-      class="absolute bottom-4 left-1/2 w-[min(460px,calc(100%-2rem))] -translate-x-1/2 rounded-lg bg-background p-3 text-compact text-foreground shadow-overlay"
-      data-testid="viewer-problem"
-      :data-kind="status.phase"
-      :data-code="status.code ?? undefined"
-    >
-      <div class="flex items-start gap-2">
-        <AlertTriangleIcon class="mt-0.5 size-4 shrink-0" :class="status.phase === 'failed' ? 'text-destructive' : 'text-warn'" />
-        <div class="min-w-0 flex-1">
-          <div class="font-medium">{{ problemTitle }}</div>
-          <div v-if="status.message" class="mt-0.5 text-xs break-words text-muted-foreground">{{ status.message }}</div>
-          <div class="mt-0.5 text-xs text-muted-foreground">{{ problemHint }}</div>
-        </div>
+    <template v-if="!props.quiet">
+      <!-- 没有封面、还没有原图时的占位 -->
+      <div
+        v-if="status.phase !== 'ready' && status.phase !== 'empty' && status.cover !== 'loaded'"
+        class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center gap-1.5 text-muted-foreground"
+      >
+        <ImageOffIcon v-if="status.phase !== 'loading'" class="size-8 opacity-60" :stroke-width="1.5" />
+        <span v-if="status.phase !== 'loading'" class="text-xs">{{ status.cover === 'failed' ? '封面也加载失败' : '没有封面' }}</span>
       </div>
-      <div class="mt-2 flex justify-end gap-1.5">
-        <Button v-if="status.retryable" variant="outline" size="xs" data-testid="viewer-retry" @click="reload()">
+
+      <span
+        v-if="showingCover"
+        class="pointer-events-none absolute top-2 right-2 rounded bg-foreground/70 px-1.5 text-2xs leading-5 text-background"
+        data-testid="viewer-cover-badge"
+      >封面（长边 400 像素）</span>
+
+      <!-- 加载中 -->
+      <div
+        v-if="status.phase === 'loading'"
+        class="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-background/95 py-1.5 pr-3.5 pl-3 text-xs text-foreground shadow-float"
+        data-testid="viewer-loading"
+      >
+        <LoaderCircleIcon class="size-3.5 animate-spin text-muted-foreground" />
+        <span>{{ loadingText }}</span>
+        <span v-if="status.cover === 'loaded'" class="text-muted-foreground">· 先显示封面</span>
+      </div>
+
+      <!-- 原图画出来了，但有块没取到（那里发虚或空白） -->
+      <div
+        v-else-if="status.phase === 'ready' && status.tileFailures >= TILE_FAILURE_NOTICE"
+        class="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-full bg-background/95 py-1 pr-1.5 pl-3 text-xs text-foreground shadow-float"
+        data-testid="viewer-tile-failures"
+        :data-count="status.tileFailures"
+      >
+        <AlertTriangleIcon class="size-3.5 shrink-0 text-warn" />
+        <span>有 {{ status.tileFailures }} 块原图没取到，那里可能发虚或空白</span>
+        <Button variant="outline" size="xs" data-testid="viewer-tile-retry" @click="reload()">
           <RotateCwIcon />重试
         </Button>
-        <Button variant="outline" size="xs" data-testid="viewer-download" @click="emit('download')">
-          <DownloadIcon />下载原图
-        </Button>
       </div>
-    </div>
+
+      <!-- 失败、太大、解不了 -->
+      <div
+        v-else-if="status.phase === 'failed' || status.phase === 'too_large' || status.phase === 'unsupported'"
+        class="absolute bottom-4 left-1/2 w-[min(460px,calc(100%-2rem))] -translate-x-1/2 rounded-lg bg-background p-3 text-compact text-foreground shadow-overlay"
+        data-testid="viewer-problem"
+        :data-kind="status.phase"
+        :data-code="status.code ?? undefined"
+      >
+        <div class="flex items-start gap-2">
+          <AlertTriangleIcon class="mt-0.5 size-4 shrink-0" :class="status.phase === 'failed' ? 'text-destructive' : 'text-warn'" />
+          <div class="min-w-0 flex-1">
+            <div class="font-medium">{{ problemTitle }}</div>
+            <div v-if="status.message" class="mt-0.5 text-xs break-words text-muted-foreground">{{ status.message }}</div>
+            <div class="mt-0.5 text-xs text-muted-foreground">{{ problemHint }}</div>
+          </div>
+        </div>
+        <div class="mt-2 flex justify-end gap-1.5">
+          <Button v-if="status.retryable" variant="outline" size="xs" data-testid="viewer-retry" @click="reload()">
+            <RotateCwIcon />重试
+          </Button>
+          <Button variant="outline" size="xs" data-testid="viewer-download" @click="emit('download')">
+            <DownloadIcon />下载原图
+          </Button>
+        </div>
+      </div>
+    </template>
     <slot />
   </div>
 </template>

@@ -13,11 +13,13 @@
 // - 预览请求一个接一个发（壳只保证最后一个，这里不让它们互相顶掉）。
 // - 框选（裁剪…、擦除…）：在看到的这张图上拖框，坐标按 output_width / width 换算成全尺寸像素，确认后走 act。
 // - 历史版本里点一版：viewVersion(preview) 在中间看它，不影响操作。
+// - 历史版本里指着一步（M22-2）：versionMarks 是它在看到的这一版上的位置，requestFocus 放大过去（全尺寸的像素，EditCanvas 画、放大）。
 
 import { useEventListener } from '@vueuse/core'
 import { computed, ref, shallowRef } from 'vue'
 import { toast } from 'vue-sonner'
 
+import type { Shape } from '@/lib/compare'
 import {
   ADJUST_MAX,
   type Box,
@@ -98,6 +100,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   const holding = ref(false)
   /** 历史版本里正在看的那一版。 */
   const versionView = shallowRef<EditPreview | null>(null)
+  /** 历史版本里指着的一步在看到的这一版上的位置（M22-2）。 */
+  const versionMarks = shallowRef<Shape[] | null>(null)
+  /** 放大到一处（看到的这一版全尺寸的像素）；每次是新的对象，同一处也能再放大。 */
+  const focusRequest = shallowRef<Box | null>(null)
 
   let gen = 0
   let nextKey = 1
@@ -209,6 +215,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     frame.value = null
     holding.value = false
     versionView.value = null
+    versionMarks.value = null
     previewError.value = null
   }
 
@@ -507,6 +514,12 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   function viewVersion(p: EditPreview | null) {
     if (p) frame.value = null
     versionView.value = p
+    versionMarks.value = null
+  }
+
+  /** 放大到一处（看到的这一版全尺寸的像素）。 */
+  function requestFocus(r: Box) {
+    focusRequest.value = { ...r }
   }
 
   // ---------- 键盘 ----------
@@ -578,6 +591,9 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     display,
     holding,
     versionView,
+    versionMarks,
+    focusRequest,
+    requestFocus,
     frame,
     cropRect,
     eraseBoxes,
