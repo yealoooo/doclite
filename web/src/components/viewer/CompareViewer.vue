@@ -25,7 +25,7 @@
 import { ArrowLeftRightIcon } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, type StyleValue, watch } from 'vue'
 
-import { type Align, applyAlign, invertAlign, type Shape } from '@/lib/compare'
+import { type Align, applyAlign, focusSpan, invertAlign, type Shape } from '@/lib/compare'
 import { rejectReasonsText } from '@/lib/reject-reasons'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
 import { OpenSeadragon, type OsdViewer } from '@/lib/viewer/osd'
@@ -338,18 +338,21 @@ function reload() {
   for (const v of both()) v.reload()
 }
 
-/** 放大到一处（side 那一版全尺寸的像素）：这一处约占可见范围的 4 成，太小的不放到太近。 */
+/**
+ * 放大到一处（side 那一版全尺寸的像素）：两个方向各留一些边（[focusSpan]），不比"适合窗口"小（几个框离得远时只是移过去）。
+ * 缩放 1 = 图宽占满可见的宽，所以看到的宽是 w / zoom、高是 w / zoom × 容器的高宽比。
+ */
 function focus(side: CompareSideKey, r: { x: number; y: number; w: number; h: number }) {
   const v = osdOf(side)
   const { w } = sizeOf(side)
   if (!v || !w) return
   if (side !== leader) setLeader(side)
   const vp = v.viewport
-  const span = Math.max(Math.max(r.w, r.h) * 2.6, w * 0.12) / w
   const cs = vp.getContainerSize()
   const aspect = cs.x ? cs.y / cs.x : 1
+  const zoom = Math.min(w / focusSpan(r.w, w), (w * aspect) / focusSpan(r.h, w))
   vp.panTo(new OpenSeadragon.Point((r.x + r.w / 2) / w, (r.y + r.h / 2) / w))
-  vp.zoomTo(Math.min(1 / span, aspect / span))
+  vp.zoomTo(Math.max(zoom, vp.getHomeZoom()))
   vp.applyConstraints()
 }
 

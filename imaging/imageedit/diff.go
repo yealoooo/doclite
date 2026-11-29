@@ -5,10 +5,12 @@ package imageedit
 //  1. 两版都缩到同一个比例（大的那版约 DiffPixels 个像素，宽高同比例；[DiffScale]），按灰度读（[Source.LoadScaled]）；
 //  2. 右边那版的每个像素中心按两版的几何（[Geometry]，含展平的网格）换回原图、再换到左边那版上，在左边双线性取值：左边那版
 //     "搬到"右边的坐标上。只比两版都有的部分：换不过去的（左边裁掉、涂白的，任一边纠斜、展平补的白，右边涂白的）两边都当白，
-//     不算差异，边上再往里收 diffEdgeMM（插值带进了补的白）；
+//     不算差异，边上再往里收 diffEdgeMM（插值带进了补的白；图边上扫描黑边的渐变带里，两版编码的细微差别会在阈值附近翻来翻去）；
 //  3. 两边都按"黑白"的自动做法（binarize.threshold 0：按纸色归一 + 局部阈值，[binarizeLocal]）分成墨和纸，整页去底色、调亮度
 //     不会整页都是差异；
-//  4. 右边是墨、左边 diffTolMM 以内没有墨的是"多了"，反过来是"少了"（笔画边缘、插值差一两个像素不算）；
+//  4. 右边是墨、左边 diffTolMM 以内没有墨的是"多了"，反过来是"少了"（笔画边缘、插值差一两个像素不算）；而且这个像素的灰度真的变了
+//     diffToneMin 级以上（多了的右边更深、少了的右边更浅）：局部阈值看周围，裁掉黑边后挨着的浅灰线（书口的页边）会从纸变成墨，
+//     灰度却没变，不算；
 //  5. 同一种差异相隔不到 diffJoinMM 的并成一处，差异的像素合计不到 diffMinMM2 的不要，最多 diffMaxRegions 处（多了留面积大的），
 //     从上到下、再从左到右；
 //  6. 少了的：左边那些墨里最暗的 1/10 按纸色归一后还不暗于 diffFaintLevel（比纸暗得不多）是淡字迹（faint，"看看有没有丢字"）。
@@ -33,7 +35,8 @@ const (
 	diffTolMM      = 0.25 // 墨的位置差这么多毫米以内不算差异
 	diffJoinMM     = 1.0  // 同一种差异相隔不到这么多毫米的并成一处
 	diffMinMM2     = 1.0  // 差异的像素合计不到这么多平方毫米的不要
-	diffEdgeMM     = 0.3  // 两版都有的部分往里收这么多毫米
+	diffEdgeMM     = 1.5  // 两版都有的部分往里收这么多毫米（0.3 时真实扫描件裁过的边上冒出没有记录的细条）
+	diffToneMin    = 24   // 差异的像素灰度至少变这么多级（见第 4 步）
 	diffMaxRegions = 50
 	// diffFaintLevel：少了的墨里最暗的 1/10 按纸色归一后不暗于它（纸是 255）的是淡字迹。
 	diffFaintLevel = 140
@@ -215,8 +218,9 @@ func Diff(left, right DiffSide, dpi int) DiffResult {
 		if inner[i] {
 			continue
 		}
-		more[i] = inkR[i] && !nearL[i]
-		less[i] = inkL[i] && !nearR[i]
+		tone := int(moved[i]) - int(rightPix[i]) // 正的：右边更深
+		more[i] = inkR[i] && !nearL[i] && tone >= diffToneMin
+		less[i] = inkL[i] && !nearR[i] && -tone >= diffToneMin
 	}
 
 	// 5. 并成一处，太小的不要，最多 diffMaxRegions 处。

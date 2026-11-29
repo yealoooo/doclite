@@ -161,7 +161,8 @@ async function openVersions(page) {
   await click(page, '[data-testid=menu-edit-image]')
   await page.waitForFunction((f) => document.querySelector('[data-testid=image-editor]')?.dataset.fileId === f, { timeout: 15000, polling: 50 }, fid)
   await waitCanvas(page)
-  await click(page, '[data-testid=ops-versions]')
+  // 各版本取回来之前"历史版本"是灰的（点了没反应）。
+  await click(page, '[data-testid=ops-versions]:not([disabled])')
   await page.waitForSelector('[data-testid=ops-panel][data-pane=versions] [data-testid=edit-version]', { timeout: 10000 })
   return ctx
 }
@@ -343,7 +344,8 @@ const shots = [
     assert(/自动纠斜[−-]?\d+\.\d°/.test(byV['4'].steps[0].text.replace(/\s/g, '')), `纠斜写角度（一位小数）：${byV['4'].steps[0].text}`)
     assert(byV['4'].steps[2].text.includes('擦除') && byV['4'].steps[2].text.includes('2 处'), `擦除 2 处：${byV['4'].steps[2].text}`)
     assert(byV['3'].summary?.includes('去底色') && byV['2'].summary?.includes('擦除') && byV['1'].summary === '上传的扫描件', `没展开的写一句：${JSON.stringify(list.map((x) => [x.v, x.summary]))}`)
-    const h = (await opsCalls(page, 'imageops_history')).at(-1)
+    // 页面会再问（换版本、保存后），最后一次可能还没回来：取最后一次回来了的。
+    const h = (await opsCalls(page, 'imageops_history')).filter((x) => x.result).at(-1)
     assert(h?.result?.versions?.length === 4 && h.result.versions[1].inferred === false, `imageops_history：${JSON.stringify(h?.result ?? h?.error)}`)
     console.log(`  ✓ 历史版本：每版写几步（v4「${byV['4'].steps.map((s) => s.text).join(' / ')}」，v3「${byV['3'].summary}」，v1「${byV['1'].summary}」）`)
 

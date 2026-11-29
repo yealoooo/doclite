@@ -400,6 +400,14 @@ export function diffShapes(regions: readonly DiffRegion[], current: number): Sha
 }
 
 /** 一组形状的外框（全尺寸像素），点一步"放大过去"用；没有时为 null。 */
+/**
+ * 放大到一处时这个方向要看到多长（图的像素）：d 是这一处的长度，full 是整张图的宽。小的留宽一些（2.6 倍，最多多出 2 成图宽），
+ * 大的（几个框合起来）只留 3 成的边，至少看到 12% 的图宽。调用方再保证不比"适合窗口"小。
+ */
+export function focusSpan(d: number, full: number): number {
+  return Math.max(d * 1.3, Math.min(d * 2.6, d + full * 0.2), full * 0.12)
+}
+
 export function shapesBounds(marks: readonly Mark[]): { x: number; y: number; w: number; h: number } | null {
   const pts = marks.flatMap((m) => m.points)
   if (!pts.length) return null

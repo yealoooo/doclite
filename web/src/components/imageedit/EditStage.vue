@@ -12,7 +12,7 @@ import { useResizeObserver } from '@vueuse/core'
 import { computed, ref, watch } from 'vue'
 
 import MarksSvg, { type Matrix } from '@/components/viewer/MarksSvg.vue'
-import type { Shape } from '@/lib/compare'
+import { focusSpan, type Shape } from '@/lib/compare'
 
 import type { StageRect } from './useOpsEditor'
 
@@ -96,12 +96,13 @@ function zoomOut() {
   zoomAt(1 / 1.25)
 }
 
-/** 放大到一处（预览图的像素）：这一处约占可见范围的 4 成，太小的不放到太近。 */
+/** 放大到一处（预览图的像素）：两个方向各留一些边（[focusSpan]），不比"适合窗口"小（几个框离得远时只是移过去）。 */
 function focusRect(r: StageRect) {
   const { w, h } = size()
-  if (!w || !h || !props.width) return
-  const span = Math.max(Math.max(r.w, r.h) * 2.6, props.width * 0.12)
-  const next = Math.max(MIN, Math.min(MAX, Math.min((w - PAD * 2) / span, (h - PAD * 2) / span)))
+  if (!w || !h || !props.width || !props.height) return
+  const fitScale = Math.min((w - PAD * 2) / props.width, (h - PAD * 2) / props.height)
+  const want = Math.min((w - PAD * 2) / focusSpan(r.w, props.width), (h - PAD * 2) / focusSpan(r.h, props.width))
+  const next = Math.max(MIN, Math.min(MAX, Math.max(want, fitScale)))
   s.value = next
   tx.value = w / 2 - (r.x + r.w / 2) * next
   ty.value = h / 2 - (r.y + r.h / 2) * next
