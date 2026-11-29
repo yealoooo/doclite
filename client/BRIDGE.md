@@ -110,13 +110,14 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `imageops3` | `imageops_seals`；印章增强、文字增强用服务端找的章框（M19-6：预览结果有 `unavailable`、`BatchPage` 有 `unavailable`，见"图像处理的操作"） | |
 | `imageops4` | 没有新命令：认 settings 的 `photos`（照片框，背景白化、去噪点保住照片，二值化在框里用误差扩散的点（M21-4），框由服务端找）；合成时去书脊阴影找不到给 `nothing`（M21-3，见"图像处理的操作"的"合成""找照片"） | |
 | `imageops5` | `imageops_history`、`imageops_compare`、`imageops_diff`：版本对比（M22-2，见"版本对比"） | |
+| `imageops6` | 没有新命令：局部处理（M22-3）——认 settings 的 `areas`（框选的框）、最多 10 个 `photos`；`despeckle`、`text_enhance`、`sharpen`、`adjust` 可以带 `boxes`（框选），新操作 `photo_boxes`、`seal_boxes`（手画、删照片框和章框）；预览结果带 `boxes`（现有的框在图上的位置），见"图像处理的操作"的"局部处理" | |
 | `imageedit` | `imageedit_preview`、`imageedit_save`、`imageedit_detect`、`imageedit_batch_*` | `imageedit:progress`、`imageedit:batch`，预览图地址 `/shell/img/edit/<n>.jpg` |
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
 0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
 `imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令，M13、M14 加了 settings、检测、BatchOps 的几项（同一项能力；M12、M13、M14 之间的客户端没发出去过，界面不为它们做兼容）。`imageops2` 是 M18 加的：没有这项能力的客户端不认 `seal`、`text_enhance`（`invalid_ops` / `invalid_settings`），界面不显示这两个按钮。`imageops3` 是 M19-6 加的：有它的客户端找印章要连服务端（印章增强只加深服务端找到的章框里的），界面按 `imageops_seals` 和来源决定印章增强能不能点；没有它的客户端（M18、M19-1～M19-5）印章增强照 M18 按颜色，界面照 M18 显示。`imageops4` 是 M21-3 加的：有它的客户端合成背景白化（M21-4 起还有二值化）时找照片框（记进 `photos`），
 去书脊阴影在这一页上找不到时结果是 `nothing`（界面提示"这一页没找到书脊阴影"）；没有它的客户端去书脊阴影总是 `applied`，界面不用为它另做什么（`nothing` 的提示按操作的种类给，
-旧客户端不给出就不会出现）。`imageops5` 是 M22-2 加的（版本对比的三个命令），没有它界面的对比照旧只有并排和同位切换。`shell_info` 本身不属于任何能力，总是有。
+旧客户端不给出就不会出现）。`imageops5` 是 M22-2 加的（版本对比的三个命令），没有它界面的对比照旧只有并排和同位切换。`imageops6` 是 M22-3 加的（局部处理）：没有它的客户端不认 `areas`、多于 4 个的 `photos`、带 `boxes` 的那四种操作和 `photo_boxes`、`seal_boxes`（`invalid_settings` / `invalid_ops`），界面不显示"整页 / 框选"、改照片框、改章框。`shell_info` 本身不属于任何能力，总是有。
 
 ## 命令
 
@@ -304,15 +305,25 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
                                                        // 框外的红字照常加深（色相不变）。和 erase 不同，[] 和 null 意思不一样。框由合成
                                                        // 操作时的印章检测找（见"图像处理的操作"的"合成"），界面不改框
     photos?: { x, y, w, h: number }[] | null           // 照片框（M21-3，能力 imageops4）：照片在哪，背景白化、去噪点、二值化用。坐标系、换算（旋转、
-                                                       // 纠斜、弯曲矫正、裁剪）、校验同 seals，最多 4 个。不写或 null = 没测过、[] = 测过没有照片：
+                                                       // 纠斜、弯曲矫正、裁剪）、校验同 seals，最多 4 个（能力 imageops6 起 10 个）。不写或 null = 没测过、[] = 测过没有照片：
                                                        // 两种结果一样（背景白化、去噪点、二值化照旧，和没有这一项时逐字节一样）；有框 = 背景白化在框里
                                                        // 不按框里的像素估纸色（用框外四周的纸色），框里只按这个纸色去掉发黄、深浅和颜色不变（不拉白；
                                                        // 和纸一样亮的照常白化，框里夹着的纸和框外一样白），
                                                        // 框外约 1 mm 逐渐过渡到照常白化；去噪点不改框里的像素；二值化（M21-4，自动、手动都是）在框里
                                                        // 用误差扩散的点表现深浅（不按阈值切成大块的黑白），框外照常。[] 照写（同 seals）。框由合成时
-                                                       // 背景白化、二值化找照片得来（见"图像处理的操作"的"合成""找照片"），界面不改框。
+                                                       // 背景白化、二值化找照片得来（见"图像处理的操作"的"合成""找照片"）；能力 imageops6 起
+                                                       // 界面可以手画、删（photo_boxes，见"局部处理"）。章框同样（seal_boxes）。
                                                        // 只有能力 imageops4 起的客户端认它：更早的客户端读到带 photos 的版本报 invalid_settings
                                                        // （这一页修不了），见"兼容规则"
+    areas?: {                                          // 局部处理的框（M22-3，能力 imageops6）：这四种操作只处理框里的（见下面"局部处理"）。
+      text_enhance?: { x, y, w, h: number, level: 'small' | 'medium' | 'large' }[]
+      despeckle?:    { x, y, w, h: number, level: 'small' | 'medium' | 'large' }[]
+      sharpen?:      { x, y, w, h: number, level: 'small' | 'medium' | 'large' }[]
+      adjust?:       { x, y, w, h: number, brightness: number, contrast: number }[]
+    } | null                                           // 坐标系、换算、超出图的部分不算同 seals（原图按文件里的方向转正后的全尺寸像素，不受
+                                                       // rotate、deskew、dewarp、crop 影响）；整数，w、h > 0；四种合起来最多 30 个；
+                                                       // brightness、contrast 各 −100～100、不能都是 0。空的组、{} 同 null（规整时去掉）。
+                                                       // 不写时和没有这一项逐字节一样
     adjust?: { brightness: number, contrast: number } | null
                                                        // 亮度、对比度（M13）：各 −100～100 的整数，两项都是 0 同 null；整张
                                                        // 统一查表调，彩色的三个通道用同一张表
@@ -328,9 +339,9 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
 
   `auto` 只用来在界面上显示"自动"（角度、框记成具体数值）。不认识的键、取值不对是 `invalid_request`、code `invalid_settings`。
   壳组 edit_ops 时写规整后的 settings：没开的项不写（`erase: []`、`adjust` 两项都是 0、`grayscale: false`、`spine: false`、`dy` 全是 0 的 `dewarp`
-  都不写；`seals: []`、`photos: []` 照写，它们和不写意思不一样）。edit_ops 整个不超过 32 KiB（server 的上限，M22-1 起；原来 4 KiB）：30 个擦除框
+  都不写；`seals: []`、`photos: []` 照写，它们和不写意思不一样；`areas` 里空的组去掉，全空的 `areas` 不写）。edit_ops 整个不超过 32 KiB（server 的上限，M22-1 起；原来 4 KiB）：30 个擦除框
   加 200 个点的网格、20 个章框、4 个照片框都写满（坐标 4 位数、带 batch_id）是 4095 字节，再带 50 项处理记录约 6.6 KB（照片框的个数上限 4 是
-  按原来的 4 KiB 定的，M21-3）。
+  按原来的 4 KiB 定的，M21-3）；M22-3 起照片框 10 个、再加 30 个局部处理的框都写满约 6.5 KB，带 50 项处理记录约 9 KB（M22-3a 按实测改这两个数）。
 
 **预览** `imageedit_preview`：
 
@@ -1048,9 +1059,18 @@ Op =
   | { type: 'erase', boxes: { x, y, w, h: number }[] }  // 擦除框                                          【手动】
   | { type: 'despeckle' | 'whiten' | 'seal' | 'text_enhance' | 'sharpen', level: 'small' | 'medium' | 'large' }
                                                         // seal：印章增强（M18-4a），text_enhance：文字增强（M18-4b）；这两个要能力 imageops2
+  | { type: 'despeckle' | 'text_enhance' | 'sharpen', level: 'small' | 'medium' | 'large', boxes: Box[] }
+                                                        // 框选（M22-3，能力 imageops6）：只处理框里的，1–30 个框            【手动】
   | { type: 'grayscale' }
   | { type: 'binarize', threshold: number }             // 0 = 自动，1–255
   | { type: 'adjust', brightness: number, contrast: number }     // 在原来的值上再加
+  | { type: 'adjust', brightness: number, contrast: number, boxes: Box[] }
+                                                        // 框选（M22-3）：框里的亮度、对比度就是这两个数（各 −100～100，不能都是 0；
+                                                        // 不是"再加"），1–30 个框                                          【手动】
+  | { type: 'photo_boxes' | 'seal_boxes', add?: Box[], remove?: Box[] }
+                                                        // 手画、删照片框 / 章框（M22-3）：add 是这次画的（看到的图上的像素），remove 是
+                                                        // 要删的（预览结果 boxes 里的 box 原样给，原图坐标）；两样至少有一个框      【手动】
+Box = { x, y, w, h: number }
 ```
 
 **合成**（一页）：起点是这一页当前版本的 `edit_ops.settings`（没有就是空；本机图片总是空），原图是当前版本的 `base_snapshot_id`
@@ -1092,6 +1112,7 @@ Op =
     二值化照常做，结果仍是 `applied`、不带 `reason`、不报错，不写 `photos`；
   - 起点已经有 `photos`（框或 `[]`）时不再找；起点开着背景白化或二值化、这次两样都没点时不找（重放照旧，已经存下的结果不变）；
   - 同时要找章（见上一条）时**一起找**：一个请求 `what=seals,photos`，服务端只跑一次版面模型；
+- **局部处理**（M22-3，能力 `imageops6`）：带 `boxes` 的 `despeckle`、`text_enhance`、`sharpen`、`adjust`，和 `photo_boxes`、`seal_boxes`，见下面"局部处理"；
 - 纠斜角度、弯曲网格变了之后原来 `auto` 的裁剪框、装订孔框重测（同批量的合并，M14-4a）；1 位黑白的原图不写 `whiten`、`spine`、`sharpen`、`text_enhance`，灰度、1 位黑白的原图不写 `grayscale`、`seal`。
 - 同一个来源、同样的前几个操作，自动测的结果要稳定：壳缓存检测结果（按来源 + 测之前的几何参数），界面每次都发完整的 `ops`，不自己记测出来的值。
 
@@ -1137,6 +1158,37 @@ Op =
 - 缓存同章框（来源 + 送去的图的转角，只记测成了的，有照片、没有照片都记）；本机图片不连服务端，一律测不了；
 - 界面不用改：没有按钮、不置灰（找不到照片和照片保护都在壳里）。
 
+**局部处理**（能力 `imageops6`，M22-3；requirements 5.12"局部处理"）：文字增强、去噪点、锐化、亮度对比度可以只处理框里的（框选）；去底色、
+黑白不框选，要保住的地方用照片框；印章增强只加深章框里的。照片框、章框可以手画、删。
+
+- **框选的框** `settings.areas`（写法见上面 settings）：
+  - **效果**：框里的效果是整页的加上框的——档取两个里大的；亮度、对比度两个相加（限制在 −100～100）；整页没开就只有框里。同一种的框
+    叠住的地方：档取大的；亮度对比度按 `areas.adjust` 里靠后的那个（不叠加）。在整页那一步的同一个位置做（固定的生效顺序不变），
+    不多一步；
+  - **框边**：锐化、亮度对比度从框边往里在 min(2 mm, 框的短边 / 4) 里逐渐加到全强度（框外一个字节都不变，看不出方块）；文字增强只改
+    文字检测找到的字行里的笔画（同整页的规则，字行跨出框的，框外那段不变），框边往里 min(1 mm, 短边 / 4) 过渡；去噪点只去整个在框里
+    的点和斑，不用过渡。毫米按原图的 DPI 换算（没有按 300）；
+  - **范围**：框是原图坐标上的横平竖直的矩形，这一步的图上每个像素按生成时取像素的同一套换算（转角、纠斜、展平、裁剪）换回原图，落在框里
+    的才算（纠斜过的图上框是斜的，不取外接矩形）；距离也在原图上量。全是整数（定点数），同一组参数结果逐字节一样；
+  - 其余照整页的规则：照片框里去噪点不改像素；章框里的印章色文字增强不加深；1 位黑白的原图文字增强、锐化不做；文字增强要文字检测模型
+    （有 `areas.text_enhance` 时同开了文字增强：模型用不了生成报 `model_unavailable`）。
+- **合成**：
+  - 带 `boxes` 的 `despeckle`、`text_enhance`、`sharpen`、`adjust`：框（看到的图上的像素，"看到的图"同 `erase`）的四个角按这时的参数换回
+    原图转正后的坐标，取外接矩形（往外取整、截到图内；纠斜过的会稍大一点），带上这次的档（或亮度、对比度）加到 `areas` 的那一组后面。
+    整页的那一项不变。框出了看到的图、四种合起来超过 30 个是 `invalid_ops`；`text_enhance`、`sharpen` 对 1 位黑白的原图是
+    `not_applicable`、不写；
+  - `photo_boxes`（不是 1 位黑白的原图，否则 `not_applicable`）、`seal_boxes`（彩色原图，否则 `not_applicable`）：`add` 的框同上换回原图、
+    取外接矩形；`remove` 的框是原图坐标，按 x、y、w、h 一样的去掉（没有一样的就算了）。都在叠完、找完照片和章（见上面"合成"的"章框"
+    "照片框"）之后按先后做：参数里还没有 `photos` / `seals` 时先照常找一次（有 `photo_boxes` 同记下了背景白化、有 `seal_boxes` 同记下了
+    印章增强，同一个请求），找不了的当作没有框，再加上画的、去掉删的；结果是空的写 `[]`（测过、没有，以后不再找）。照片框超过 10 个、
+    章框超过 20 个是 `invalid_ops`。找照片按分数留前 10 个（M22-3 起；原来 4 个）；
+  - 结果：都是 `applied`（`value` null）；合成后的参数没变时界面按"已经是这样了"处理（同别的操作）。
+- **批量**：这几种都是【手动】，只对 `current` 那一页生效；别的页上同一种整页的操作照常（照片框、章框每页自己找）。整页的操作不动原来的
+  `areas`。
+- **处理记录**：`steps` 的 `type` 照写 `Op.type`（带 `boxes` 的和整页的同一种，合成一项）；`photo_boxes`、`seal_boxes` 各是一种。
+- **预览结果**的 `boxes`（见下面 `OpsPreview`）：合成后的参数里的照片框、章框、局部处理的框，换到这张预览对应的全尺寸输出上（同"版本对比"的
+  `Mark`），界面画框、删框用。
+
 **预览** `imageops_preview`：合成 + 画预览（同 `imageedit_preview`：缩小图、最近 4 张、连续请求只保证最后一个，旧的 `superseded`）。
 `ops: []` 就是"打开时的样子"（界面的"原图"按钮）。可选 `fresh: true`（M17-3b）：重读这一页的当前版本再预览（壳平时把读到的当前版本
 留 10 秒，见实现说明）——界面自己调接口给这一页出了新版本（恢复旧版本 `POST restore`）之后的第一次预览带上它；本机图片带不带一样。
@@ -1157,7 +1209,20 @@ OpsPreview = {
                                     // value：测出的角度（orient、deskew）、阈值（binarize：手动是设的，自动是整页一个阈值的等价值，
                                     // M21-4 起实际按局部定），其余 null
   preview: EditPreview
+  boxes: PreviewBoxes             // M22-3（能力 imageops6）：settings_after 里的框在图上哪里；更早的客户端没有这个字段
   elapsed_ms: number
+}
+PreviewBoxes = {
+  photos: PreviewBox[]            // 和 settings_after.photos 一一对应（没有为 []）
+  seals: PreviewBox[]             // 和 settings_after.seals 一一对应
+  areas: (PreviewBox & { type: 'text_enhance' | 'despeckle' | 'sharpen' | 'adjust',
+                         level?: 'small' | 'medium' | 'large', brightness?: number, contrast?: number })[]
+                                  // settings_after.areas 按 text_enhance、despeckle、sharpen、adjust 的顺序、各组里的先后
+}
+PreviewBox = {
+  box: { x, y, w, h: number }     // 参数里的原图坐标（删框时原样放进 photo_boxes / seal_boxes 的 remove）
+  mark: Mark | null               // 在预览对应的全尺寸输出（output_width × output_height）上的位置：box 或 polygon（同"版本对比"的 Mark，
+                                  // removed 总是 false）；整个换到图外（裁掉了）的为 null
 }
 ```
 
@@ -1347,10 +1412,11 @@ VersionSteps = {
 
 StepInfo = {
   type: string                    // Op.type（rotate、orient、deskew、deskew_by、crop_auto、crop、dewarp、spine、holes、erase、despeckle、
-                                  // whiten、seal、text_enhance、sharpen、grayscale、binarize、adjust）
+                                  // whiten、seal、text_enhance、sharpen、grayscale、binarize、adjust；M22-3 起还有 photo_boxes、seal_boxes）
   status: 'applied' | 'nothing' | 'not_applicable' | 'unavailable' | null   // 记下的结果（edit_ops.steps）；按参数推出的是 null
   change: 'added' | 'changed' | 'removed' | 'none'   // 和上一版的参数比，这一种参数是新开的、改了的、去掉的、没变（nothing 等）
-  page: boolean                   // 改整页的（去底色、黑白、文字增强、去噪、锐化、亮度对比度、灰度、去书脊阴影）；几何的、框的是 false
+  page: boolean                   // 改整页的（去底色、黑白、文字增强、去噪、锐化、亮度对比度、灰度、去书脊阴影）；几何的、框的是 false；
+                                  // 文字增强、去噪、锐化、亮度对比度只改了 areas 的那一组（整页那一项没变）也是 false（M22-3）
   detail: StepDetail
   extra: boolean                  // 记下的几步里没有、和上一版的参数比出来多了的（例如批量换掉了自动找的装订孔框）；按参数推出的版本都是 false
 }
@@ -1363,14 +1429,16 @@ StepDetail = {                    // 只写和这一种有关的，没有的不�
   threshold?: number              // binarize：0 自动
   brightness?: number             // adjust：这一版的值
   contrast?: number
-  added?: number                  // holes、erase：加的框数；seal：章框数；whiten、binarize：照片框数
-  removed?: number                // 去掉的框数（擦除框、章框、照片框）
+  added?: number                  // holes、erase：加的框数；seal：章框数；whiten、binarize：照片框数；
+                                  // M22-3：despeckle、text_enhance、sharpen、adjust 是 areas 那一组加的框数，photo_boxes、seal_boxes 是加的框数
+  removed?: number                // 去掉的框数（擦除框、章框、照片框、局部处理的框）
 }
 ```
 
 同一种操作的参数怎么比（`change`、`detail`、位置都从这里来）：rotate、orient 看 `rotate`；deskew、deskew_by 看 `deskew`；crop、crop_auto 看 `crop`；
 dewarp 看 `dewarp`；holes 看 `erase` 里 `auto` 的框、erase 看不是 `auto` 的框；seal 看 `seal` 和 `seals`；whiten、binarize 看各自的键和 `photos`；
-其余看同名的键。记下的几步里同一种参数有两步（rotate 和 orient、deskew 和 deskew_by、crop 和 crop_auto）时，参数的变化算在最后那一步上，
+despeckle、text_enhance、sharpen、adjust 看同名的键和 `areas` 里同名的那一组（M22-3）；记下的几步里有 `photo_boxes`（`seal_boxes`）时，`photos`
+（`seals`）的变化算在它上面，whiten、binarize（seal）只看各自的键；其余看同名的键。记下的几步里同一种参数有两步（rotate 和 orient、deskew 和 deskew_by、crop 和 crop_auto）时，参数的变化算在最后那一步上，
 前面的 `change` 是 `none`。
 
 ```ts
@@ -1399,7 +1467,8 @@ Mark = {
 }
 ```
 
-- 画什么：holes、erase、seal（章框）、whiten 和 binarize 的照片框、以后（M22-3）局部处理的框 → box 或 polygon（`removed` 的也给）；crop、crop_auto → keep；
+- 画什么：holes、erase、seal（章框）、whiten 和 binarize 的照片框、局部处理的框（M22-3：despeckle、text_enhance、sharpen、adjust 的 `areas`，
+  photo_boxes、seal_boxes）→ box 或 polygon（`removed` 的也给）；crop、crop_auto → keep；
   dewarp → grid；rotate、orient、deskew、deskew_by 和整页的 → 没有位置（marks 两边都是空的）。框整个换到图外的不给。
 - restore 的版本：steps、marks 是被恢复那一版的（它和它的上一版比），`restored_from` 写恢复成了哪一版。
 
@@ -1453,7 +1522,8 @@ StepRef = { version_no: number, type: string }
   - 按参数补出来的一步（`inferred` 的、`extra` 的）：纠斜按 `auto` 写 `deskew` 或 `deskew_by`，裁剪按 `auto` 写 `crop_auto` 或
     `crop`，转角写 `rotate`；`extra` 的排在记下的几步后面，按固定的生效顺序。
 - **位置**（`change` 是 `none` 的没有位置）：holes、erase 画这一版加的框和去掉的框（没变的框不画）；seal、whiten、binarize 画这一版
-  开着时的全部章框、照片框，加上去掉的（`removed`）；crop、crop_auto 画这一版的裁剪框（去掉了裁剪画上一版的，`removed`）；dewarp 的
+  开着时的全部章框、照片框，加上去掉的（`removed`）；despeckle、text_enhance、sharpen、adjust 画 `areas` 那一组加的框和去掉的框，只改了整页
+  那一项的没有位置；photo_boxes、seal_boxes 画加的框和去掉的框（M22-3）；crop、crop_auto 画这一版的裁剪框（去掉了裁剪画上一版的，`removed`）；dewarp 的
   网格点在展平过的那一版上是均匀的（铺满旋转、纠斜之后的图，同 settings.dewarp 的网格点），换到没展平的一版上按网格挪回去（弯的）。
   点按 0.01 像素取整；四个角换过去还是横平竖直的给 `box`，否则 `polygon`。
 - **差异**：两版按同一个比例缩小（大的那版约 400 万像素，小的不另放大），按灰度读；右边每个像素中心换到左边、双线性取值，换不过去的
@@ -1550,7 +1620,7 @@ StepRef = { version_no: number, type: string }
 - **界面和客户端**：客户端嵌入哪个版本的 web 由 `client/WEB_VERSION` 定，打包时就配好。界面仍按能力判断本机功能：用到新命令前先看 `capabilities`，没有就隐藏或提示升级客户端；万一发出去了，客户端回 `unsupported`，界面照常提示，不报错；
 - **客户端**不删、不改已有命令的参数和结果的意思；加字段可以（界面忽略不认识的字段）；
 - **settings 加键**：旧客户端不认识的键报 `invalid_settings`，读不了带这个键的版本（打不开这一页的修图、批量里这一页失败）。`seals`（M19-3，
-  能力 `imageops3` 起认）、`photos`（M21-3，能力 `imageops4` 起认）都是这样：M19-6 及以前的客户端读不了带 `photos` 的版本，M18 的客户端读不了
+  能力 `imageops3` 起认）、`photos`（M21-3，能力 `imageops4` 起认）、`areas` 和多于 4 个的 `photos`（M22-3，能力 `imageops6` 起认）都是这样：M19-6 及以前的客户端读不了带 `photos` 的版本，M18 的客户端读不了
   带 `seals` 的版本（M19-3 当时没写，这里补上）。所以带新键的版本发出去时，server 的 `MIN_CLIENT_VERSION` 要提到认它的客户端版本（`photos`：
   带 `imageops4` 的那一版），旧客户端整页提示升级；
 - **加功能**：新命令归进已有的一项能力（这项能力的含义没变时），或者加一项新能力；同时更新这份文档；

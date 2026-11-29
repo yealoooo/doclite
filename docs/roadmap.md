@@ -1310,14 +1310,29 @@
 - **完成标志**：单元测试（对齐的换算：转角、纠斜、展平、裁剪往返误差 ≤ 1 像素；差异在合成样本上：擦掉一块报"少了 · 擦除"、整页去底色不整页报、淡字被拉白报"看看有没有丢字"、两版一样没有差异）；截图脚本（对比的四种看法、历史版本的高亮、审核台修过的页和重扫的页、通过切回并排、看原图的对比）；在真实扫描件上（原地读、不进仓库）记差异的耗时（普通页、大蓝图、长折页）。
 - **先读**：需求 5.7、5.8"审核台""对比"、5.12"处理记录和版本对比"；Mockup 第 2 版；`web/src/components/viewer/CompareViewer.vue`、`web/src/composables/useSnapshotCompare.ts`、`web/src/components/imageedit/EditVersions.vue`、`web/src/views/review/ReviewView.vue`、`web/src/views/files/OriginalViewerDialog.vue`；`imaging/imageedit/`（几何：`batch.go` 的 Resettle、`dewarp.go`、`seals.go`）。
 
-### [ ] M22-3 imaging + client + web：局部处理（发版时提高最低客户端版本）
-- **动手前**把参数的写法（`areas` 的键名、上限、框边的过渡、照片框的新上限）给用户确认。
-- **imaging**：settings 加 `areas`（文字增强、去噪、锐化、亮度对比度的框，原图坐标，合起来最多 30 个）：框里的效果是整页的加上框的（档取大的，亮度对比度相加）；文字增强只加深框里的字行，去噪只去整个在框里的点，锐化、亮度对比度框边里侧约 2 mm 过渡。`photos` 上限 4 → 10。合成加框选的操作、手画和删照片框、章框的操作（参数里还没有时先照常找一次）。**没有 `areas` 的参数结果逐字节不变**，不换引擎版本。
-- **client**：能力 `imageops6`；批量里框选的框、手画和删掉的照片框章框只用于当前这一页。`client/BRIDGE.md`。
-- **web**：那一行上"整页 / 框选"、在图上画框；去底色、黑白那一行上画和删照片框，印章增强那一行上画和删章框；M22-2 的位置、差异把这些框画出来。
-- **完成标志**：逐字节对照（以前的参数全部不变）；框边看不出接缝（锐化、亮度对比度）；main 现在的客户端读带 `areas` 的版本报 `invalid_settings`；server 的处理接口收带 `areas` 的 settings；截图脚本（编辑器的三种）。
-- **发版时**：`MIN_CLIENT_VERSION` 提到带 `imageops6` 的客户端版本，server 一起换新版本（由用户定什么时候发）。
-- **先读**：需求 5.12"局部处理"、处理项的表；`imaging/imageedit/`（`settings.go`、`photos.go`、`seals.go`、`textenhance.go`、`cleanup.go`、`sharpen.go`）、`imaging/imageops/`；`client/BRIDGE.md`"合成""找印章""找照片"。
+### [ ] M22-3 局部处理（发版时提高最低客户端版本）
+参数的写法用户 2026-11-29 确认（需求 5.12"局部处理"、§9）；桥约定（`imageops6`：settings 的 `areas`、10 个 `photos`，四种操作带 `boxes`，
+`photo_boxes`、`seal_boxes`，预览结果的 `boxes`，处理记录和位置）先写进 `client/BRIDGE.md`，再分两块同时做。
+
+#### [ ] M22-3a imaging + client + server：局部处理的引擎、合成、预览的框
+- **imaging**：settings 加 `areas`（校验、规整、原图坐标的换算）；文字增强、去噪点、锐化、亮度对比度按框做（效果、框边、范围见 BRIDGE"局部处理"）；
+  `MaxPhotos` 4 → 10（找照片留前 10 个）。合成：四种操作带 `boxes`，`photo_boxes`、`seal_boxes`（叠完、找完之后按先后做；要找的同记下了
+  背景白化 / 印章增强）；`Job.NeedsLayout` 跟着改。`steps`、`History`、`Compare`、`Explain`：areas 那一组的变化、两种新操作的位置和 cause。
+  **没有 `areas` 的参数结果逐字节不变**，不换引擎版本。
+- **client**：能力 `imageops6`；`imageops_preview` 的 `boxes`；批量里这几种是【手动】。BRIDGE 里 edit_ops 写满的算账按实测改。
+- **server**：不改代码（处理接口用同一个引擎）；API 测试加一条带 `areas` 的 settings 和带 `boxes` 的操作。
+- **完成标志**：逐字节对照（以前的参数全部不变，含 `testdata` 里的固定结果）；框边看不出接缝（锐化、亮度对比度：框边往里的过渡单调、
+  框外逐字节不变）；main 现在的客户端（`imageops5`）读带 `areas` 的版本报 `invalid_settings`；合成、预览框的测试；server 处理接口收带
+  `areas` 的 settings；三个模块的检查全过。
+- **先读**：BRIDGE"图像处理的操作"（合成、局部处理、找印章、找照片、预览）、"版本对比"；`imaging/imageedit/`（`settings.go`、`photos.go`、
+  `seals.go`、`textenhance.go`、`cleanup.go`、`sharpen.go`、`adjust.go`、`align.go`）、`imaging/imageops/`。
+
+#### [ ] M22-3b web：整页 / 框选、改照片框、改章框
+- 文字增强、去噪、锐化那一行上"整页 / 框选"，选框选就在图上拖框（可以画多个，"好了"确认，"改范围"再改）；亮度对比度的框选一行带两个值。
+- 去底色、黑白那一行"照片框 n 个 · 改照片框"，印章增强那一行"章框 n 个 · 改章框"：框外压暗、框上有角柄（拖角改大小 = 删旧的加新的）、
+  ✕ 删掉、空白处拖出新的框。页上已经开着去底色、印章增强时点按钮是"已经是这样了"、没有那一行，所以工具里另有"照片框…""章框…"进同一个框选。
+- 历史版本、对比里的位置画局部处理的框（M22-2 的 marks 直接用）；没有 `imageops6` 时都不显示。wails-mock 加 `imageops6`。
+- **完成标志**：`npm run build`；截图脚本（编辑器的三种：框选、改照片框、改章框；旧客户端不显示）；m12-image-edit、m22-compare 照旧全过。
 
 ### [ ] M22-4 验收清单、样本、截图
 - `docs/acceptance-checklist.md` 加 M22 的条目（处理记录、对比四种看法、对齐、重扫件手动对齐、差异、审核台规矩、局部处理三种、旧客户端）。
