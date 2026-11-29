@@ -307,7 +307,7 @@ func (f *fakeLayout) runs() []imageedit.LayoutWant {
 
 // TestImagingDetectFound（不要模型，装假的检测器）："找到了"的响应：status ok、model；检测器拿到的是转正、缩到长边 2400 的预览，
 // 框换回这张图的全尺寸坐标（左上取下整、右下取上整），分数三位小数、从高到低，最多 20 个，宽是 0 的不要。照片（M21-3）同一个写法，
-// 最多 4 个；印章、照片一起问时版面模型只跑一次。
+// 最多 10 个（M22-3 起；原来 4 个）；印章、照片一起问时版面模型只跑一次。
 func TestImagingDetectFound(t *testing.T) {
 	t.Parallel()
 	fake := &fakeLayout{}
@@ -354,24 +354,24 @@ func TestImagingDetectFound(t *testing.T) {
 		t.Errorf("EXIF 方向 6：%d×%d，检测器拿到 %v", got.Width, got.Height, size)
 	}
 
-	// 照片（M21-3）：what=photos 只问照片，结果同一个写法、最多 4 个；what=seals,photos 版面模型只跑一次，两样都给。
+	// 照片（M21-3）：what=photos 只问照片，结果同一个写法、最多 10 个（M22-3 起；原来 4 个）；what=seals,photos 版面模型只跑一次，两样都给。
 	fake.mu.Lock()
 	fake.photos = nil
-	for i := range 6 {
-		fake.photos = append(fake.photos, imageedit.FoundBox{X: 100 + float64(i)*200, Y: 300, W: 150, H: 180, Score: 0.4 + float64(i)*0.1})
+	for i := range 12 {
+		fake.photos = append(fake.photos, imageedit.FoundBox{X: 50 + float64(i%6)*200, Y: 300 + float64(i/6)*300, W: 150, H: 180, Score: 0.3 + float64(i)*0.05})
 	}
 	fake.mu.Unlock()
 	fake.runs()
 	got = Decode[detectResult](detect(c, "photos", sampleBytes(t, "scans/scan-photo.jpg")).Expect(http.StatusOK))
-	if p := got.Results.Photos; got.Results.Seals != nil || p == nil || p.Status != "ok" || p.Model != "PP-DocLayoutV3" || len(p.Items) != 4 ||
-		p.Items[0].Score != 0.9 || p.Items[3].Score != 0.6 {
+	if p := got.Results.Photos; got.Results.Seals != nil || p == nil || p.Status != "ok" || p.Model != "PP-DocLayoutV3" || len(p.Items) != 10 ||
+		p.Items[0].Score != 0.85 || p.Items[9].Score != 0.4 {
 		t.Fatalf("what=photos：%+v", got)
 	}
 	if runs := fake.runs(); len(runs) != 1 || runs[0] != (imageedit.LayoutWant{Photos: true}) {
 		t.Errorf("what=photos：问了 %v", runs)
 	}
 	got = Decode[detectResult](detect(c, "seals,photos", sampleBytes(t, "scans/scan-photo.jpg")).Expect(http.StatusOK))
-	if got.Results.Seals == nil || len(got.Results.Seals.Items) != 20 || got.Results.Photos == nil || len(got.Results.Photos.Items) != 4 {
+	if got.Results.Seals == nil || len(got.Results.Seals.Items) != 20 || got.Results.Photos == nil || len(got.Results.Photos.Items) != 10 {
 		t.Fatalf("what=seals,photos：%+v", got)
 	}
 	if runs := fake.runs(); len(runs) != 1 || runs[0] != (imageedit.LayoutWant{Seals: true, Photos: true}) {

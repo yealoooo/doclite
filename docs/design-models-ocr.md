@@ -326,7 +326,7 @@
 - **M21-3 改的**：检测器的接口换成 `imageedit.LayoutDetector`（`DetectLayout(img, want) LayoutFound`，`want` 是要找印章、照片里的哪几样，
   一次找完：服务端只跑一次版面模型，客户端只发一个请求 `what=seals,photos`），`EnvConfig.Seals` 改成 `EnvConfig.Layout`，合成时经
   `imageedit.Detector.DetectLayout(deg, want)` 调；印章的规则不变。
-- **照片框 `photos`**（M21-3，`imaging/imageedit/photos.go`；写法、坐标系、换算、校验同 `seals`，最多 4 个：edit_ops 各项写满时只剩约 160
+- **照片框 `photos`**（M21-3，`imaging/imageedit/photos.go`；写法、坐标系、换算、校验同 `seals`，最多 4 个（M22-3 起 10 个，见 requirements 5.12"局部处理"）：edit_ops 各项写满时只剩约 160
   字节）：合成时记下了背景白化、参数里还没有 `photos`、原图不是 1 位黑白时找（和章一起找）；找到写框，没有写 `[]`，测不了不写（背景白化照常）。
   不写和 `[]` 生成的结果一样。有框时背景白化的纸色里和框重叠的格子当作不知道、由框外补上，框里只按这个纸色归一（照片的深浅、颜色不变；
   归一后和纸一样亮的照常白化、稍暗的逐渐过渡，框里夹着的纸和框外一样白），
