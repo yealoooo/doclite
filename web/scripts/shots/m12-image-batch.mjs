@@ -310,7 +310,7 @@ const shots = [
     await openSheet(page)
     await click(page, '[data-testid=save-scope][data-scope=all]')
     let sh = await sheetData(page)
-    assert(sh.manual === '手画的裁剪框、擦除框和手拖的角度只用于当前这一页', `范围不止一页、有手画的框：${JSON.stringify(sh)}`)
+    assert(sh.manual === '手画的框（裁剪、擦除、框选、照片框、章框）和手拖的角度只用于当前这一页', `范围不止一页、有手画的框：${JSON.stringify(sh)}`)
     await click(page, '[data-testid=save-cancel]')
     await sleep(300)
     await click(page, thumb('A_02.jpg'))

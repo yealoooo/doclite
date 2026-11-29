@@ -195,7 +195,7 @@ function submit() {
 
       <div class="flex flex-col gap-0.5 px-0.5 text-xs text-muted-foreground empty:hidden">
         <p v-if="nothing" data-testid="save-nothing-note">还没有操作</p>
-        <p v-if="props.hasManual && (chosen?.count ?? 0) > 1" data-testid="save-manual-note">手画的裁剪框、擦除框和手拖的角度只用于当前这一页</p>
+        <p v-if="props.hasManual && (chosen?.count ?? 0) > 1" data-testid="save-manual-note">手画的框（裁剪、擦除、框选、照片框、章框）和手拖的角度只用于当前这一页</p>
         <p v-if="dest === 'inplace' && chosen?.rejected" data-testid="save-rejected-note">其中 {{ chosen.rejected }} 页已驳回，保存后回去再审</p>
       </div>
 
