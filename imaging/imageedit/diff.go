@@ -8,9 +8,11 @@ package imageedit
 //     不算差异，边上再往里收 diffEdgeMM（插值带进了补的白；图边上扫描黑边的渐变带里，两版编码的细微差别会在阈值附近翻来翻去）；
 //  3. 两边都按"黑白"的自动做法（binarize.threshold 0：按纸色归一 + 局部阈值，[binarizeLocal]）分成墨和纸，整页去底色、调亮度
 //     不会整页都是差异；
-//  4. 右边是墨、左边 diffTolMM 以内没有墨的是"多了"，反过来是"少了"（笔画边缘、插值差一两个像素不算）；而且这个像素的灰度真的变了
-//     diffToneMin 级以上（多了的右边更深、少了的右边更浅）：局部阈值看周围，裁掉黑边后挨着的浅灰线（书口的页边）会从纸变成墨，
-//     灰度却没变，不算；
+//  4. 右边是墨、左边 diffTolMM 以内是白纸的是"多了"，左边是墨、右边 diffTolMM 以内没有墨的是"少了"（笔画边缘、插值差一两个像素
+//     不算）。"白纸"是既不算墨、按纸色归一后也不暗于 diffPaperLevel：左边就看得见的淡线、淡字被加深了（锐化、文字增强、黑白）不是
+//     多出来的东西，不算（M22-4：真实的长折页框选锐化后，表格里浅灰的细线变黑，原来报了 50 多处"多了"）。少了的不这样放宽：淡字
+//     被拉浅到还隐约看得见（纸色的约 80%）也要报，"看看有没有丢字"。而且这个像素的灰度真的变了 diffToneMin 级以上（多了的右边
+//     更深、少了的右边更浅）：局部阈值看周围，裁掉黑边后挨着的浅灰线（书口的页边）会从纸变成墨，灰度却没变，不算；
 //  5. 同一种差异相隔不到 diffJoinMM 的并成一处，差异的像素合计不到 diffMinMM2 的不要，最多 diffMaxRegions 处（多了留面积大的），
 //     从上到下、再从左到右；
 //  6. 少了的：左边那些墨里最暗的 1/10 按纸色归一后还不暗于 diffFaintLevel（比纸暗得不多）是淡字迹（faint，"看看有没有丢字"）。
@@ -37,6 +39,7 @@ const (
 	diffMinMM2     = 1.0  // 差异的像素合计不到这么多平方毫米的不要
 	diffEdgeMM     = 1.5  // 两版都有的部分往里收这么多毫米（0.3 时真实扫描件裁过的边上冒出没有记录的细条）
 	diffToneMin    = 24   // 差异的像素灰度至少变这么多级（见第 4 步）
+	diffPaperLevel = 216  // 按纸色归一后不暗于它（纸是 255，约 85%）、也不算墨的是白纸（"多了"要左边是白纸，见第 4 步）
 	diffMaxRegions = 50
 	// diffFaintLevel：少了的墨里最暗的 1/10 按纸色归一后不暗于它（纸是 255）的是淡字迹。
 	diffFaintLevel = 140
@@ -207,12 +210,12 @@ func Diff(left, right DiffSide, dpi int) DiffResult {
 	inner := dilateMask(invertMask(valid), rw, rh, edge) // true：不比的（两版不都有，或挨着边）
 
 	// 3. 两边都按自动黑白分成墨和纸。
-	inkL, _ := autoInk(moved, rw, rh, mm)
+	inkL, normL := autoInk(moved, rw, rh, mm)
 	inkR, _ := autoInk(rightPix, rw, rh, mm)
 
-	// 4. 一边有墨、另一边附近没有墨的。
+	// 4. 右边有墨、左边附近是白纸的；左边有墨、右边附近没有墨的。
 	tol := max(1, int(math.Round(diffTolMM*mm)))
-	nearL, nearR := dilateMask(inkL, rw, rh, tol), dilateMask(inkR, rw, rh, tol)
+	nearL, nearR := dilateMask(marks(inkL, normL), rw, rh, tol), dilateMask(inkR, rw, rh, tol)
 	more, less := make([]bool, n), make([]bool, n)
 	for i := range more {
 		if inner[i] {
@@ -294,6 +297,15 @@ func darkestGray(r *Raster, x, y float64) byte {
 	ix1, iy1 := min(ix+1, r.W-1), min(iy+1, r.H-1)
 	p := r.Pix
 	return min(p[iy*r.W+ix], p[iy*r.W+ix1], p[iy1*r.W+ix], p[iy1*r.W+ix1])
+}
+
+// marks 是看得见痕迹的像素：墨，或按纸色归一后暗于 diffPaperLevel 的（淡线、淡字）。
+func marks(ink []bool, norm []byte) []bool {
+	out := make([]bool, len(ink))
+	for i, v := range ink {
+		out[i] = v || norm[i] < diffPaperLevel
+	}
+	return out
 }
 
 // autoInk 按"黑白"的自动做法（binarize.threshold 0，没有照片框）分墨和纸：ink 为 true 是墨；norm 是按纸色归一后的亮度（纸 255）。

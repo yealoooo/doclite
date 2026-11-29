@@ -137,6 +137,21 @@ func TestDiffChanges(t *testing.T) {
 	}
 }
 
+// 左边就看得见、自动黑白不算墨的淡字（纸色的约 80%）被加深（亮度调低、手动阈值的黑白，同锐化、文字增强把浅灰的细线变黑）不是多出来的
+// 东西：没有"多了"（M22-4；不要求左边是白纸时这两种各报 6 处）。
+func TestDiffDarkened(t *testing.T) {
+	const w, h, dpi = 1240, 1754, 150
+	page := diffPage(w, h, 182, 5)
+	for _, st := range []Settings{{Adjust: &Adjust{Brightness: -60}}, {Binarize: &Binarize{Threshold: 200}}} {
+		res := diffRun(t, page, pageInfo(w, h, dpi), Settings{}, st)
+		for _, r := range res.Regions {
+			if r.Kind == DiffMore {
+				t.Fatalf("淡字加深了不算多了：%+v（共 %d 处）", r, len(res.Regions))
+			}
+		}
+	}
+}
+
 // A4 300 dpi 彩色（缩到约 400 万像素再比）：左边纠斜、裁掉，右边转 270°、另一个角度、去底色、裁掉、擦掉一块——只有擦掉的那块。
 func TestDiffLarge(t *testing.T) {
 	const w, h, dpi = 2480, 3508, 300
