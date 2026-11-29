@@ -1261,7 +1261,14 @@
 > **先后**：M22-1 → M22-2 → M22-3 → M22-4。先做 M22-1，之后存的版本都有处理记录。
 > **发版**：M22-1 的 server 要和客户端一起换（或先换），旧 server 的 4 KiB 会挡住变大的 edit_ops；M22-3 发版时提高 `MIN_CLIENT_VERSION`（到带 `imageops6` 的客户端），server 一起换。M21 还没发版（VERSION 0.3.0），什么时候发由用户定。
 
-### [ ] M22-1 server + imaging + client：处理记录、放宽参数上限
+### [x] M22-1 server + imaging + client：处理记录、放宽参数上限（2026-11-29，cee5b5f）
+- **结果**：
+  - server：上传表单最前面的文本字段各自给上限（`file.TextField`，默认 4 KiB），修图的 `edit_ops` 32 KiB（`review.maxEditOpsBytes`），`file_name`、`expected_version_no`、`content_sha256` 照旧 4 KiB；处理接口的 `settings` 32 KiB。错误照旧 400 `invalid_input`（"字段 … 太长（上限 32 KiB）"）。
+  - imaging：`imageops.Steps`（同一种合成一项，位置按第一次、结果按最后一次；批量里跳过的手动操作不记）、`imageedit.EditOpsSteps`（`steps` 写在 settings 后面，没有不写）。各项写满的 edit_ops 4095 字节，再带 50 项处理记录 6605 字节。
+  - client：`imageops_save`（没有变化时返回的 edit_ops 也带）和按操作列表的批量存到原位置写 `steps`；存成新文件、写到本机、旧的 `imageedit_save`/`imageedit_batch_start` 不写。`client/BRIDGE.md` 加"处理记录"。
+- **验证**：server gofmt、vet、单元测试，API 测试 edit、restore、imaging process、upload、rescan、export（32 KiB 以内收、超过 400；8 KiB 的 settings 照常处理；`file_name` 仍是 4 KiB）；imaging 三个平台 vet、全部测试，server Linux 编译；client 两个平台 vet、全部测试。测试 server（29080，临时库 `doclite_test_<16 位>`、自己的 S3 前缀，用完删库、删前缀）上跑 `IntegrationImageOps`：单页保存记 `[{"type":"despeckle","status":"applied"}]`，批量（没有 current）记 rotate、whiten，手画的擦除框不记；撤销批量照常（读 edit_ops 的代码不认 steps 也没事）。
+- **独立审查**：没有错误；提了导出建任务、交付后变更取当前版本时把 `edit_ops` 整列读进内存（32 KiB 时最坏是原来的 8 倍），改成 `file.CurrentOf` 只取快照 id 和版本号。
+- **发版**：server 要和客户端一起换（或先换）。
 - **范围**：
   - server：修图请求的 `edit_ops` 字段上限 4 → 32 KiB（`internal/file/receive.go` 的文本字段改成按字段给上限，别的字段照旧 4 KiB）；处理接口的 `settings` 4 → 32 KiB（`internal/imaging/process.go`）。不改表、不加接口。改 `review/edit.go` 里写着 4 KiB 的注释。
   - imaging：从操作列表和每步结果算出 `steps`（同一种合成一步，位置按第一次、结果按最后一次；最多 50 项），`imageedit.EditOps` 带上它；单页保存、批量共用一份（`imageops`）。
