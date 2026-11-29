@@ -1277,7 +1277,27 @@
 - **独立审查**一轮（server 的上限是信任边界）。
 - **先读**：需求 5.6"请求"、5.12"版本怎么记""处理记录和版本对比"、5.14 处理接口；`client/BRIDGE.md`"图像处理的操作"（操作 Op、合成、预览结果）；`server/internal/file/receive.go`、`server/internal/imaging/process.go`、`imaging/imageedit/settings.go`（`EditOps`）、`imaging/imageops/`。
 
-### [ ] M22-2 client + web：对比、历史版本的记录和高亮、三处入口
+### [x] M22-2 client + web：对比、历史版本的记录和高亮、三处入口（2026-11-29；约定 3d3291c，M22-2a ffb47e6，M22-2b 0989f48，合起来后的修正 90a8535）
+- **结果**：
+  - M22-2a（client + imaging）：`imaging/imageedit/align.go`（每一版的几何、点的双向换算、展平按列反解、`Align` 给转角加平移）、`diff.go`（按像素比两版）；`imaging/imageops/history.go`（每版几步：记下的、补出的 `extra`、按参数推出的、restore 用被恢复那一版的）、`compare.go`（对齐、画到两边的位置、差异每处的 cause 和 `quiet`）；`client/internal/shell/versions.go`（三个命令、最近 16 对的缓存、和预览保存共用内存预算）、`internal/imagecache/tilelevel.go`（大图用切块的一层）；能力 `imageops5`。
+  - M22-2b（web）：`VersionCompare.vue`（三处共用的对比：四种看法、选两版、处理记录栏、显示位置、差异的图例和上一处 / 下一处、不是同一张原图时手动对齐）、`MarksSvg.vue`、`lib/compare.ts`；`CompareViewer` 两个看图控件按换算联动（每侧照用 ImageViewer 的加载和状态，审核"看到的那一版"靠它）；编辑器历史版本的几步、指着亮出、点了放大、每版"对比"；审核台"修过"小条、C、在滑动 / 洋葱皮 / 差异里按通过先切回并排；看原图的对比换成新的。没有 `imageops5` 时三处照旧。新截图脚本 `m22-compare`（7 张）。
+  - 合起来后的修正：差异另要求灰度真的变了 24 级以上、图边往里收 1.5 mm（原来真实件上裁掉黑边后书口的浅灰线、灰色复印件的颗粒、蓝图上稍微变浅的细线都报成差异）；放大到一步、一处时两个方向分开留边、不比"适合窗口"小。
+- **验证**：imaging（三个平台 vet、全部测试）、client（两个平台 vet、全部测试）、server（vet、Linux 编译、单元测试）、web `npm run build` 都过。测试 server（29080，临时库、带版面模型，用完删库删前缀）+ vite + devshell：`m22-compare` 7/7，回归 `m2-viewer` 10/10、`m12-image-edit` 18/18、`m12-image-batch` 9/9、`m2-review` 16/16（`m2-review-not-assignee` 照 README 经 vite preview 单跑）。
+- **真实扫描件**（原地读、上传用中性文件名，结果只在会话临时目录、已删）：
+
+  | 页 | 修了什么 | 差异 | 耗时（第一次 / 再看） |
+  |---|---|---|---|
+  | 普通页 2481×3504 | 纠斜、去底色 | 0 处 | 0.37 / 0.17 秒 |
+  | 普通页 3504×2481 | 去黑边、擦除一块 | 少了 2 处，都是"擦除" | 0.40 秒 |
+  | 成绩单 2481×3504 | 去底色（大）、黑白 | 多了 1 处，"黑白" | 0.39 秒 |
+  | 长折页 23006×3564 | 纠斜、去底色 | 0 处 | 1.3 秒 |
+  | 大蓝图 14626×10296 | 纠斜、去底色 | 0 处 | 1.8 秒 |
+
+- **遗留**：
+  - 很淡的笔画（比纸色约 75% 还淡，按自动黑白本来就算纸）被拉白时比不出来；灰度变不到 24 级的淡化也不报。要抓得另加一道"淡墨"检查（约定之外）。
+  - 大图用切块的一层那条路很少走到（切块自己也要整张解码，超预算的一般也切不了，直接 `too_large`）；想更快可以改成"切好了就用切块"，要改约定。
+  - 展平过的两版叠着看只写提示，不能手动微调；编辑器里的对比没有缩放按钮；审核台的小条在新对比里居中时把右边栏算进去，略偏；编辑器历史版本里指着一步只画这一步（设计稿是全画再高亮）。
+  - 一版的参数读不了时 history、compare 整个报 `invalid_settings`；中间隔着展平时斜框只是大致的形状；擦掉几行字会报几处（每行一处，cause 相同）。
 - **约定**先写进 `client/BRIDGE.md`"版本对比"（能力 `imageops5`：`imageops_history`、`imageops_compare`、`imageops_diff`），再分两路并行：**M22-2a** client + imaging（三个命令），**M22-2b** web（界面）；合起来后由总控跑截图脚本、在真实扫描件上记差异的耗时。
 - **client**（M22-2a）：
   - 一版的位置：和上一版（`parent_snapshot_id`）的 settings 比出加的、改的、去掉的，换到这一版输出图的坐标（擦除框在转正纠斜后的坐标、章框照片框在原图坐标、网格、裁掉的部分），带上 steps（没有的按参数推出）；恢复的版本给"恢复成 vN"和 vN 的位置。
