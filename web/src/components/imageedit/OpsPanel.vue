@@ -14,10 +14,17 @@
 //   印章增强只加深服务器找到的章（M19-6，能力 imageops3）：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
 //   说不能时置灰、写原因；能点时说明气泡写"只加深印章"。文字增强照常能点。行上：印章增强没找到章标"这一页没找到章"，测不了标原因；
 //   去书脊阴影没找到（M21-3，能力 imageops4 的客户端才给出）标"这一页没找到书脊阴影"。
-// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；op-btn（data-op）；op-slider（data-kind）、
-// slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status）、op-level（data-level）、
-// op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、op-nothing（这一页没有 / 用不上）、op-caution；
-// ops-color-note；ops-after；ops-reset、ops-versions、versions-back；历史版本里的见 EditVersions。
+// - 局部处理（M22-3，客户端有能力 imageops6；没有时这些都不显示）：文字增强、去噪、锐化和亮度、对比度的滑杆那一行下面有"整页 / 框选"，
+//   选框选在图上拖框（useOpsEditor 的 startAreaFrame），框选的行写"n 处"和"改范围"；亮度、对比度那一行框选后变成"亮度对比度 · 框选"
+//   一行，两个值都在这一行上改（不能都是 0）。去底色、黑白那一行写"照片框 n 个"和"改照片框"，印章增强那一行写"章框 n 个"和"改章框"
+//   （n 是最近的预览的 boxes）；页上已经开着去底色、印章增强时点按钮是"已经是这样了"、没有那一行，所以工具里另有"照片框…"（1 位黑白的
+//   原图做不了）、"章框…"（只对彩色的原图），进同一个框选。
+// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；op-btn（data-op；照片框…、章框… 是 photo_boxes、
+// seal_boxes）；op-slider（data-kind）、slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status、
+// data-area：框选的行是 true）、op-level（data-level）、op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、
+// op-nothing（这一页没有 / 用不上）、op-caution；局部处理的 op-scope（data-scope：page、area；data-on）、op-area-count、op-area-edit、
+// op-adjust-value（data-kind）、op-photos、op-photos-edit、op-seals、op-seals-edit；ops-color-note；ops-after；ops-reset、ops-versions、
+// versions-back；历史版本里的见 EditVersions。
 import { ChevronLeftIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
 import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
@@ -47,6 +54,9 @@ import {
   fetchSealsStatus,
   imageOps2Available,
   imageOps3Available,
+  imageOps6Available,
+  isAreaOp,
+  isAreaType,
   isLevelOp,
   type Level,
   LEVEL_LABEL,
@@ -99,7 +109,9 @@ interface Action {
   label: string
   /** 点了做什么：一个操作，或进框选。 */
   op?: Op
-  frame?: 'crop' | 'erase'
+  frame?: 'crop' | 'erase' | 'photos' | 'seals'
+  /** 说明气泡（能点时）。 */
+  tip?: string
   /** 1 位黑白的原图做不了。 */
   noBw?: boolean
   /** 只对彩色的原图（灰度、1 位黑白的做不了）。 */
@@ -110,6 +122,8 @@ interface Action {
   ops2?: boolean
   /** 要服务器找章（M19-6；客户端有能力 imageops3 时）：本机图片、服务器说不能时做不了。 */
   seals?: boolean
+  /** 要能力 imageops6（M22-3，局部处理），没有就不显示。 */
+  ops6?: boolean
 }
 const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
   {
@@ -131,6 +145,7 @@ const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
     actions: [
       { key: 'holes', label: '去装订孔', op: { type: 'holes' } },
       { key: 'erase', label: '擦除…', frame: 'erase' },
+      { key: 'photo_boxes', label: '照片框…', frame: 'photos', noBw: true, ops6: true, tip: '画、删照片框：框里不拉白，黑白时框里用网点' },
       { key: 'despeckle', label: '去噪', op: { type: 'despeckle', level: 'medium' } },
       { key: 'whiten', label: '去底色', op: { type: 'whiten', level: 'medium' }, noBw: true },
     ],
@@ -142,18 +157,22 @@ const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
       { key: 'binarize', label: '黑白', op: { type: 'binarize', threshold: 0 } },
       { key: 'sharpen', label: '锐化', op: { type: 'sharpen', level: 'medium' }, noBw: true },
       { key: 'seal', label: '印章增强', op: { type: 'seal', level: 'medium' }, colorOnly: true, ops2: true, seals: true },
+      { key: 'seal_boxes', label: '章框…', frame: 'seals', colorOnly: true, ops2: true, ops6: true, tip: '画、删章框：印章增强只加深框里的' },
       { key: 'text_enhance', label: '文字增强', op: { type: 'text_enhance', level: 'medium' }, noBw: true, model: true, ops2: true },
     ],
     slider: ['brightness', 'contrast'],
   },
 ]
-const groups = imageOps2Available() ? GROUPS : GROUPS.map((g) => ({ ...g, actions: g.actions.filter((a) => !a.ops2) }))
+const ops2 = imageOps2Available()
+/** 客户端有局部处理（M22-3）。 */
+const ops6 = imageOps6Available()
+const groups = GROUPS.map((g) => ({ ...g, actions: g.actions.filter((a) => (ops2 || !a.ops2) && (ops6 || !a.ops6)) }))
 const BW_REASON = '黑白图做不了'
 const GRAY_REASON = '灰度图做不了'
 
 /** 修图用的模型能不能用（文字增强要它）：进来时问一次，还没回来时为 null。 */
 const models = shallowRef<ModelsStatus | null>(null)
-if (imageOps2Available()) void modelsStatus().then((m) => (models.value = m))
+if (ops2) void modelsStatus().then((m) => (models.value = m))
 
 /** 印章增强找章要服务器（M19-6）：进来时问一次能不能找（壳现问服务器），还没回来时为 null。 */
 const sealsByServer = imageOps3Available()
@@ -182,14 +201,16 @@ function offReason(a: Action): string | null {
 
 /** 按钮的说明气泡：做不了时写原因；印章增强能点时写它只加深印章（M19-6）。 */
 function tip(a: Action): string | undefined {
-  return offReason(a) ?? (a.seals && sealsByServer ? SEAL_TIP : undefined)
+  return offReason(a) ?? (a.seals && sealsByServer ? SEAL_TIP : a.tip)
 }
 
-/** 因为原图的颜色做不了的按钮，操作栏底下写一句。 */
+/** 因为原图的颜色做不了的按钮，操作栏底下写一句（照片框…、章框… 跟着去底色、印章增强，不另写）。 */
 const colorNote = computed(() => {
   const bw = ed.bwOriginal.value
   if (!bw && !ed.nonColorOriginal.value) return ''
-  const names = groups.flatMap((g) => g.actions).filter((a) => (a.noBw && bw) || (a.colorOnly && ed.nonColorOriginal.value))
+  const names = groups
+    .flatMap((g) => g.actions)
+    .filter((a) => !a.ops6 && ((a.noBw && bw) || (a.colorOnly && ed.nonColorOriginal.value)))
   return `${bw ? '黑白图' : '灰度图'}：${names.map((a) => a.label).join('、')}做不了`
 })
 
@@ -219,8 +240,11 @@ function sliderText(kind: SliderKind): string {
 function rowValue(r: OpRow): string {
   const op = r.op
   if (op.type === 'deskew_by') return angleText(op.angle)
-  if (op.type === 'adjust') return signedText(r.slot === 'contrast' ? op.contrast : op.brightness)
+  if (op.type === 'adjust') return 'boxes' in op ? '' : signedText(r.slot === 'contrast' ? op.contrast : op.brightness)
   if (op.type === 'erase') return `${op.boxes.length} 处`
+  if (op.type === 'photo_boxes' || op.type === 'seal_boxes') {
+    return [op.add?.length ? `加 ${op.add.length} 个` : '', op.remove?.length ? `删 ${op.remove.length} 个` : ''].filter(Boolean).join('、')
+  }
   return ''
 }
 /** 这一行在眼前这张图上没起作用（/image 换了一页时）：写在行下面。印章增强没找到章、找不了（M19-6），没找到书脊阴影（M21-3）另说。 */
@@ -232,7 +256,59 @@ function rowNote(r: OpRow, index: number): string {
   return ''
 }
 function rowLabel(r: OpRow): string {
-  return r.op.type === 'adjust' ? (r.slot === 'contrast' ? '对比度' : '亮度') : opLabel(r.op)
+  if (r.op.type === 'adjust') return 'boxes' in r.op ? '亮度对比度 · 框选' : r.slot === 'contrast' ? '对比度' : '亮度'
+  return opLabel(r.op)
+}
+
+// ---------- 局部处理（M22-3） ----------
+
+/** 这一行下面有"整页 / 框选"或框选的范围：文字增强、去噪、锐化，亮度、对比度（滑杆的那一行，或框选的亮度对比度）。 */
+function areaLine(r: OpRow): boolean {
+  return ops6 && isAreaType(r.op.type)
+}
+/** 框选的亮度对比度那一行（两个值都在行上改，没有"整页"）。 */
+function areaAdjust(r: OpRow): boolean {
+  return isAreaOp(r.op) && r.op.type === 'adjust'
+}
+function areaCount(r: OpRow): number {
+  return isAreaOp(r.op) ? r.op.boxes.length : 0
+}
+/** 整页 ↔ 框选：切到框选在图上拖框（"好了"后这一行才带上框），切回整页去掉框。 */
+function setScope(r: OpRow, area: boolean) {
+  if (area) {
+    if (!isAreaOp(r.op)) void ed.startAreaFrame(r.key)
+    return
+  }
+  const op = r.op
+  if (isAreaOp(op) && isLevelOp(op)) ed.updateRow(r.key, { type: op.type, level: op.level } as Op)
+}
+const ADJUST_KINDS = ['brightness', 'contrast'] as const
+function adjustValue(r: OpRow, kind: 'brightness' | 'contrast'): number {
+  return r.op.type === 'adjust' ? r.op[kind] : 0
+}
+function setAdjust(r: OpRow, kind: 'brightness' | 'contrast', el: HTMLInputElement) {
+  ed.setAreaAdjust(r.key, kind, Number(el.value))
+  // 改不了（两个都是 0）、夹到范围里的：框里写回这一行现在的值。
+  const now = ed.rows.value.find((x) => x.key === r.key)
+  el.value = String(now ? adjustValue(now, kind) : 0)
+}
+
+/** 照片框、章框的个数（最近的预览；客户端没给 boxes 时为 null）。 */
+const photoCount = computed(() => ed.shown.value?.boxes?.photos.length ?? null)
+const sealCount = computed(() => ed.shown.value?.boxes?.seals.length ?? null)
+/** 去底色、黑白那一行写照片框（1 位黑白的原图没有照片框）。 */
+function photoLine(r: OpRow): boolean {
+  return ops6 && (r.op.type === 'whiten' || r.op.type === 'binarize') && !ed.bwOriginal.value
+}
+function photoText(r: OpRow): string {
+  const n = photoCount.value
+  if (n === null) return '照片框'
+  if (!n) return '没有照片框'
+  return `照片框 ${n} 个 · ${r.op.type === 'binarize' ? '框里用网点' : '框里不拉白'}`
+}
+function sealText(): string {
+  const n = sealCount.value
+  return n === null ? '章框' : n ? `章框 ${n} 个` : '没有章框'
 }
 function setLevel(r: OpRow, level: Level) {
   if (isLevelOp(r.op)) ed.updateRow(r.key, { ...r.op, level })
@@ -596,6 +672,7 @@ async function doRestore(s: SnapshotItem) {
             :data-type="r.op.type"
             :data-index="i"
             :data-status="ed.rowStatus(i) ?? undefined"
+            :data-area="isAreaOp(r.op) ? 'true' : undefined"
           >
             <div class="flex min-h-[30px] items-center gap-2">
               <span class="shrink-0">{{ rowLabel(r) }}</span>
@@ -651,6 +728,75 @@ async function doRestore(s: SnapshotItem) {
                 data-testid="op-remove"
                 @click="ed.removeRow(r.key)"
               ><XIcon class="size-3.5" /></button>
+            </div>
+            <div v-if="areaAdjust(r)" class="flex min-h-[28px] items-center gap-1.5 text-xs text-muted-foreground">
+              <template v-for="k in ADJUST_KINDS" :key="k">
+                <span :class="k === 'contrast' ? 'ml-2' : ''">{{ SLIDERS[k].label }}</span>
+                <input
+                  type="number"
+                  class="h-6 w-14 rounded-md bg-fill px-1.5 text-right text-foreground tabular-nums outline-none"
+                  :min="-ADJUST_MAX"
+                  :max="ADJUST_MAX"
+                  :value="adjustValue(r, k)"
+                  :disabled="off"
+                  :aria-label="`框里的${SLIDERS[k].label}`"
+                  data-testid="op-adjust-value"
+                  :data-kind="k"
+                  @change="setAdjust(r, k, $event.target as HTMLInputElement)"
+                />
+              </template>
+            </div>
+            <div v-if="areaLine(r)" class="flex min-h-[28px] items-center gap-2 pb-1 text-xs">
+              <span v-if="!areaAdjust(r)" class="ui-seg sm">
+                <button
+                  type="button"
+                  :data-on="!isAreaOp(r.op) ? 'true' : undefined"
+                  :disabled="off"
+                  data-testid="op-scope"
+                  data-scope="page"
+                  @click="setScope(r, false)"
+                >整页</button>
+                <button
+                  type="button"
+                  :data-on="isAreaOp(r.op) ? 'true' : undefined"
+                  :disabled="off"
+                  data-testid="op-scope"
+                  data-scope="area"
+                  @click="setScope(r, true)"
+                >框选</button>
+              </span>
+              <span v-if="isAreaOp(r.op)" class="text-muted-foreground tabular-nums" data-testid="op-area-count">{{ areaCount(r) }} 处</span>
+              <span class="flex-1" />
+              <button
+                v-if="isAreaOp(r.op)"
+                type="button"
+                class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
+                :disabled="off"
+                data-testid="op-area-edit"
+                @click="ed.startAreaFrame(r.key)"
+              >改范围</button>
+            </div>
+            <div v-else-if="photoLine(r)" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
+              <span class="text-muted-foreground" data-testid="op-photos">{{ photoText(r) }}</span>
+              <span class="flex-1" />
+              <button
+                type="button"
+                class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
+                :disabled="off"
+                data-testid="op-photos-edit"
+                @click="ed.startFrame('photos')"
+              >改照片框</button>
+            </div>
+            <div v-else-if="ops6 && r.op.type === 'seal'" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
+              <span class="text-muted-foreground" data-testid="op-seals">{{ sealText() }}</span>
+              <span class="flex-1" />
+              <button
+                type="button"
+                class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
+                :disabled="off"
+                data-testid="op-seals-edit"
+                @click="ed.startFrame('seals')"
+              >改章框</button>
             </div>
             <p v-if="rowNote(r, i) || OP_CAUTION[r.op.type]" class="-mt-0.5 flex gap-2 pb-1.5 text-xs">
               <span v-if="rowNote(r, i)" class="text-faint" data-testid="op-nothing">{{ rowNote(r, i) }}</span>

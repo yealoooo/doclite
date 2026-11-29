@@ -12,8 +12,12 @@
 //   `imageops_models`（modelsStatus）。
 // - 印章增强只加深服务器找到的章（M19-6，能力 imageops3）：本机图片不连服务器找印章；项目里的页能不能找问 `imageops_seals`
 //   （fetchSealsStatus，打开编辑器、进 /image 时现问）。测出没有章是 nothing（"这一页没找到章"），测不了是 unavailable（带原因）。
+// - 局部处理（M22-3，能力 imageops6；BRIDGE"局部处理"）：文字增强、去噪、锐化、亮度对比度可以带 `boxes`（框选，只处理框里的）；
+//   `photo_boxes`、`seal_boxes` 手画、删照片框和章框（add 是看到的图上的像素，remove 是预览结果 `boxes` 里原样的原图坐标）。
+//   预览结果的 `boxes` 是现有的照片框、章框、框选的框在这张预览上的位置。
 
 import type { ReviewStatus } from '@/api/types'
+import type { Mark } from '@/lib/compare'
 import { CLIENT_TOO_OLD, isShell, SHELL_ONLY, shellHas } from '@/lib/client'
 import { isShellError } from '@/lib/shell'
 import { invoke, listen } from '@/lib/wails'
@@ -51,9 +55,12 @@ export type Op =
   | { type: 'holes' }
   | { type: 'erase'; boxes: Box[] }
   | { type: LevelOpType; level: Level }
+  | { type: AreaLevelOpType; level: Level; boxes: Box[] }
   | { type: 'grayscale' }
   | { type: 'binarize'; threshold: number }
   | { type: 'adjust'; brightness: number; contrast: number }
+  | { type: 'adjust'; brightness: number; contrast: number; boxes: Box[] }
+  | { type: 'photo_boxes' | 'seal_boxes'; add?: Box[]; remove?: Box[] }
 
 export type OpType = Op['type']
 
@@ -65,9 +72,42 @@ export function isLevelOp(op: Op): op is LevelOp {
   return 'level' in op
 }
 
-/** 手画的框和手拖的角度：批量时只用于当前这一页。 */
+/** 可以框选的操作（M22-3，能力 imageops6）：带档的三种和亮度对比度。 */
+export type AreaLevelOpType = 'despeckle' | 'text_enhance' | 'sharpen'
+export type AreaOpType = AreaLevelOpType | 'adjust'
+export const AREA_TYPES: readonly AreaOpType[] = ['text_enhance', 'despeckle', 'sharpen', 'adjust']
+
+export function isAreaType(type: string): type is AreaOpType {
+  return (AREA_TYPES as readonly string[]).includes(type)
+}
+
+/** 框选的那四种操作（带 boxes 的）。 */
+export type AreaOp = Extract<Op, { boxes: Box[] }> & { type: AreaOpType }
+
+export function isAreaOp(op: Op): op is AreaOp {
+  return isAreaType(op.type) && 'boxes' in op
+}
+
+/** 手画的框和手拖的角度（M22-3 起还有框选、手画和删的照片框章框）：批量时只用于当前这一页。 */
 export function isManualOp(op: Op): boolean {
-  return op.type === 'crop' || op.type === 'erase' || op.type === 'deskew_by'
+  return op.type === 'crop' || op.type === 'erase' || op.type === 'deskew_by' || op.type === 'photo_boxes' || op.type === 'seal_boxes' || isAreaOp(op)
+}
+
+/** 改看到的图的几何的操作（转角、纠斜、展平、裁掉）：它们后面的框换算不一样。 */
+export function changesGeometry(op: Op): boolean {
+  switch (op.type) {
+    case 'rotate':
+    case 'orient':
+    case 'deskew':
+    case 'deskew_by':
+    case 'dewarp':
+      return true
+    case 'crop':
+    case 'crop_auto':
+      return op.mode === 'cut'
+    default:
+      return false
+  }
 }
 
 /** 一批最多几个操作（壳同样限制）。 */
@@ -79,6 +119,10 @@ export const DESKEW_STEP = 0.1
 export const ADJUST_MAX = 100
 /** 擦除框合起来最多几个。 */
 export const ERASE_MAX = 30
+/** 框选的框四种合起来最多几个、照片框最多几个、章框最多几个（M22-3）。 */
+export const AREAS_MAX = 30
+export const PHOTOS_MAX = 10
+export const SEALS_MAX = 20
 /** 黑白手动阈值的范围（0 是自动）。 */
 export const THRESHOLD_MIN = 1
 export const THRESHOLD_MAX = 255
@@ -121,6 +165,22 @@ export interface OpsPreview {
   settings_after: Record<string, unknown>
   results: OpResult[]
   preview: EditPreview
+  /** 现有的框在这张预览上的位置（M22-3，能力 imageops6；更早的客户端没有）。 */
+  boxes?: PreviewBoxes
+}
+
+/** 参数里的一个框（原图坐标）和它在预览对应的全尺寸输出上的位置（整个裁掉了的为 null）。 */
+export interface PreviewBox {
+  box: Box
+  mark: Mark | null
+}
+
+export interface PreviewBoxes {
+  /** 和 settings_after.photos 一一对应。 */
+  photos: PreviewBox[]
+  /** 和 settings_after.seals 一一对应。 */
+  seals: PreviewBox[]
+  areas: (PreviewBox & { type: AreaOpType; level?: Level; brightness?: number; contrast?: number })[]
 }
 
 /** `imageops_save` 的结果。 */
@@ -165,6 +225,11 @@ export function imageEditUnavailableText(): string {
 /** 客户端认印章增强、文字增强（能力 imageops2，M18）。 */
 export function imageOps2Available(): boolean {
   return shellHas('imageops2')
+}
+
+/** 客户端认局部处理（能力 imageops6，M22-3）：框选、改照片框、改章框。 */
+export function imageOps6Available(): boolean {
+  return shellHas('imageops6')
 }
 
 /** `imageops_models` 的结果：修图用的模型在这台电脑上能不能用，用不了时 reason 是给人看的原因。 */
@@ -354,6 +419,8 @@ const OP_LABEL: Record<Exclude<OpType, 'rotate' | 'adjust'>, string> = {
   sharpen: '锐化',
   grayscale: '灰度',
   binarize: '黑白',
+  photo_boxes: '照片框',
+  seal_boxes: '章框',
 }
 
 /** 一种操作的名字（批量结果里写"印章增强没做"用）。 */
@@ -366,7 +433,7 @@ export function opTypeLabel(type: string): string {
 /** "本次操作"里一行的名字。 */
 export function opLabel(op: Op): string {
   if (op.type === 'rotate') return op.by === 90 ? '右转' : '左转'
-  if (op.type === 'adjust') return op.contrast && !op.brightness ? '对比度' : '亮度'
+  if (op.type === 'adjust') return 'boxes' in op ? '亮度对比度' : op.contrast && !op.brightness ? '对比度' : '亮度'
   return OP_LABEL[op.type]
 }
 

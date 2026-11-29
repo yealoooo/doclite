@@ -12,6 +12,13 @@
 //   （invalid_ops）就退回上一步。
 // - 预览请求一个接一个发（壳只保证最后一个，这里不让它们互相顶掉）。
 // - 框选（裁剪…、擦除…）：在看到的这张图上拖框，坐标按 output_width / width 换算成全尺寸像素，确认后走 act。
+// - 局部处理（M22-3，能力 imageops6）：
+//   - 框选（frame 'area'）：文字增强、去噪、锐化、亮度对比度那一行切到"框选"（startAreaFrame），在图上拖框（可以多个），"好了"后
+//     这一行的 op 带 boxes（亮度、对比度的滑杆那一行变成一行带两个值的"亮度对比度 · 框选"，滑杆回到 0）。框的坐标系是做这一步时
+//     看到的图：这一行后面有改几何的操作（转角、纠斜、展平、裁掉）时先取前面几行的预览，在它上面画；
+//   - 改照片框、章框（frame 'photos'、'seals'）：现有的框（预览结果的 boxes，换到这张预览上）画出来，✕ 删、拖角改大小（删掉原来的、
+//     加一个新的横平竖直的框）、空白处拖出新的；"好了"记一行 photo_boxes / seal_boxes（add：新画的，看到的图上的全尺寸像素；
+//     remove：删掉的，参数里的原图坐标），没改就不记。
 // - 历史版本里点一版：viewVersion(preview) 在中间看它，不影响操作。
 // - 历史版本里指着一步（M22-2）：versionMarks 是它在看到的这一版上的位置，requestFocus 放大过去（全尺寸的像素，EditCanvas 画、放大）。
 
@@ -19,21 +26,30 @@ import { useEventListener } from '@vueuse/core'
 import { computed, ref, shallowRef } from 'vue'
 import { toast } from 'vue-sonner'
 
-import type { Shape } from '@/lib/compare'
+import type { Mark, Shape } from '@/lib/compare'
 import {
   ADJUST_MAX,
+  AREAS_MAX,
+  type AreaOpType,
   type Box,
+  changesGeometry,
   DESKEW_MAX,
   editShellErrorText,
   type EditPreview,
   ERASE_MAX,
+  isAreaOp,
+  isAreaType,
+  isLevelOp,
   isManualOp,
+  type Level,
   MAX_OPS,
   nothingText,
   type Op,
   opLabel,
   type OpsPreview,
+  PHOTOS_MAX,
   previewOps,
+  SEALS_MAX,
   shellErrorCode,
   type Source,
 } from '@/lib/imageedit'
@@ -55,6 +71,29 @@ export interface StageRect {
   y: number
   w: number
   h: number
+}
+
+/** 框选的方式：裁剪、擦除（M13），框选（局部处理）、改照片框、改章框（M22-3）。 */
+export type FrameMode = 'crop' | 'erase' | 'area' | 'photos' | 'seals'
+
+/** 改照片框、章框时现有的一个框（M22-3）。 */
+export interface StageMark {
+  /** 参数里的原图坐标（删掉时原样放进 remove）。 */
+  box: Box
+  /** 在预览图上的四个角（预览图的像素）；整个裁掉了的为 null（不画，照样算个数）。 */
+  corners: [number, number][] | null
+  /** 换到这张图上还是横平竖直的（box），还是斜的（polygon）。 */
+  shape: 'box' | 'polygon'
+  removed: boolean
+}
+
+/** 框选的那一行（frame 'area'）：哪一行、哪一种，档或亮度、对比度。 */
+export interface AreaTarget {
+  key: number
+  type: AreaOpType
+  level?: Level
+  brightness?: number
+  contrast?: number
 }
 
 /** 编辑器里的提示放在下面：顶上中间是撤销、重做，不挡它们。 */
@@ -144,6 +183,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   const display = computed<EditPreview | null>(() => {
     if (versionView.value) return versionView.value
     if (holding.value) return original.value?.preview ?? null
+    if (frame.value && frameBase.value) return frameBase.value
     return shown.value?.preview ?? null
   })
 
@@ -213,6 +253,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     future.value = []
     sliderSession = null
     frame.value = null
+    frameBase.value = null
     holding.value = false
     versionView.value = null
     versionMarks.value = null
@@ -440,28 +481,132 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
 
   // ---------- 框选 ----------
 
-  const frame = ref<null | 'crop' | 'erase'>(null)
+  const frame = ref<FrameMode | null>(null)
+  /** 框选时看到的那一张（框的坐标系）：一般是最近的预览；框选的那一行后面有改几何的操作时是前面几行的预览。 */
+  const frameBase = shallowRef<EditPreview | null>(null)
   const cropRect = shallowRef<StageRect | null>(null)
-  const eraseBoxes = shallowRef<StageRect[]>([])
+  /** 框选里画的框（擦除、框选、新画的照片框和章框；预览图的像素）。 */
+  const frameBoxes = shallowRef<StageRect[]>([])
   const selectedBox = ref<number | null>(null)
-  /** 还能画几个擦除框。 */
-  const eraseRoom = computed(() => {
-    const cur = shown.value?.settings_after.erase
-    return Math.max(0, ERASE_MAX - (Array.isArray(cur) ? cur.length : 0))
+  /** 改照片框、章框时现有的框（M22-3）。 */
+  const frameMarks = shallowRef<StageMark[]>([])
+  /** 框选的那一行（M22-3）。 */
+  const areaTarget = shallowRef<AreaTarget | null>(null)
+
+  /** settings_after 里框选的框一共几个（四种合起来）。 */
+  function areasCount(p: OpsPreview | null): number {
+    const a = p?.settings_after.areas
+    if (!a || typeof a !== 'object') return 0
+    return Object.values(a as Record<string, unknown>).reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0)
+  }
+
+  /** 这次还能新画几个框。 */
+  const frameRoom = computed(() => {
+    const p = shown.value
+    switch (frame.value) {
+      case 'erase': {
+        const cur = p?.settings_after.erase
+        return Math.max(0, ERASE_MAX - (Array.isArray(cur) ? cur.length : 0))
+      }
+      case 'area': {
+        // 这一行原来的框换成这次画的。
+        const row = rows.value.find((r) => r.key === areaTarget.value?.key)
+        const own = row && isAreaOp(row.op) ? row.op.boxes.length : 0
+        return Math.max(0, AREAS_MAX - (areasCount(p) - own))
+      }
+      case 'photos':
+      case 'seals': {
+        const left = frameMarks.value.filter((m) => !m.removed).length
+        return Math.max(0, (frame.value === 'photos' ? PHOTOS_MAX : SEALS_MAX) - left)
+      }
+      default:
+        return 0
+    }
   })
 
-  function startFrame(mode: 'crop' | 'erase') {
-    if (!ready.value || busy.value || stale.value || !shown.value) return
-    if (mode === 'erase' && eraseRoom.value === 0) {
-      toast.info(`擦除框最多 ${ERASE_MAX} 个，已经满了`, NOTE)
-      return
-    }
+  function fullMessage(mode: FrameMode | null): string {
+    if (mode === 'area') return `框选的框最多 ${AREAS_MAX} 个（四种合起来），已经满了`
+    if (mode === 'photos') return `照片框最多 ${PHOTOS_MAX} 个，已经满了，先删掉不要的`
+    if (mode === 'seals') return `章框最多 ${SEALS_MAX} 个，已经满了，先删掉不要的`
+    return `擦除框最多 ${ERASE_MAX} 个，已经满了`
+  }
+
+  /** 进框选之前的检查；能进时清掉上一次的框。 */
+  function beginFrame(): boolean {
+    if (!ready.value || busy.value || stale.value || !shown.value) return false
     versionView.value = null
     holding.value = false
     cropRect.value = null
-    eraseBoxes.value = []
+    frameBoxes.value = []
+    frameMarks.value = []
     selectedBox.value = null
+    areaTarget.value = null
+    frameBase.value = shown.value.preview
+    return true
+  }
+
+  /** 工具按钮的框选：裁剪…、擦除…，照片框…、章框…（M22-3，现有的框从最近的预览来）。 */
+  function startFrame(mode: 'crop' | 'erase' | 'photos' | 'seals') {
+    if (mode === 'erase') {
+      const cur = shown.value?.settings_after.erase
+      if (ERASE_MAX - (Array.isArray(cur) ? cur.length : 0) <= 0) {
+        toast.info(fullMessage('erase'), NOTE)
+        return
+      }
+    }
+    if (!beginFrame()) return
+    if (mode === 'photos' || mode === 'seals') {
+      const p = shown.value!.preview
+      const list = (mode === 'photos' ? shown.value!.boxes?.photos : shown.value!.boxes?.seals) ?? []
+      frameMarks.value = list.map((b) => ({ box: { ...b.box }, ...markCorners(b.mark, p), removed: false }))
+    }
     frame.value = mode
+  }
+
+  /**
+   * 文字增强、去噪、锐化、亮度对比度那一行切到框选、改范围（M22-3）。这一行后面有改几何的操作时，框画在前面几行的预览上（做这一步时
+   * 看到的图）。
+   */
+  async function startAreaFrame(key: number) {
+    const src = source.value
+    const i = rows.value.findIndex((r) => r.key === key)
+    const row = rows.value[i]
+    if (!src || !row || !isAreaType(row.op.type) || !beginFrame()) return
+    const op = row.op
+    const own = isAreaOp(op) ? op.boxes.length : 0
+    if (AREAS_MAX - (areasCount(shown.value) - own) <= 0) {
+      toast.info(fullMessage('area'), NOTE)
+      return
+    }
+    let base = shown.value!.preview
+    if (rows.value.slice(i + 1).some((r) => changesGeometry(r.op))) {
+      const my = gen
+      const list = rows.value
+      busy.value = true
+      try {
+        const p = await serial(() => previewOps(src, list.slice(0, i).map((r) => r.op)))
+        if (my !== gen || rows.value !== list) return
+        base = p.preview
+      } catch (e) {
+        if (my === gen && shellErrorCode(e) !== 'superseded') toast.error(editShellErrorText(e), NOTE)
+        return
+      } finally {
+        if (my === gen) busy.value = false
+      }
+    }
+    frameBase.value = base
+    frameBoxes.value = isAreaOp(op) ? op.boxes.map((b) => toStage(b, base)) : []
+    areaTarget.value =
+      op.type === 'adjust'
+        ? {
+            key,
+            type: 'adjust',
+            // 滑杆那一行：原来的那个值，另一个 0。
+            brightness: row.slot === 'contrast' ? 0 : op.brightness,
+            contrast: row.slot === 'brightness' ? 0 : op.contrast,
+          }
+        : { key, type: op.type as AreaOpType, level: isLevelOp(op) ? op.level : 'medium' }
+    frame.value = 'area'
   }
 
   function cancelFrame() {
@@ -477,32 +622,117 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     return { x, y, w: Math.max(1, Math.min(p.output_width - x, Math.round(r.w * kx))), h: Math.max(1, Math.min(p.output_height - y, Math.round(r.h * ky))) }
   }
 
-  const frameReady = computed(() => (frame.value === 'crop' ? !!cropRect.value : frame.value === 'erase' ? eraseBoxes.value.length > 0 : false))
+  /** 全尺寸像素的框 → 预览像素。 */
+  function toStage(b: Box, p: EditPreview): StageRect {
+    const kx = p.width / p.output_width
+    const ky = p.height / p.output_height
+    return { x: b.x * kx, y: b.y * ky, w: b.w * kx, h: b.h * ky }
+  }
+
+  /** 预览结果里一个框的位置（全尺寸输出上）→ 预览图上的四个角。 */
+  function markCorners(m: Mark | null, p: EditPreview): Pick<StageMark, 'corners' | 'shape'> {
+    const kx = p.width / p.output_width
+    const ky = p.height / p.output_height
+    if (m?.shape === 'box' && m.points.length >= 2) {
+      const [[x0, y0], [x1, y1]] = m.points as [[number, number], [number, number]]
+      const c: [number, number][] = [
+        [x0, y0],
+        [x1, y0],
+        [x1, y1],
+        [x0, y1],
+      ]
+      return { corners: c.map(([x, y]) => [x * kx, y * ky]), shape: 'box' }
+    }
+    if (m?.shape === 'polygon' && m.points.length >= 3) return { corners: m.points.map(([x, y]) => [x * kx, y * ky]), shape: 'polygon' }
+    return { corners: null, shape: 'box' }
+  }
+
+  const frameReady = computed(() => {
+    switch (frame.value) {
+      case 'crop':
+        return !!cropRect.value
+      case 'erase':
+        return frameBoxes.value.length > 0
+      case 'area': {
+        const t = areaTarget.value
+        return frameBoxes.value.length > 0 && !!t && (t.type !== 'adjust' || !!t.brightness || !!t.contrast)
+      }
+      case 'photos':
+      case 'seals':
+        // 没改就不记行（"好了"照样能点）。
+        return true
+      default:
+        return false
+    }
+  })
 
   async function confirmFrame() {
-    const p = shown.value?.preview
+    const p = frameBase.value
     const mode = frame.value
     if (!p || !mode || !frameReady.value) return
-    const op: Op =
-      mode === 'crop' ? { type: 'crop', ...toFull(cropRect.value!, p), mode: 'cut' } : { type: 'erase', boxes: eraseBoxes.value.map((b) => toFull(b, p)) }
+    const drawn = frameBoxes.value.map((b) => toFull(b, p))
     frame.value = null
-    await act(op)
+    if (mode === 'crop') {
+      await act({ type: 'crop', ...toFull(cropRect.value!, p), mode: 'cut' })
+    } else if (mode === 'erase') {
+      await act({ type: 'erase', boxes: drawn })
+    } else if (mode === 'area') {
+      const t = areaTarget.value!
+      const row = rows.value.find((r) => r.key === t.key)
+      if (!row || !ready.value || busy.value) return
+      const cur = row.op
+      const op: Op =
+        t.type === 'adjust'
+          ? { type: 'adjust', brightness: t.brightness ?? 0, contrast: t.contrast ?? 0, boxes: drawn }
+          : { type: t.type, level: isLevelOp(cur) ? cur.level : (t.level ?? 'medium'), boxes: drawn }
+      // 滑杆的那一行不再是滑杆的（slot 去掉）：整页的滑杆回到 0。
+      commit(rows.value.map((r) => (r.key === t.key ? { key: r.key, op } : r)))
+    } else {
+      const remove = frameMarks.value.filter((m) => m.removed).map((m) => ({ ...m.box }))
+      if (!drawn.length && !remove.length) return
+      await act({ type: mode === 'photos' ? 'photo_boxes' : 'seal_boxes', ...(drawn.length ? { add: drawn } : {}), ...(remove.length ? { remove } : {}) })
+    }
   }
 
   function addBox(r: StageRect) {
-    if (eraseBoxes.value.length >= eraseRoom.value) {
-      toast.info(`擦除框最多 ${ERASE_MAX} 个，已经满了`, NOTE)
+    if (frameBoxes.value.length >= frameRoom.value) {
+      toast.info(fullMessage(frame.value), NOTE)
       return
     }
-    eraseBoxes.value = [...eraseBoxes.value, r]
-    selectedBox.value = eraseBoxes.value.length - 1
+    frameBoxes.value = [...frameBoxes.value, r]
+    selectedBox.value = frameBoxes.value.length - 1
   }
   function updateBox(i: number, r: StageRect) {
-    eraseBoxes.value = eraseBoxes.value.map((b, k) => (k === i ? r : b))
+    frameBoxes.value = frameBoxes.value.map((b, k) => (k === i ? r : b))
   }
   function removeBox(i: number) {
-    eraseBoxes.value = eraseBoxes.value.filter((_, k) => k !== i)
+    frameBoxes.value = frameBoxes.value.filter((_, k) => k !== i)
     selectedBox.value = null
+  }
+  /** 删掉一个现有的照片框、章框。 */
+  function removeMark(i: number) {
+    frameMarks.value = frameMarks.value.map((m, k) => (k === i ? { ...m, removed: true } : m))
+  }
+  /** 拖现有的框的角：删掉它，加一个新的横平竖直的框。 */
+  function resizeMark(i: number, r: StageRect) {
+    removeMark(i)
+    frameBoxes.value = [...frameBoxes.value, r]
+    selectedBox.value = frameBoxes.value.length - 1
+  }
+
+  /** 框选的亮度对比度那一行上改两个值（M22-3）：不能都是 0。 */
+  function setAreaAdjust(key: number, kind: 'brightness' | 'contrast', raw: number) {
+    const cur = rows.value.find((r) => r.key === key)?.op
+    if (!cur || cur.type !== 'adjust' || !('boxes' in cur) || !Number.isFinite(raw)) return false
+    const v = Math.max(-ADJUST_MAX, Math.min(ADJUST_MAX, Math.round(raw))) || 0
+    const brightness = kind === 'brightness' ? v : cur.brightness
+    const contrast = kind === 'contrast' ? v : cur.contrast
+    if (!brightness && !contrast) {
+      toast.info('框选的亮度、对比度不能都是 0', NOTE)
+      return false
+    }
+    if (brightness !== cur.brightness || contrast !== cur.contrast) updateRow(key, { ...cur, brightness, contrast }, true)
+    return true
   }
 
   // ---------- 原图、历史版本 ----------
@@ -526,7 +756,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
 
   /**
    * 编辑器的键位：Ctrl/⌘+Z 撤销、加 Shift 重做，Ctrl/⌘+S 保存（onSave），按住空格看原图；框选时 Enter 确认、Esc 取消、
-   * Delete / Backspace 删选中的擦除框。enabled 返回 false 时（没打开、开着确认框）都不管。
+   * Delete / Backspace 删选中的框（擦除、框选、新画的照片框章框）。enabled 返回 false 时（没打开、开着确认框）都不管。
    */
   function bindKeys(opts: { enabled: () => boolean; onSave: () => void }) {
     useEventListener(document, 'keydown', (e: KeyboardEvent) => {
@@ -558,7 +788,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       } else if (e.key === 'Escape') {
         e.preventDefault()
         cancelFrame()
-      } else if ((e.key === 'Delete' || e.key === 'Backspace') && frame.value === 'erase' && selectedBox.value !== null) {
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && frame.value !== 'crop' && selectedBox.value !== null) {
         e.preventDefault()
         removeBox(selectedBox.value)
       }
@@ -595,8 +825,12 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     focusRequest,
     requestFocus,
     frame,
+    frameBase,
     cropRect,
-    eraseBoxes,
+    frameBoxes,
+    frameMarks,
+    frameRoom,
+    areaTarget,
     selectedBox,
     frameReady,
     open,
@@ -614,11 +848,15 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     undo,
     redo,
     startFrame,
+    startAreaFrame,
     cancelFrame,
     confirmFrame,
     addBox,
     updateBox,
     removeBox,
+    removeMark,
+    resizeMark,
+    setAreaAdjust,
     hold,
     viewVersion,
     bindKeys,

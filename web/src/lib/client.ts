@@ -30,6 +30,7 @@ export type ShellCapability =
   | 'imageops3'
   | 'imageops4'
   | 'imageops5'
+  | 'imageops6'
   | 'smoke'
 
 let capabilities: Set<string> | null = null

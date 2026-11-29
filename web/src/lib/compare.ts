@@ -5,7 +5,8 @@
 // - `imageops_compare {fileId, left, right}`：两版怎么对齐（transform：左边那版的像素 → 右边那版的像素，只有转角和平移），
 //   中间每一版的几步和位置（marks：那一版全尺寸图上的像素）。
 // - `imageops_diff {fileId, left, right}`：两版对齐、都转成黑白后比出的差异（右边那版的像素）；壳在本机算，算过的记住。
-// 这里还有：几步的中文写法（"自动纠斜 −3.0°""去装订孔 2 个""去掉擦除 1 处"）、画在图上的形状（Shape）、对齐的换算（Align）。
+// 这里还有：几步的中文写法（"自动纠斜 −3.0°""去装订孔 2 个""去掉擦除 1 处"；M22-3 起"文字增强 框选 2 处""照片框 加 1 个 · 去掉 1 个"）、
+// 画在图上的形状（Shape）、对齐的换算（Align）。
 
 import { CLIENT_TOO_OLD, shellHas } from '@/lib/client'
 import { snapshotTypeLabel } from '@/lib/files'
@@ -216,6 +217,18 @@ function boxes(d: StepDetail, unit: string): { value: string; removedOnly: boole
   return { value: a ? `${a} ${unit}` : '', removedOnly: false }
 }
 
+/**
+ * 局部处理的框（M22-3：文字增强、去噪、锐化、亮度对比度 areas 那一组加的、去掉的）："框选 2 处""框选 加 1 处 · 去掉 1 处"
+ * "去掉框选 1 处"；没有为空。
+ */
+function areaText(d: StepDetail): string {
+  const a = d.added ?? 0
+  const r = d.removed ?? 0
+  if (a && r) return `框选 加 ${a} 处 · 去掉 ${r} 处`
+  if (r) return `去掉框选 ${r} 处`
+  return a ? `框选 ${a} 处` : ''
+}
+
 export interface StepText {
   /** 名字："自动纠斜""去掉擦除"。 */
   label: string
@@ -269,13 +282,24 @@ export function stepText(s: StepInfo): StepText {
       out.value = [head, b.value ? `照片框 ${b.value}` : ''].filter(Boolean).join(' · ')
       break
     }
-    case 'adjust':
-      out.value = [
-        d.brightness ? `亮度 ${signedText(d.brightness)}` : '',
-        d.contrast ? `对比度 ${signedText(d.contrast)}` : '',
-      ]
-        .filter(Boolean)
-        .join(' · ')
+    case 'photo_boxes':
+    case 'seal_boxes': {
+      // 手画、删的照片框、章框（M22-3）。
+      const b = boxes(d, '个')
+      out.value = b.value
+      if (b.removedOnly) out.removed = true
+      break
+    }
+    case 'adjust': {
+      // 只改了框选的（page 是 false，M22-3）不写整页的值。
+      const values = [d.brightness ? `亮度 ${signedText(d.brightness)}` : '', d.contrast ? `对比度 ${signedText(d.contrast)}` : '']
+      out.value = (s.page ? [...values, areaText(d)] : [areaText(d) || values.join(' · ')]).filter(Boolean).join(' · ')
+      break
+    }
+    case 'despeckle':
+    case 'text_enhance':
+    case 'sharpen':
+      out.value = s.page ? [level, areaText(d)].filter(Boolean).join(' · ') : areaText(d) || level
       break
     default:
       out.value = level

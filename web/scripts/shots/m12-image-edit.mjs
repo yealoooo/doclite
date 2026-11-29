@@ -218,12 +218,13 @@ const shots = [
     })
     assert(!shape.dialog && shape.fills, `原地进入、占满内容区：${JSON.stringify(shape)}`)
     assert(
-      shape.buttons.join(' ') === '左转 右转 自动摆正 自动纠斜 去黑边 裁剪… 展平书页 去书脊阴影 去装订孔 擦除… 去噪 去底色 灰度 黑白 锐化 印章增强 文字增强',
+      // M22-3 起（能力 imageops6）清理组有"照片框…"、颜色组有"章框…"。
+      shape.buttons.join(' ') === '左转 右转 自动摆正 自动纠斜 去黑边 裁剪… 展平书页 去书脊阴影 去装订孔 擦除… 照片框… 去噪 去底色 灰度 黑白 锐化 印章增强 章框… 文字增强',
       `动作按钮：${shape.buttons.join(' ')}`,
     )
     assert(shape.groups.join(' ') === '校正 清理 颜色 本次操作' && shape.switches === 0 && shape.prevNext, `三组、没有开关、有 ‹ ›：${JSON.stringify(shape)}`)
     await page.screenshot({ path: `${OUT}/m17-editor-enter.png` })
-    console.log('  ✓ /files 右键"修图…"原地进入：工具栏、三组 17 个动作按钮（颜色组有印章增强、文字增强）、三个滑杆、"还没有操作"，没有开关、不是弹窗')
+    console.log('  ✓ /files 右键"修图…"原地进入：工具栏、三组 19 个动作按钮（颜色组有印章增强、文字增强；照片框…、章框…）、三个滑杆、"还没有操作"，没有开关、不是弹窗')
     // 没有操作：取消直接回去。
     await click(page, '[data-testid=edit-cancel]')
     await waitClosed(page)
@@ -538,7 +539,7 @@ const shots = [
     const off = await page.$$eval('[data-testid=op-btn]', (els) => els.filter((b) => b.disabled).map((b) => `${b.textContent.trim()}:${b.title}`))
     const note = await text(page, '[data-testid=ops-color-note]')
     assert(
-      off.join() === '去书脊阴影:黑白图做不了,去底色:黑白图做不了,锐化:黑白图做不了,印章增强:黑白图做不了,文字增强:黑白图做不了' &&
+      off.join() === '去书脊阴影:黑白图做不了,照片框…:黑白图做不了,去底色:黑白图做不了,锐化:黑白图做不了,印章增强:黑白图做不了,章框…:黑白图做不了,文字增强:黑白图做不了' &&
         note === '黑白图：去书脊阴影、去底色、锐化、印章增强、文字增强做不了',
       `黑白图置灰：${off.join()}；${note}`,
     )
@@ -683,7 +684,8 @@ const shots = [
     async (page) => {
       await openEditor(page, 'P_01')
       const labels = Object.values(await opButtons(page)).map((b) => b.label)
-      assert(labels.length === 15 && !labels.includes('印章增强') && !labels.includes('文字增强'), `没有 imageops2：${labels.join(' ')}`)
+      // 章框… 跟着印章增强（M22-3），照片框… 照常。
+      assert(labels.length === 16 && !labels.includes('印章增强') && !labels.includes('文字增强') && !labels.includes('章框…'), `没有 imageops2：${labels.join(' ')}`)
       assert((await opsCalls(page, 'imageops_models')).length === 0, '没有 imageops2 时不问 imageops_models')
       console.log('  ✓ 客户端没有能力 imageops2：不显示印章增强、文字增强，不问 imageops_models')
     },

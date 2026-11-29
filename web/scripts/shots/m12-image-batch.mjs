@@ -255,7 +255,8 @@ const shots = [
       old: !!document.querySelector('[data-testid=batch-panel], [data-testid=batch-card], [data-testid=image-filter], [data-testid=image-cell]'),
       versions: !!document.querySelector('[data-testid=ops-versions]'),
     }))
-    assert(shape.buttons === 17 && !shape.old && shape.versions, `操作栏：${JSON.stringify(shape)}`)
+    // 19 个动作按钮：M22-3 起（能力 imageops6）多了照片框…、章框…。
+    assert(shape.buttons === 19 && !shape.old && shape.versions, `操作栏：${JSON.stringify(shape)}`)
     // 点树上的盒 B：换成它的 4 页。
     await click(page, `[data-testid=image-source-panel] [data-testid=tree-folder][data-folder-id="${ctx.boxB.id}"]`)
     await waitList(page, 4)

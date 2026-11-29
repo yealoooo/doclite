@@ -2,19 +2,48 @@
 // 编辑器中间的画布（requirements 5.12"编辑器"）：大图（EditStage）、右下角的缩放、框选时顶上的"取消 / 确定"、正在算和出错的状态。
 // 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor。
 // 截图脚本用的属性：data-testid=edit-canvas（data-state：idle、loading、ready、error；data-preview：ready、loading、error；
-// data-showing：ops、original、version；data-frame：crop、erase）；frame-bar、frame-confirm、frame-cancel；edit-zoom-in、
-// edit-zoom-out、edit-zoom-fit；edit-error、edit-retry。
+// data-showing：ops、original、version；data-frame：crop、erase、area、photos、seals）；frame-bar（data-kind 同 data-frame）、frame-note、
+// frame-confirm、frame-cancel；edit-zoom-in、edit-zoom-out、edit-zoom-fit；edit-error、edit-retry。
 // 历史版本里指着一步（M22-2）：ed.versionMarks 画在图上，ed.focusRequest 放大过去（都是看到的这一版全尺寸的像素）。
+// 局部处理（M22-3）：框选、改照片框、改章框时顶上一条说明（"文字增强 · 框选：在图上拖出范围…"）加"取消""好了"。
 import { LoaderCircleIcon, MinusIcon, PlusIcon } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
+import { type AreaOpType, opTypeLabel } from '@/lib/imageedit'
 
 import EditStage from './EditStage.vue'
 import type { OpsEditor } from './useOpsEditor'
 
 const props = defineProps<{ ed: OpsEditor }>()
 const ed = props.ed
+
+/** 框选（局部处理）时说明里写只处理什么。 */
+const AREA_HINT: Record<AreaOpType, string> = {
+  text_enhance: '只处理框里的字行',
+  despeckle: '只去整个在框里的点',
+  sharpen: '只锐化框里的，框边渐变过渡',
+  adjust: '只调框里的，框边渐变过渡',
+}
+
+/** 框选、改照片框章框时顶上的说明：标题（粗一点）和怎么做。 */
+const frameNote = computed(() => {
+  const f = ed.frame.value
+  if (f === 'area') {
+    const t = ed.areaTarget.value?.type ?? 'text_enhance'
+    return { title: `${opTypeLabel(t)} · 框选`, hint: `在图上拖出范围，可以画多个，${AREA_HINT[t]}` }
+  }
+  if (f === 'photos') return { title: '照片框', hint: '框里不拉白，黑白时框里用网点。拖角改大小，空白处拖出新的框' }
+  if (f === 'seals') return { title: '章框', hint: '印章增强只加深框里的。找漏了拖出来，找错了点 ✕ 删掉' }
+  return null
+})
+
+/** 照片框、章框上的标签：照片框在开着黑白（没开去底色）时写"用网点"。 */
+const frameTag = computed(() => {
+  if (ed.frame.value === 'seals') return '章'
+  const after = ed.shown.value?.settings_after
+  return after?.binarize && !after.whiten ? '照片 · 用网点' : '照片 · 不拉白'
+})
 
 const stage = ref<InstanceType<typeof EditStage> | null>(null)
 const scale = ref(1)
@@ -56,9 +85,11 @@ watch(
       :height="ed.display.value?.height ?? 0"
       :cropping="ed.frame.value === 'crop'"
       :crop="ed.cropRect.value"
-      :erasing="ed.frame.value === 'erase'"
-      :boxes="ed.eraseBoxes.value"
+      :boxing="ed.frame.value && ed.frame.value !== 'crop' ? ed.frame.value : null"
+      :boxes="ed.frameBoxes.value"
       :selected="ed.selectedBox.value"
+      :fixed="ed.frameMarks.value"
+      :tag="frameTag"
       :marks="ed.versionMarks.value"
       :full-width="ed.display.value?.output_width ?? 0"
       :full-height="ed.display.value?.output_height ?? 0"
@@ -66,6 +97,8 @@ watch(
       @add-box="ed.addBox"
       @update-box="ed.updateBox"
       @remove-box="ed.removeBox"
+      @remove-fixed="ed.removeMark"
+      @resize-fixed="ed.resizeMark"
       @select="(i) => (ed.selectedBox.value = i)"
       @scale="(s) => (scale = s)"
     />
@@ -83,10 +116,14 @@ watch(
       v-if="ed.frame.value"
       class="absolute top-3 left-1/2 flex -translate-x-1/2 items-center gap-2 rounded-[10px] bg-background/90 py-1.5 pr-1.5 pl-3 text-sm shadow-[0_0_0_0.5px_rgba(0,0,0,0.1),0_4px_16px_rgba(0,0,0,0.12)] backdrop-blur"
       data-testid="frame-bar"
+      :data-kind="ed.frame.value"
     >
-      <span class="text-muted-foreground">{{ ed.frame.value === 'crop' ? '裁剪' : `擦除 ${ed.eraseBoxes.value.length} 处` }}</span>
+      <span v-if="frameNote" class="max-w-[560px] text-muted-foreground" data-testid="frame-note">
+        <span class="font-medium text-foreground">{{ frameNote.title }}</span>：{{ frameNote.hint }}
+      </span>
+      <span v-else class="text-muted-foreground" data-testid="frame-note">{{ ed.frame.value === 'crop' ? '裁剪' : `擦除 ${ed.frameBoxes.value.length} 处` }}</span>
       <Button variant="outline" size="sm" data-testid="frame-cancel" @click="ed.cancelFrame()">取消</Button>
-      <Button size="sm" :disabled="!ed.frameReady.value" data-testid="frame-confirm" @click="ed.confirmFrame()">确定</Button>
+      <Button size="sm" :disabled="!ed.frameReady.value" data-testid="frame-confirm" @click="ed.confirmFrame()">{{ frameNote ? '好了' : '确定' }}</Button>
     </div>
 
     <p
