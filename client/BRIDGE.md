@@ -109,13 +109,14 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `imageops2` | `imageops_models`；`imageops` 的操作和 settings 多了 `seal`（印章增强）、`text_enhance`（文字增强）（M18） | |
 | `imageops3` | `imageops_seals`；印章增强、文字增强用服务端找的章框（M19-6：预览结果有 `unavailable`、`BatchPage` 有 `unavailable`，见"图像处理的操作"） | |
 | `imageops4` | 没有新命令：认 settings 的 `photos`（照片框，背景白化、去噪点保住照片，二值化在框里用误差扩散的点（M21-4），框由服务端找）；合成时去书脊阴影找不到给 `nothing`（M21-3，见"图像处理的操作"的"合成""找照片"） | |
+| `imageops5` | `imageops_history`、`imageops_compare`、`imageops_diff`：版本对比（M22-2，见"版本对比"） | |
 | `imageedit` | `imageedit_preview`、`imageedit_save`、`imageedit_detect`、`imageedit_batch_*` | `imageedit:progress`、`imageedit:batch`，预览图地址 `/shell/img/edit/<n>.jpg` |
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
 0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
 `imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令，M13、M14 加了 settings、检测、BatchOps 的几项（同一项能力；M12、M13、M14 之间的客户端没发出去过，界面不为它们做兼容）。`imageops2` 是 M18 加的：没有这项能力的客户端不认 `seal`、`text_enhance`（`invalid_ops` / `invalid_settings`），界面不显示这两个按钮。`imageops3` 是 M19-6 加的：有它的客户端找印章要连服务端（印章增强只加深服务端找到的章框里的），界面按 `imageops_seals` 和来源决定印章增强能不能点；没有它的客户端（M18、M19-1～M19-5）印章增强照 M18 按颜色，界面照 M18 显示。`imageops4` 是 M21-3 加的：有它的客户端合成背景白化（M21-4 起还有二值化）时找照片框（记进 `photos`），
 去书脊阴影在这一页上找不到时结果是 `nothing`（界面提示"这一页没找到书脊阴影"）；没有它的客户端去书脊阴影总是 `applied`，界面不用为它另做什么（`nothing` 的提示按操作的种类给，
-旧客户端不给出就不会出现）。`shell_info` 本身不属于任何能力，总是有。
+旧客户端不给出就不会出现）。`imageops5` 是 M22-2 加的（版本对比的三个命令），没有它界面的对比照旧只有并排和同位切换。`shell_info` 本身不属于任何能力，总是有。
 
 ## 命令
 
@@ -1308,6 +1309,129 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   书脊阴影之前的参数（旋转、纠斜、弯曲矫正、擦除、裁剪）记。来源是本机图片、壳装了检测器时直接给 `unavailable`（不问检测器）；没装检测器时照旧问它（得到"没有检测器"，照 M18）。
 - **批量**：每页合成的 `results` 里 `unavailable` 的操作记进 `BatchPage.unavailable`（同一种操作记一次），页照常 `done` 或（没有变化）`skipped`；
   存盘的记录里也有（旧记录读出来是 null）。
+
+### 版本对比（能力 `imageops5`，M22-2）
+
+requirements 5.12"处理记录和版本对比"：每版做了哪几步、在图上哪里，两版怎么对齐，差异在哪里。三个命令都只读、不改版本。
+没有 `imageops5` 的客户端：界面照旧只有并排和同位切换，不显示几步、位置、差异。
+
+| 命令 | 参数 | 结果 |
+|---|---|---|
+| `imageops_history` | `{fileId}` | `VersionHistory`：这个文件每一版做了哪几步（不带位置，只看参数，不取图） |
+| `imageops_compare` | `{fileId, left, right}`（两个 snapshot_id） | `CompareInfo`：两版怎么对齐，中间每一版的几步和位置（只看参数，不取图） |
+| `imageops_diff` | `{fileId, left, right}` | `CompareDiff`：两版的差异（取两版的图在本机算） |
+
+壳每次现读 `GET /api/files/{fileId}/snapshots`（带会话；读到的各版本记进来源记录，`imageops_diff` 按它取图）。left、right 不是这个文件的
+版本 → `invalid_request`、code `not_found`；两个一样也可以（没有中间的版本、没有差异）。left 比 right 新也可以（"中间的版本"按版本号取两者之间的）。
+
+**坐标**：位置都是**那一版的全尺寸图**（snapshots 里的 `width_px × height_px`，看图控件显示的就是它）上的像素，x 向右、y 向下，连续坐标
+（像素 (x, y) 占 [x, x+1) × [y, y+1)）。
+
+**每一版的几何**：这一版的图 = 原图（`base_snapshot_id`；original、rescan、copy 是它自己）按 `edit_ops.settings`（restore 照抄被恢复那一版的；
+没有就是空的）做：转正 → 旋转 → 纠斜（绕画布中心）→ 展平（只上下挪）→ 裁掉（`crop.mode` 是 cut 时减去框的左上角；fill 不变尺寸）。
+同一张原图的两版之间按这个换算，不用图像配准。
+
+```ts
+VersionHistory = { versions: VersionSteps[] }       // 按 version_no 从小到大，每一版一项
+
+VersionSteps = {
+  snapshot_id: string
+  version_no: number
+  snapshot_type: 'original' | 'rescan' | 'copy' | 'edit' | 'restore'
+  base_snapshot_id: string        // 这一版的原图（original、rescan、copy 是自己）
+  parent_version_no: number | null   // parent_snapshot_id 的版本号；没有为 null
+  restored_from: number | null    // restore：恢复成了哪一版（edit_ops.source_version_no）
+  inferred: boolean               // edit_ops 里没有 steps（以前存的版本）：几步是和上一版的参数比出来的，按固定的生效顺序，status 都是 null
+  steps: StepInfo[]               // original、rescan、copy：空的；restore：被恢复那一版的几步（它和它的上一版比），见下
+}
+
+StepInfo = {
+  type: string                    // Op.type（rotate、orient、deskew、deskew_by、crop_auto、crop、dewarp、spine、holes、erase、despeckle、
+                                  // whiten、seal、text_enhance、sharpen、grayscale、binarize、adjust）
+  status: 'applied' | 'nothing' | 'not_applicable' | 'unavailable' | null   // 记下的结果（edit_ops.steps）；按参数推出的是 null
+  change: 'added' | 'changed' | 'removed' | 'none'   // 和上一版的参数比，这一种参数是新开的、改了的、去掉的、没变（nothing 等）
+  page: boolean                   // 改整页的（去底色、黑白、文字增强、去噪、锐化、亮度对比度、灰度、去书脊阴影）；几何的、框的是 false
+  detail: StepDetail
+  extra: boolean                  // 记下的几步里没有、和上一版的参数比出来多了的（例如批量换掉了自动找的装订孔框）；按参数推出的版本都是 false
+}
+
+StepDetail = {                    // 只写和这一种有关的，没有的不写
+  rotate?: number                 // rotate、orient：这一版比上一版多转了多少（0、90、180、270，顺时针）
+  angle?: number                  // deskew、deskew_by：这一版的纠斜角度（度，正数顺时针，0 是不纠斜）
+  level?: 'small' | 'medium' | 'large'   // despeckle、whiten、seal、text_enhance、sharpen：这一版的档
+  mode?: 'cut' | 'fill'           // crop、crop_auto
+  threshold?: number              // binarize：0 自动
+  brightness?: number             // adjust：这一版的值
+  contrast?: number
+  added?: number                  // holes、erase：加的框数；seal：章框数；whiten、binarize：照片框数
+  removed?: number                // 去掉的框数（擦除框、章框、照片框）
+}
+```
+
+同一种操作的参数怎么比（`change`、`detail`、位置都从这里来）：rotate、orient 看 `rotate`；deskew、deskew_by 看 `deskew`；crop、crop_auto 看 `crop`；
+dewarp 看 `dewarp`；holes 看 `erase` 里 `auto` 的框、erase 看不是 `auto` 的框；seal 看 `seal` 和 `seals`；whiten、binarize 看各自的键和 `photos`；
+其余看同名的键。记下的几步里同一种参数有两步（rotate 和 orient、deskew 和 deskew_by、crop 和 crop_auto）时，参数的变化算在最后那一步上，
+前面的 `change` 是 `none`。
+
+```ts
+CompareInfo = {
+  left: CompareSide
+  right: CompareSide
+  aligned: boolean                // 两版是同一张原图修出来的（base_snapshot_id 相同）：transform 有值、能算差异
+  transform: Affine | null        // 左边那版的像素 → 右边那版的像素：只有转角和平移（修图不缩放）；不算展平的位移
+  rotation: number | null         // transform 的转角（度，顺时针为正，同 CSS rotate；−180～180）
+  approximate: boolean            // 两版有一版展平过：transform 只能大致对上（差异照样按网格算准）
+  versions: CompareVersion[]      // 版本号在两者之间（不含小的、含大的）的每一版，从小到大；两个一样时是空的
+}
+CompareSide = { snapshot_id: string, version_no: number, width: number, height: number }
+Affine = { a: number, b: number, c: number, d: number, e: number, f: number }   // x' = a·x + c·y + e，y' = b·x + d·y + f
+
+CompareVersion = VersionSteps & { steps: (StepInfo & { marks: StepMarks })[] }
+StepMarks = { left: Mark[], right: Mark[] }   // 这一步的位置画在左边那版、右边那版上；换不过去的一边（不是同一张原图）是空的
+Mark = {
+  shape: 'box' | 'polygon' | 'keep' | 'grid'
+  removed: boolean                // 去掉的（上一版有、这一版没有的框，界面用橙色）
+  points: [number, number][]      // box：[[x0, y0], [x1, y1]]；polygon：四个角（纠斜过的框换到另一版上是斜的）；
+                                  // keep：裁剪留下的部分（四个角），界面在它外面画斜线（裁掉的部分），整张都留下的不给；
+                                  // grid：展平的网格点，cols × rows 个、按行
+  cols?: number                   // grid
+  rows?: number
+}
+```
+
+- 画什么：holes、erase、seal（章框）、whiten 和 binarize 的照片框、以后（M22-3）局部处理的框 → box 或 polygon（`removed` 的也给）；crop、crop_auto → keep；
+  dewarp → grid；rotate、orient、deskew、deskew_by 和整页的 → 没有位置（marks 两边都是空的）。框整个换到图外的不给。
+- restore 的版本：steps、marks 是被恢复那一版的（它和它的上一版比），`restored_from` 写恢复成了哪一版。
+
+```ts
+CompareDiff = {
+  regions: DiffRegion[]           // 从上到下、再从左到右
+  more: number                    // 右边多了的几处
+  less: number                    // 右边少了的几处
+  truncated: boolean              // 超过 50 处：只留面积大的 50 处
+  quiet: StepRef[]                // 不在图上标的几步：整页的、摆正裁边的（rotate、orient、deskew、deskew_by、crop、crop_auto、dewarp 和 page 的），按版本号、先后
+  elapsed_ms: number
+  cached: boolean                 // 这次运行里算过的两版，直接给
+}
+DiffRegion = {
+  x: number, y: number, w: number, h: number   // 右边那版的像素（整数，包住这一处）
+  kind: 'more' | 'less'           // 右边比左边多了墨 / 少了墨
+  cause: StepRef | null           // 可能是哪一步：位置和这一处重叠的那一步（重叠的有几步取最后一版的最后一步），没有就取整页的那一步，都没有为 null（"没有记录的改动"）
+  cause_page: boolean             // cause 是按整页的那一步推的（没有位置重叠的）
+  faint: boolean                  // 少了的、左边原来是淡字迹（比纸暗得不多）："看看有没有丢字"
+}
+StepRef = { version_no: number, type: string }
+```
+
+- 只有 `aligned` 的两版能算；不是同一张原图 → `invalid_request`、code `not_aligned`。
+- 做法：两版都按总像素缩到约 400 万像素（宽高同比例；长折页也看得清）；把左边那版的每个点按两版的几何（含展平的网格：右边的点先按右边的网格挪回去，
+  换到原图，再换到左边，左边的网格按列反解）取到右边的坐标上；两边都按"黑白"的自动做法（`binarize.threshold` 0 的那一套：纸色归一 + 局部阈值）
+  转成黑白；一边有墨、一边没有的像素就是差异。挨着的（约 1 mm 以内）并成一处，差异的像素合起来不到约 1 mm² 的不要。毫米按右边那版的 DPI 换算
+  （没有 DPI 按 300）。只比两版都有的部分（裁掉的、转出去补白的不算）。
+- 原图解码超过内存预算时用切块里合适的一层（`prepare_tiles` 做过的；没做过的先做）；取不到图 → `invalid_request`、code `source_unavailable`；
+  太大 → code `too_large`（同 `imageedit_preview`）。
+- 算过的两版（left、right 的 snapshot_id）在这次运行里记住最近 16 对，再问直接给（`cached: true`）；换服务器、退出登录时清掉。
+- 和 `imageops_preview`、保存共用内存预算（按预算排队），不占"同时只做一个"（`busy`）。
 
 ### 设置页（能力 `settings`）
 

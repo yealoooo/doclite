@@ -1278,11 +1278,12 @@
 - **先读**：需求 5.6"请求"、5.12"版本怎么记""处理记录和版本对比"、5.14 处理接口；`client/BRIDGE.md`"图像处理的操作"（操作 Op、合成、预览结果）；`server/internal/file/receive.go`、`server/internal/imaging/process.go`、`imaging/imageedit/settings.go`（`EditOps`）、`imaging/imageops/`。
 
 ### [ ] M22-2 client + web：对比、历史版本的记录和高亮、三处入口
-- **client**（能力 `imageops5`，命令名和结果写在 `client/BRIDGE.md`）：
+- **约定**先写进 `client/BRIDGE.md`"版本对比"（能力 `imageops5`：`imageops_history`、`imageops_compare`、`imageops_diff`），再分两路并行：**M22-2a** client + imaging（三个命令），**M22-2b** web（界面）；合起来后由总控跑截图脚本、在真实扫描件上记差异的耗时。
+- **client**（M22-2a）：
   - 一版的位置：和上一版（`parent_snapshot_id`）的 settings 比出加的、改的、去掉的，换到这一版输出图的坐标（擦除框在转正纠斜后的坐标、章框照片框在原图坐标、网格、裁掉的部分），带上 steps（没有的按参数推出）；恢复的版本给"恢复成 vN"和 vN 的位置。
   - 两版对齐：同一张原图时给左边换到右边的换算（转角 + 纠斜 + 平移；展平过的另标"只能大致对上"）；不是同一张原图的说明没有。
   - 差异：两版按总像素缩到约 400 万像素（大图用切块里合适的一层），左边按换算（含展平的网格）换到右边，都按自动黑白转成黑白再比；并成区域、去掉约 1 mm² 以下的、最多 50 处，每处给"可能是"（重叠的那一步 → 整页的那一步 → 没有记录的改动）和"看看有没有丢字"；整页的、摆正裁边的另列。算过的两版在这次运行里记住。
-- **web**：
+- **web**（M22-2b）：
   - 现有的对比（`CompareViewer`、`useSnapshotCompare`）加滑动、洋葱皮、差异，按换算对齐（OpenSeadragon 6.1.1 的 `TiledImage.setRotation`、`setOpacity`、`setClip`）；"显示位置"开关；几步按版本分组；不是同一张原图的默认并排，洋葱皮里拖动、转角度手动对齐、"还原"，差异置灰。
   - 编辑器的历史版本（`EditVersions`）：每版的几步，指着一步亮出位置、点一下放大过去，每版有"对比"。
   - 审核台：已修图的页小条写"修过"和比上一版做了什么；C 打开对比（修过的默认上一版，第 2 轮起照旧上一轮）；在滑动、洋葱皮、差异里按通过先切回并排、提示再按一次。看原图的对比同样换成新的。
