@@ -256,7 +256,8 @@ func withSpine(cur, st imageedit.Settings, ops []Op, results []Result, d imageed
 //     `photos: []`；没有检测器、测不了时不写（背景白化、二值化照常做、照常 applied，不带原因、不报错）。参数里已经有 photos（cur
 //     带来的）时不再找。
 //
-// 改的照片框超过 MaxPhotos 个、章框超过 MaxSeals 个是 [*Error]。
+// 有改章框的（seal_boxes）时印章增强不在 [withSeals] 里判，改完章框之后按最后的 seals 判（有框 applied，[] 是 nothing）。改的照片框
+// 超过 MaxPhotos 个、章框超过 MaxSeals 个是 [*Error]。
 func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, edits []boxEdit, mode imagehdr.ColorMode,
 	d imageedit.Detector) (imageedit.Settings, *Error) {
 	recorded := func(typ string) bool {
@@ -281,8 +282,31 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, edits []
 	if want.Photos && found.Photos.Status == imageedit.FindDetected {
 		st.Photos = append([]imageedit.PhotoBox{}, found.Photos.Boxes...) // 没有照片时是空的（不是 nil）
 	}
-	st = withSeals(cur, st, ops, results, seal, text, want.Seals, found.Seals)
-	return applyEdits(st, edits, want.Seals, found.Seals)
+	if !editSeals {
+		st = withSeals(cur, st, ops, results, seal, text, want.Seals, found.Seals)
+		return applyEdits(st, edits, want.Seals, found.Seals)
+	}
+	// 有改章框的（M22-3）：先改完章框，印章增强再按最后的 seals 判——有框照常 applied（找章测不了但画了框的也是，不带原因），
+	// 是 [] 记 nothing、不写进参数。文字增强照旧（seals 由改章框写）。
+	st, err := applyEdits(st, edits, want.Seals, found.Seals)
+	if err == nil && seal && len(st.Seals) == 0 {
+		dropSeal(cur, &st, ops, results, nothing())
+	}
+	return st, err
+}
+
+// dropSeal：印章增强的操作（记下了的）都记成 res、不写进参数（st.Seal 回到 cur 的）。
+func dropSeal(cur imageedit.Settings, st *imageedit.Settings, ops []Op, results []Result, res Result) {
+	for i, op := range ops {
+		if op.Type == TypeSeal && results[i].Status == StatusApplied {
+			results[i] = res
+		}
+	}
+	st.Seal = nil
+	if cur.Seal != nil {
+		v := *cur.Seal
+		st.Seal = &v
+	}
 }
 
 // withSeals 按章框收尾印章增强、文字增强（M19-3；BRIDGE.md"合成"）。seal、text 是记下了（applied）印章增强、文字增强；searched
@@ -298,24 +322,12 @@ func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, tex
 	if !seal && !text {
 		return st
 	}
-	// dropSeal：印章增强的操作都记成 res、不写进参数。
-	dropSeal := func(res Result) {
-		for i, op := range ops {
-			if op.Type == TypeSeal && results[i].Status == StatusApplied {
-				results[i] = res
-			}
-		}
-		st.Seal = nil
-		if cur.Seal != nil {
-			v := *cur.Seal
-			st.Seal = &v
-		}
-	}
+	drop := func(res Result) { dropSeal(cur, &st, ops, results, res) }
 	if searched {
 		switch found.Status {
 		case imageedit.FindUnavailable:
 			if seal {
-				dropSeal(Result{Status: StatusUnavailable, Reason: found.Reason})
+				drop(Result{Status: StatusUnavailable, Reason: found.Reason})
 			}
 			return st
 		case imageedit.FindDetected:
@@ -323,13 +335,13 @@ func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, tex
 				st.Seals = append([]imageedit.Box{}, found.Boxes...) // 没有章时是空的（不是 nil）
 			}
 			if len(found.Boxes) == 0 && seal {
-				dropSeal(nothing())
+				drop(nothing())
 			}
 			return st
 		}
 	}
 	if st.Seals != nil && len(st.Seals) == 0 && seal {
-		dropSeal(nothing())
+		drop(nothing())
 	}
 	return st
 }

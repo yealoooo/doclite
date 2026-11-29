@@ -1183,6 +1183,10 @@ Box = { x, y, w, h: number }
     "照片框"）之后按先后做：参数里还没有 `photos` / `seals` 时先照常找一次（有 `photo_boxes` 同记下了背景白化、有 `seal_boxes` 同记下了
     印章增强，同一个请求），找不了的当作没有框，再加上画的、去掉删的；结果是空的写 `[]`（测过、没有，以后不再找）。照片框超过 10 个、
     章框超过 20 个是 `invalid_ops`。找照片按分数留前 10 个（M22-3 起；原来 4 个）；
+  - 有 `seal_boxes` 时，`seal` 的 `nothing` / `unavailable` 不在找章时判，改完章框之后按最后的 `seals` 判（M22-3a 补充，同"找漏了画上"）：
+    有框 → `seal` 照常 `applied`、写进参数（找章测不了但画了框的也是，不带 `reason`）；是 `[]` → `nothing`、不写进参数。没有 `seal_boxes`
+    时同上面"合成"的"章框"。`photo_boxes` 不影响背景白化、二值化的结果（它们本来就不记 `nothing`），文字增强照旧；
+  - 一个 `photo_boxes` / `seal_boxes` 里先去掉 `remove` 的（x、y、w、h 一样的都去掉），再加上 `add` 的（拖角 = 删旧的加新的，拖回原处也不丢）；
   - 结果：都是 `applied`（`value` null）；合成后的参数没变时界面按"已经是这样了"处理（同别的操作）。
 - **批量**：这几种都是【手动】，只对 `current` 那一页生效；别的页上同一种整页的操作照常（照片框、章框每页自己找）。整页的操作不动原来的
   `areas`。
@@ -1390,8 +1394,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   - 内存估算另加框选裁出来的几块（去噪点每像素 4 字节的块号、1 字节的掩码，锐化的输入和一档的结果）；`imageops.Prelim` 把框选的框原样
     占位进 `areas`（只用来估内存、定生成时能开哪几组）。
 - **合成**（`imaging/imageops/areas.go`）：看到的图上的框四个角按这时的参数（`imageedit.Geometry`，浮点）换回原图，差 10⁻⁶ 以内的当整数，
-  再往外取整。`photo_boxes`、`seal_boxes` 的每一步先去掉 `remove` 里一样的框（一样的都去掉），再加上 `add` 的（拖角 = 删旧的加新的，拖回
-  原处也不丢）。
+  再往外取整。`photo_boxes`、`seal_boxes` 先删后加、有 `seal_boxes` 时 `seal` 按改完的章框判，见上面"局部处理"的"合成"。
 - **预览的 `boxes`**：`imageops.BoxesOn`，换算同"版本对比"的 `Mark`（`imageedit.Geometry`）。
 - 实测（Apple M 系列，A4 300 dpi 彩色 2480×3508，整页去噪点、去底色、文字增强、锐化、亮度对比度、纠斜 1.5°，文字行已在缓存里）：不带框
   生成约 120 ms、预览约 58 ms；再加 4 种 7 个框约 175 ms、83 ms；4 种 6 个整页大小的框约 245 ms、118 ms。

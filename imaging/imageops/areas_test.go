@@ -186,6 +186,32 @@ func TestComposeBoxEdits(t *testing.T) {
 	if st.Photos == nil || len(st.Photos) != 0 || !reflect.DeepEqual(st.Seals, []imageedit.Box{s1}) || d.calls["layout"] != 0 {
 		t.Errorf("起点有框：%+v %+v %v", st.Photos, st.Seals, d.calls)
 	}
+	// 画了章框后印章增强按改完的章框判：起点 seals: []，[seal_boxes 加 1 个, seal] → applied、写进参数；找章测不了但画了框的同样
+	// applied（不带原因）；删光了是 nothing、不写进参数。
+	unavailable := &fakeDetector{seals: &imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: "连不上"}}
+	for _, c := range []struct {
+		name string
+		cur  imageedit.Settings
+		d    *fakeDetector
+		ops  string
+		i    int // seal 是第几个操作
+		want string
+		n    int
+	}{
+		{"起点 seals: []", imageedit.Settings{Seals: []imageedit.Box{}}, found(),
+			`[{"type":"seal_boxes","add":[{"x":5,"y":5,"w":50,"h":50}]},{"type":"seal","level":"medium"}]`, 1, StatusApplied, 1},
+		{"找章测不了、画了框", imageedit.Settings{}, unavailable,
+			`[{"type":"seal","level":"medium"},{"type":"seal_boxes","add":[{"x":5,"y":5,"w":50,"h":50}]}]`, 0, StatusApplied, 1},
+		{"删光了", imageedit.Settings{Seals: []imageedit.Box{s1}}, found(),
+			`[{"type":"seal","level":"large"},{"type":"seal_boxes","remove":[{"x":700,"y":900,"w":100,"h":100}]}]`, 0, StatusNothing, 0},
+	} {
+		st, res := compose(t, c.cur, c.ops, true, imagehdr.ColorColor, c.d)
+		i := c.i
+		if res[i].Status != c.want || res[i].Reason != "" || len(st.Seals) != c.n || st.Seals == nil ||
+			(c.want == StatusApplied) != (st.Seal != nil) {
+			t.Errorf("%s：%+v，seal %v，seals %+v", c.name, res, st.Seal, st.Seals)
+		}
+	}
 	// 不适用、超过上限。
 	_, res = compose(t, imageedit.Settings{}, `[{"type":"seal_boxes","add":[{"x":5,"y":5,"w":5,"h":5}]}]`, true, imagehdr.ColorGray, found())
 	st2, res2 := compose(t, imageedit.Settings{}, `[{"type":"photo_boxes","add":[{"x":5,"y":5,"w":5,"h":5}]}]`, true, imagehdr.ColorBW, found())
