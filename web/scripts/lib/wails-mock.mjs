@@ -28,8 +28,9 @@
 //      合成、检测、预览、保存、批量都是客户端的 Go 代码，上传真的发到 server）。系统对话框用 `setDevshellPicks(base, …)` 事先
 //      给路径；事件 imageedit:batch、imageedit:progress 也是壳发的（devshell 把壳发事件的地方注入成发到 `GET /__devshell/events`，
 //      这里收到后派给页面）。见文件末尾。
-//      例外（M22-3）：`installLocalOpsMock(page, presets)`（在 installImageOpsBridge 之后）在页面里模拟局部处理的预览——带 boxes 的
-//      四种操作和 photo_boxes、seal_boxes 不发给 devshell，其余的照常走真实现，结果里补上 areas、photos、seals 和 boxes（m22-local 用）。
+//      例外（M22-3）：`installLocalOpsMock(page, presets)`（在 installImageOpsBridge 之后）在页面里模拟改照片框、章框——photo_boxes、
+//      seal_boxes 不发给 devshell（预置的框不在真的参数里），其余的（含框选的四种操作）照常走真实现，结果里补上 photos、seals 和
+//      boxes 的那两项（m22-local 用）。
 // 3. 写法：
 //      import { installWailsMock, shellOrigin } from '../lib/wails-mock.mjs'
 //      init: (page) => installWailsMock(page, { serverUrl: 'http://192.168.1.10:9080' }, (scenario) => {
@@ -455,8 +456,8 @@ export async function installImageOpsBridge(page) {
 export async function installLocalOpsMock(page, presets = {}) {
   await page.evaluateOnNewDocument((presets) => {
     const shell = window.__shell
-    const AREA = ['text_enhance', 'despeckle', 'sharpen', 'adjust']
-    const isLocal = (op) => op.type === 'photo_boxes' || op.type === 'seal_boxes' || (AREA.includes(op.type) && Array.isArray(op.boxes))
+    // 框选的四种操作走 devshell 的真实现（客户端的合成、生成）；只有照片框、章框在这里模拟（预置的框不在真的参数里）。
+    const isLocal = (op) => op.type === 'photo_boxes' || op.type === 'seal_boxes'
     const invalid = (message) => {
       throw { kind: 'invalid_request', code: 'invalid_ops', message }
     }
@@ -474,7 +475,6 @@ export async function installLocalOpsMock(page, presets = {}) {
       if (preset.seals) before.seals = preset.seals.map(box)
       let photos = preset.photos ? preset.photos.map(box) : (after.photos ?? null)
       let seals = preset.seals ? preset.seals.map(box) : (after.seals ?? null)
-      const areas = JSON.parse(JSON.stringify(after.areas ?? {}))
       const W = res.preview.output_width
       const H = res.preview.output_height
       const inside = (b) => b.w > 0 && b.h > 0 && b.x >= 0 && b.y >= 0 && b.x + b.w <= W && b.y + b.h <= H
@@ -485,7 +485,7 @@ export async function installLocalOpsMock(page, presets = {}) {
           results.push(res.results[j++])
           continue
         }
-        if (op.type === 'photo_boxes' || op.type === 'seal_boxes') {
+        {
           const add = (op.add ?? []).map(box)
           const remove = op.remove ?? []
           if (!add.length && !remove.length) invalid('photo_boxes、seal_boxes 至少要有一个框')
@@ -499,25 +499,16 @@ export async function installLocalOpsMock(page, presets = {}) {
             if (next.length > 20) invalid('章框最多 20 个')
             seals = next
           }
-        } else {
-          const list = op.boxes.map(box)
-          if (!list.length || !list.every(inside)) invalid('框选的框出了看到的图')
-          const extra = op.type === 'adjust' ? { brightness: op.brightness, contrast: op.contrast } : { level: op.level }
-          areas[op.type] = [...(areas[op.type] ?? []), ...list.map((b) => ({ ...b, ...extra }))]
         }
         results.push({ status: 'applied', value: null })
       }
-      for (const k of Object.keys(areas)) if (!areas[k]?.length) delete areas[k]
-      if (Object.values(areas).reduce((n, v) => n + v.length, 0) > 30) invalid('框选的框四种合起来最多 30 个')
-      if (Object.keys(areas).length) after.areas = areas
-      else delete after.areas
       if (photos) after.photos = photos
       if (seals) after.seals = seals
       const pb = (b) => ({ box: { x: b.x, y: b.y, w: b.w, h: b.h }, mark: mark(b) })
       const boxes = {
         photos: (after.photos ?? []).map(pb),
         seals: (after.seals ?? []).map(pb),
-        areas: AREA.flatMap((t) => (areas[t] ?? []).map((a) => ({ ...pb(a), type: t, ...(t === 'adjust' ? { brightness: a.brightness, contrast: a.contrast } : { level: a.level }) }))),
+        areas: res.boxes?.areas ?? [],
       }
       return { ...res, changed: res.changed || ops.some(isLocal), settings_before: before, settings_after: after, results, boxes }
     }

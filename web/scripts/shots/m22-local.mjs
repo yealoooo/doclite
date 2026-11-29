@@ -4,9 +4,9 @@
 //   cd client && go run ./cmd/devshell -web http://127.0.0.1:<vite 端口> -listen 127.0.0.1:<端口> -cache <临时目录>
 //   INIT_ADMIN_PASSWORD=<管理员密码> npm run screenshots -- --spec scripts/shots/m22-local.mjs --base http://127.0.0.1:<devshell 的端口>
 //
-// 前端地址是 devshell（壳模式）。修图的桥命令照 m12 经 devshell 走客户端的真实现，只有局部处理的预览在页面里模拟
-// （scripts/lib/wails-mock.mjs 的 installLocalOpsMock：带 boxes 的四种操作和 photo_boxes、seal_boxes 不发给 devshell，结果里补上
-// areas、photos、seals 和预览的 boxes；几何当作不变，所以这里用到它们时前面不转角、不裁）。截图时的能力列表 ALL_CAPABILITIES 里有
+// 前端地址是 devshell（壳模式）。修图的桥命令照 m12 经 devshell 走客户端的真实现（框选的四种操作也是：合成、生成、预览的 boxes 都是
+// 客户端的 Go 代码），只有改照片框、章框在页面里模拟（scripts/lib/wails-mock.mjs 的 installLocalOpsMock：photo_boxes、seal_boxes
+// 不发给 devshell，结果里补上 photos、seals 和预览的 boxes 的那两项；几何当作不变，所以这里用到它们时前面不转角、不裁）。截图时的能力列表 ALL_CAPABILITIES 里有
 // imageops6，最后一张用 BEFORE_IMAGEOPS6 看旧客户端。要先有 `npm run seed` 的 DEMO-A 和演示账号（demo_scanner，密码 demo123456）。
 // 脚本在 DEMO-A 根下建「截图验证 M22-3 局部处理 <时间>」传 4 页：L_01 是端正的彩色页（红头、右下角有红章），模拟里当作当前版本已经有
 // 两个照片框、一个章框；L_02 同样的页（没有预置的框）；L_03 同样的页、在页面之外用 devshell 的 imageops_save 存出 v2（去底色），
