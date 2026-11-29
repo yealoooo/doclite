@@ -47,6 +47,8 @@ const props = defineProps<{
   /** 看到的这一版全尺寸的宽高（marks 的坐标系）。 */
   fullWidth?: number
   fullHeight?: number
+  /** 顶上留出这么多屏幕像素（框选时的说明条盖在上面，图和框上的标签放在它下面；M22-4）。 */
+  topInset?: number
 }>()
 
 const emit = defineEmits<{
@@ -84,11 +86,12 @@ function size() {
 
 function fit() {
   const { w, h } = size()
+  const top = props.topInset ?? 0
   if (!w || !h || !props.width || !props.height) return
-  const k = Math.max(MIN, Math.min((w - PAD * 2) / props.width, (h - PAD * 2) / props.height))
+  const k = Math.max(MIN, Math.min((w - PAD * 2) / props.width, (h - top - PAD * 2) / props.height))
   s.value = k
   tx.value = (w - props.width * k) / 2
-  ty.value = (h - props.height * k) / 2
+  ty.value = top + (h - top - props.height * k) / 2
   fitted.value = true
 }
 
@@ -115,12 +118,13 @@ function zoomOut() {
 function focusRect(r: StageRect) {
   const { w, h } = size()
   if (!w || !h || !props.width || !props.height) return
-  const fitScale = Math.min((w - PAD * 2) / props.width, (h - PAD * 2) / props.height)
-  const want = Math.min((w - PAD * 2) / focusSpan(r.w, props.width), (h - PAD * 2) / focusSpan(r.h, props.width))
+  const top = props.topInset ?? 0
+  const fitScale = Math.min((w - PAD * 2) / props.width, (h - top - PAD * 2) / props.height)
+  const want = Math.min((w - PAD * 2) / focusSpan(r.w, props.width), (h - top - PAD * 2) / focusSpan(r.h, props.width))
   const next = Math.max(MIN, Math.min(MAX, Math.max(want, fitScale)))
   s.value = next
   tx.value = w / 2 - (r.x + r.w / 2) * next
-  ty.value = h / 2 - (r.y + r.h / 2) * next
+  ty.value = top + (h - top) / 2 - (r.y + r.h / 2) * next
   fitted.value = false
 }
 
@@ -150,6 +154,13 @@ watch(
     s.value = Math.max(MIN, Math.min(MAX, (s.value * old[0]) / (w || 1)))
     tx.value = bw / 2 - cx * props.width * s.value
     ty.value = bh / 2 - cy * props.height * s.value
+  },
+)
+// 进出框选（说明条出现、消失）：适合窗口时重新适合，让图让开说明条。
+watch(
+  () => props.topInset ?? 0,
+  () => {
+    if (fitted.value) fit()
   },
 )
 watch(s, (v) => emit('scale', v), { immediate: true })

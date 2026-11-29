@@ -45,6 +45,9 @@ const frameTag = computed(() => {
   return after?.binarize && !after.whiten ? '照片 · 用网点' : '照片 · 不拉白'
 })
 
+/** 框选时顶上的说明条（top-3、最多两行）占的高度：图和框上的标签放在它下面（M22-4：整页的照片框的标签原来被它盖住、✕ 点不到）。 */
+const FRAME_BAR_INSET = 72
+
 const stage = ref<InstanceType<typeof EditStage> | null>(null)
 const scale = ref(1)
 /** 相对全尺寸的显示比例。 */
@@ -93,6 +96,7 @@ watch(
       :marks="ed.versionMarks.value"
       :full-width="ed.display.value?.output_width ?? 0"
       :full-height="ed.display.value?.output_height ?? 0"
+      :top-inset="ed.frame.value ? FRAME_BAR_INSET : 0"
       @update:crop="(r) => (ed.cropRect.value = r)"
       @add-box="ed.addBox"
       @update-box="ed.updateBox"

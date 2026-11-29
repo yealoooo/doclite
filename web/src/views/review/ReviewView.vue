@@ -736,7 +736,7 @@ function requestApprove() {
   // M22-2：滑动、洋葱皮、差异里当前版没有完整显示，先切回并排，再按一次才通过。
   if (compareNotSide.value) {
     compareMode.value = 'side'
-    toast.info('已切回并排：当前版完整显示时才能通过，再按一次 A', { id: 'compare-approve' })
+    toast.info('当前版完整显示时才能通过，再按一次 A', { id: 'compare-approve', position: 'bottom-center' }) // 放在下面、一行：顶上中间是对比的几种看法，两行时会压住"驳回""通过"（M22-4）
     return
   }
   if (needCoverConfirm()) {
