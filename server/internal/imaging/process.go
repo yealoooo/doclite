@@ -22,7 +22,7 @@ import (
 //
 // 请求 multipart/form-data，字段按顺序各最多一次：
 //
-//	settings  可选，JSON 对象（同 edit_ops.settings，≤ 4 KiB）：原图现在的参数，不带就是从原图开始
+//	settings  可选，JSON 对象（同 edit_ops.settings，≤ 32 KiB，M22-1 起；原来 4 KiB）：原图现在的参数，不带就是从原图开始
 //	ops       必填，JSON 数组（client/BRIDGE.md 的"操作 Op"，最多 50 个，≤ 16 KiB）：要做的操作，可以是 []
 //	image     必填，最后：原图（格式、大小、像素上限同上传）
 //
@@ -30,7 +30,7 @@ import (
 
 // processForm 是处理请求的字段。
 var processForm = form{what: "处理", fields: []textField{
-	{name: "settings", optional: true, max: 4 << 10},
+	{name: "settings", optional: true, max: 32 << 10},
 	{name: "ops", max: 16 << 10},
 }, hint: "字段应依次为 settings（可选）、ops、image，各最多一次"}
 

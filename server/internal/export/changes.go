@@ -142,7 +142,7 @@ func (s *Service) changesIn(ctx context.Context, q db.Querier, t *taskRow) (*Cha
 		return nil, err
 	}
 	for _, p := range pages {
-		if sn := snaps[p.FileID]; sn != nil {
+		if sn, ok := snaps[p.FileID]; ok {
 			p.VersionNow = sn.VersionNo
 		}
 	}

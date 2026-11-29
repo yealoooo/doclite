@@ -358,7 +358,7 @@ func TestImagingProcessErrors(t *testing.T) {
 	}{
 		{"参数取值不对", `{"rotate":45}`, `[]`, "settings"},
 		{"参数不是对象", `[1]`, `[]`, "settings"},
-		{"参数超过 4 KiB", `{"rotate":0` + strings.Repeat(" ", 4096) + `}`, `[]`, "settings"},
+		{"参数超过 32 KiB", `{"rotate":0` + strings.Repeat(" ", 32<<10) + `}`, `[]`, "settings"},
 		{"参数里的框出了图", `{"crop":{"x":0,"y":0,"w":5000,"h":10,"mode":"cut"}}`, `[]`, "settings"},
 		{"操作不是数组", "", `{}`, "ops"},
 		{"不认识的操作", "", `[{"type":"zoom"}]`, "ops"},
@@ -370,6 +370,10 @@ func TestImagingProcessErrors(t *testing.T) {
 		if !bytes.Contains(res.Body, []byte(`"details":{"field":"`+tc.field+`"}`)) {
 			t.Errorf("%s：%s", tc.name, res.Body)
 		}
+	}
+	// 参数超过 4 KiB、不到 32 KiB 照收（M22-1）。
+	if got := decodeProcessed(t, processReq(c, `{"rotate":90`+strings.Repeat(" ", 8<<10)+`}`, `[]`, stamp)); !strings.Contains(string(got.EditOps), `"rotate":90`) {
+		t.Errorf("8 KiB 的参数：%s", got.EditOps)
 	}
 
 	// 字段：缺、顺序不对、重复、多余、不是 multipart。settings 可以不带（上面已经有）。

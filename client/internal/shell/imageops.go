@@ -783,18 +783,19 @@ func (s *Shell) opsSave(fid string, expected int64, ops []imageops.Op) (*OpsSave
 		out.ElapsedMS = time.Since(started).Milliseconds()
 		return out, nil
 	}
-	st, _, err := s.opsCompose(pg, ops)
+	st, results, err := s.opsCompose(pg, ops)
 	if err != nil {
 		return nil, err
 	}
+	steps := imageops.Steps(ops, results) // 处理记录（M22-1）
 	if imageedit.Same(pg.before, st) {
-		if raw, err := imageedit.EditOps(st, ""); err == nil {
+		if raw, err := imageedit.EditOpsSteps(st, steps, ""); err == nil {
 			out.EditOps = raw
 		}
 		out.ElapsedMS = time.Since(started).Milliseconds()
 		return out, nil
 	}
-	saved, err := s.editSave(s.proxy.Server(), fid, pg.base, expected, st, "")
+	saved, err := s.editSave(s.proxy.Server(), fid, pg.base, expected, st, steps, "")
 	if err != nil {
 		return nil, err
 	}

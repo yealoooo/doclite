@@ -331,8 +331,10 @@ func TestOpsInplace(t *testing.T) {
 	dir := t.TempDir()
 	e := newExecutor(t, f, dir, nil, nil)
 	defer e.Shutdown()
+	// 没有 current：手画的擦除框哪页都不做，处理记录里也没有它（M22-1）。
 	st, err := e.StartOps(OpsStart{ProjectID: projectID, Label: "盒 001", Sources: []Source{{FileID: a}, {FileID: same}},
-		Ops: opList(t, `[{"type":"deskew"}]`), Dest: Dest{Type: DestInplace}})
+		Ops:  opList(t, `[{"type":"deskew"},{"type":"erase","boxes":[{"x":10,"y":10,"w":20,"h":20}]},{"type":"grayscale"}]`),
+		Dest: Dest{Type: DestInplace}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,6 +343,14 @@ func TestOpsInplace(t *testing.T) {
 	if st.State != StateFinished || pa.State != PageDone || pa.After == nil || pa.After.VersionNo != 2 || pa.Output != nil ||
 		ps.State != PageSkipped || *ps.Reason != ReasonUnchanged || st.Dest.Type != DestInplace || st.OpList == nil {
 		t.Fatalf("原位置：%+v %+v", pa, ps)
+	}
+	var ops struct {
+		Steps   json.RawMessage `json:"steps"`
+		BatchID string          `json:"batch_id"`
+	}
+	if json.Unmarshal([]byte(f.files[a].edits[0]["edit_ops"]), &ops) != nil || ops.BatchID != st.BatchID ||
+		string(ops.Steps) != `[{"type":"deskew","status":"applied"},{"type":"grayscale","status":"not_applicable"}]` {
+		t.Fatalf("处理记录：%s", f.files[a].edits[0]["edit_ops"])
 	}
 	if files, _ := filepath.Glob(filepath.Join(dir, "*.json")); len(files) != 1 {
 		t.Fatalf("原位置的批次要存盘：%v", files)

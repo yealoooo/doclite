@@ -35,15 +35,19 @@ import (
 // EditForm 是修图请求里的两个文本字段。
 type EditForm struct {
 	ExpectedVersionNo int
-	// EditOps 是 edit_ops 原文：JSON 对象，有 settings 对象（里面的内容 server 不解释）；≤ 4 KiB 由 multipart 文本字段的
-	// 上限保证（file.Service.ReceiveForm，超过 400）。
+	// EditOps 是 edit_ops 原文：JSON 对象，有 settings 对象（里面的内容 server 不解释）；≤ maxEditOpsBytes 由 multipart
+	// 文本字段的上限保证（file.Service.ReceiveForm，超过 400）。
 	EditOps []byte
 	// BatchID 是 edit_ops.batch_id（批量处理时有，日志里带上）；没有为 nil。
 	BatchID any
 }
 
+// maxEditOpsBytes 是 edit_ops 的上限（M22-1 从 4 KiB 放到 32 KiB，用户 2026-11-28：客户端另记处理记录 steps，
+// M22-3 起参数里还有局部处理的框）。
+const maxEditOpsBytes = 32 << 10
+
 // editFields 是修图请求在 content_sha256 之前的必填文本字段（按顺序）。
-var editFields = []string{"expected_version_no", "edit_ops"}
+var editFields = []file.TextField{{Name: "expected_version_no"}, {Name: "edit_ops", Max: maxEditOpsBytes}}
 
 // parseEditForm 检查修图请求的两个文本字段（参数 400）。
 func parseEditForm(v map[string]string) (EditForm, error) {

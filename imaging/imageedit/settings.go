@@ -339,11 +339,23 @@ func (st Settings) OutputSize(w, h int) (int, int) {
 }
 
 // EditOps 组出上传时的 edit_ops：`{"engine","settings","batch_id"?}`（requirements 5.12）。settings 是校验过的、
-// 规整后的写法（没开的项不写）。
-func EditOps(st Settings, batchID string) ([]byte, error) {
+// 规整后的写法（没开的项不写）。带处理记录的用 [EditOpsSteps]。
+func EditOps(st Settings, batchID string) ([]byte, error) { return EditOpsSteps(st, nil, batchID) }
+
+// Step 是处理记录 edit_ops.steps 的一项（M22-1，requirements 5.12"处理记录和版本对比"）：操作的种类（client/BRIDGE.md 的
+// Op.type）和结果（applied、nothing、not_applicable、unavailable），不带坐标——位置从这一版和上一版的 settings 比出来。
+// 由 imageops.Steps 给。
+type Step struct {
+	Type   string `json:"type"`
+	Status string `json:"status"`
+}
+
+// EditOpsSteps 同 [EditOps]，另带处理记录：`{"engine","settings","steps"?,"batch_id"?}`；steps 为空不写。
+func EditOpsSteps(st Settings, steps []Step, batchID string) ([]byte, error) {
 	return json.Marshal(struct {
 		Engine   string   `json:"engine"`
 		Settings Settings `json:"settings"`
+		Steps    []Step   `json:"steps,omitempty"`
 		BatchID  string   `json:"batch_id,omitempty"`
-	}{Engine, st, batchID})
+	}{Engine, st, steps, batchID})
 }

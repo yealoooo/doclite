@@ -83,11 +83,11 @@ func (s *Service) create(ctx context.Context, userID, projectID uuid.UUID, req *
 	rows := make([]taskFileRow, 0, len(fileIDs))
 	for _, it := range readyItems {
 		for i, fid := range it.FileIDs { // 按页号排好了：页号重排成 1..n
-			snap := snaps[fid]
-			if snap == nil {
+			snap, ok := snaps[fid]
+			if !ok {
 				return uuid.Nil, errInternal("文件 %s 没有快照", fid)
 			}
-			rows = append(rows, taskFileRow{ItemID: it.ID, FileID: fid, SnapshotID: snap.ID, PageNo: i + 1})
+			rows = append(rows, taskFileRow{ItemID: it.ID, FileID: fid, SnapshotID: snap.SnapshotID, PageNo: i + 1})
 		}
 	}
 

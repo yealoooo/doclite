@@ -327,8 +327,9 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
 
   `auto` 只用来在界面上显示"自动"（角度、框记成具体数值）。不认识的键、取值不对是 `invalid_request`、code `invalid_settings`。
   壳组 edit_ops 时写规整后的 settings：没开的项不写（`erase: []`、`adjust` 两项都是 0、`grayscale: false`、`spine: false`、`dy` 全是 0 的 `dewarp`
-  都不写；`seals: []`、`photos: []` 照写，它们和不写意思不一样）。edit_ops 整个不超过 4 KiB（server 的上限）：30 个擦除框加 200 个点的网格、20 个章框、
-  4 个照片框也放得下（都写满、坐标 4 位数、带 batch_id 是 4095 字节；照片框的个数上限就是按这个定的，第 5 个就超了，M21-3）。
+  都不写；`seals: []`、`photos: []` 照写，它们和不写意思不一样）。edit_ops 整个不超过 32 KiB（server 的上限，M22-1 起；原来 4 KiB）：30 个擦除框
+  加 200 个点的网格、20 个章框、4 个照片框都写满（坐标 4 位数、带 batch_id）是 4095 字节，再带 50 项处理记录约 6.6 KB（照片框的个数上限 4 是
+  按原来的 4 KiB 定的，M21-3）。
 
 **预览** `imageedit_preview`：
 
@@ -364,9 +365,9 @@ EditPreview = {
 
 - 壳从原图全尺寸解码 → 生成 → 编码 → sha256 → 封面（同上传的规则，生成不了就不带）→ 带会话 multipart
   `POST /api/files/{fileId}/edit`，字段按序：`expected_version_no`（就是 `expectedVersionNo`，打开时的当前版本号）、`edit_ops`
-  （壳组：`{"engine":"doclite-client/3","settings":<校验、规整后的 settings>,"batch_id"?}`，没开的项不写；engine 是算法版本，
+  （壳组：`{"engine":"doclite-client/3","settings":<校验、规整后的 settings>,"steps"?,"batch_id"?}`，没开的项不写；engine 是算法版本，
   M18-4a 改了背景白化、去噪点的纸色，从 `doclite-client/1` 换成 `/2`；M21-3 改了书脊阴影、文字增强、去噪点，换成 `/3`；界面和
-  server 都不解释它）、`content_sha256`、
+  server 都不解释它；`steps` 是处理记录，只有 `imageops_save` 和按操作列表的批量写，见"图像处理的操作"的"处理记录"）、`content_sha256`、
   `cover`（可选）、`file`（文件名 `v.<jpg|png|tif>`）；
 - server 不收封面（400 `invalid_cover`）时去掉封面重传一次；server 的其他拒绝不重试，原样放进 `error`（例如 409 `conflict`
   "这一页已经有新版本（v3），请重新打开再修"），什么都没存；
@@ -1160,7 +1161,15 @@ OpsPreview = {
 ```
 
 **保存一页** `imageops_save`：合成（重读当前版本；版本号不是 `expectedVersionNo` 时不合成，返回 `error` 409 `conflict` 的样子，同 server 的）
-→ 同 `imageedit_save`。`changed: false` 时什么都不传，`result`、`error` 都是 null。进度事件同 `imageedit:progress`。
+→ 同 `imageedit_save`，edit_ops 另带处理记录 `steps`（见下）。`changed: false` 时什么都不传，`result`、`error` 都是 null（`edit_ops` 照样是
+合成出来的那份）。进度事件同 `imageedit:progress`。
+
+**处理记录**（M22-1，requirements 5.12"处理记录和版本对比"）：存成 edit 新版本时（`imageops_save`、批量的 `inplace`）edit_ops 里写
+`steps: [{type, status}]`——这一次按先后做了哪几步、每步的结果：`type` 是操作的种类（`Op.type`），`status` 是合成给的结果（`applied`、
+`nothing`、`not_applicable`、`unavailable`，不带原因和值）。同一种操作合成一项（位置按第一次、结果按最后一次）；这一页跳过的【手动】操作
+（批量里不是 `current` 的页）不记；没有一项时不写。不带坐标：位置从这一版和它的上一版（`parent_snapshot_id`）的 settings 比出来。
+`folder`、`local` 的去向不写（新文件的 v1 是 original，没有 edit_ops）；旧的 `imageedit_save`、`imageedit_batch_start` 不写。
+读 edit_ops 的一方只认自己要的键（settings、batch_id），多出 `steps` 照常。
 
 **批量** `imageops_batch_start`：`sources` 1–2000 个；`current` 是 `sources` 里的下标——**带【手动】的操作只对它生效**，其他页跳过这些操作
 （`current` 为 null 时所有页都跳过）。同一时间只跑一批（和 `imageedit_batch_start` 共用一个执行器、同一个 `busy`），同时最多 2 页。

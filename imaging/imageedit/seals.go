@@ -28,7 +28,7 @@ import (
 // SealBox 是一个章框（settings.seals 的一项）：写法见 [Box]。
 type SealBox = Box
 
-// MaxSeals 是章框的个数上限（edit_ops ≤ 4 KiB）。
+// MaxSeals 是章框的个数上限（M19-3 按 edit_ops ≤ 4 KiB 定的；M22-1 起上限是 32 KiB）。
 const MaxSeals = 20
 
 // validSeals 校验 settings.seals：最多 MaxSeals 个，x、y 不是负数，宽高大于 0（超出图的生成时不算，这里不查）。

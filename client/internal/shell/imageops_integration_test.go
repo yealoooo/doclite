@@ -295,6 +295,9 @@ func TestIntegrationImageOps(t *testing.T) {
 	type snap struct {
 		VersionNo    int64  `json:"version_no"`
 		SnapshotType string `json:"snapshot_type"`
+		EditOps      struct {
+			Steps json.RawMessage `json:"steps"`
+		} `json:"edit_ops"`
 	}
 	current := func(fid string) snap {
 		t.Helper()
@@ -339,8 +342,9 @@ func TestIntegrationImageOps(t *testing.T) {
 		}
 		save = invoke("imageops_save", map[string]any{"fileId": pageIDs[0], "expectedVersionNo": 1,
 			"ops": []map[string]any{{"type": "despeckle", "level": "small"}}}).(*OpsSaveOutcome)
-		if save.Error != nil || !save.Changed || current(pageIDs[0]).VersionNo != 2 {
-			t.Fatalf("单页保存：%+v", save)
+		if cur := current(pageIDs[0]); save.Error != nil || !save.Changed || cur.VersionNo != 2 ||
+			string(cur.EditOps.Steps) != `[{"type":"despeckle","status":"applied"}]` {
+			t.Fatalf("单页保存：%+v，处理记录 %s", save, cur.EditOps.Steps)
 		}
 		same := invoke("imageops_save", map[string]any{"fileId": pageIDs[0], "expectedVersionNo": 2,
 			"ops": []map[string]any{{"type": "despeckle", "level": "small"}}}).(*OpsSaveOutcome)
@@ -354,9 +358,11 @@ func TestIntegrationImageOps(t *testing.T) {
 		}
 		for i, fid := range pageIDs {
 			cur := current(fid)
+			// 没有 current：手画的擦除框哪页都不做，处理记录里也没有（M22-1）。
 			if p := st.Pages[i]; cur.SnapshotType != "edit" || p.After == nil || p.After.VersionNo != cur.VersionNo ||
-				p.Settings.Rotate != 90 || len(p.Settings.Erase) != 0 || (i == 0) != (p.Settings.Despeckle != nil) {
-				t.Errorf("第 %d 页：%+v，当前 %+v", i+1, p, cur)
+				p.Settings.Rotate != 90 || len(p.Settings.Erase) != 0 || (i == 0) != (p.Settings.Despeckle != nil) ||
+				string(cur.EditOps.Steps) != `[{"type":"rotate","status":"applied"},{"type":"whiten","status":"applied"}]` {
+				t.Errorf("第 %d 页：%+v，当前 %+v，处理记录 %s", i+1, p, cur, cur.EditOps.Steps)
 			}
 		}
 		invoke("imageedit_batch_undo", map[string]any{"batchId": st.BatchID})

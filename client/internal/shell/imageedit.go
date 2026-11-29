@@ -255,7 +255,7 @@ func (s *Shell) registerImageEditCommands() {
 		}
 		defer s.edit.saving.Store(false)
 		// 不跟页面的调用一起取消（同重扫件）：生成、上传都做完，页面重载了也不丢。
-		out, err := s.editSave(server, fid, sid, a.ExpectedVersionNo, st, batch)
+		out, err := s.editSave(server, fid, sid, a.ExpectedVersionNo, st, nil, batch)
 		if err != nil {
 			s.log.Info("修图没有保存", "file_id", fid, "reason", err)
 			return nil, editError(err)
@@ -497,14 +497,15 @@ func (s *Shell) servePreview(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// editSave 是保存：取原图 → 生成、编码、封面 → sha256 → 上传。返回的 error 是本机这一侧做不了（给页面的错误）；
-// server 的回答在结果里。
-func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.Settings, batch string) (*EditSaveOutcome, error) {
+// editSave 是保存：取原图 → 生成、编码、封面 → sha256 → 上传。steps 是处理记录（M22-1，imageops_save 才有；旧界面的
+// imageedit_save 是 nil）。返回的 error 是本机这一侧做不了（给页面的错误）；server 的回答在结果里。
+func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.Settings, steps []imageedit.Step,
+	batch string) (*EditSaveOutcome, error) {
 	started := time.Now()
 	progress := func(phase string, sent, size int64) {
 		s.emitEdit("imageedit:progress", map[string]any{"file_id": fid, "phase": phase, "sent": sent, "size": size})
 	}
-	ops, err := imageedit.EditOps(st, batch)
+	ops, err := imageedit.EditOpsSteps(st, steps, batch)
 	if err != nil {
 		return nil, err
 	}

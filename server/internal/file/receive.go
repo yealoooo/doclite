@@ -12,7 +12,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,23 +28,37 @@ import (
 //	cover           可选，文件：客户端生成的封面 JPEG，≤ 256 KiB
 //	file            必填，文件，最后一个：原图，≤ MAX_UPLOAD_BYTES
 //
-// 不是 multipart、缺字段、顺序不对、重复、多余、文本 > 4 KiB、请求体不完整或 60 秒收不到数据 → 400 invalid_input；
+// 不是 multipart、缺字段、顺序不对、重复、多余、文本超过上限（一般 4 KiB）、请求体不完整或 60 秒收不到数据 → 400 invalid_input；
 // 原图超限 413；封面超过 256 KiB 400 invalid_cover；sha 对不上 400 checksum_mismatch。
 // 各部分的 Content-Type 不看（格式按魔数识别）。
 //
-// 修图（requirements 5.12）的请求把 file_name 换成两个必填文本字段 expected_version_no、edit_ops，其余相同
-// （[Service.ReceiveForm]）。
+// 修图（requirements 5.12）的请求把 file_name 换成两个必填文本字段 expected_version_no、edit_ops（≤ 32 KiB，M22-1），
+// 其余相同（[Service.ReceiveForm]）。
 
 // 上限。
 const (
 	MaxCoverBytes = 256 << 10
-	maxTextBytes  = 4 << 10
+	// maxTextBytes 是文本字段默认的上限（[TextField] 可以另给）。
+	maxTextBytes = 4 << 10
 	// drainSlack：出错时最多读掉 MAX_UPLOAD_BYTES 再加这么多（封面、文本、multipart 的头和分隔线）。
 	drainSlack = 2 << 20
 )
 
 // tailFields 是各种请求共同的最后几个字段（前面是各自必填的文本字段）。
 var tailFields = []string{"content_sha256", "cover", "file"}
+
+// TextField 是请求最前面的一个必填文本字段（[Service.ReceiveForm]）：Max 是字节上限，0 是 4 KiB。
+type TextField struct {
+	Name string
+	Max  int
+}
+
+func (f TextField) max() int {
+	if f.Max > 0 {
+		return f.Max
+	}
+	return maxTextBytes
+}
 
 var shaPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -143,15 +156,19 @@ var errIdle = errors.New("上传的请求体超过 60 秒没有收到数据")
 //
 // 路由要套 [Service.UploadBody]（出错时先读完剩余的请求体再返回、空闲超时）。
 func (s *Service) Receive(r *http.Request) (*Upload, error) {
-	return s.ReceiveForm(r, []string{"file_name"}, nil)
+	return s.ReceiveForm(r, []TextField{{Name: "file_name"}}, nil)
 }
 
 // ReceiveForm 同 [Service.Receive]，最前面的必填文本字段是 lead（按顺序各一次）：file_name 按文件名规则校验、放进
 // Upload.FileName；别的原样交给 check。check 在收封面和原图之前调用（修图的检查顺序：参数 400、文件 404、版本 409
 // 在内容 400 之前，requirements 5.12），返回错误就不再往下收；为 nil 时不调。
-func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values map[string]string) error) (*Upload, error) {
-	order := append(slices.Clone(lead), tailFields...)
-	hint := "字段应依次为 " + strings.Join(lead, "、") + "、content_sha256（可选）、cover（可选）、file，每个最多一次"
+func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(values map[string]string) error) (*Upload, error) {
+	order := make([]string, 0, len(lead)+len(tailFields))
+	for _, f := range lead {
+		order = append(order, f.Name)
+	}
+	order = append(order, tailFields...)
+	hint := "字段应依次为 " + strings.Join(order[:len(lead)], "、") + "、content_sha256（可选）、cover（可选）、file，每个最多一次"
 	mr, err := r.MultipartReader()
 	if err != nil {
 		return nil, httpx.Invalid("上传要用 multipart/form-data（%s）", hint)
@@ -193,7 +210,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 		}
 		switch name {
 		case "file_name":
-			v, err := readText(part, name)
+			v, err := readText(part, name, lead[idx].max())
 			if err != nil {
 				return nil, err
 			}
@@ -202,7 +219,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 			}
 			u.FileName = v
 		case "content_sha256":
-			v, err := readText(part, name)
+			v, err := readText(part, name, maxTextBytes)
 			if err != nil {
 				return nil, err
 			}
@@ -229,8 +246,8 @@ func (s *Service) ReceiveForm(r *http.Request, lead []string, check func(values 
 				}
 				return nil, httpx.Invalid("file 后面不能再有字段：%s", hint)
 			}
-		default:
-			v, err := readText(part, name)
+		default: // lead 里的别的字段
+			v, err := readText(part, name, lead[idx].max())
 			if err != nil {
 				return nil, err
 			}
@@ -328,14 +345,14 @@ func (s *Service) spool(u *Upload, part io.Reader) error {
 	return nil
 }
 
-// readText 读 multipart 的一个文本字段（≤ 4 KiB、UTF-8；name 是字段名，写进错误里）。
-func readText(part io.Reader, name string) (string, error) {
-	data, err := io.ReadAll(io.LimitReader(part, maxTextBytes+1))
+// readText 读 multipart 的一个文本字段（≤ max 字节、UTF-8；name 是字段名，写进错误里）。
+func readText(part io.Reader, name string, max int) (string, error) {
+	data, err := io.ReadAll(io.LimitReader(part, int64(max)+1))
 	if err != nil {
 		return "", BodyError(err)
 	}
-	if len(data) > maxTextBytes {
-		return "", httpx.Invalid("字段 %s 太长（上限 4 KiB）", name)
+	if len(data) > max {
+		return "", httpx.Invalid("字段 %s 太长（上限 %s）", name, HumanBytes(int64(max)))
 	}
 	if !utf8.Valid(data) {
 		return "", httpx.Invalid("字段 %s 不是 UTF-8 文本", name)

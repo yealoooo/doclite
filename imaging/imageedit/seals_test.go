@@ -122,8 +122,9 @@ func TestSealsSettings(t *testing.T) {
 	}
 }
 
-// edit_ops ≤ 4 KiB（server 的上限）：每项都开到最多（30 个擦除框、200 个点的网格、20 个章框、MaxPhotos 个照片框，坐标 4 位数、带
-// batch_id）也放得下；再多一个照片框就放不下了（MaxPhotos 是这么定的，M21-3）。
+// edit_ops ≤ 32 KiB（server 的上限，M22-1 起；原来 4 KiB）：每项都开到最多（30 个擦除框、200 个点的网格、20 个章框、MaxPhotos
+// 个照片框，坐标 4 位数、带 batch_id），再带最长的处理记录（50 项）也远放得下；不带处理记录时仍在原来的 4 KiB 以内（M21-3 定
+// MaxPhotos 时的算法）。
 func TestEditOpsSize(t *testing.T) {
 	st := Settings{Rotate: 270, Deskew: &Deskew{Angle: -14.9, Auto: true}, Spine: true, Grayscale: true,
 		Crop:      &Crop{X: 1234, Y: 1234, W: 6789, H: 9876, Mode: CropFill, Auto: true},
@@ -139,23 +140,26 @@ func TestEditOpsSize(t *testing.T) {
 	for range MaxSeals {
 		st.Seals = append(st.Seals, SealBox{X: 9999, Y: 9999, W: 9999, H: 9999})
 	}
-	for range MaxPhotos + 1 {
+	for range MaxPhotos {
 		st.Photos = append(st.Photos, PhotoBox{X: 9999, Y: 9999, W: 9999, H: 9999})
 	}
 	const batch = "0199c3e0-0000-7000-8000-000000000000"
-	over, err := EditOps(st, batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	st.Photos = st.Photos[:MaxPhotos]
 	b, err := EditOps(st, batch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(b) > 4096 || len(over) <= 4096 {
-		t.Fatalf("edit_ops %d 字节（多一个照片框 %d 字节），应当正好放得下 MaxPhotos 个", len(b), len(over))
+	steps := make([]Step, 50) // imageops.MaxOps 项，最长的种类和结果
+	for i := range steps {
+		steps[i] = Step{Type: "text_enhance", Status: "not_applicable"}
 	}
-	t.Logf("edit_ops 最大约 %d 字节（多一个照片框 %d 字节）", len(b), len(over))
+	full, err := EditOpsSteps(st, steps, batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > 4<<10 || len(full) > 8<<10 {
+		t.Fatalf("edit_ops %d 字节、带处理记录 %d 字节", len(b), len(full))
+	}
+	t.Logf("edit_ops 最大约 %d 字节，带处理记录 %d 字节（上限 32 KiB）", len(b), len(full))
 }
 
 // 章框跟着几何走（M19-3）：旋转 90/180/270、纠斜、弯曲矫正、裁掉、涂白、几样一起，以及预览的缩小图上，换过去的框都包住红章的

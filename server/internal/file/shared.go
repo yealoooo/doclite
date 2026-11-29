@@ -207,24 +207,32 @@ WHERE s.file_id = $1 ORDER BY s.version_no DESC LIMIT 1`, fileID))
 	return s, err
 }
 
-// CurrentOf 是一批文件的当前快照（按 file_id）；没有快照的不在结果里。
-func CurrentOf(ctx context.Context, q db.Querier, fileIDs []uuid.UUID) (map[uuid.UUID]*Snapshot, error) {
-	out := map[uuid.UUID]*Snapshot{}
+// CurrentVersion 是一个文件的当前版本：快照 id 和版本号（[CurrentOf]）。
+type CurrentVersion struct {
+	SnapshotID uuid.UUID
+	VersionNo  int
+}
+
+// CurrentOf 是一批文件的当前版本（按 file_id）；没有快照的不在结果里。只取快照 id 和版本号：导出建任务、交付后变更一次
+// 查几万页，不读 edit_ops（≤ 32 KiB，M22-1）这些用不到的列。
+func CurrentOf(ctx context.Context, q db.Querier, fileIDs []uuid.UUID) (map[uuid.UUID]CurrentVersion, error) {
+	out := map[uuid.UUID]CurrentVersion{}
 	if len(fileIDs) == 0 {
 		return out, nil
 	}
-	rows, err := q.Query(ctx, `SELECT `+snapshotColumns+` FROM unnest($1::uuid[]) AS f(id)
-CROSS JOIN LATERAL (SELECT * FROM file_snapshots x WHERE x.file_id = f.id ORDER BY x.version_no DESC LIMIT 1) s`, fileIDs)
+	rows, err := q.Query(ctx, `SELECT f.id, s.id, s.version_no FROM unnest($1::uuid[]) AS f(id)
+CROSS JOIN LATERAL (SELECT x.id, x.version_no FROM file_snapshots x WHERE x.file_id = f.id ORDER BY x.version_no DESC LIMIT 1) s`, fileIDs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		s, err := scanSnapshot(rows)
-		if err != nil {
+		var fid uuid.UUID
+		var c CurrentVersion
+		if err := rows.Scan(&fid, &c.SnapshotID, &c.VersionNo); err != nil {
 			return nil, err
 		}
-		out[s.FileID] = s
+		out[fid] = c
 	}
 	return out, rows.Err()
 }

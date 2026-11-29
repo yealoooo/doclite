@@ -312,14 +312,16 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 		return st, nil
 	}
 	// unavailable：合成时测不了、跳过的操作（M19-6：找不了印章时的印章增强），这一页照常处理，记进 BatchPage.unavailable。
+	// steps：这一页的处理记录（M22-1），存到原位置时写进 edit_ops。
 	var unavailable []OpNote
+	var steps []imageedit.Step
 	if j.opList != nil {
 		// M17：按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
 		initial = imageops.Prelim(cur0, j.opList)
 		prepare = func(pv *imageedit.Preview) (imageedit.Settings, error) {
 			st, results, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
 				detector(key, pv.Detector()))
-			unavailable = unavailableOps(j.opList, results)
+			unavailable, steps = unavailableOps(j.opList, results), imageops.Steps(j.opList, results)
 			if err == nil && j.dest.Type == DestInplace && imageedit.Same(st, cur0) {
 				err = errUnchanged
 			}
@@ -337,7 +339,7 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 	}
 	p, err := e.cfg.Engine.Generate(ctx, path, initial, opt)
 	cancel()
-	out := e.deliver(j, cur, p, err, cover)
+	out := e.deliver(j, cur, p, err, cover, steps)
 	if out.state == PageDone || out.state == PageSkipped {
 		out.unavailable = unavailable
 	}
@@ -358,8 +360,8 @@ func unavailableOps(ops []imageops.Op, results []imageops.Result) []OpNote {
 	return out
 }
 
-// deliver 按生成的结果（err 是生成的错误）交出去：edit 新版本、新文件、本机文件。
-func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, err error, cover []byte) outcome {
+// deliver 按生成的结果（err 是生成的错误）交出去：edit 新版本（带处理记录 steps）、新文件、本机文件。
+func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, err error, cover []byte, steps []imageedit.Step) outcome {
 	if err != nil {
 		var ie *imageedit.Error
 		var oe *imageops.Error
@@ -393,7 +395,7 @@ func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, err e
 	case DestLocal:
 		return e.deliverLocal(j, p)
 	}
-	ops, err := imageedit.EditOps(p.Settings, j.batchID)
+	ops, err := imageedit.EditOpsSteps(p.Settings, steps, j.batchID)
 	if err != nil {
 		return failed("shell_internal", err.Error())
 	}

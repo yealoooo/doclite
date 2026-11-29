@@ -120,10 +120,10 @@ func TestImageEdit(t *testing.T) {
 	prefix := QueryValue[string](e.Env, `SELECT path_prefix FROM storage_profiles WHERE is_default`)
 	u := e.upload(e.box.ID, "u.tif") // 待分配
 
-	// 参数 400：版本号不是正整数、edit_ops 不是对象、没有 settings 对象、超过 4 KiB、有 jsonb 存不了的转义（\u0000、
+	// 参数 400：版本号不是正整数、edit_ops 不是对象、没有 settings 对象、超过 32 KiB、有 jsonb 存不了的转义（\u0000、
 	// 不成对的代理项）、缺字段、顺序不对。
 	for _, bad := range [][2]string{{"0", editOps}, {"x", editOps}, {"1", `[1]`}, {"1", `{"engine":"x"}`},
-		{"1", `{"settings":[1]}`}, {"1", `{"settings":{"note":"` + strings.Repeat("x", 4096) + `"}}`},
+		{"1", `{"settings":[1]}`}, {"1", `{"settings":{"note":"` + strings.Repeat("x", 32<<10) + `"}}`},
 		{"1", `{"settings":{"note":"a\u0000"}}`}, {"1", `{"settings":{"note":"\ud800x"}}`}, {"1", `{"settings":{},"x":"\udc00"}`}} {
 		editPage(e.scan, u.FileID, bad[0], bad[1], e.pngPage("bad"), nil).ExpectError(400, "invalid_input")
 	}
@@ -169,10 +169,12 @@ func TestImageEdit(t *testing.T) {
 	}
 
 	// 再修一次（批量，带 batch_id）：base 仍是 v1，parent 是 v2；不查重（内容和别的文件相同也收）；旧版本号 409。
+	// edit_ops 超过 4 KiB、不到 32 KiB 也收（M22-1：带处理记录 steps）。
 	other := e.upload(e.box.ID, "other.tif")
 	otherBytes := downloadSnapshot(t, e, other.FileID, 1)
-	r3 := Decode[rescanResponse](editPage(e.scan, u.FileID, "2", `{"settings":{"rotate":180,"note":"\\u0000 \ud83d\ude00"},"batch_id":"b-1"}`,
-		otherBytes, nil).Expect(201))
+	steps := strings.TrimSuffix(strings.Repeat(`{"type":"erase","status":"applied"},`, 600), ",")
+	r3 := Decode[rescanResponse](editPage(e.scan, u.FileID, "2",
+		`{"settings":{"rotate":180,"note":"\\u0000 \ud83d\ude00"},"steps":[`+steps+`],"batch_id":"b-1"}`, otherBytes, nil).Expect(201))
 	if s := e.snapOf(r3.SnapshotID); r3.VersionNo != 3 || s.Key != prefix+"IE/"+u.FileID.String()+"/v3.tif" || s.Cover != nil ||
 		!is(s.Base, u.SnapshotID) || !is(s.Parent, r2.SnapshotID) {
 		t.Fatalf("v3：%+v %+v", r3, s)
@@ -187,7 +189,8 @@ func TestImageEdit(t *testing.T) {
 	if len(ss) != 3 || ss[0].SnapshotType != "original" || ss[0].BaseSnapshotID != nil || ss[0].ParentSnapshotID != nil ||
 		ss[0].EditOps != nil || ss[0].Review != nil || ss[1].SnapshotType != "edit" || !is(ss[1].BaseSnapshotID, u.SnapshotID) ||
 		!is(ss[1].ParentSnapshotID, u.SnapshotID) || ss[1].EditOps["engine"] != "doclite-client/1" ||
-		!is(ss[2].BaseSnapshotID, u.SnapshotID) || !is(ss[2].ParentSnapshotID, r2.SnapshotID) || ss[2].EditOps["batch_id"] != "b-1" {
+		!is(ss[2].BaseSnapshotID, u.SnapshotID) || !is(ss[2].ParentSnapshotID, r2.SnapshotID) || ss[2].EditOps["batch_id"] != "b-1" ||
+		len(ss[2].EditOps["steps"].([]any)) != 600 {
 		t.Fatalf("snapshots：%+v", ss)
 	}
 	batch := Decode[struct {
