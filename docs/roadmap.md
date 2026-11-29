@@ -1253,3 +1253,45 @@
 - **验证**：逐字节对照（5519 条，有模型、没模型两遍）全部不变；新增的测试：彩色 JPEG 就地编和从 RGBA 编逐字节一样（各种宽高）、封面从 RGB 和 RGBA 生成一样、4:2:0、RGB、CMYK 的 JPEG 解码实际分配不超过估算、判断 RGB 的几种段的位置。独立审查：就地编在 1905 种宽高上逐字节一样、各种抽样因子的估算和实测一致；找出的 RGB 判断和 Go 不一致（SOF 之后的段、后面的 APP0 盖掉 JFIF）、没按 MCU 补齐、Linux 上测试读不出内存、原来就有的 CMYK 少算，都改了。
 - **发版前核对**（2026-11-25，main 65e117c）：server 完整测试通过（API 测试 442 s）；web 重新发布（0.1.0）、`client/bin/Doclite` 重编，打包的客户端 `--smoke`（后台模式、PAGES + 主流程五步，admin）32/32；测试 server 起在 29080（临时库 `doclite_test_<16 位>`、带版面模型，用完删库、删 S3 前缀），经 devshell（客户端的修图桥和切块）处理真实扫描件（原地读、上传时用中性文件名）：两张大蓝图、长折页各自切块（2.7–2.9 s、1.9 s）、打开编辑器（1.5–2.1 s）、预览去底色、保存纠斜 + 去底色（3.8–4.9 s）都成功，新版本尺寸不变；6 页普通扫描件批量去底色、黑白（自动）各 3 页全部 done，黑白存成 1 位 TIFF、照片是点。整个过程 devshell 进程常驻内存峰值 1.59 GB。没验证：Windows 上读内存（要用户在 Windows 上试）。
 - **遗留**：修图仍是整张放进内存算（分块处理要重写纠斜、去阴影等各步，图更大时再考虑）；8 GB 以下的电脑预算仍是 1.5–2 GiB，再大的图只能看不能修。第一个 SOS 之后的 APP0、Adobe 段（只有特意做的文件会放在那里）不看，这样的 RGB JPEG 封面的估算仍偏少（修图、切块有整张像素的那份兜着）。
+
+## M22 处理记录和版本对比（用户 2026-11-28；需求 5.12"处理记录和版本对比""局部处理"；Mockup `doclite-project/doclite-version-compare.html` 第 2 版）
+
+> 起因：用户要记录每次处理的区域、能高亮，加洋葱皮和左右对比不同版本（上一版 Tauri 做过，"期望可以做的更好"）。总控审查方案后提的五条用户都按建议定了（需求第 9 节 2026-11-28）。
+> **要点**：位置不另存，从前后两版的 settings 比出来；`edit_ops.steps` 只记先后和结果；对齐按参数换算（不做图像配准），不是同一张原图的只能手动对齐；差异是两版对齐、都转成黑白后比；局部处理不换引擎版本。
+> **先后**：M22-1 → M22-2 → M22-3 → M22-4。先做 M22-1，之后存的版本都有处理记录。
+> **发版**：M22-1 的 server 要和客户端一起换（或先换），旧 server 的 4 KiB 会挡住变大的 edit_ops；M22-3 发版时提高 `MIN_CLIENT_VERSION`（到带 `imageops6` 的客户端），server 一起换。M21 还没发版（VERSION 0.3.0），什么时候发由用户定。
+
+### [ ] M22-1 server + imaging + client：处理记录、放宽参数上限
+- **范围**：
+  - server：修图请求的 `edit_ops` 字段上限 4 → 32 KiB（`internal/file/receive.go` 的文本字段改成按字段给上限，别的字段照旧 4 KiB）；处理接口的 `settings` 4 → 32 KiB（`internal/imaging/process.go`）。不改表、不加接口。改 `review/edit.go` 里写着 4 KiB 的注释。
+  - imaging：从操作列表和每步结果算出 `steps`（同一种合成一步，位置按第一次、结果按最后一次；最多 50 项），`imageedit.EditOps` 带上它；单页保存、批量共用一份（`imageops`）。
+  - client：`imageops_save`、批量保存到原位置写 `steps`；保存成新文件、下载到本机不写（新文件的 v1 是 original，没有 edit_ops）；旧界面的 `imageedit_save` 不写。`client/BRIDGE.md` 改 edit_ops 的说明（32 KiB、`steps`），去掉各处"4 KiB"的算账（`photos` 的上限 M22-3 再改）。
+- **完成标志**：单元测试（steps 的合并、四种结果、撤销后不记；各项写满时 edit_ops 远小于 32 KiB）；API 测试 edit、imaging 两个模块（32 KiB 以内收、超过 400，`file_name` 等别的文本字段仍是 4 KiB）；client 测试；devshell 上单页保存一次、批量 3 页，`GET snapshots` 里有 `steps`；main 现在的客户端代码读带 `steps` 的版本照常（`imagebatch` 的测试）。
+- **独立审查**一轮（server 的上限是信任边界）。
+- **先读**：需求 5.6"请求"、5.12"版本怎么记""处理记录和版本对比"、5.14 处理接口；`client/BRIDGE.md`"图像处理的操作"（操作 Op、合成、预览结果）；`server/internal/file/receive.go`、`server/internal/imaging/process.go`、`imaging/imageedit/settings.go`（`EditOps`）、`imaging/imageops/`。
+
+### [ ] M22-2 client + web：对比、历史版本的记录和高亮、三处入口
+- **client**（能力 `imageops5`，命令名和结果写在 `client/BRIDGE.md`）：
+  - 一版的位置：和上一版（`parent_snapshot_id`）的 settings 比出加的、改的、去掉的，换到这一版输出图的坐标（擦除框在转正纠斜后的坐标、章框照片框在原图坐标、网格、裁掉的部分），带上 steps（没有的按参数推出）；恢复的版本给"恢复成 vN"和 vN 的位置。
+  - 两版对齐：同一张原图时给左边换到右边的换算（转角 + 纠斜 + 平移；展平过的另标"只能大致对上"）；不是同一张原图的说明没有。
+  - 差异：两版按总像素缩到约 400 万像素（大图用切块里合适的一层），左边按换算（含展平的网格）换到右边，都按自动黑白转成黑白再比；并成区域、去掉约 1 mm² 以下的、最多 50 处，每处给"可能是"（重叠的那一步 → 整页的那一步 → 没有记录的改动）和"看看有没有丢字"；整页的、摆正裁边的另列。算过的两版在这次运行里记住。
+- **web**：
+  - 现有的对比（`CompareViewer`、`useSnapshotCompare`）加滑动、洋葱皮、差异，按换算对齐（OpenSeadragon 6.1.1 的 `TiledImage.setRotation`、`setOpacity`、`setClip`）；"显示位置"开关；几步按版本分组；不是同一张原图的默认并排，洋葱皮里拖动、转角度手动对齐、"还原"，差异置灰。
+  - 编辑器的历史版本（`EditVersions`）：每版的几步，指着一步亮出位置、点一下放大过去，每版有"对比"。
+  - 审核台：已修图的页小条写"修过"和比上一版做了什么；C 打开对比（修过的默认上一版，第 2 轮起照旧上一轮）；在滑动、洋葱皮、差异里按通过先切回并排、提示再按一次。看原图的对比同样换成新的。
+- **完成标志**：单元测试（对齐的换算：转角、纠斜、展平、裁剪往返误差 ≤ 1 像素；差异在合成样本上：擦掉一块报"少了 · 擦除"、整页去底色不整页报、淡字被拉白报"看看有没有丢字"、两版一样没有差异）；截图脚本（对比的四种看法、历史版本的高亮、审核台修过的页和重扫的页、通过切回并排、看原图的对比）；在真实扫描件上（原地读、不进仓库）记差异的耗时（普通页、大蓝图、长折页）。
+- **先读**：需求 5.7、5.8"审核台""对比"、5.12"处理记录和版本对比"；Mockup 第 2 版；`web/src/components/viewer/CompareViewer.vue`、`web/src/composables/useSnapshotCompare.ts`、`web/src/components/imageedit/EditVersions.vue`、`web/src/views/review/ReviewView.vue`、`web/src/views/files/OriginalViewerDialog.vue`；`imaging/imageedit/`（几何：`batch.go` 的 Resettle、`dewarp.go`、`seals.go`）。
+
+### [ ] M22-3 imaging + client + web：局部处理（发版时提高最低客户端版本）
+- **动手前**把参数的写法（`areas` 的键名、上限、框边的过渡、照片框的新上限）给用户确认。
+- **imaging**：settings 加 `areas`（文字增强、去噪、锐化、亮度对比度的框，原图坐标，合起来最多 30 个）：框里的效果是整页的加上框的（档取大的，亮度对比度相加）；文字增强只加深框里的字行，去噪只去整个在框里的点，锐化、亮度对比度框边里侧约 2 mm 过渡。`photos` 上限 4 → 10。合成加框选的操作、手画和删照片框、章框的操作（参数里还没有时先照常找一次）。**没有 `areas` 的参数结果逐字节不变**，不换引擎版本。
+- **client**：能力 `imageops6`；批量里框选的框、手画和删掉的照片框章框只用于当前这一页。`client/BRIDGE.md`。
+- **web**：那一行上"整页 / 框选"、在图上画框；去底色、黑白那一行上画和删照片框，印章增强那一行上画和删章框；M22-2 的位置、差异把这些框画出来。
+- **完成标志**：逐字节对照（以前的参数全部不变）；框边看不出接缝（锐化、亮度对比度）；main 现在的客户端读带 `areas` 的版本报 `invalid_settings`；server 的处理接口收带 `areas` 的 settings；截图脚本（编辑器的三种）。
+- **发版时**：`MIN_CLIENT_VERSION` 提到带 `imageops6` 的客户端版本，server 一起换新版本（由用户定什么时候发）。
+- **先读**：需求 5.12"局部处理"、处理项的表；`imaging/imageedit/`（`settings.go`、`photos.go`、`seals.go`、`textenhance.go`、`cleanup.go`、`sharpen.go`）、`imaging/imageops/`；`client/BRIDGE.md`"合成""找印章""找照片"。
+
+### [ ] M22-4 验收清单、样本、截图
+- `docs/acceptance-checklist.md` 加 M22 的条目（处理记录、对比四种看法、对齐、重扫件手动对齐、差异、审核台规矩、局部处理三种、旧客户端）。
+- 真实扫描件上（原地读、不进仓库、结果只在会话临时目录）修几页再对比，逐处核对差异和"可能是"，给用户看汇总。
+- 截图脚本全过；完整测试（server、client、imaging）；web 发布、客户端重编、打包的客户端自检。
