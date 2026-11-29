@@ -1310,11 +1310,11 @@
 - **完成标志**：单元测试（对齐的换算：转角、纠斜、展平、裁剪往返误差 ≤ 1 像素；差异在合成样本上：擦掉一块报"少了 · 擦除"、整页去底色不整页报、淡字被拉白报"看看有没有丢字"、两版一样没有差异）；截图脚本（对比的四种看法、历史版本的高亮、审核台修过的页和重扫的页、通过切回并排、看原图的对比）；在真实扫描件上（原地读、不进仓库）记差异的耗时（普通页、大蓝图、长折页）。
 - **先读**：需求 5.7、5.8"审核台""对比"、5.12"处理记录和版本对比"；Mockup 第 2 版；`web/src/components/viewer/CompareViewer.vue`、`web/src/composables/useSnapshotCompare.ts`、`web/src/components/imageedit/EditVersions.vue`、`web/src/views/review/ReviewView.vue`、`web/src/views/files/OriginalViewerDialog.vue`；`imaging/imageedit/`（几何：`batch.go` 的 Resettle、`dewarp.go`、`seals.go`）。
 
-### [ ] M22-3 局部处理（发版时提高最低客户端版本）
+### [x] M22-3 局部处理（发版时提高最低客户端版本）
 参数的写法用户 2026-11-29 确认（需求 5.12"局部处理"、§9）；桥约定（`imageops6`：settings 的 `areas`、10 个 `photos`，四种操作带 `boxes`，
 `photo_boxes`、`seal_boxes`，预览结果的 `boxes`，处理记录和位置）先写进 `client/BRIDGE.md`，再分两块同时做。
 
-#### [ ] M22-3a imaging + client + server：局部处理的引擎、合成、预览的框
+#### [x] M22-3a imaging + client + server：局部处理的引擎、合成、预览的框（a3e847d、e447592）
 - **imaging**：settings 加 `areas`（校验、规整、原图坐标的换算）；文字增强、去噪点、锐化、亮度对比度按框做（效果、框边、范围见 BRIDGE"局部处理"）；
   `MaxPhotos` 4 → 10（找照片留前 10 个）。合成：四种操作带 `boxes`，`photo_boxes`、`seal_boxes`（叠完、找完之后按先后做；要找的同记下了
   背景白化 / 印章增强）；`Job.NeedsLayout` 跟着改。`steps`、`History`、`Compare`、`Explain`：areas 那一组的变化、两种新操作的位置和 cause。
@@ -1327,12 +1327,28 @@
 - **先读**：BRIDGE"图像处理的操作"（合成、局部处理、找印章、找照片、预览）、"版本对比"；`imaging/imageedit/`（`settings.go`、`photos.go`、
   `seals.go`、`textenhance.go`、`cleanup.go`、`sharpen.go`、`adjust.go`、`align.go`）、`imaging/imageops/`。
 
-#### [ ] M22-3b web：整页 / 框选、改照片框、改章框
+#### [x] M22-3b web：整页 / 框选、改照片框、改章框（788441c）
 - 文字增强、去噪、锐化那一行上"整页 / 框选"，选框选就在图上拖框（可以画多个，"好了"确认，"改范围"再改）；亮度对比度的框选一行带两个值。
 - 去底色、黑白那一行"照片框 n 个 · 改照片框"，印章增强那一行"章框 n 个 · 改章框"：框外压暗、框上有角柄（拖角改大小 = 删旧的加新的）、
   ✕ 删掉、空白处拖出新的框。页上已经开着去底色、印章增强时点按钮是"已经是这样了"、没有那一行，所以工具里另有"照片框…""章框…"进同一个框选。
 - 历史版本、对比里的位置画局部处理的框（M22-2 的 marks 直接用）；没有 `imageops6` 时都不显示。wails-mock 加 `imageops6`。
 - **完成标志**：`npm run build`；截图脚本（编辑器的三种：框选、改照片框、改章框；旧客户端不显示）；m12-image-edit、m22-compare 照旧全过。
+
+**M22-3 结果**（约定 7c6a8c0，合起来后 57d91eb、b0d77ff；没推送）：
+- 检查：imaging、client、server（含 `go test -run 'ImagingProcess|ImageEdit' ./apitest/`，新加"淡字页：局部处理"）、web `npm run build` 全过。
+- 逐字节对照：6 张样本 × 11 组以前的参数（全尺寸编码和预览，132 次）和改之前一样。
+- 截图（临时库）：m22-local 7/7（框选的四种操作走 devshell 的真实现，只有改照片框、章框在页面里模拟），回归 m12-image-edit 18/18、m12-image-batch 9/9、
+  m22-compare 7/7。b0d77ff 只改了 /image 的一句提示和 m12-image-batch 里对它的断言，之后没重跑。
+- 经 devshell 走通：画章框 + 印章增强（起点没有章 → 照常写进参数）；右转后框选锐化、亮度对比度、画照片框（换回原图坐标对）；处理记录和位置；
+  预览的 boxes；删照片框 → `[]`。旧客户端（c866c7c 的 `ParseSettings`）读带 `areas` 的报"修图参数不对"、5 个照片框报"最多 4 个"。
+- 处理接口收故意出错的框：超上限、出了图的 400；坐标极大的当作在图外；30 个整页的锐化框 0.37 秒。
+- 耗时（A4 300 dpi 彩色，整页开了几项）：不带框生成约 120 ms，7 个框约 175 ms，6 个整页大的框约 245 ms；预览 58 / 83 / 118 ms。
+- 约定的补充（e447592）：画了章框时印章增强按改完的章框判（起点没有章、找不了章但画了框的照常写进参数）；同一个 photo_boxes / seal_boxes 先删后加。
+- 界面和设计稿的差别：工具里另有"照片框…""章框…"（页上已开着去底色、印章增强时点按钮不记行）；框选的亮度对比度那一行没有"整页"
+  （要回整页就删掉这一行再拖滑杆）；行仍是单行加第二行，没做成卡片。
+- **遗留**：框里的去噪点不保证和整页那一档逐字节一样（在框附近裁出的一块上再去一遍）；只有框选的文字增强时文字模型照样在整页上跑；批量的
+  内存估算把非当前页也算上了占位的框（偏多）；1 位黑白原图上框选文字增强、锐化是 not_applicable、不进处理记录；照片框、章框整个被裁掉的
+  不画、删不了，照样算个数；`x + w` 溢出的框当作在图外。
 
 ### [ ] M22-4 验收清单、样本、截图
 - `docs/acceptance-checklist.md` 加 M22 的条目（处理记录、对比四种看法、对齐、重扫件手动对齐、差异、审核台规矩、局部处理三种、旧客户端）。
