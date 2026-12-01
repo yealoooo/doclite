@@ -30,6 +30,14 @@
   }
 }
 
+/* 编辑器的提示（bottom-left，见 lib/edit-note）：落在大图区域底部中间、宽度跟区域走；没有大图区域时在窗口底部中间。
+   三个属性选择器比 vue-sonner 的两个优先；它把 --width 写在列表的行内样式里，这一项要 !important。 */
+[data-sonner-toaster][data-y-position='bottom'][data-x-position='left'] {
+  left: var(--edit-note-left, calc(50% - 178px));
+  bottom: var(--edit-note-bottom, 24px);
+  --width: var(--edit-note-width, 356px) !important;
+}
+
 /* 字体：只用系统字体（客户内网不联网，不引外网字体）。 */
 @theme {
   /* 字号（M17，requirements 5.13）：正文 13px（text-sm、text-compact 都是它），小字 12px（text-xs），角注 11px（text-2xs）。 */

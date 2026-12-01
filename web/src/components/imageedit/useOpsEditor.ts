@@ -31,6 +31,8 @@ import { computed, ref, shallowRef } from 'vue'
 import { toast } from 'vue-sonner'
 
 import type { Mark, Shape } from '@/lib/compare'
+// 编辑器的提示出在大图区域的底部中间（见 lib/edit-note）：顶上中间是撤销、重做，/image 大图下面是缩略图，都不挡。
+import { EDIT_NOTE as NOTE } from '@/lib/edit-note'
 import {
   ADJUST_MAX,
   AREAS_MAX,
@@ -118,9 +120,6 @@ const CLEAN_KEY: Partial<Record<OpType, string>> = {
   despeckle: 'despeckle',
   whiten: 'whiten',
 }
-
-/** 编辑器里的提示放在下面：顶上中间是撤销、重做，不挡它们。 */
-const NOTE = { position: 'bottom-center' } as const
 
 /** 参数变了停这么久再取预览（拖滑杆时只在停下后取）。 */
 const SETTLE_MS = 150

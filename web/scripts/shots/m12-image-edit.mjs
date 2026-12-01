@@ -39,7 +39,7 @@
 // - m18-edit-no-ops2：客户端没有能力 imageops2：不显示印章增强、文字增强，不问 imageops_models。
 // - m23-edit-clean（M23-2）：操作栏最上面（"校正"之上）整行宽的"清理背景"，说明气泡写做哪几步、测不出的跳过；在 P_10（发黄、歪、带黑边）
 //   上点：一次预览带上 7 步，测不出的（自动摆正等）不记行，记下的几行和预览的结果一一对应（去掉的之后按留下的这一串又取了一次预览），
-//   提示"清理背景：做了 n 步；没做：…（原因）"（m23-editor-clean）；撤销一次回到空的，重做回来；再点一次"清理背景：已经是这样了"、
+//   提示"清理背景：做了 n 步；没做：…（原因）"（出在大图区域底部中间，m23-editor-clean）；撤销一次回到空的，重做回来；再点一次"清理背景：已经是这样了"、
 //   不重复加；去噪改重、删掉去底色那一行后再点，只加回去底色、去噪还是重；完成后 v2 的参数和处理记录对得上，再打开 v2 点一次是
 //   "清理背景：这一页不用处理"（做过的几步参数没变，不记）。1 位黑白的 P_05：去书脊
 //   阴影、去底色不发给壳，提示里写"（黑白图做不了）"（m23-editor-clean-bw）。
@@ -63,6 +63,7 @@ import {
   cleanBytes,
   click,
   clickClean,
+  noteInCanvas,
   confirmAlert,
   demoPassword,
   dragOnImage,
@@ -737,6 +738,8 @@ const shots = [
     const want = `清理背景：做了 ${kept.length} 步${skipped.length ? `；没做：${skipped.join('、')}` : ''}`
     assert(['deskew', 'crop_auto', 'despeckle', 'whiten'].every((t) => kept.includes(t)) && !kept.includes('orient'), `发黄、歪、带黑边的页上做了的：${JSON.stringify(res)}`)
     assert(t1 === want, `提示：${t1}（应为 ${want}）`)
+    const where = await noteInCanvas(page, '清理背景：')
+    assert(where.ok, `提示出在大图区域底部中间：${JSON.stringify(where)}`)
     let rows = await opRows(page)
     const row = (t) => rows.find((r) => r.type === t)
     assert(rows.map((r) => r.type).join() === kept.join() && rows.every((r) => r.status === 'applied'), `记下的行：${JSON.stringify(rows)}`)

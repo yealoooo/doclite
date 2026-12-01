@@ -6,10 +6,12 @@
 // frame-confirm、frame-cancel；edit-zoom-in、edit-zoom-out、edit-zoom-fit；edit-error、edit-retry。
 // 历史版本里指着一步（M22-2）：ed.versionMarks 画在图上，ed.focusRequest 放大过去（都是看到的这一版全尺寸的像素）。
 // 局部处理（M22-3）：框选、改照片框、改章框时顶上一条说明（"文字增强 · 框选：在图上拖出范围…"）加"取消""好了"。
+// 编辑器的提示（"清理背景：做了 4 步"等）出在这块区域的底部中间、缩放条上面（lib/edit-note）：在的时候把自己的位置写进 editNoteSpot。
 import { LoaderCircleIcon, MinusIcon, PlusIcon } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
+import { editNoteSpot } from '@/lib/edit-note'
 import { type AreaOpType, opTypeLabel } from '@/lib/imageedit'
 
 import EditStage from './EditStage.vue'
@@ -48,6 +50,26 @@ const frameTag = computed(() => {
 /** 框选时顶上的说明条（top-3、最多两行）占的高度：图和框上的标签放在它下面（M22-4：整页的照片框的标签原来被它盖住、✕ 点不到）。 */
 const FRAME_BAR_INSET = 72
 
+// 编辑器的提示跟着这块区域：大小变了（窗口、两边面板、侧栏）就重新写位置，关掉时清掉（只清自己写的）。
+const root = ref<HTMLElement | null>(null)
+const owner = Symbol('edit-canvas')
+function placeNotes() {
+  const el = root.value
+  if (!el) return
+  const b = el.getBoundingClientRect()
+  editNoteSpot.value = { owner, left: b.left, width: b.width, bottom: document.documentElement.clientHeight - b.bottom }
+}
+let resize: ResizeObserver | null = null
+onMounted(() => {
+  resize = new ResizeObserver(placeNotes)
+  if (root.value) resize.observe(root.value)
+  placeNotes()
+})
+onBeforeUnmount(() => {
+  resize?.disconnect()
+  if (editNoteSpot.value?.owner === owner) editNoteSpot.value = null
+})
+
 const stage = ref<InstanceType<typeof EditStage> | null>(null)
 const scale = ref(1)
 /** 相对全尺寸的显示比例。 */
@@ -74,6 +96,7 @@ watch(
 
 <template>
   <div
+    ref="root"
     class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-muted"
     data-testid="edit-canvas"
     :data-state="ed.state.value"

@@ -32,7 +32,8 @@
 //   "某页找不了印章"的批量事件，看结果里写"印章增强没做 1 页"、"详情"里写原因（m19-img-seal-unavailable）。
 // - m17-image-local 里另看（M19-6）：本机图片的印章增强置灰、气泡"本机图片不连服务器找印章"（m19-img-seal-local）。
 // - m23-image-clean（M23-2）：盒 B，在 B_01 上点"清理背景"：7 步都记（这一页测不出的自动摆正等也记行、行上标"这一页没有"），
-//   提示"清理背景：加了 7 步"，只取一次预览（m23-img-clean）；撤销一次回到空的、重做回来；换到 B_02 行留着、每页自己测 → 保存… →
+//   提示"清理背景：加了 7 步"（出在大图区域底部中间、缩略图条上面），只取一次预览（m23-img-clean）；窗口 1024 宽时大图区域
+//   比提示窄，再点一次"已经是这样了"，提示收窄在区域里（m23-img-clean-narrow）；撤销一次回到空的、重做回来；换到 B_02 行留着、每页自己测 → 保存… →
 //   全部 4 页、原位置：4 页都出新版本，参数里有纠斜、去黑边（裁掉）、去噪、去底色，处理记录里测不出的几步记"没测出"（m23-img-clean-done）。
 //   放在 m17-image-folder、m17-image-failed 之后（那两张要盒 B 的原页还是 v1）。
 // - m17-image-from-files：/files 选两页 → 选择栏"修图"→ /image 带着文件夹，预先选好这两页。
@@ -54,6 +55,7 @@ import {
   cleanBytes,
   click,
   clickClean,
+  noteInCanvas,
   confirmAlert,
   demoPassword,
   dragOnImage,
@@ -702,10 +704,23 @@ const shots = [
     // /image 里测不出的也记行（别的页保存时各自测）；这几张页上没有用不上、测不了的。
     assert(res.every((r) => r.status === 'applied' || r.status === 'nothing') && res[0].status === 'nothing', `B_01 上的结果：${JSON.stringify(res)}`)
     assert(t1 === '清理背景：加了 7 步' && calls.length === 1, `提示：${t1}；预览 ${calls.length} 次`)
+    const where = await noteInCanvas(page, '清理背景：')
+    assert(where.ok, `提示出在大图区域里、缩略图条上面：${JSON.stringify(where)}`)
     let rows = await opRows(page)
     const notes = rows.map((r, i) => (res[i].status === 'nothing' ? (r.type === 'spine' ? '这一页没找到书脊阴影' : '这一页没有') : null))
     assert(rows.map((r) => r.type).join() === types.join() && rows.every((r, i) => r.status === res[i].status && r.note === notes[i]), `记下的行：${JSON.stringify(rows)}`)
     await page.screenshot({ path: `${OUT}/m23-img-clean.png` })
+    // 窗口最窄（1024）、两边面板都开着时大图区域比提示窄：提示收窄在区域里（M23-4）。再点一次是"已经是这样了"，不加行、不进撤销。
+    const vp = page.viewport()
+    await page.setViewport({ ...vp, width: 1024, height: 700 })
+    await sleep(200)
+    const t1b = await clickClean(page)
+    const narrow = await noteInCanvas(page, '清理背景：已经是这样了')
+    assert(t1b === '清理背景：已经是这样了' && narrow.ok && narrow.canvas.r - narrow.canvas.l < 356, `1024 宽时的提示：${t1b}；${JSON.stringify(narrow)}`)
+    await page.screenshot({ path: `${OUT}/m23-img-clean-narrow.png` })
+    await page.setViewport(vp)
+    await sleep(200)
+    assert((await opRows(page)).length === types.length, `再点一次不加行：${JSON.stringify(await opRows(page))}`)
     const nothingTypes = types.filter((_, i) => res[i].status === 'nothing')
     console.log(`  ✓ /image 清理背景：7 步都记，${nothingTypes.join('、')} 这一页测不出、行上标出来；提示「${t1}」`)
 

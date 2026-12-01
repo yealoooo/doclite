@@ -378,6 +378,32 @@ export function nothingReason(type, value) {
   }
 }
 
+/**
+ * 编辑器的提示（含 part 的那一条）是不是在大图区域的底部中间（M23-4）：提示和左上角的 ✕ 整个在区域里，左右居中，
+ * 底边离区域底边至少 40（让开缩放条），在缩略图条上面（/image）。区域比提示窄时提示收窄，也要整个在区域里。
+ */
+export async function noteInCanvas(page, part) {
+  const r = await page.evaluate((p) => {
+    const box = (el) => {
+      if (!el) return null
+      const b = el.getBoundingClientRect()
+      return { l: Math.round(b.left), t: Math.round(b.top), r: Math.round(b.right), b: Math.round(b.bottom) }
+    }
+    const t = [...document.querySelectorAll('[data-sonner-toast]')].find((el) => el.textContent.includes(p))
+    return {
+      toast: box(t),
+      close: box(t?.querySelector('[data-close-button]')),
+      canvas: box(document.querySelector('[data-testid=edit-canvas]')),
+      strip: box(document.querySelector('[data-testid=film-strip]')),
+    }
+  }, part)
+  const { toast: t, close: x, canvas: c, strip: s } = r
+  const inside = (b) => b.l >= c.l && b.r <= c.r && b.t >= c.t && b.b <= c.b
+  const ok =
+    !!t && !!c && inside(t) && (!x || inside(x)) && Math.abs(t.l + t.r - c.l - c.r) <= 4 && c.b - t.b >= 40 && (!s || t.b <= s.t)
+  return { ok, ...r }
+}
+
 /** 点"清理背景"，等它记完、预览算完，返回这次的提示（新出来的那一条，"清理背景："开头）。 */
 export async function clickClean(page) {
   await page.evaluate(() => document.querySelectorAll('[data-sonner-toast]').forEach((el) => el.setAttribute('data-seen', '1')))

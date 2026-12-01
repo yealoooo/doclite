@@ -32,7 +32,7 @@ import { toast } from 'vue-sonner'
 
 import { getFileCatalog } from '@/api/catalog'
 import { getFileSnapshots, restoreFile } from '@/api/files'
-import { errorMessage, HANDLE_ALL, isApiError, toastOpError } from '@/api/http'
+import { errorMessage, HANDLE_ALL, handledGlobally, isApiError } from '@/api/http'
 import type { CatalogPlacement, EditResponse, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import {
@@ -44,6 +44,7 @@ import {
   shapesBounds,
   type VersionSteps,
 } from '@/lib/compare'
+import { EDIT_NOTE } from '@/lib/edit-note'
 import {
   ADJUST_MAX,
   angleText,
@@ -575,7 +576,7 @@ async function viewVersion(s: SnapshotItem) {
   } catch (e) {
     if (my !== viewSeq) return
     viewing.value = null
-    toast.error(editShellErrorText(e))
+    toast.error(editShellErrorText(e), EDIT_NOTE)
   }
 }
 
@@ -597,14 +598,14 @@ async function doRestore(s: SnapshotItem) {
   try {
     const res = await restoreFile(fid, { snapshot_id: s.snapshot_id, expected_version_no: cur.version_no }, HANDLE_ALL)
     images.invalidate([fid])
-    toast.success(`已恢复，新版本 v${res.version_no}`)
+    toast.success(`已恢复，新版本 v${res.version_no}`, EDIT_NOTE)
     viewing.value = null
     emit('restored', { fileId: fid, result: res })
     await ed.reload({ fresh: true })
   } catch (e) {
-    if (isApiError(e, 'conflict')) toast.error(e.message || '这一页已经有新版本，请重新打开')
-    else if (isApiError(e, 'invalid_state')) toast.info('这一版已经是当前版本了')
-    else toastOpError(e, errorMessage(e))
+    if (isApiError(e, 'conflict')) toast.error(e.message || '这一页已经有新版本，请重新打开', EDIT_NOTE)
+    else if (isApiError(e, 'invalid_state')) toast.info('这一版已经是当前版本了', EDIT_NOTE)
+    else if (!handledGlobally(e)) toast.error(errorMessage(e), EDIT_NOTE)
     void loadFile()
     void ed.reload({ fresh: true })
   } finally {
