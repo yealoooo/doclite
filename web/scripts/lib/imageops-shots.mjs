@@ -343,3 +343,47 @@ export function opsEvents(page, name) {
 export function opsCalls(page, cmd) {
   return page.evaluate((c) => (window.__shell?.opsCalls ?? []).filter((x) => x.cmd === c).map((x) => ({ args: x.args, result: x.result ?? null, error: x.error ?? null })), cmd)
 }
+
+// ---------- 清理背景（M23-2） ----------
+
+/** 清理背景一次加上的几步（按先后）和行上的名字。 */
+export const CLEAN_STEPS = [
+  ['orient', '自动摆正'],
+  ['deskew', '自动纠斜'],
+  ['crop_auto', '去黑边'],
+  ['holes', '去装订孔'],
+  ['spine', '去书脊阴影'],
+  ['despeckle', '去噪'],
+  ['whiten', '去底色'],
+]
+export const CLEAN_LABEL = Object.fromEntries(CLEAN_STEPS)
+/** 清理背景按钮的说明气泡。 */
+export const CLEAN_TIP = `一次做：${CLEAN_STEPS.map(([, l]) => l).join('、')}\n测不出的跳过；每一步记一行，可以删、改`
+
+/** 自动的操作这一页测不出时提示的原因（同 lib/imageedit.ts 的 nothingText）。 */
+export function nothingReason(type, value) {
+  switch (type) {
+    case 'orient':
+      return value === null ? '测不出这一页的方向' : '方向已经是正的'
+    case 'deskew':
+      return value === null ? '测不出倾斜' : '已经是正的'
+    case 'crop_auto':
+      return '没找到黑边'
+    case 'holes':
+      return '没找到装订孔'
+    case 'spine':
+      return '这一页没找到书脊阴影'
+    default:
+      return '没有可做的'
+  }
+}
+
+/** 点"清理背景"，等它记完、预览算完，返回这次的提示（新出来的那一条，"清理背景："开头）。 */
+export async function clickClean(page) {
+  await page.evaluate(() => document.querySelectorAll('[data-sonner-toast]').forEach((el) => el.setAttribute('data-seen', '1')))
+  await click(page, '[data-testid=ops-clean]')
+  await page.waitForFunction(() => [...document.querySelectorAll('[data-sonner-toast]:not([data-seen])')].some((el) => el.textContent.includes('清理背景：')), { timeout: 30000, polling: 50 })
+  await sleep(80)
+  await waitCanvas(page)
+  return page.evaluate(() => [...document.querySelectorAll('[data-sonner-toast]:not([data-seen])')].map((el) => el.textContent.replace(/\s+/g, ' ').trim()).find((t) => t.includes('清理背景：')))
+}

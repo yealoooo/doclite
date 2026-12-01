@@ -7,9 +7,10 @@
 // 前端地址是 devshell（壳模式）。修图的桥命令不在页面里模拟：经 devshell 走客户端的真实现（scripts/lib/wails-mock.mjs 的
 // installImageOpsBridge → POST /__devshell/invoke），合成、检测、预览、保存都是客户端的 Go 代码，保存真的发到 server。
 // 要先有 `npm run seed` 的 DEMO-A 和演示账号（demo_scanner、demo_manager、demo_reviewer，密码 demo123456）。脚本在 DEMO-A 根下建
-// 「截图验证 M17-3 编辑器 <时间>」传 9 页：P_01、P_02、P_06、P_07 是扫歪了带黑边的彩色页（scripts/lib/skewed-page.mjs；自动纠斜、
-// 去黑边测得出东西），P_03 同样、已驳回，P_04 是端正的灰度页（自动的没有可做的），P_05 是 1 位黑白的页，P_08 分给审核员待审，
-// P_09 是端正的彩色页：红头（红色的标题、一道红线），右下角有红色的圆章（印章增强看得出变化；M19-6 起只加深章，红头不变）。
+// 「截图验证 M17-3 编辑器 <时间>」传 10 页：P_01、P_02、P_06、P_07 是扫歪了带黑边的彩色页（scripts/lib/skewed-page.mjs；发黄的纸，
+// 自动纠斜、去黑边测得出东西），P_03 同样、已驳回，P_04 是端正的灰度页（自动的没有可做的），P_05 是 1 位黑白的页，P_08 分给审核员待审，
+// P_09 是端正的彩色页：红头（红色的标题、一道红线），右下角有红色的圆章（印章增强看得出变化；M19-6 起只加深章，红头不变），
+// P_10 同 P_01（清理背景用，M23-2）。
 // 跑完最后一张（含 --only 选的）后删掉（软删除），可以反复跑。
 //
 // 截图（docs/screenshots/m17/，或 --out；每一张 m17-edit-* 是这一步做完后的画面，步骤中间的画面另存成 m17-editor-*）：
@@ -36,6 +37,12 @@
 //   不因此置灰。
 // - m18-edit-gray：灰度的页：印章增强置灰"灰度图做不了"，底下写一句；文字增强不因为灰度置灰。
 // - m18-edit-no-ops2：客户端没有能力 imageops2：不显示印章增强、文字增强，不问 imageops_models。
+// - m23-edit-clean（M23-2）：操作栏最上面（"校正"之上）整行宽的"清理背景"，说明气泡写做哪几步、测不出的跳过；在 P_10（发黄、歪、带黑边）
+//   上点：一次预览带上 7 步，测不出的（自动摆正等）不记行，记下的几行和预览的结果一一对应（去掉的之后按留下的这一串又取了一次预览），
+//   提示"清理背景：做了 n 步；没做：…（原因）"（m23-editor-clean）；撤销一次回到空的，重做回来；再点一次"清理背景：已经是这样了"、
+//   不重复加；去噪改重、删掉去底色那一行后再点，只加回去底色、去噪还是重；完成后 v2 的参数和处理记录对得上，再打开 v2 点一次是
+//   "清理背景：这一页不用处理"（做过的几步参数没变，不记）。1 位黑白的 P_05：去书脊
+//   阴影、去底色不发给壳，提示里写"（黑白图做不了）"（m23-editor-clean-bw）。
 // - m17-edit-rescan：/scan 待重扫的"修图"原地进入；操作栏底部写"保存后回到 … 那里重新审核（第 2 轮）"；完成后这一页离开待重扫。
 // - m17-edit-viewer：看原图对话框工具栏的"修图"进编辑器，取消后回到看原图。
 // - m17-edit-nav：‹ › 换一页；有操作先确认。
@@ -50,8 +57,12 @@ import {
   baseContext,
   bwBytes,
   canvasData,
+  CLEAN_LABEL,
+  CLEAN_STEPS,
+  CLEAN_TIP,
   cleanBytes,
   click,
+  clickClean,
   confirmAlert,
   demoPassword,
   dragOnImage,
@@ -59,6 +70,7 @@ import {
   hoverTip,
   IDLE,
   keepPreview,
+  nothingReason,
   ONLY,
   opButtons,
   opRows,
@@ -109,6 +121,7 @@ function context() {
     await put('P_07', 'P_07.jpg', skewedBytes(`${seed}#7`, 3))
     await put('P_08', 'P_08.jpg', skewedBytes(`${seed}#8`, -2))
     await put('P_09', 'P_09.png', sealBytes(seed, 9))
+    await put('P_10', 'P_10.jpg', skewedBytes(`${seed}#10`, 2.5))
     // P_03 驳回；P_08 分给审核员待审。
     await ctx.mgr('POST', `/api/projects/${ctx.project.id}/review-assignments`, { reviewer_id: ctx.reviewer.id, file_ids: [files.P_03.file_id, files.P_08.file_id] })
     await ctx.rev('POST', `/api/files/${files.P_03.file_id}/review`, { result: 'rejected', reject_reasons: ['skew'] })
@@ -691,6 +704,116 @@ const shots = [
     },
     { init: { capabilities: ALL_CAPABILITIES.filter((c) => c !== 'imageops2') } },
   ),
+
+  shell('m23-edit-clean', SCANNER, async (page) => {
+    const ctx = await openEditor(page, 'P_10')
+    const fid = ctx.F('P_10').file_id
+    // 按钮在操作栏最上面、"校正"之上，和下面的按钮一样宽（整行）。
+    const shape = await page.evaluate(() => {
+      const panel = document.querySelector('[data-testid=ops-panel]')
+      const b = panel.querySelector('[data-testid=ops-clean]')
+      const h = panel.querySelector('h4')
+      const grid = panel.querySelector('[data-testid=op-btn]').parentElement.getBoundingClientRect()
+      const r = b.getBoundingClientRect()
+      return { text: b.textContent.trim(), first: b === panel.querySelector('button'), h4: h.textContent.trim(), above: r.bottom <= h.getBoundingClientRect().top, full: Math.abs(r.left - grid.left) < 1 && Math.abs(r.width - grid.width) < 1 }
+    })
+    assert(shape.text === '清理背景' && shape.first && shape.h4 === '校正' && shape.above && shape.full, `清理背景按钮：${JSON.stringify(shape)}`)
+    const tip = await hoverTip(page, '[data-testid=ops-clean]')
+    assert(tip === CLEAN_TIP, `说明气泡：${JSON.stringify(tip)}`)
+
+    // 点一下：一次预览带上 7 步（同各自按钮的操作）。
+    const types = CLEAN_STEPS.map(([t]) => t)
+    const n0 = (await opsCalls(page, 'imageops_preview')).length
+    const t1 = await clickClean(page)
+    const calls = (await opsCalls(page, 'imageops_preview')).slice(n0)
+    const all = calls[0]
+    const ops = all.args.ops
+    assert(ops.map((o) => o.type).join() === types.join() && ops[2].mode === 'cut' && ops[5].level === 'medium' && ops[6].level === 'medium', `一次预览带上的几步：${JSON.stringify(ops)}`)
+    // 编辑器里测不出、用不上、测不了的不记（加之前什么都没做，做了的参数都变了）。
+    const res = all.result.results
+    const reason = (t, r) => (r.status === 'nothing' ? nothingReason(t, r.value) : r.status === 'not_applicable' ? '这张图用不上' : r.reason || '这一页测不了')
+    const kept = types.filter((_, i) => res[i].status === 'applied')
+    const skipped = types.map((t, i) => [t, res[i]]).filter(([, r]) => r.status !== 'applied').map(([t, r]) => `${CLEAN_LABEL[t]}（${reason(t, r)}）`)
+    const want = `清理背景：做了 ${kept.length} 步${skipped.length ? `；没做：${skipped.join('、')}` : ''}`
+    assert(['deskew', 'crop_auto', 'despeckle', 'whiten'].every((t) => kept.includes(t)) && !kept.includes('orient'), `发黄、歪、带黑边的页上做了的：${JSON.stringify(res)}`)
+    assert(t1 === want, `提示：${t1}（应为 ${want}）`)
+    let rows = await opRows(page)
+    const row = (t) => rows.find((r) => r.type === t)
+    assert(rows.map((r) => r.type).join() === kept.join() && rows.every((r) => r.status === 'applied'), `记下的行：${JSON.stringify(rows)}`)
+    assert(row('crop_auto').on.join() === '裁掉' && row('despeckle').on.join() === '中' && row('whiten').on.join() === '中', `行上的档、裁掉：${JSON.stringify(rows)}`)
+    // 去掉了不记的几步：按留下的这一串又取了一次预览，参数和带上 7 步时一样（不记的都没改参数）。
+    const last = (await opsCalls(page, 'imageops_preview')).at(-1)
+    assert(calls.length === 2 && last.args.ops.map((o) => o.type).join() === kept.join() && JSON.stringify(last.result.settings_after) === JSON.stringify(all.result.settings_after), `再取的预览：${calls.length} 次 ${JSON.stringify(last.args.ops)}`)
+    await page.screenshot({ path: `${OUT}/m23-editor-clean.png` })
+    console.log(`  ✓ 清理背景：按钮在"校正"之上、整行宽，气泡写做哪几步；一次预览带上 7 步，记下 ${kept.join('、')}；提示「${t1}」`)
+
+    // 整个算一步撤销；重做回来。
+    await click(page, '[data-testid=edit-undo]')
+    await waitCanvas(page)
+    let d = await editorData(page)
+    assert(d.empty && !d.undo && d.redo, `撤销一次回到打开时：${JSON.stringify(d)}`)
+    await click(page, '[data-testid=edit-redo]')
+    await waitCanvas(page)
+    rows = await opRows(page)
+    assert(rows.map((r) => r.type).join() === kept.join(), `重做回来：${JSON.stringify(rows)}`)
+    // 再点一次：已经有的不重复加，剩下的这一页都测不出。
+    const t2 = await clickClean(page)
+    rows = await opRows(page)
+    assert(t2 === '清理背景：已经是这样了' && rows.map((r) => r.type).join() === kept.join(), `再点一次：${t2} ${JSON.stringify(rows)}`)
+    // 去噪改成重、删掉去底色那一行，再点：只加回去底色，去噪还是重。
+    await click(page, '[data-testid=op-row][data-type=despeckle] [data-testid=op-level][data-level=large]')
+    await waitCanvas(page)
+    await click(page, '[data-testid=op-row][data-type=whiten] [data-testid=op-remove]')
+    await waitCanvas(page)
+    assert(!(await opRows(page)).some((r) => r.type === 'whiten'), '删掉去底色那一行')
+    const t3 = await clickClean(page)
+    rows = await opRows(page)
+    const order = [...kept.filter((t) => t !== 'whiten'), 'whiten']
+    assert(rows.map((r) => r.type).join() === order.join() && row('despeckle').on.join() === '重' && row('whiten').on.join() === '中', `只加回去底色：${JSON.stringify(rows)}`)
+    const want3 = `清理背景：做了 1 步${skipped.length ? `；没做：${skipped.join('、')}` : ''}`
+    assert(t3 === want3, `提示：${t3}（应为 ${want3}）`)
+    await page.screenshot({ path: `${OUT}/m23-editor-clean-again.png` })
+    console.log(`  ✓ 撤销一次回到空的、重做回来；再点「${t2}」；去噪改重、删掉去底色后再点只加回去底色（「${t3}」）`)
+
+    // 完成：v2 的参数和处理记录。
+    await click(page, '[data-testid=edit-done]')
+    await waitClosed(page)
+    await waitToast(page, '已保存为新版本 v2')
+    const snap = (await snapshotsOf(ctx, fid)).at(-1)
+    const s = snap.edit_ops?.settings
+    assert(s?.deskew?.auto && s.crop?.auto && s.crop.mode === 'cut' && s.despeckle === 'large' && s.whiten === 'medium' && !s.rotate && !s.spine, `v2 的参数：${JSON.stringify(s)}`)
+    assert(snap.edit_ops.steps?.map((x) => x.type).join() === order.join(), `处理记录：${JSON.stringify(snap.edit_ops.steps)}`)
+    // 再打开 v2 点一次：做过的几步合成后参数没变（已经是这样了）、测不出的照旧不记 →"这一页不用处理"。
+    await menuEdit(page, fid)
+    await waitEditor(page, fid)
+    const t5 = await clickClean(page)
+    assert(t5 === '清理背景：这一页不用处理' && (await opRows(page)).length === 0, `再打开 v2 点：${t5}`)
+    await click(page, '[data-testid=edit-cancel]')
+    await waitClosed(page)
+    console.log(`  ✓ 完成：v2（纠斜 ${s.deskew.angle}°、裁剪 ${s.crop.w}×${s.crop.h}、去噪 重、去底色 中），处理记录 ${order.join('、')}；再打开点一次「${t5}」`)
+
+    // 1 位黑白的页：去书脊阴影、去底色不发给壳，提示里写"（黑白图做不了）"。
+    const bwId = ctx.F('P_05').file_id
+    await menuEdit(page, bwId)
+    await waitEditor(page, bwId)
+    const n1 = (await opsCalls(page, 'imageops_preview')).length
+    const t4 = await clickClean(page)
+    const bw = (await opsCalls(page, 'imageops_preview'))[n1]
+    const bwTypes = types.filter((t) => t !== 'spine' && t !== 'whiten')
+    assert(bw.args.ops.map((o) => o.type).join() === bwTypes.join(), `黑白图发给壳的：${JSON.stringify(bw.args.ops)}`)
+    const bwKept = bwTypes.filter((_, i) => bw.result.results[i].status === 'applied')
+    const bwSkipped = types
+      .map((t) => (t === 'spine' || t === 'whiten' ? `${CLEAN_LABEL[t]}（黑白图做不了）` : bwKept.includes(t) ? null : `${CLEAN_LABEL[t]}（${reason(t, bw.result.results[bwTypes.indexOf(t)])}）`))
+      .filter(Boolean)
+    const want4 = bwKept.length ? `清理背景：做了 ${bwKept.length} 步；没做：${bwSkipped.join('、')}` : '清理背景：这一页不用处理'
+    rows = await opRows(page)
+    assert(t4 === want4 && rows.map((r) => r.type).join() === bwKept.join(), `黑白图：${t4}（应为 ${want4}）${JSON.stringify(rows)}`)
+    await page.screenshot({ path: `${OUT}/m23-editor-clean-bw.png` })
+    await click(page, '[data-testid=edit-cancel]')
+    if (rows.length) await confirmAlert(page, '放弃')
+    await waitClosed(page)
+    console.log(`  ✓ 1 位黑白的页：去书脊阴影、去底色跳过，提示「${t4}」`)
+  }),
 
   shell('m17-edit-nav', SCANNER, async (page) => {
     const ctx = await openEditor(page, 'P_01')

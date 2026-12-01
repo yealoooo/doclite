@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：三组动作按钮（校正、清理、颜色）、
+// 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：最上面"清理背景"（M23-2，一次加上几步，
+// 见 useOpsEditor 的 clean；做不了的那几步按各自按钮的规则跳过）、三组动作按钮（校正、清理、颜色）、
 // 三个滑杆（角度、亮度、对比度，两头有 − / + 微调）、"本次操作"（每行可以改参数、删掉）、底部"全部还原""历史版本"。没有开关，不显示以前做过什么。
 // 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor。
 //
@@ -19,7 +20,7 @@
 //   一行，两个值都在这一行上改（不能都是 0）。去底色、黑白那一行写"照片框 n 个"和"改照片框"，印章增强那一行写"章框 n 个"和"改章框"
 //   （n 是最近的预览的 boxes）；页上已经开着去底色、印章增强时点按钮是"已经是这样了"、没有那一行，所以工具里另有"照片框…"（1 位黑白的
 //   原图做不了）、"章框…"（只对彩色的原图），进同一个框选。
-// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；op-btn（data-op；照片框…、章框… 是 photo_boxes、
+// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；ops-clean（清理背景）；op-btn（data-op；照片框…、章框… 是 photo_boxes、
 // seal_boxes）；op-slider（data-kind）、slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status、
 // data-area：框选的行是 true）、op-level（data-level）、op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、
 // op-nothing（这一页没有 / 用不上）、op-caution；局部处理的 op-scope（data-scope：page、area；data-on）、op-area-count、op-area-edit、
@@ -217,6 +218,15 @@ const colorNote = computed(() => {
 function run(a: Action) {
   if (a.frame) ed.startFrame(a.frame)
   else if (a.op) void ed.act({ ...a.op })
+}
+
+/**
+ * 清理背景（M23-2）一次加上的几步：都是上面的按钮、用各自的操作。锐化、黑白、文字增强、印章增强（改变原貌）、展平书页（风险大）不放。
+ */
+const CLEAN = ['orient', 'deskew', 'crop_auto', 'holes', 'spine', 'despeckle', 'whiten'].map((k) => GROUPS.flatMap((g) => g.actions).find((a) => a.key === k)!)
+const CLEAN_TIP = `一次做：${CLEAN.map((a) => a.label).join('、')}\n测不出的跳过；每一步记一行，可以删、改`
+function runClean() {
+  void ed.clean(CLEAN.map((a) => ({ op: a.op!, off: offReason(a) })))
 }
 
 const SLIDERS: Record<SliderKind, { label: string; max: number; step: number }> = {
@@ -607,8 +617,16 @@ async function doRestore(s: SnapshotItem) {
   <aside class="ui-inspector overflow-hidden! text-[13px]" data-testid="ops-panel" :data-pane="pane" :data-busy="ed.busy.value ? 'true' : undefined">
     <template v-if="pane === 'ops'">
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
-        <template v-for="(g, gi) in groups" :key="g.title">
-          <h4 :class="gi === 0 ? 'mt-0!' : ''">{{ g.title }}</h4>
+        <button
+          type="button"
+          class="h-[27px] w-full rounded-[7px] bg-fill font-medium text-primary enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
+          :disabled="off"
+          :title="CLEAN_TIP"
+          data-testid="ops-clean"
+          @click="runClean()"
+        >清理背景</button>
+        <template v-for="g in groups" :key="g.title">
+          <h4>{{ g.title }}</h4>
           <div class="mb-1 grid grid-cols-2 gap-[5px]">
             <button
               v-for="a in g.actions"

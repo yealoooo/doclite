@@ -6,6 +6,10 @@
 //   对这张图没有意义（not_applicable）、测不了（unavailable：找不了印章，M19-6）、合成后的参数没变（已经是这样了）都不记行，
 //   toast 说明；否则记一行、预览换成这一张。
 //   keepNothing（/image，要对别的页批量做）：自动的在这一页没测出东西也记一行，行上标"这一页没有"，不 toast。
+// - clean(steps)：清理背景（M23-2）：一次加上几步（操作栏给的，同各自的按钮），整个算一步撤销。已经有同一种操作的行的不加、不改；
+//   做不了的（off：黑白图、灰度图做不了，同各自的按钮）跳过。一次取预览（这几步一起加上），按 results 一一对应：同 act 的规则，
+//   测不出（keepNothing 时照样记）、用不上、测不了、合成后这一步的参数没变的不记；记下的提交成一步。去掉了的行之后再取一次预览
+//   （去掉的都没改参数，图不变，先照样显示这一张）。一个 toast 说做了（/image：加了）几步、哪几步没做和原因。
 // - 滑杆（角度、亮度、对比度）：各自只记一行，值变回 0 这一行消失；一次拖动只算一步撤销。
 // - 改一行上的参数（轻中重、裁掉涂白、阈值）、删一行、全部还原、撤销、重做：改完按新的这一串取预览（停一小会儿再取，只取最新的）。
 //   这一页上测不出东西的自动行（前面的行删了，或 /image 换了一页）留着，行上标"这一页没有"（rowStatus）；框对不上现在的图
@@ -46,7 +50,9 @@ import {
   nothingText,
   type Op,
   opLabel,
+  type OpResult,
   type OpsPreview,
+  type OpType,
   PHOTOS_MAX,
   previewOps,
   SEALS_MAX,
@@ -96,6 +102,23 @@ export interface AreaTarget {
   contrast?: number
 }
 
+/** 清理背景的一步（M23-2）：操作（同那个按钮的），做不了时 off 是原因（同那个按钮的说明气泡）。 */
+export interface CleanStep {
+  op: Op
+  off: string | null
+}
+
+/** 清理背景的几步合成后各自写哪一项参数：看"这一步的参数没变"。 */
+const CLEAN_KEY: Partial<Record<OpType, string>> = {
+  orient: 'rotate',
+  deskew: 'deskew',
+  crop_auto: 'crop',
+  holes: 'erase',
+  spine: 'spine',
+  despeckle: 'despeckle',
+  whiten: 'whiten',
+}
+
 /** 编辑器里的提示放在下面：顶上中间是撤销、重做，不挡它们。 */
 const NOTE = { position: 'bottom-center' } as const
 
@@ -117,6 +140,19 @@ function stable(v: unknown): string {
 
 function keyOf(rows: readonly OpRow[]): string {
   return JSON.stringify(rows.map((r) => r.op))
+}
+
+/**
+ * 清理背景里这一步为什么不记（null：记）：同 act 的规则。keepNothing：测不出的也记。before 是加这几步之前的参数（预览不是最新的
+ * 时为 null，不看参数变没变）。
+ */
+function cleanSkip(op: Op, r: OpResult | undefined, keepNothing: boolean, before: Record<string, unknown> | null, after: Record<string, unknown>): string | null {
+  if (r?.status === 'nothing') return keepNothing ? null : nothingText(op.type, r.value)
+  if (r?.status === 'not_applicable') return '这张图用不上'
+  if (r?.status === 'unavailable') return r.reason || '这一页测不了'
+  const key = CLEAN_KEY[op.type]
+  if (before && key && stable(before[key]) === stable(after[key])) return '已经是这样了'
+  return null
 }
 
 export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
@@ -361,6 +397,74 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
         return false
       }
       commit(next)
+      shown.value = p
+      shownKey.value = keyOf(next)
+      previewError.value = null
+      return true
+    } catch (e) {
+      if (my === gen && shellErrorCode(e) !== 'superseded') toast.error(editShellErrorText(e), NOTE)
+      return false
+    } finally {
+      if (my === gen) {
+        busy.value = false
+        if (stale.value) schedule(false)
+      }
+    }
+  }
+
+  /** 清理背景（M23-2）：一次加上几步，整个算一步撤销。返回记没记上。 */
+  async function clean(steps: CleanStep[]): Promise<boolean> {
+    const src = source.value
+    if (!ready.value || busy.value || !src) return false
+    const base = rows.value
+    const has = new Set(base.map((r) => r.op.type))
+    // 已经有同一种操作的行的不加、不改。
+    const todo = steps.filter((s) => !has.has(s.op.type))
+    const existed = todo.length < steps.length
+    const added: OpRow[] = todo.filter((s) => !s.off).map((s) => ({ key: nextKey++, op: { ...s.op } }))
+    const verb = opts.keepNothing ? '加' : '做'
+    const report = (n: number, skipped: string[]) => {
+      const tail = skipped.length ? `；没${verb}：${skipped.join('、')}` : ''
+      let msg: string
+      if (n) msg = `清理背景：${verb}了 ${n} 步${tail}`
+      else if (existed) msg = '清理背景：已经是这样了'
+      else msg = opts.keepNothing ? `清理背景：没有可加的${tail}` : '清理背景：这一页不用处理'
+      toast.info(msg, NOTE)
+    }
+    if (!added.length) {
+      report(0, todo.map((s) => `${opLabel(s.op)}（${s.off}）`))
+      return false
+    }
+    if (base.length + added.length > MAX_OPS) {
+      toast.info(`一次最多 ${MAX_OPS} 步操作，先完成这一次再接着做`, NOTE)
+      return false
+    }
+    const my = gen
+    const next = [...base, ...added]
+    busy.value = true
+    versionView.value = null
+    try {
+      const p = await serial(() => previewOps(src, next.map((r) => r.op)))
+      if (my !== gen || rows.value !== base) return false
+      const before = !stale.value && shown.value ? shown.value.settings_after : null
+      const kept: OpRow[] = []
+      const skipped: string[] = []
+      let k = 0
+      for (const s of todo) {
+        if (s.off) {
+          skipped.push(`${opLabel(s.op)}（${s.off}）`)
+          continue
+        }
+        const row = added[k]!
+        const why = cleanSkip(row.op, p.results[base.length + k], !!opts.keepNothing, before, p.settings_after)
+        k++
+        if (why) skipped.push(`${opLabel(row.op)}（${why}）`)
+        else kept.push(row)
+      }
+      report(kept.length, skipped)
+      if (!kept.length) return false
+      commit([...base, ...kept])
+      // 不记的几步都没改参数，图就是这一张，先照样显示；行的结果等按留下的这一串再取的预览（这时 stale）。
       shown.value = p
       shownKey.value = keyOf(next)
       previewError.value = null
@@ -839,6 +943,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     clearOps,
     dropManual,
     act,
+    clean,
     sliderValue,
     setSlider,
     endSlider,

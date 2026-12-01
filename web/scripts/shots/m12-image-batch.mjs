@@ -31,6 +31,10 @@
 //   "这一页没找到章"，批量里没有章的页不记 seal（文字增强能用时记 seals: []，不能用时没有变化跳过）；最后在页面里模拟一条
 //   "某页找不了印章"的批量事件，看结果里写"印章增强没做 1 页"、"详情"里写原因（m19-img-seal-unavailable）。
 // - m17-image-local 里另看（M19-6）：本机图片的印章增强置灰、气泡"本机图片不连服务器找印章"（m19-img-seal-local）。
+// - m23-image-clean（M23-2）：盒 B，在 B_01 上点"清理背景"：7 步都记（这一页测不出的自动摆正等也记行、行上标"这一页没有"），
+//   提示"清理背景：加了 7 步"，只取一次预览（m23-img-clean）；撤销一次回到空的、重做回来；换到 B_02 行留着、每页自己测 → 保存… →
+//   全部 4 页、原位置：4 页都出新版本，参数里有纠斜、去黑边（裁掉）、去噪、去底色，处理记录里测不出的几步记"没测出"（m23-img-clean-done）。
+//   放在 m17-image-folder、m17-image-failed 之后（那两张要盒 B 的原页还是 v1）。
 // - m17-image-from-files：/files 选两页 → 选择栏"修图"→ /image 带着文件夹，预先选好这两页。
 // - m17-image-browser：浏览器里"图像处理请在客户端中使用"；m17-image-old-client：客户端没有 imageops 时"请升级客户端"。
 
@@ -46,8 +50,10 @@ import {
   baseContext,
   canvasData,
   childrenOf,
+  CLEAN_STEPS,
   cleanBytes,
   click,
+  clickClean,
   confirmAlert,
   demoPassword,
   dragOnImage,
@@ -681,6 +687,62 @@ const shots = [
     await page.keyboard.press('Escape')
     await sleep(300)
     console.log(`  ✓ 某页找不了印章（模拟的批量事件）：结果「${d.result.text}」，详情「${detail[0]}」`)
+  }),
+
+  shell('m23-image-clean', async (page) => {
+    const ctx = await context()
+    const F = ctx.F
+    await openImage(page, ctx.boxB.id, 4)
+    const types = CLEAN_STEPS.map(([t]) => t)
+    const n0 = (await opsCalls(page, 'imageops_preview')).length
+    const t1 = await clickClean(page)
+    const calls = (await opsCalls(page, 'imageops_preview')).slice(n0)
+    const res = calls[0].result.results
+    assert(calls[0].args.source.fileId === F('B_01').file_id && calls[0].args.ops.map((o) => o.type).join() === types.join(), `一次预览带上 7 步：${JSON.stringify(calls[0].args)}`)
+    // /image 里测不出的也记行（别的页保存时各自测）；这几张页上没有用不上、测不了的。
+    assert(res.every((r) => r.status === 'applied' || r.status === 'nothing') && res[0].status === 'nothing', `B_01 上的结果：${JSON.stringify(res)}`)
+    assert(t1 === '清理背景：加了 7 步' && calls.length === 1, `提示：${t1}；预览 ${calls.length} 次`)
+    let rows = await opRows(page)
+    const notes = rows.map((r, i) => (res[i].status === 'nothing' ? (r.type === 'spine' ? '这一页没找到书脊阴影' : '这一页没有') : null))
+    assert(rows.map((r) => r.type).join() === types.join() && rows.every((r, i) => r.status === res[i].status && r.note === notes[i]), `记下的行：${JSON.stringify(rows)}`)
+    await page.screenshot({ path: `${OUT}/m23-img-clean.png` })
+    const nothingTypes = types.filter((_, i) => res[i].status === 'nothing')
+    console.log(`  ✓ /image 清理背景：7 步都记，${nothingTypes.join('、')} 这一页测不出、行上标出来；提示「${t1}」`)
+
+    // 一步撤销、重做。
+    await click(page, '[data-testid=image-undo]')
+    await waitCanvas(page)
+    assert((await opRows(page)).length === 0, '撤销一次回到空的')
+    await click(page, '[data-testid=image-redo]')
+    await waitCanvas(page)
+    assert((await opRows(page)).length === 7, '重做回来')
+    // 换到 B_02：行留着，在这一页上各自测。
+    await click(page, thumb('B_02.jpg'))
+    await waitCanvas(page)
+    rows = await opRows(page)
+    const pv = (await opsCalls(page, 'imageops_preview')).at(-1)
+    assert(pv.args.source.fileId === F('B_02').file_id && rows.length === 7 && ['deskew', 'crop_auto', 'despeckle', 'whiten'].every((t) => rows.find((r) => r.type === t)?.status === 'applied'), `B_02 上：${JSON.stringify(rows)}`)
+
+    // 保存… → 全部 4 页、原位置。
+    await openSheet(page)
+    await click(page, '[data-testid=save-scope][data-scope=all]')
+    await click(page, '[data-testid=save-confirm]')
+    await waitBatch(page, 'finished')
+    const d = await pageData(page)
+    const start = (await opsCalls(page, 'imageops_batch_start')).at(-1)
+    assert(start.args.ops.map((o) => o.type).join() === types.join() && start.args.sources.length === 4, `batch_start：${JSON.stringify(start.args.ops)}`)
+    assert(d.result?.done === '4' && d.result.skipped === '0' && d.result.failed === '0', `做完：${JSON.stringify(d.result)}`)
+    for (const k of ['B_01', 'B_02', 'B_03', 'B_04']) {
+      const snap = (await snapshotsOf(ctx, F(k).file_id)).at(-1)
+      const s = snap.edit_ops?.settings
+      const steps = Object.fromEntries((snap.edit_ops?.steps ?? []).map((x) => [x.type, x.status]))
+      assert(
+        snap.edit_ops?.batch_id === start.result.batch_id && s?.deskew?.auto && s.crop?.auto && s.crop.mode === 'cut' && s.despeckle === 'medium' && s.whiten === 'medium' && !s.rotate && steps.orient === 'nothing' && steps.whiten === 'applied',
+        `${k} 的新版本：${JSON.stringify(snap.edit_ops)}`,
+      )
+    }
+    await page.screenshot({ path: `${OUT}/m23-img-clean-done.png` })
+    console.log(`  ✓ 换页行留着、每页自己测；保存… → 全部 4 页 → 原位置：完成 4，每页纠斜、去黑边、去噪、去底色，处理记录里自动摆正记"没测出"`)
   }),
 
   shell(
