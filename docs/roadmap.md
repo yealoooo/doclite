@@ -1169,7 +1169,13 @@
 - bundle 写文字层（GlyphLessFont、分段的 ToUnicode）、预检里列没识别完的页、`清单.csv` 加"文字层"列；web 打开"双层 PDF"。可以和 7c 同时做。
 ### [ ] M20 处理流程（用户 2026-12-08 定；需求 5.14"处理流程"；Mockup `doclite-project/doclite-image-flows.html` v2）
 - 2026-11-24 暂缓；2026-12-08 用户要"管理员自定义组合类型的功能按钮，可以排顺序，以后建自动化任务指定用哪个流程"，看过第二版设计后定了 5 条（需求第 9 节）。
-#### [ ] M20-1a server：处理流程的表、接口、权限
+#### [x] M20-1a server：处理流程的表、接口、权限（2026-12-08，f294d0a）
+- **结果**：迁移 0010（`image_flows`、预置"清理背景" id `019afc00-0000-7000-8000-000000000001`、菜单 `image.flows` sort 36 只给 admin）；模块 `internal/imageflow`。
+  - 接口照需求 5.14；`show_button` 不给时 true；400 带 `details.field`（`flow_name`、`steps`、`expected_updated_at`）；PATCH 检查顺序 400 → 404 → 版本 409 → 重名 409，没有实际变化时 200、`updated_at` 不变、不审计；`updated_at` 每次改严格递增（微秒）。
+  - 不能进流程的操作用 `imageops.Op.Manual()` 判断。名字只拦控制字符（`names` 的规则是给文件名的，不合适）。
+  - steps 存进 jsonb 后键的顺序会变（读回来 `{"mode":"cut","type":"crop_auto"}`），界面比较时按内容比。
+- **验证**：gofmt、vet、单元测试；API 测试 `ImageFlow|TestMigrations|TestPermsSystem|TestBuiltinRoleMenus|Role|TestPrivilegeEscalation|Audit` 过（总控复跑）。新测试 `TestPermsImageFlows`、`TestImageFlows`、`TestImageFlowSteps`。
+- **给 M20-1b**：`/api/me/menus` 会带 `image.flows`（`route_path` null，导航只取有路由的，不多出导航项）；角色菜单树（`MenuTree.vue`）原来只给分组挂子项，要让"图像处理"下显示它；审计页如果有 target_type 的中文对照，加 `image_flow`。
 - 迁移 0010：表 `image_flows`（字段、约束见需求 5.14；未删除的 `flow_name` 唯一用部分唯一索引）；写入预置的"清理背景"（`is_preset`，步骤 `[{orient},{deskew},{crop_auto,cut},{holes},{spine},{despeckle,medium},{whiten,medium}]`）；菜单 `image.flows`"管理处理流程"（`menu`、parent `image`、没有路由、排在 image 之后），给内置 admin。
 - 新模块 `internal/imageflow`（handler、service、store）：四个接口（需求 5.14、第 8 节）；步骤用 `imaging/imageops.Parse` 校验，挡掉 crop、erase、photo_boxes、seal_boxes、带 `boxes` 的、deskew_by，1～20 步、同种只一步；存的是校验后的原样 JSON（不改写）；写 `audit_logs`。
 - API 测试：正常流程、重名、预置不能删、改的版本冲突、不能进流程的操作、菜单权限表（admin 能管，manager 等只能读）。
