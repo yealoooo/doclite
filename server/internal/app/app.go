@@ -19,6 +19,7 @@ import (
 	"doclite/server/internal/export"
 	"doclite/server/internal/file"
 	"doclite/server/internal/folder"
+	"doclite/server/internal/imageflow"
 	"doclite/server/internal/imaging"
 	"doclite/server/internal/license"
 	"doclite/server/internal/platform/events"
@@ -150,6 +151,7 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	audit.NewHandler(audit.NewService(pool)).Routes(api, gate)
 	storage.NewMigrateHandler(migrator).Routes(api, gate)
 	imaging.NewHandler(imagingSvc, fileSvc).Routes(api, gate)
+	imageflow.NewHandler(imageflow.NewService(pool)).Routes(api, gate)
 
 	// /api 的最外层是客户端版本检查（先于鉴权）。server 只提供接口（M7-5，requirements 1.3：界面由 web 模块单独
 	// 提供），/api 以外的路径一律 JSON 404。

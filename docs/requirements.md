@@ -103,6 +103,7 @@
 | export_tasks / export_task_files | 导出任务；每页当时的快照和页号 |
 | background_jobs | 任务队列：payload、状态、尝试、心跳、进度 |
 | ocr_results | 二期 |
+| image_flows | 处理流程（迁移 0010 加，M20-1，见 5.14"处理流程"）：名字、步骤、显示为按钮、是否预置；软删除 |
 | file_logs / audit_logs | 文件日志；其他变更审计 |
 
 ### 3.3 原则
@@ -132,7 +133,7 @@
 
 - file_logs action：upload、rescan、rename、move、copy、delete、assign_review、reassign_review、approve、reject、reopen、link、unlink、export、edit（修图）、restore（恢复旧版本）（edit、restore 是 M12 加的，见 5.12）；审核动作带 version_no、review_round。
 - 改名、移动文件夹只写审计；删文件夹每个文件记 delete【用户 2026-09-27】。
-- audit_logs target：user、role、storage_profile、project、folder、archive_category、archive_item、export_task；detail `{before, after}` 只放变了的。空修改不写库、不审计、不发事件。登录退出不审计。
+- audit_logs target：user、role、storage_profile、project、folder、archive_category、archive_item、export_task、image_flow（M20-1）；detail `{before, after}` 只放变了的。空修改不写库、不审计、不发事件。登录退出不审计。
 - 文件夹内调序（2026-10-25）写一条 folder / reorder 审计：文件夹名、路径、文件数、moved（挪动过的文件，算法同重新归档的"调序"），不写 file_logs。
 - 归档相关的 archive_item 审计 action：archive（归档，带来源文件夹路径和页数）、unseal（解除封存，带原因）、reseal（重新归档，带新增、去掉、调序的页）、lock、unlock、delete（撤销归档）；每页照旧写 file_logs link / unlink。
 

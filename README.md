@@ -140,6 +140,7 @@ cd web && npm run build                                            # vue-tsc 类
 - 文件目录、上传：`go test -run 'Folder|Upload|TestPermsFiles' ./apitest/`
 - 审核（分配、审核、重扫）：`go test -run 'Review|Rescan' ./apitest/`
 - 修图、恢复旧版本：`go test -run 'Image' ./apitest/`
+- 处理流程（M20-1）：`go test -run 'ImageFlow' ./apitest/`
 - 服务端图像接口（能力查询、检测、处理）：`go test -run 'Imaging' ./apitest/`。要版面模型的 `TestImagingSeals`、`TestImagingProcessSeals` 从环境变量 `LAYOUT_MODEL_PATH` 找模型（不在仓库里，见 `server/models/README.md`），没设或文件不在就跳过，其余的不要模型、总要跑：`LAYOUT_MODEL_PATH=$PWD/models/PP-DocLayoutV3.onnx go test -run 'Imaging' ./apitest/`（在 `server/` 下；worktree 里没有模型文件，写主目录 `server/models/` 的绝对路径）。`imaging/layout` 的单元测试同样读 `LAYOUT_MODEL_PATH`
 - 归类（分类、条目、档号、挂接、看板）：`go test -run 'Catalog|ArchiveNo|TestItem' ./apitest/`
 - 导出：`go test -run 'Export' ./apitest/`

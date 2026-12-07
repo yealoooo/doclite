@@ -9,7 +9,8 @@ const (
 	MenuDashboard      = "dashboard"
 	MenuFiles          = "files"
 	MenuScan           = "scan"
-	MenuImage          = "image" // 图像处理（修图，迁移 0009）
+	MenuImage          = "image"       // 图像处理（修图，迁移 0009）
+	MenuImageFlows     = "image.flows" // 管理处理流程（M20-1，迁移 0010；挂在 image 下、没有路由）
 	MenuReview         = "review"
 	MenuReviewAssign   = "review_assign"
 	MenuCatalog        = "catalog"

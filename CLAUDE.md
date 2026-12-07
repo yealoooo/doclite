@@ -73,6 +73,7 @@ server/                 Go 模块 doclite/server（只提供 /api）
     export/               预检、导出任务、交付后变更、执行、生成（pdf、zip、xlsx、csv）
     imaging/              图像接口（M19-2 起，handler、service，不碰表）：后台加载推理库和模型、引擎的运行环境、能力、
                             同时处理的个数和内存预算；能力查询、检测（找印章，M19-4）、处理（按操作列表生成，M19-5）
+    imageflow/            处理流程（M20-1，表 image_flows）：流程的增删改查、步骤校验（imaging/imageops.Parse）
   migrations/             000N_*.sql（embed 进可执行文件）
   models/                 服务端的模型文件（版面模型，约 130 MB，不提交；README.md 写来源、校验值、怎么取）
   apitest/                API 测试（真实 PG + S3）
