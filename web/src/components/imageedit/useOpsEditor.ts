@@ -6,10 +6,14 @@
 //   对这张图没有意义（not_applicable）、测不了（unavailable：找不了印章，M19-6）、合成后的参数没变（已经是这样了）都不记行，
 //   toast 说明；否则记一行、预览换成这一张。
 //   keepNothing（/image，要对别的页批量做）：自动的在这一页没测出东西也记一行，行上标"这一页没有"，不 toast。
-// - clean(steps)：清理背景（M23-2）：一次加上几步（操作栏给的，同各自的按钮），整个算一步撤销。已经有同一种操作的行的不加、不改；
-//   做不了的（off：黑白图、灰度图做不了，同各自的按钮）跳过。一次取预览（这几步一起加上），按 results 一一对应：同 act 的规则，
-//   测不出（keepNothing 时照样记）、用不上、测不了、合成后这一步的参数没变的不记；记下的提交成一步。去掉了的行之后再取一次预览
-//   （去掉的都没改参数，图不变，先照样显示这一张）。一个 toast 说做了（/image：加了）几步、哪几步没做和原因。
+// - applyFlow(name, steps)：点一个处理流程的按钮（M20-1；M23-2 的清理背景是预置的那一个）：一次加上几步（操作栏给的，同各自的
+//   按钮），整个算一步撤销。已经有同一种操作的行的不加、不改；做不了的（off：黑白图、灰度图做不了，同各自的按钮；客户端太旧做不了）
+//   跳过。一次取预览（这几步一起加上），按 results 一一对应：同 act 的规则，测不出（keepNothing 时照样记）、用不上、测不了、合成后
+//   这一步的参数没变的不记；记下的提交成一步。去掉了的行之后再取一次预览（去掉的都没改参数，图不变，先照样显示这一张）。一个 toast
+//   说做了（/image：加了）几步、哪几步没做和原因，开头是流程的名字。
+// - 改流程（M20-1，/image）：startFlowEdit(flow, rows) 把这一页的操作换成流程的几步（一行不少，测不出、用不上的照样是行，行上标出来），
+//   原来的操作、撤销重做先收起来；reorderRows 拖校正几步的先后（按新的这一串再取预览）；endFlowEdit 回到原来的操作。
+//   换页（switchSource）时还在改；重新打开（open）、clearOps 就不改了（收起来的也不要了）。
 // - 滑杆（角度、亮度、对比度）：各自只记一行，值变回 0 这一行消失；一次拖动只算一步撤销。
 // - 改一行上的参数（轻中重、裁掉涂白、阈值）、删一行、全部还原、撤销、重做：改完按新的这一串取预览（停一小会儿再取，只取最新的）。
 //   这一页上测不出东西的自动行（前面的行删了，或 /image 换了一页）留着，行上标"这一页没有"（rowStatus）；框对不上现在的图
@@ -104,21 +108,41 @@ export interface AreaTarget {
   contrast?: number
 }
 
-/** 清理背景的一步（M23-2）：操作（同那个按钮的），做不了时 off 是原因（同那个按钮的说明气泡）。 */
-export interface CleanStep {
+/**
+ * 处理流程的一步（M20-1；M23-2 的清理背景）：操作（同那个按钮的），做不了时 off 是原因（同那个按钮的说明气泡）；亮度、对比度带 slot
+ * （同滑杆的行）。group：流程里的第几步（亮度对比度一步拆成两行时两行同一个，提示里按步数算）。
+ */
+export interface FlowStep {
   op: Op
   off: string | null
+  slot?: 'brightness' | 'contrast'
+  group?: number
 }
 
-/** 清理背景的几步合成后各自写哪一项参数：看"这一步的参数没变"。 */
-const CLEAN_KEY: Partial<Record<OpType, string>> = {
+/** 正在改的流程（M20-1）。 */
+export interface FlowEditTarget {
+  id: string
+  flow_name: string
+  updated_at: string
+}
+
+/** 流程的几步合成后各自写哪一项参数：看"这一步的参数没变"。 */
+const STEP_KEY: Partial<Record<OpType, string>> = {
+  rotate: 'rotate',
   orient: 'rotate',
   deskew: 'deskew',
+  dewarp: 'dewarp',
   crop_auto: 'crop',
   holes: 'erase',
   spine: 'spine',
   despeckle: 'despeckle',
   whiten: 'whiten',
+  seal: 'seal',
+  text_enhance: 'text_enhance',
+  adjust: 'adjust',
+  grayscale: 'grayscale',
+  sharpen: 'sharpen',
+  binarize: 'binarize',
 }
 
 /** 参数变了停这么久再取预览（拖滑杆时只在停下后取）。 */
@@ -142,14 +166,14 @@ function keyOf(rows: readonly OpRow[]): string {
 }
 
 /**
- * 清理背景里这一步为什么不记（null：记）：同 act 的规则。keepNothing：测不出的也记。before 是加这几步之前的参数（预览不是最新的
+ * 流程里这一步为什么不记（null：记）：同 act 的规则。keepNothing：测不出的也记。before 是加这几步之前的参数（预览不是最新的
  * 时为 null，不看参数变没变）。
  */
-function cleanSkip(op: Op, r: OpResult | undefined, keepNothing: boolean, before: Record<string, unknown> | null, after: Record<string, unknown>): string | null {
+function stepSkip(op: Op, r: OpResult | undefined, keepNothing: boolean, before: Record<string, unknown> | null, after: Record<string, unknown>): string | null {
   if (r?.status === 'nothing') return keepNothing ? null : nothingText(op.type, r.value)
   if (r?.status === 'not_applicable') return '这张图用不上'
   if (r?.status === 'unavailable') return r.reason || '这一页测不了'
-  const key = CLEAN_KEY[op.type]
+  const key = STEP_KEY[op.type]
   if (before && key && stable(before[key]) === stable(after[key])) return '已经是这样了'
   return null
 }
@@ -187,7 +211,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   let freshNext = false
 
   const ready = computed(() => state.value === 'ready')
-  const dirty = computed(() => rows.value.length > 0)
+  /** 有没保存的东西：有操作，或者正在改流程（M20-1；一行都没有也算，收起来的操作还在）。 */
+  const dirty = computed(() => rows.value.length > 0 || !!flowEdit.value)
   const stale = computed(() => ready.value && keyOf(rows.value) !== shownKey.value)
   const canUndo = computed(() => past.value.length > 0)
   const canRedo = computed(() => future.value.length > 0)
@@ -293,6 +318,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     versionView.value = null
     versionMarks.value = null
     previewError.value = null
+    flowEdit.value = null
+    flowSaved = null
   }
 
   /**
@@ -411,23 +438,31 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     }
   }
 
-  /** 清理背景（M23-2）：一次加上几步，整个算一步撤销。返回记没记上。 */
-  async function clean(steps: CleanStep[]): Promise<boolean> {
+  /** 点一个处理流程（M20-1；清理背景 M23-2）：一次加上几步，整个算一步撤销。name 是提示的开头。返回记没记上。 */
+  async function applyFlow(name: string, steps: FlowStep[]): Promise<boolean> {
     const src = source.value
     if (!ready.value || busy.value || !src) return false
     const base = rows.value
-    const has = new Set(base.map((r) => r.op.type))
+    // 框选的行（只处理框里的）和整页的那一步可以同时有，不算同一种。
+    const has = new Set(base.filter((r) => !isAreaOp(r.op)).map((r) => r.op.type))
     // 已经有同一种操作的行的不加、不改。
     const todo = steps.filter((s) => !has.has(s.op.type))
     const existed = todo.length < steps.length
-    const added: OpRow[] = todo.filter((s) => !s.off).map((s) => ({ key: nextKey++, op: { ...s.op } }))
+    const groupOf = new Map<number, number>()
+    const added: OpRow[] = todo
+      .filter((s) => !s.off)
+      .map((s) => {
+        const key = nextKey++
+        if (s.group !== undefined) groupOf.set(key, s.group)
+        return { key, op: { ...s.op }, ...(s.slot ? { slot: s.slot } : {}) }
+      })
     const verb = opts.keepNothing ? '加' : '做'
     const report = (n: number, skipped: string[]) => {
       const tail = skipped.length ? `；没${verb}：${skipped.join('、')}` : ''
       let msg: string
-      if (n) msg = `清理背景：${verb}了 ${n} 步${tail}`
-      else if (existed) msg = '清理背景：已经是这样了'
-      else msg = opts.keepNothing ? `清理背景：没有可加的${tail}` : '清理背景：这一页不用处理'
+      if (n) msg = `${name}：${verb}了 ${n} 步${tail}`
+      else if (existed) msg = `${name}：已经是这样了`
+      else msg = opts.keepNothing ? `${name}：没有可加的${tail}` : `${name}：这一页不用处理`
       toast.info(msg, NOTE)
     }
     if (!added.length) {
@@ -455,12 +490,13 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
           continue
         }
         const row = added[k]!
-        const why = cleanSkip(row.op, p.results[base.length + k], !!opts.keepNothing, before, p.settings_after)
+        const why = stepSkip(row.op, p.results[base.length + k], !!opts.keepNothing, before, p.settings_after)
         k++
         if (why) skipped.push(`${opLabel(row.op)}（${why}）`)
         else kept.push(row)
       }
-      report(kept.length, skipped)
+      // 按流程的步数算（亮度对比度一步记成两行）。
+      report(new Set(kept.map((r, i) => groupOf.get(r.key) ?? `row${i}`)).size, skipped)
       if (!kept.length) return false
       commit([...base, ...kept])
       // 不记的几步都没改参数，图就是这一张，先照样显示；行的结果等按留下的这一串再取的预览（这时 stale）。
@@ -567,19 +603,83 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     rows.value = strip(rows.value)
     past.value = dedupe(past.value).filter((l, i, a) => i < a.length - 1 || keyOf(l) !== keyOf(rows.value))
     future.value = dedupe(future.value)
+    // 改流程时收起来的原来的操作也是画在这一页上的（M20-1）。
+    if (flowSaved) {
+      const kept = strip(flowSaved.rows)
+      flowSaved = {
+        rows: kept,
+        past: dedupe(flowSaved.past).filter((l, i, a) => i < a.length - 1 || keyOf(l) !== keyOf(kept)),
+        future: dedupe(flowSaved.future),
+      }
+    }
+  }
+
+  /** 有手画的框、手拖的角度（含改流程时收起来的原来的操作）：换页前要确认去掉。 */
+  function hasManual(): boolean {
+    return rows.value.some((r) => isManualOp(r.op)) || !!flowSaved?.rows.some((r) => isManualOp(r.op))
   }
 
   /** 保留这一串操作，换一张图看效果（/image 换页；调用前先 dropManual）。 */
   async function switchSource(src: Source | null) {
-    const keep = { rows: rows.value, past: past.value, future: future.value }
+    const keep = { rows: rows.value, past: past.value, future: future.value, edit: flowEdit.value, saved: flowSaved }
     const p = open(src)
-    if (src) {
+    if (src || keep.edit) {
+      // 正在改流程时没有页可看（这一排空了）也接着改，有页了在它上面预览。
       rows.value = keep.rows
       past.value = keep.past
       future.value = keep.future
+      flowEdit.value = keep.edit
+      flowSaved = keep.saved
     }
     await p
     if (source.value === src && ready.value && stale.value) schedule(false)
+  }
+
+  // ---------- 改流程（M20-1） ----------
+
+  /** 正在改的流程（/image）；没在改时为 null。 */
+  const flowEdit = shallowRef<FlowEditTarget | null>(null)
+  /** 进改流程之前这一页的操作和撤销重做（取消、保存后回到它）。 */
+  let flowSaved: { rows: OpRow[]; past: OpRow[][]; future: OpRow[][] } | null = null
+
+  /** 进改流程：这一页的操作换成流程的几步（一行一行，同流程按钮加的行）。返回进没进。 */
+  function startFlowEdit(target: FlowEditTarget, list: { op: Op; slot?: 'brightness' | 'contrast' }[]): boolean {
+    if (!ready.value || busy.value || frame.value) return false
+    if (!flowEdit.value) flowSaved = { rows: rows.value, past: past.value, future: future.value }
+    flowEdit.value = target
+    rows.value = list.map((x) => ({ key: nextKey++, op: { ...x.op }, ...(x.slot ? { slot: x.slot } : {}) }))
+    past.value = []
+    future.value = []
+    sliderSession = null
+    versionView.value = null
+    schedule(false)
+    return true
+  }
+
+  /** 出改流程（取消、保存了）：回到进来之前这一页的操作。 */
+  function endFlowEdit() {
+    if (!flowEdit.value) return
+    const saved = flowSaved
+    flowEdit.value = null
+    flowSaved = null
+    frame.value = null
+    rows.value = saved?.rows ?? []
+    past.value = saved?.past ?? []
+    future.value = saved?.future ?? []
+    sliderSession = null
+    if (ready.value) schedule(false)
+  }
+
+  /** 按 keys 的先后重排这几行（拖动；没列的行不动）。顺序变了就是新的一步（撤销得回来），按新的这一串取预览。 */
+  function reorderRows(keys: number[]) {
+    if (!ready.value || busy.value) return
+    const byKey = new Map(rows.value.map((r) => [r.key, r]))
+    const moving = new Set(keys)
+    const queue = keys.map((k) => byKey.get(k)).filter((r): r is OpRow => !!r)
+    if (queue.length !== keys.length) return
+    const next = rows.value.map((r) => (moving.has(r.key) ? queue.shift()! : r))
+    if (keyOf(next) === keyOf(rows.value) && next.every((r, i) => r === rows.value[i])) return
+    commit(next)
   }
 
   // ---------- 框选 ----------
@@ -941,8 +1041,13 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     switchSource,
     clearOps,
     dropManual,
+    hasManual,
     act,
-    clean,
+    applyFlow,
+    flowEdit,
+    startFlowEdit,
+    endFlowEdit,
+    reorderRows,
     sliderValue,
     setSlider,
     endSlider,

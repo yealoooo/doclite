@@ -1,9 +1,15 @@
 <script setup lang="ts">
-// 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：最上面"清理背景"（M23-2，一次加上几步，
-// 见 useOpsEditor 的 clean；做不了的那几步按各自按钮的规则跳过）、三组动作按钮（校正、清理、颜色）、
+// 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：最上面是处理流程的按钮（M20-1，
+// 服务器上显示为按钮的流程，预置的"清理背景"（M23-2）在第一个；取不到时只有内置的清理背景。一次加上几步，见 useOpsEditor 的
+// applyFlow；做不了的那几步按各自按钮的规则跳过，客户端太旧做不了的也跳过）、三组动作按钮（校正、清理、颜色）、
 // 三个滑杆（角度、亮度、对比度，两头有 − / + 微调）、"本次操作"（每行可以改参数、删掉）、底部"全部还原""历史版本"。没有开关，不显示以前做过什么。
 // 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor。
 //
+// - 处理流程（M20-1，Mockup doclite-image-flows.html）：manageFlows（/image、有菜单 image.flows）且取到了服务器的流程时，流程按钮
+//   右边有"···"：把本次操作存为流程…（FlowSaveSheet；没有能存的行、正在改流程时置灰）、管理流程…（FlowManageSheet：开关显示为按钮、
+//   改、删除）。"改"在这一页上进入改流程（顶上的一条在 /image 的 FlowEditBanner）：操作行就是流程的几步，校正几步排在前面、按住
+//   ⋮⋮ 拖动排先后（把手能聚焦，按 ↑ ↓ 上移、下移；拖到一半被打断不改），清理和调颜色的几步按引擎的固定顺序排、不能拖；要在图上画的行标
+//   "不存进流程"。改流程时流程按钮、历史版本、"管理流程…"不能点（免得和自己正在改的撞上）。
 // - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句（已驳回的回去再审、锁定的件会标记）：
 //   这里取它的 snapshots 和归类信息。历史版本里点一版在中间看它（imageedit_preview），"恢复为当前"调 restore 接口。
 // - 有没保存的操作时进历史版本先确认放弃。
@@ -20,21 +26,24 @@
 //   一行，两个值都在这一行上改（不能都是 0）。去底色、黑白那一行写"照片框 n 个"和"改照片框"，印章增强那一行写"章框 n 个"和"改章框"
 //   （n 是最近的预览的 boxes）；页上已经开着去底色、印章增强时点按钮是"已经是这样了"、没有那一行，所以工具里另有"照片框…"（1 位黑白的
 //   原图做不了）、"章框…"（只对彩色的原图），进同一个框选。
-// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy）；ops-clean（清理背景）；op-btn（data-op；照片框…、章框… 是 photo_boxes、
+// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy；data-flow-edit：正在改的流程名）；ops-flow（流程按钮：
+// data-name、data-preset、data-flow-id）、ops-flow-more（"···"）、flow-menu-save、flow-menu-manage、flow-edit-note、op-drag（拖动的把手）；op-btn（data-op；照片框…、章框… 是 photo_boxes、
 // seal_boxes）；op-slider（data-kind）、slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status、
 // data-area：框选的行是 true）、op-level（data-level）、op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、
 // op-nothing（这一页没有 / 用不上）、op-caution；局部处理的 op-scope（data-scope：page、area；data-on）、op-area-count、op-area-edit、
 // op-adjust-value（data-kind）、op-photos、op-photos-edit、op-seals、op-seals-edit；ops-color-note；ops-after；ops-reset、ops-versions、
 // versions-back；历史版本里的见 EditVersions。
-import { ChevronLeftIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
-import { computed, reactive, ref, shallowRef, watch } from 'vue'
+import { ChevronLeftIcon, EllipsisIcon, GripVerticalIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
+import { computed, nextTick, reactive, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { getFileCatalog } from '@/api/catalog'
 import { getFileSnapshots, restoreFile } from '@/api/files'
 import { errorMessage, HANDLE_ALL, handledGlobally, isApiError } from '@/api/http'
+import type { ImageFlow } from '@/api/image-flows'
 import type { CatalogPlacement, EditResponse, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import {
   type CompareVersion,
   fetchCompare,
@@ -60,6 +69,7 @@ import {
   isAreaOp,
   isAreaType,
   isLevelOp,
+  isManualOp,
   type Level,
   LEVEL_LABEL,
   LEVELS,
@@ -80,10 +90,14 @@ import {
   THRESHOLD_MAX,
   THRESHOLD_MIN,
 } from '@/lib/imageedit'
+import { COLOR_ORDER, flowSteps, flowTip, isGeoOp, stepRows } from '@/lib/imageflow'
+import { useImageFlowsStore } from '@/stores/image-flows'
 import { useImageInfoStore } from '@/stores/image-info'
 
 import EditVersions from './EditVersions.vue'
-import type { OpRow, OpsEditor, SliderKind } from './useOpsEditor'
+import FlowManageSheet from './FlowManageSheet.vue'
+import FlowSaveSheet from './FlowSaveSheet.vue'
+import type { FlowStep, OpRow, OpsEditor, SliderKind } from './useOpsEditor'
 
 const props = defineProps<{
   ed: OpsEditor
@@ -91,6 +105,8 @@ const props = defineProps<{
   file?: EditTarget | null
   /** 正在保存：都不能点。 */
   disabled?: boolean
+  /** 能存、管理、改处理流程（M20-1：/image，有菜单 image.flows）。 */
+  manageFlows?: boolean
 }>()
 const emit = defineEmits<{
   /** 恢复了旧版本（出了新版本）。 */
@@ -221,13 +237,152 @@ function run(a: Action) {
   else if (a.op) void ed.act({ ...a.op })
 }
 
-/**
- * 清理背景（M23-2）一次加上的几步：都是上面的按钮、用各自的操作。锐化、黑白、文字增强、印章增强（改变原貌）、展平书页（风险大）不放。
- */
-const CLEAN = ['orient', 'deskew', 'crop_auto', 'holes', 'spine', 'despeckle', 'whiten'].map((k) => GROUPS.flatMap((g) => g.actions).find((a) => a.key === k)!)
-const CLEAN_TIP = `一次做：${CLEAN.map((a) => a.label).join('、')}\n测不出的跳过；每一步记一行，可以删、改`
-function runClean() {
-  void ed.clean(CLEAN.map((a) => ({ op: a.op!, off: offReason(a) })))
+// ---------- 处理流程（M20-1） ----------
+
+const flows = useImageFlowsStore()
+// 打开编辑器、进 /image 时取一次（取不到时只有内置的清理背景）。
+void flows.load()
+
+const ALL_ACTIONS = GROUPS.flatMap((g) => g.actions)
+/** 流程里有这个客户端做不了的操作（旧客户端没有那个按钮）。 */
+const CLIENT_OLD_REASON = '这个版本的客户端做不了'
+
+/** 流程的一步为什么做不了（null：能做）：同那个按钮的；客户端没有那个按钮的做不了。亮度对比度是滑杆，总能做。 */
+function stepOff(op: Op): string | null {
+  if (op.type === 'adjust') return null
+  const a = ALL_ACTIONS.find((x) => x.op?.type === op.type)
+  if (!a || (a.ops2 && !ops2) || (a.ops6 && !ops6)) return CLIENT_OLD_REASON
+  return offReason(a)
+}
+
+/** 流程按钮一行两个，单数时最后一个占整行（只有一个时和原来的清理背景一样整行宽）。 */
+function flowWide(k: number): boolean {
+  const n = flows.buttons.length
+  return n % 2 === 1 && k === n - 1
+}
+
+const editing = computed(() => !!ed.flowEdit.value)
+
+function runFlow(f: ImageFlow) {
+  const steps: FlowStep[] = f.steps.flatMap((op, group) => {
+    const why = stepOff(op)
+    return stepRows(op).map((r) => ({ op: r.op, off: why, group, ...(r.slot ? { slot: r.slot } : {}) }))
+  })
+  void ed.applyFlow(f.flow_name, steps)
+}
+
+/** "···"：/image、有权限、取到了服务器的流程（旧服务器只有内置的清理背景，不能存、管理）。 */
+const canManage = computed(() => !!props.manageFlows && flows.ready)
+const canSaveFlow = computed(() => ed.ready.value && !editing.value && flowSteps(ed.ops.value).steps.length > 0)
+const flowSaveOpen = ref(false)
+const flowManageOpen = ref(false)
+
+/** "改"：在这一页上进入改流程。客户端做不了其中某一步时不进（预览不了）。 */
+function editFlow(f: ImageFlow) {
+  const bad = f.steps.filter((op) => op.type !== 'adjust' && stepOff(op) === CLIENT_OLD_REASON)
+  if (bad.length) {
+    toast.error(`这个版本的客户端做不了流程里的${bad.map((op) => opLabel(op)).join('、')}，请升级客户端后再改`, EDIT_NOTE)
+    return
+  }
+  if (!canEditFlow.value) {
+    toast.info(editing.value ? '正在改另一个流程，先保存或取消' : '先选一页、等它算完，再在它上面改流程', EDIT_NOTE)
+    return
+  }
+  pane.value = 'ops'
+  if (!ed.startFlowEdit({ id: f.id, flow_name: f.flow_name, updated_at: f.updated_at }, f.steps.flatMap((op) => stepRows(op)))) {
+    toast.info('这一页正在算或正在框选，等一下再改', EDIT_NOTE)
+    return
+  }
+  flowManageOpen.value = false
+}
+
+/** 现在能进改流程：有一页打开着、没在算、没在框选、没在保存，也没在改别的流程（改流程时"管理流程…"本身不能点）。 */
+const canEditFlow = computed(() => ed.ready.value && !ed.busy.value && !ed.frame.value && !props.disabled && !editing.value)
+
+// ---------- 改流程时的行：校正几步在前（能拖），清理和调颜色按固定顺序 ----------
+
+/** 要显示的行和它在 ed.rows 里的下标（预览的结果按下标对应）。 */
+const listRows = computed(() => {
+  const all = ed.rows.value.map((r, i) => ({ r, i }))
+  if (!editing.value) return all
+  const rank = (op: Op) => {
+    const k = COLOR_ORDER.indexOf(op.type)
+    return isManualOp(op) || k < 0 ? COLOR_ORDER.length : k
+  }
+  const geo = all.filter((x) => isGeoOp(x.r.op))
+  const rest = all.filter((x) => !isGeoOp(x.r.op)).sort((a, b) => rank(a.r.op) - rank(b.r.op))
+  return [...geo, ...rest]
+})
+
+const drag = reactive({ key: null as number | null, before: -1 })
+const listEl = ref<HTMLElement | null>(null)
+
+/** 校正几行的先后（显示的先后，就是 ed.rows 里的先后）。 */
+const geoKeys = computed(() => listRows.value.filter((x) => isGeoOp(x.r.op)).map((x) => x.r.key))
+function dragStart(e: PointerEvent, key: number) {
+  if (off.value || e.button !== 0) return
+  e.preventDefault()
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+  drag.key = key
+  drag.before = geoKeys.value.indexOf(key)
+}
+/** 拖到一半被打断（pointercancel、丢了指针捕获）：不改。 */
+function dragAbort() {
+  drag.key = null
+  drag.before = -1
+}
+function dragMove(e: PointerEvent) {
+  if (drag.key === null || !listEl.value) return
+  const els = [...listEl.value.querySelectorAll<HTMLElement>('[data-geo]')]
+  let before = els.length
+  for (let k = 0; k < els.length; k++) {
+    const b = els[k]!.getBoundingClientRect()
+    if (e.clientY < b.top + b.height / 2) {
+      before = k
+      break
+    }
+  }
+  drag.before = before
+}
+function dragEnd() {
+  const key = drag.key
+  let to = drag.before
+  drag.key = null
+  drag.before = -1
+  if (key === null) return
+  const from = geoKeys.value.indexOf(key)
+  if (from < 0) return
+  if (to > from) to--
+  moveGeo(key, to)
+}
+/** 把校正的一行挪到第 to 个（校正几行里）。 */
+function moveGeo(key: number, to: number) {
+  const keys = [...geoKeys.value]
+  const from = keys.indexOf(key)
+  if (from < 0 || to < 0 || to >= keys.length || to === from) return
+  keys.splice(from, 1)
+  keys.splice(to, 0, key)
+  ed.reorderRows(keys)
+}
+/** 键盘：把手上按 ↑ ↓ 上移、下移一格（焦点留在这个把手上）。 */
+async function dragKey(e: KeyboardEvent, key: number) {
+  const dir = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
+  if (!dir || off.value) return
+  e.preventDefault()
+  moveGeo(key, geoKeys.value.indexOf(key) + dir)
+  await nextTick()
+  listEl.value?.querySelector<HTMLElement>(`[data-testid=op-drag][data-key="${key}"]`)?.focus()
+}
+/** 拖动时放下去的位置画一条线：在第几个校正行的上面（最后一个时画在它下面）。 */
+function dropLine(key: number): 'top' | 'bottom' | null {
+  if (drag.key === null) return null
+  const keys = geoKeys.value
+  const k = keys.indexOf(key)
+  const from = keys.indexOf(drag.key)
+  if (drag.before === from || drag.before === from + 1) return null
+  if (k === drag.before) return 'top'
+  if (drag.before === keys.length && k === keys.length - 1) return 'bottom'
+  return null
 }
 
 const SLIDERS: Record<SliderKind, { label: string; max: number; step: number }> = {
@@ -260,6 +415,11 @@ function rowValue(r: OpRow): string {
 }
 /** 这一行在眼前这张图上没起作用（/image 换了一页时）：写在行下面。印章增强没找到章、找不了（M19-6），没找到书脊阴影（M21-3）另说。 */
 function rowNote(r: OpRow, index: number): string {
+  const note = statusNote(r, index)
+  if (!editing.value || !isManualOp(r.op)) return note
+  return note ? `${note} · 不存进流程` : '不存进流程'
+}
+function statusNote(r: OpRow, index: number): string {
   const st = ed.rowStatus(index)
   if (st === 'nothing') return r.op.type === 'seal' || r.op.type === 'spine' ? nothingText(r.op.type, null) : '这一页没有'
   if (st === 'not_applicable') return '这一页用不上'
@@ -615,17 +775,49 @@ async function doRestore(s: SnapshotItem) {
 </script>
 
 <template>
-  <aside class="ui-inspector overflow-hidden! text-[13px]" data-testid="ops-panel" :data-pane="pane" :data-busy="ed.busy.value ? 'true' : undefined">
+  <aside
+    class="ui-inspector overflow-hidden! text-[13px]"
+    data-testid="ops-panel"
+    :data-pane="pane"
+    :data-busy="ed.busy.value ? 'true' : undefined"
+    :data-flow-edit="ed.flowEdit.value?.flow_name"
+  >
     <template v-if="pane === 'ops'">
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
-        <button
-          type="button"
-          class="h-[27px] w-full rounded-[7px] bg-fill font-medium text-primary enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
-          :disabled="off"
-          :title="CLEAN_TIP"
-          data-testid="ops-clean"
-          @click="runClean()"
-        >清理背景</button>
+        <div class="flex gap-[5px]">
+          <div class="grid min-w-0 flex-1 grid-cols-2 gap-[5px]">
+            <button
+              v-for="(f, k) in flows.buttons"
+              :key="f.id"
+              type="button"
+              class="h-[27px] min-w-0 truncate rounded-[7px] bg-fill px-1.5 font-medium text-primary enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
+              :class="{ 'col-span-2': flowWide(k) }"
+              :disabled="off || editing"
+              :title="editing ? '正在改流程' : flowTip(f.steps)"
+              data-testid="ops-flow"
+              :data-name="f.flow_name"
+              :data-preset="f.is_preset ? 'true' : undefined"
+              :data-flow-id="f.id"
+              @click="runFlow(f)"
+            >{{ f.flow_name }}</button>
+          </div>
+          <DropdownMenu v-if="canManage">
+            <DropdownMenuTrigger as-child>
+              <button
+                type="button"
+                class="flex h-[27px] w-[30px] shrink-0 items-center justify-center rounded-[7px] bg-fill text-muted-foreground enabled:hover:bg-fill-strong enabled:hover:text-foreground disabled:opacity-40"
+                :disabled="!!props.disabled"
+                title="处理流程"
+                aria-label="处理流程"
+                data-testid="ops-flow-more"
+              ><EllipsisIcon class="size-4" /></button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" class="min-w-52">
+              <DropdownMenuItem :disabled="!canSaveFlow" data-testid="flow-menu-save" @select="flowSaveOpen = true">把本次操作存为流程…</DropdownMenuItem>
+              <DropdownMenuItem :disabled="editing" data-testid="flow-menu-manage" @select="flowManageOpen = true">管理流程…</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </div>
         <template v-for="g in groups" :key="g.title">
           <h4>{{ g.title }}</h4>
           <div class="mb-1 grid grid-cols-2 gap-[5px]">
@@ -680,20 +872,43 @@ async function doRestore(s: SnapshotItem) {
         </template>
         <p v-if="colorNote" class="mt-1 text-xs text-faint" data-testid="ops-color-note">{{ colorNote }}</p>
 
-        <h4>本次操作</h4>
+        <h4>{{ editing ? '流程的步骤' : '本次操作' }}</h4>
+        <p v-if="editing" class="-mt-0.5 mb-1 text-xs text-faint" data-testid="flow-edit-note">校正几步按住 ⋮⋮ 拖动（或按 ↑ ↓）排先后；清理和调颜色按固定顺序做</p>
         <div v-if="!ed.rows.value.length" class="py-1.5 text-faint" data-testid="ops-empty">还没有操作</div>
-        <div v-else data-testid="ops-list">
+        <div v-else ref="listEl" data-testid="ops-list">
           <div
-            v-for="(r, i) in ed.rows.value"
+            v-for="{ r, i } in listRows"
             :key="r.key"
             class="border-b last:border-b-0"
+            :class="{
+              'opacity-50': drag.key === r.key,
+              'shadow-[inset_0_2px_0_var(--primary)]': dropLine(r.key) === 'top',
+              'shadow-[inset_0_-2px_0_var(--primary)]': dropLine(r.key) === 'bottom',
+            }"
             data-testid="op-row"
             :data-type="r.op.type"
             :data-index="i"
             :data-status="ed.rowStatus(i) ?? undefined"
             :data-area="isAreaOp(r.op) ? 'true' : undefined"
+            :data-geo="editing && isGeoOp(r.op) ? 'true' : undefined"
           >
             <div class="flex min-h-[30px] items-center gap-2">
+              <button
+                v-if="editing && isGeoOp(r.op)"
+                type="button"
+                class="-ml-1.5 flex shrink-0 cursor-grab touch-none items-center rounded text-faint hover:text-foreground active:cursor-grabbing disabled:opacity-40"
+                :disabled="off"
+                title="拖动排先后（或按 ↑ ↓）"
+                aria-label="排先后：按 ↑ ↓ 上移、下移"
+                data-testid="op-drag"
+                :data-key="r.key"
+                @pointerdown="dragStart($event, r.key)"
+                @pointermove="dragMove"
+                @pointerup="dragEnd"
+                @pointercancel="dragAbort"
+                @lostpointercapture="dragAbort"
+                @keydown="dragKey($event, r.key)"
+              ><GripVerticalIcon class="size-3.5" /></button>
               <span class="shrink-0">{{ rowLabel(r) }}</span>
               <span v-if="rowValue(r)" class="text-muted-foreground tabular-nums" data-testid="op-value">{{ rowValue(r) }}</span>
               <span class="flex-1" />
@@ -834,7 +1049,7 @@ async function doRestore(s: SnapshotItem) {
           v-if="props.file"
           type="button"
           class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
-          :disabled="off || !snapshots"
+          :disabled="off || !snapshots || editing"
           data-testid="ops-versions"
           @click="openVersions()"
         >历史版本</button>
@@ -865,6 +1080,11 @@ async function doRestore(s: SnapshotItem) {
           @compare="onCompare"
         />
       </div>
+    </template>
+
+    <template v-if="canManage">
+      <FlowSaveSheet v-model:open="flowSaveOpen" :ops="ed.ops.value" />
+      <FlowManageSheet v-model:open="flowManageOpen" :can-edit="canEditFlow" @edit="editFlow" />
     </template>
 
     <ConfirmDialog

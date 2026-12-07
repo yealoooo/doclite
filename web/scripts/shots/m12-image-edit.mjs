@@ -43,6 +43,9 @@
 //   不重复加；去噪改重、删掉去底色那一行后再点，只加回去底色、去噪还是重；完成后 v2 的参数和处理记录对得上，再打开 v2 点一次是
 //   "清理背景：这一页不用处理"（做过的几步参数没变，不记）。1 位黑白的 P_05：去书脊
 //   阴影、去底色不发给壳，提示里写"（黑白图做不了）"（m23-editor-clean-bw）。
+// - m20-edit-flows（M20-1）：服务器上显示为按钮的流程都是按钮（预置的清理背景在前），不显示为按钮的没有，原地编辑器里没有"···"；
+//   说明气泡写做哪几步（参数不是默认的写在括号里）；点一个流程：提示的开头是它的名字，整个算一步撤销（m20-editor-flows）。
+//   页面之外建的两个流程做完删掉。m20-edit-old-server：旧服务器（流程接口 404，页面里模拟）只有内置的清理背景。
 // - m17-edit-rescan：/scan 待重扫的"修图"原地进入；操作栏底部写"保存后回到 … 那里重新审核（第 2 轮）"；完成后这一页离开待重扫。
 // - m17-edit-viewer：看原图对话框工具栏的"修图"进编辑器，取消后回到看原图。
 // - m17-edit-nav：‹ › 换一页；有操作先确认。
@@ -59,10 +62,13 @@ import {
   canvasData,
   CLEAN_LABEL,
   CLEAN_STEPS,
+  CLEAN_BTN,
   CLEAN_TIP,
   cleanBytes,
   click,
   clickClean,
+  clickFlow,
+  flowButtons,
   noteInCanvas,
   confirmAlert,
   demoPassword,
@@ -712,14 +718,14 @@ const shots = [
     // 按钮在操作栏最上面、"校正"之上，和下面的按钮一样宽（整行）。
     const shape = await page.evaluate(() => {
       const panel = document.querySelector('[data-testid=ops-panel]')
-      const b = panel.querySelector('[data-testid=ops-clean]')
+      const b = panel.querySelector('[data-testid=ops-flow][data-preset=true]')
       const h = panel.querySelector('h4')
       const grid = panel.querySelector('[data-testid=op-btn]').parentElement.getBoundingClientRect()
       const r = b.getBoundingClientRect()
       return { text: b.textContent.trim(), first: b === panel.querySelector('button'), h4: h.textContent.trim(), above: r.bottom <= h.getBoundingClientRect().top, full: Math.abs(r.left - grid.left) < 1 && Math.abs(r.width - grid.width) < 1 }
     })
     assert(shape.text === '清理背景' && shape.first && shape.h4 === '校正' && shape.above && shape.full, `清理背景按钮：${JSON.stringify(shape)}`)
-    const tip = await hoverTip(page, '[data-testid=ops-clean]')
+    const tip = await hoverTip(page, CLEAN_BTN)
     assert(tip === CLEAN_TIP, `说明气泡：${JSON.stringify(tip)}`)
 
     // 点一下：一次预览带上 7 步（同各自按钮的操作）。
@@ -817,6 +823,59 @@ const shots = [
     await waitClosed(page)
     console.log(`  ✓ 1 位黑白的页：去书脊阴影、去底色跳过，提示「${t4}」`)
   }),
+
+  shell('m20-edit-flows', SCANNER, async (page) => {
+    // 服务器上显示为按钮的流程都是按钮（预置的清理背景在前），不显示为按钮的没有；原地编辑器里没有"···"（扫描员也没有 image.flows）。
+    const ctx = await context()
+    const t = stamp()
+    const shown = `截图流程 ${t}`
+    const hidden = `截图流程隐藏 ${t}`
+    const created = []
+    try {
+      created.push(await ctx.admin('POST', '/api/image-flows', { flow_name: shown, steps: [{ type: 'deskew' }, { type: 'crop_auto', mode: 'fill' }, { type: 'adjust', brightness: 10, contrast: 10 }, { type: 'sharpen', level: 'large' }], show_button: true }))
+      created.push(await ctx.admin('POST', '/api/image-flows', { flow_name: hidden, steps: [{ type: 'grayscale' }], show_button: false }))
+      const list = (await ctx.admin('GET', '/api/image-flows')).items.filter((f) => f.show_button).map((f) => f.flow_name)
+      await openEditor(page, 'P_07')
+      const btns = await flowButtons(page)
+      assert(btns.map((b) => b.name).join() === list.join() && btns[0].preset && btns[0].name === '清理背景' && btns.some((b) => b.name === shown) && !btns.some((b) => b.name === hidden), `流程按钮：${JSON.stringify(btns)}（服务器：${list.join()}）`)
+      assert(!(await page.$('[data-testid=ops-flow-more]')), '原地编辑器里没有"···"')
+      const mine = btns.find((b) => b.name === shown)
+      assert(mine.title === '一次做：自动纠斜、去黑边（涂白）、亮度 +10 · 对比度 +10、锐化（重）\n测不出的跳过；每一步记一行，可以删、改', `说明气泡：${JSON.stringify(mine.title)}`)
+      const t1 = await clickFlow(page, shown)
+      const rows = await opRows(page)
+      // 亮度对比度一步记成亮度、对比度两行（同滑杆的行），提示里按步数算。
+      const adjust = rows.filter((r) => r.type === 'adjust')
+      const steps = rows.length - adjust.length + (adjust.length ? 1 : 0)
+      assert(adjust.map((r) => `${r.label} ${r.value}`).join() === '亮度 +10,对比度 +10' && t1.startsWith(`${shown}：做了 ${steps} 步`), `亮度对比度两行、按步数算：${t1} ${JSON.stringify(adjust)}`)
+      const sliders = (await editorData(page)).sliders
+      assert(sliders.brightness === '+10' && sliders.contrast === '+10', `滑杆跟着：${JSON.stringify(sliders)}`)
+      assert(rows.some((r) => r.type === 'sharpen' && r.on.join() === '重') && rows.find((r) => r.type === 'crop_auto')?.on.join() === '涂白', `点了流程：${t1} ${JSON.stringify(rows)}`)
+      await page.screenshot({ path: `${OUT}/m20-editor-flows.png` })
+      // 整个算一步撤销。
+      await click(page, '[data-testid=edit-undo]')
+      await waitCanvas(page)
+      assert((await editorData(page)).empty, '撤销一次回到空的')
+      await click(page, '[data-testid=edit-cancel]')
+      await waitClosed(page)
+      console.log(`  ✓ 原地编辑器：流程按钮 ${btns.map((b) => b.name).join('、')}（不显示为按钮的没有），没有"···"；点「${shown}」→「${t1}」，一步撤销`)
+    } finally {
+      for (const f of created) await ctx.admin('DELETE', `/api/image-flows/${f.id}`, undefined, { allow: [404] })
+    }
+  }),
+
+  shell(
+    'm20-edit-old-server',
+    SCANNER,
+    async (page) => {
+      await openEditor(page, 'P_04')
+      const btns = await flowButtons(page)
+      assert(btns.length === 1 && btns[0].name === '清理背景' && btns[0].preset && btns[0].wide && btns[0].title === CLEAN_TIP, `旧服务器：${JSON.stringify(btns)}`)
+      await click(page, '[data-testid=edit-cancel]')
+      await waitClosed(page)
+      console.log('  ✓ 旧服务器（GET /api/image-flows 404）：只有内置的"清理背景"，整行宽，气泡同 M23-2')
+    },
+    { init: { noFlows: true } },
+  ),
 
   shell('m17-edit-nav', SCANNER, async (page) => {
     const ctx = await openEditor(page, 'P_01')

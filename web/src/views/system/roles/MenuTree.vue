@@ -1,6 +1,8 @@
 <script setup lang="ts">
 // 角色的菜单勾选树：按 GET /api/system/menus 的 parent_code 分组，分组本身不能单独勾选，
 // 它的勾选框是"全选/半选"。`locked` 时全部只读；否则按防提权规则逐项禁用。
+// 普通菜单下面也可以挂子项（M20-1："图像处理"下的"管理处理流程"，没有路由），缩进显示、可以勾：勾子项时上级一起勾上，
+// 取消上级时子项一起取消（没有上级，子项用不上）。
 import { CheckIcon, LockIcon, MinusIcon } from '@lucide/vue'
 import { computed } from 'vue'
 
@@ -71,6 +73,19 @@ function groupDisabled(node: Node): boolean {
   return node.children.length === 0 || node.children.every((c) => c.reason)
 }
 
+/** 勾、取消普通菜单：取消时它下面能改的子项一起取消。 */
+function toggleMenu(node: Node, on: boolean) {
+  const code = node.item.menu.menu_code
+  setChecked(on ? [code] : [code, ...node.children.filter((c) => !c.reason).map((c) => c.menu.menu_code)], on)
+}
+
+/** 勾、取消普通菜单下的子项：勾上时上级（能改的话）一起勾上。 */
+function toggleChild(node: Node, child: Row, on: boolean) {
+  const codes = [child.menu.menu_code]
+  if (on && node.item.menu.menu_type !== 'group' && !node.item.reason) codes.push(node.item.menu.menu_code)
+  setChecked(codes, on)
+}
+
 function toggleGroup(node: Node) {
   const editable = node.children.filter((c) => !c.reason).map((c) => c.menu.menu_code)
   const allOn = editable.every((c) => selectedSet.value.has(c))
@@ -111,7 +126,7 @@ function toggleGroup(node: Node) {
         <Checkbox
           :model-value="selectedSet.has(node.item.menu.menu_code)"
           :disabled="!!node.item.reason"
-          @update:model-value="(v) => setChecked([node.item.menu.menu_code], v === true)"
+          @update:model-value="(v) => toggleMenu(node, v === true)"
         />
         <span class="text-sm text-foreground">{{ menuName(node.item.menu) }}</span>
         <code class="ml-auto text-xs text-muted-foreground">{{ node.item.menu.menu_code }}</code>
@@ -128,7 +143,7 @@ function toggleGroup(node: Node) {
         <Checkbox
           :model-value="selectedSet.has(child.menu.menu_code)"
           :disabled="!!child.reason"
-          @update:model-value="(v) => setChecked([child.menu.menu_code], v === true)"
+          @update:model-value="(v) => toggleChild(node, child, v === true)"
         />
         <span class="text-sm text-foreground">{{ menuName(child.menu) }}</span>
         <LockIcon v-if="child.reason && !locked" class="size-3.5 text-muted-foreground" />

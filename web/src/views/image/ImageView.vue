@@ -8,7 +8,8 @@
 //   imageops_pick_local），读不了的列出来写原因。栏底是保存到原位置的最近一次批量和"撤销"。
 // - 中：大图（EditCanvas）和下面一排缩略图（FilmStrip）。点一页 = 看它、对它做操作；Ctrl/⌘、Shift 多选，"全选"。操作只在
 //   当前这一页上预览；换一页时这一串操作留着（在新的一页上预览），手画的框和手拖的角度只用于画它的那一页，换页前先确认去掉。
-// - 右：编辑器的操作栏（OpsPanel，和原地编辑器同一个）。
+// - 右：编辑器的操作栏（OpsPanel，和原地编辑器同一个）。有菜单 image.flows 时操作栏有"···"（存为流程、管理流程，M20-1）；
+//   改流程时大图顶上一条（FlowEditBanner），工具栏的"保存…"不能点。
 // - 工具栏：收起来源、标题、来源名和页数、撤销、重做、原图、"保存…"（落下 SaveSheet：范围、保存到）。保存 = 开始一批
 //   （imageops_batch_start，状态在 useImageBatch）：按钮变成"12 / 38"，可以暂停、继续；缩略图上打 ✓、失败的标红；做完后
 //   一排缩略图上面写完成、跳过、失败各几页，失败的可以重试，"详情"里列出跳过的原因和失败的错误；某页找不了印章（M19-6）时
@@ -35,6 +36,7 @@ import type { EditResponse, FolderItem, ProjectEvent, ReviewStatus } from '@/api
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import FolderTree from '@/components/files/FolderTree.vue'
 import EditCanvas from '@/components/imageedit/EditCanvas.vue'
+import FlowEditBanner from '@/components/imageedit/FlowEditBanner.vue'
 import OpsPanel from '@/components/imageedit/OpsPanel.vue'
 import { useOpsEditor } from '@/components/imageedit/useOpsEditor'
 import { Button } from '@/components/ui/button'
@@ -69,6 +71,7 @@ import {
 } from '@/lib/imageedit'
 import { useImageInfoStore } from '@/stores/image-info'
 import { useProjectStore } from '@/stores/project'
+import { useSessionStore } from '@/stores/session'
 
 import FilmStrip, { type FilmItem, type FilmMark } from './FilmStrip.vue'
 import SaveSheet, { type ScopeKey, type ScopeOption } from './SaveSheet.vue'
@@ -76,6 +79,9 @@ import { useImageBatch } from './useImageBatch'
 import { LOAD_CAP, useSubtreePages } from './useSubtreePages'
 
 const project = useProjectStore()
+const session = useSessionStore()
+/** 能存、管理、改处理流程（M20-1）。 */
+const manageFlows = computed(() => session.menuCodes.has('image.flows'))
 const images = useImageInfoStore()
 const route = useRoute()
 const router = useRouter()
@@ -115,6 +121,9 @@ watch(
 /** 要丢掉这一串操作之前：有操作先确认。 */
 function confirmDiscard(): Promise<boolean> {
   if (!ed.dirty.value || opsUsed.value) return Promise.resolve(true)
+  if (ed.flowEdit.value) {
+    return confirm('放弃正在改的流程？', { description: `"${ed.flowEdit.value.flow_name}"没保存的修改会丢掉，这一页原来的操作也不留。`, confirmText: '放弃', destructive: true })
+  }
   return confirm('放弃这次的操作？', { confirmText: '放弃', destructive: true })
 }
 
@@ -353,7 +362,7 @@ async function pick(key: string, mods: { toggle: boolean; range: boolean }) {
     return
   }
   if (key !== currentKey.value) {
-    if (!opsUsed.value && ed.rows.value.some((r) => isManualOp(r.op))) {
+    if (!opsUsed.value && ed.hasManual()) {
       const ok = await confirm('换一页会去掉手画的框和手拖的角度', { description: '它们只用于画它的那一页；其余的操作留着。', confirmText: '换页' })
       if (!ok) return
       ed.dropManual()
@@ -457,7 +466,7 @@ const scopes = computed<ScopeOption[]>(() => {
   return out
 })
 const hasManual = computed(() => ed.rows.value.some((r) => isManualOp(r.op)))
-const canSave = computed(() => !!current.value && ed.ready.value && !ed.busy.value && !ed.frame.value && !liveActive.value && !opsUsed.value)
+const canSave = computed(() => !!current.value && ed.ready.value && !ed.busy.value && !ed.frame.value && !liveActive.value && !opsUsed.value && !ed.flowEdit.value)
 
 function openSave() {
   if (canSave.value) saveOpen.value = true
@@ -643,7 +652,11 @@ onBeforeUnmount(() => {
   dropLocal()
 })
 
-ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value && !details.open, onSave: openSave })
+// 开着对话框、菜单时编辑器的键不管（操作栏里存为流程、管理流程的面板和删除确认、"···"菜单也是：空格是点开关、按钮，M20-1）。
+function modalOpen(): boolean {
+  return !!document.querySelector('[role=dialog], [role=alertdialog], [role=menu]')
+}
+ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value && !details.open && !modalOpen(), onSave: openSave })
 </script>
 
 <template>
@@ -791,6 +804,9 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
               <span v-else>{{ srcKind === 'local' ? '还没有选图片' : '还没有选文件夹' }}</span>
             </div>
           </template>
+          <template #overlay>
+            <FlowEditBanner :ed="ed" />
+          </template>
         </EditCanvas>
         <template v-if="items.length">
           <div class="flex h-7 shrink-0 items-center gap-3 px-4 text-xs text-muted-foreground" data-testid="film-bar">
@@ -821,7 +837,7 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
       </section>
 
       <!-- 右：操作栏 -->
-      <OpsPanel :ed="ed" :file="editTarget" :disabled="opsUsed" @restored="onRestored" />
+      <OpsPanel :ed="ed" :file="editTarget" :disabled="opsUsed" :manage-flows="manageFlows" @restored="onRestored" />
     </div>
 
     <SaveSheet

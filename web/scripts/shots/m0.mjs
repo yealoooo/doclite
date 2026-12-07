@@ -75,6 +75,38 @@ export default {
     { name: 'admin-users', user: admin, path: '/system/users', waitFor: '[data-username]' },
     { name: 'admin-roles', user: admin, path: '/system/roles?role=reviewer', waitFor: '[data-testid=menu-tree]' },
     { name: 'admin-roles-locked', user: admin, path: '/system/roles?role=admin', waitFor: '[data-testid=menu-tree]' },
+    // M20-1："图像处理"下缩进挂着"管理处理流程"（image.flows）：勾它时"图像处理"一起勾上，取消"图像处理"时它一起取消（不保存）。
+    {
+      name: 'admin-roles-image-flows',
+      user: admin,
+      path: '/system/roles?role=reviewer',
+      waitFor: '[data-testid=menu-tree] [data-menu="image.flows"]',
+      async prepare(page) {
+        const state = () =>
+          page.evaluate(() => {
+            const row = (c) => document.querySelector(`[data-testid=menu-tree] [data-menu="${c}"]`)
+            const on = (c) => row(c).querySelector('[role=checkbox]').getAttribute('data-state')
+            const all = [...document.querySelectorAll('[data-testid=menu-tree] [data-menu]')].map((el) => el.dataset.menu)
+            return { image: on('image'), flows: on('image.flows'), next: all[all.indexOf('image') + 1], indent: getComputedStyle(row('image.flows')).paddingLeft }
+          })
+        const check = (cond, msg) => {
+          if (!cond) throw new Error(`断言失败：${msg}`)
+        }
+        let s = await state()
+        check(s.image === 'checked' && s.flows === 'unchecked' && s.next === 'image.flows' && s.indent === '36px', `打开时：${JSON.stringify(s)}`)
+        await page.click('[data-testid=menu-tree] [data-menu="image"] [role=checkbox]')
+        s = await state()
+        check(s.image === 'unchecked' && s.flows === 'unchecked', `取消图像处理：${JSON.stringify(s)}`)
+        await page.click('[data-testid=menu-tree] [data-menu="image.flows"] [role=checkbox]')
+        s = await state()
+        check(s.image === 'checked' && s.flows === 'checked', `勾管理处理流程，图像处理一起勾上：${JSON.stringify(s)}`)
+        await page.click('[data-testid=menu-tree] [data-menu="image"] [role=checkbox]')
+        s = await state()
+        check(s.image === 'unchecked' && s.flows === 'unchecked', `取消图像处理，管理处理流程一起取消：${JSON.stringify(s)}`)
+        await page.click('[data-testid=menu-tree] [data-menu="image.flows"] [role=checkbox]')
+        console.log('  ✓ 角色的菜单树："图像处理"下缩进的"管理处理流程"；勾它时上级一起勾上，取消上级时它一起取消')
+      },
+    },
 
     // 系统管理（非 admin，有 system.users + system.roles 的"用户管理员"）：被禁用的操作。
     {

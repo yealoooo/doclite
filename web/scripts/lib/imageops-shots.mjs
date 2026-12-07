@@ -137,11 +137,22 @@ export async function childrenOf(ctx, folderId) {
 /**
  * 壳模式的页面：用 user 的会话，装上桥的模拟，修图的命令转给 devshell 的真实现。capabilities 可以去掉 imageops（旧客户端）。
  * seals（M19-6）：给了就不问 devshell，imageops_seals 直接回它（模拟服务器上找印章用不了），照样记进 opsCalls。
+ * noFlows（M20-1）：模拟旧服务器，处理流程的接口 404。
  */
-export async function shellInit(page, ctx, user, { capabilities = ALL_CAPABILITIES, seals = null } = {}) {
+export async function shellInit(page, ctx, user, { capabilities = ALL_CAPABILITIES, seals = null, noFlows = false } = {}) {
   await useShellSession(page, BASE, ctx[user].cookie())
   await installWailsMock(page, { serverUrl: SERVER, capabilities })
   await installImageOpsBridge(page)
+  if (noFlows) {
+    // 旧服务器（M20-1 之前）：没有处理流程的接口，GET /api/image-flows 是 404。
+    await page.evaluateOnNewDocument(() => {
+      const orig = window.__shell.commands.api_fetch
+      window.__shell.commands.api_fetch = async (args) =>
+        args.req.path.startsWith('/api/image-flows')
+          ? { status: 404, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code: 'not_found', message: '接口不存在' }) }
+          : orig(args)
+    })
+  }
   if (seals) {
     await page.evaluateOnNewDocument((answer) => {
       window.__shell.commands.imageops_seals = async (args) => {
@@ -357,6 +368,8 @@ export const CLEAN_STEPS = [
   ['whiten', '去底色'],
 ]
 export const CLEAN_LABEL = Object.fromEntries(CLEAN_STEPS)
+/** 清理背景的按钮（M20-1 起是预置的那个流程按钮）。 */
+export const CLEAN_BTN = '[data-testid=ops-flow][data-preset=true]'
 /** 清理背景按钮的说明气泡。 */
 export const CLEAN_TIP = `一次做：${CLEAN_STEPS.map(([, l]) => l).join('、')}\n测不出的跳过；每一步记一行，可以删、改`
 
@@ -407,9 +420,34 @@ export async function noteInCanvas(page, part) {
 /** 点"清理背景"，等它记完、预览算完，返回这次的提示（新出来的那一条，"清理背景："开头）。 */
 export async function clickClean(page) {
   await page.evaluate(() => document.querySelectorAll('[data-sonner-toast]').forEach((el) => el.setAttribute('data-seen', '1')))
-  await click(page, '[data-testid=ops-clean]')
+  await click(page, CLEAN_BTN)
   await page.waitForFunction(() => [...document.querySelectorAll('[data-sonner-toast]:not([data-seen])')].some((el) => el.textContent.includes('清理背景：')), { timeout: 30000, polling: 50 })
   await sleep(80)
   await waitCanvas(page)
   return page.evaluate(() => [...document.querySelectorAll('[data-sonner-toast]:not([data-seen])')].map((el) => el.textContent.replace(/\s+/g, ' ').trim()).find((t) => t.includes('清理背景：')))
+}
+
+// ---------- 处理流程（M20-1） ----------
+
+/** 操作栏上的流程按钮：[{name, preset, wide, title}]（按显示的先后）。 */
+export function flowButtons(page) {
+  return page.$$eval('[data-testid=ops-flow]', (els) =>
+    els.map((b) => ({ name: b.dataset.name, preset: b.dataset.preset === 'true', wide: b.classList.contains('col-span-2'), disabled: b.disabled, title: b.getAttribute('title') })),
+  )
+}
+
+/** 点一个流程按钮，等它记完、预览算完，返回这次的提示（"<名字>："开头的新的那一条）。 */
+export async function clickFlow(page, name) {
+  await page.evaluate(() => document.querySelectorAll('[data-sonner-toast]').forEach((el) => el.setAttribute('data-seen', '1')))
+  await click(page, `[data-testid=ops-flow][data-name="${name}"]`)
+  await page.waitForFunction((n) => [...document.querySelectorAll('[data-sonner-toast]:not([data-seen])')].some((el) => el.textContent.includes(`${n}：`)), { timeout: 30000, polling: 50 }, name)
+  await sleep(80)
+  await waitCanvas(page)
+  return page.evaluate((n) => [...document.querySelectorAll('[data-sonner-toast]:not([data-seen])')].map((el) => el.textContent.replace(/\s+/g, ' ').trim()).find((t) => t.includes(`${n}：`)), name)
+}
+
+/** 删掉名字以 prefix 开头的流程（截图脚本建的；预置的不动）。 */
+export async function dropFlows(ctx, prefix) {
+  const list = await ctx.admin('GET', '/api/image-flows')
+  for (const f of list.items.filter((x) => !x.is_preset && x.flow_name.startsWith(prefix))) await ctx.admin('DELETE', `/api/image-flows/${f.id}`, undefined, { allow: [404] })
 }

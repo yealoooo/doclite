@@ -8,6 +8,8 @@ import type { AuditLog } from '@/api/types'
 import { ARCHIVE_STATE, CATEGORY_TYPE_LABEL } from '@/lib/catalog'
 import type { StatusStyle } from '@/lib/status'
 import { formatDateTime } from '@/lib/format'
+import type { Op } from '@/lib/imageedit'
+import { stepLabel, stepValue } from '@/lib/imageflow'
 
 /** 对象类型的中文名。 */
 export const TARGET_LABELS: Record<string, string> = {
@@ -21,6 +23,7 @@ export const TARGET_LABELS: Record<string, string> = {
   export_task: '导出任务',
   file_snapshot: '文件快照',
   license: '许可证',
+  image_flow: '处理流程',
 }
 
 /** 各类型现在会写的动作（筛选栏按类型列出；顺序就是下拉框里的顺序）。 */
@@ -35,6 +38,7 @@ export const AUDIT_ACTIONS: Record<string, string[]> = {
   export_task: ['create', 'cancel', 'download'],
   file_snapshot: ['storage_migrate'],
   license: ['import', 'replace'],
+  image_flow: ['create', 'update', 'delete'],
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -161,6 +165,9 @@ export function objectName(log: AuditLog, known?: Map<string, string>): { name: 
       break
     case 'storage_profile':
       name = get('profile_name')
+      break
+    case 'image_flow':
+      name = get('flow_name')
       break
     case 'folder': {
       const path = get('folder_path')
@@ -305,6 +312,9 @@ export const FIELD_LABELS: Record<string, string> = {
   max_users: '同时在线的会话数',
   issued_at: '签发时间',
   expires_at: '到期时间',
+  flow_name: '名称',
+  steps: '步骤',
+  show_button: '显示为按钮',
 }
 
 export function fieldLabel(key: string): string {
@@ -346,6 +356,15 @@ export function formatValue(key: string, v: unknown): string {
     if (key === 'edition') return EDITION_LABELS[v] ?? v
     if (key.endsWith('_at') && !Number.isNaN(Date.parse(v))) return formatAuditTime(v)
     return v
+  }
+  // 处理流程的步骤（M20-1）：按先后写操作的名字和参数（去噪（重）），改了档也看得出来。
+  if (key === 'steps' && Array.isArray(v) && v.every((x) => isObj(x) && typeof x.type === 'string')) {
+    return (v as Op[])
+      .map((op) => {
+        const p = stepValue(op)
+        return p ? `${stepLabel(op)}（${p}）` : stepLabel(op)
+      })
+      .join(' → ')
   }
   if (Array.isArray(v) && v.every((x) => typeof x === 'string' || typeof x === 'number')) {
     return v.length ? v.join('、') : '（无）'

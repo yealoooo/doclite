@@ -5,6 +5,7 @@
 // data-showing：ops、original、version；data-frame：crop、erase、area、photos、seals）；frame-bar（data-kind 同 data-frame）、frame-note、
 // frame-confirm、frame-cancel；edit-zoom-in、edit-zoom-out、edit-zoom-fit；edit-error、edit-retry。
 // 历史版本里指着一步（M22-2）：ed.versionMarks 画在图上，ed.focusRequest 放大过去（都是看到的这一版全尺寸的像素）。
+// 插槽 overlay：盖在图上的（/image 改流程时顶上的一条，M20-1）。
 // 局部处理（M22-3）：框选、改照片框、改章框时顶上一条说明（"文字增强 · 框选：在图上拖出范围…"）加"取消""好了"。
 // 编辑器的提示（"清理背景：做了 4 步"等）出在这块区域的底部中间、缩放条上面（lib/edit-note）：在的时候把自己的位置写进 editNoteSpot。
 import { LoaderCircleIcon, MinusIcon, PlusIcon } from '@lucide/vue'
@@ -170,5 +171,7 @@ watch(
       </button>
       <Button variant="ghost" size="icon-xs" title="放大" data-testid="edit-zoom-in" @click="stage?.zoomIn()"><PlusIcon /></Button>
     </div>
+
+    <slot name="overlay" />
   </div>
 </template>

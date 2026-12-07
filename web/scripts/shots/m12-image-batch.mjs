@@ -36,6 +36,15 @@
 //   比提示窄，再点一次"已经是这样了"，提示收窄在区域里（m23-img-clean-narrow）；撤销一次回到空的、重做回来；换到 B_02 行留着、每页自己测 → 保存… →
 //   全部 4 页、原位置：4 页都出新版本，参数里有纠斜、去黑边（裁掉）、去噪、去底色，处理记录里测不出的几步记"没测出"（m23-img-clean-done）。
 //   放在 m17-image-folder、m17-image-failed 之后（那两张要盒 B 的原页还是 v1）。
+// - m20-image-flows（M20-1，admin 有"管理处理流程"）：在临时文件夹下另建「流程」传一页，流程按钮按服务器的（预置的清理背景在前，m20-img-flow-buttons）；"···"→
+//   没有操作时"把本次操作存为流程…"置灰；自动纠斜、去黑边、裁剪…、灰度、去底色 → 存的面板分"先校正（按点的先后）""再清理和调颜色"
+//   （引擎的固定顺序：去底色在灰度前），写明裁剪不存，"显示为按钮"默认开；重名写在面板里（m20-img-flow-save）→ 存好后按钮出现；
+//   全部还原后点它加上 4 行。管理：预置的没有删除（接口删也是 409 invalid_state），开关关掉按钮消失、再打开（m20-img-flow-manage）。
+//   改：顶上一条"改流程 · 名字"、"保存…"不能点；点右转加一行（排在校正几步里），按住 ⋮⋮ 拖到最前（m20-img-flow-drag），预览跟着变；
+//   改名、保存流程 → 服务器上的步骤是新的先后，回到进来之前的操作（m20-img-flow-edit）；再进去改了点取消回到原来的；页面之外改过
+//   之后保存提示被别人改过、没保存；删除先确认。建的流程做完删掉。
+// - m20-image-flows-scanner：扫描员没有"管理处理流程"：只有流程按钮、没有"···"。
+// - m20-image-old-server：旧服务器（流程接口 404，页面里模拟）：admin 也只有内置的清理背景、没有"···"，点了照常（m20-img-old-server）。
 // - m17-image-from-files：/files 选两页 → 选择栏"修图"→ /image 带着文件夹，预先选好这两页。
 // - m17-image-browser：浏览器里"图像处理请在客户端中使用"；m17-image-old-client：客户端没有 imageops 时"请升级客户端"。
 
@@ -55,6 +64,9 @@ import {
   cleanBytes,
   click,
   clickClean,
+  clickFlow,
+  dropFlows,
+  flowButtons,
   noteInCanvas,
   confirmAlert,
   demoPassword,
@@ -76,6 +88,7 @@ import {
   toasts,
   uploadPage,
   waitCanvas,
+  waitToast,
 } from '../lib/imageops-shots.mjs'
 import { ALL_CAPABILITIES, dropOnDevshell, resetDevshellBridge, setDevshellPicks } from '../lib/wails-mock.mjs'
 
@@ -239,6 +252,58 @@ const shell = (name, prepare, extra = {}) => ({
   prepare,
   ...extra.shot,
 })
+
+const shellAs = (name, user, prepare, extra = {}) => ({ ...shell(name, prepare, extra), init: async (page) => shellInit(page, await context(), user, extra.init) })
+
+/** 清空输入框再打字（同用户全选后重打）。 */
+async function fillInput(page, sel, value) {
+  await page.$eval(sel, (el) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(el, '')
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await page.type(sel, value)
+}
+
+/** "···"菜单里点一项。 */
+async function flowMenu(page, item) {
+  await click(page, '[data-testid=ops-flow-more]')
+  await click(page, `[data-testid=${item}]`)
+}
+async function openFlowSave(page) {
+  await flowMenu(page, 'flow-menu-save')
+  await page.waitForSelector('[data-testid=flow-save-sheet]', { visible: true, timeout: 5000 })
+  await sleep(350)
+}
+async function openFlowManage(page) {
+  await flowMenu(page, 'flow-menu-manage')
+  await page.waitForSelector('[data-testid=flow-manage-sheet]', { visible: true, timeout: 5000 })
+  await sleep(350)
+}
+
+/** 改流程的状态：正在改哪个、顶上的名字、"保存…"能不能点、行的先后、能拖的行。 */
+function editState(page) {
+  return page.evaluate(() => ({
+    editing: document.querySelector('[data-testid=ops-panel]')?.dataset.flowEdit ?? null,
+    name: document.querySelector('[data-testid=flow-edit-name]')?.value ?? null,
+    saveDisabled: !!document.querySelector('[data-testid=image-save]')?.disabled,
+    types: [...document.querySelectorAll('[data-testid=op-row]')].map((el) => el.dataset.type),
+    drag: [...document.querySelectorAll('[data-testid=op-row]')].filter((el) => el.querySelector('[data-testid=op-drag]')).map((el) => el.dataset.type),
+  }))
+}
+
+/** 按住 type 那一行的 ⋮⋮ 拖到 target 那一行的上半（放在它前面）；松手前调 during（截图）。 */
+async function dragRow(page, type, target, during) {
+  const box = async (sel) => (await page.waitForSelector(sel, { visible: true, timeout: 5000 })).boundingBox()
+  const h = await box(`[data-testid=op-row][data-type=${type}] [data-testid=op-drag]`)
+  const t = await box(`[data-testid=op-row][data-type=${target}]`)
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(h.x + h.width / 2, t.y + 4, { steps: 8 })
+  await sleep(150)
+  if (during) await during()
+  await page.mouse.up()
+  await sleep(200)
+}
 
 const shots = [
   shell('m17-image-page', async (page) => {
@@ -759,6 +824,225 @@ const shots = [
     await page.screenshot({ path: `${OUT}/m23-img-clean-done.png` })
     console.log(`  ✓ 换页行留着、每页自己测；保存… → 全部 4 页 → 原位置：完成 4，每页纠斜、去黑边、去噪、去底色，处理记录里自动摆正记"没测出"`)
   }),
+
+  // ---------- 处理流程（M20-1）：admin 有 image.flows ----------
+  shellAs('m20-image-flows', 'admin', async (page) => {
+    const ctx = await context()
+    const t = stamp()
+    const name = `截图验证流程 ${t}`
+    const name2 = `截图验证流程改 ${t}`
+    try {
+      // 自己的一页（扫歪了、带黑边的彩色页；盒 A、盒 B 前面几张存过新版本，自动纠斜等会是"已经是这样了"）。
+      const box = await ctx.admin('POST', '/api/folders', { parent_id: ctx.top.id, folder_name: '流程' })
+      await uploadPage(ctx.scanner, box.id, 'F_01.jpg', skewedBytes(`${ctx.seed}#flow`, -2.5))
+      await uploadPage(ctx.scanner, box.id, 'F_02.jpg', skewedBytes(`${ctx.seed}#flow2`, 2))
+      await openImage(page, box.id, 2)
+      await page.waitForSelector('[data-testid=ops-flow-more]', { visible: true, timeout: 10000 })
+      const server = (await ctx.admin('GET', '/api/image-flows')).items
+      let btns = await flowButtons(page)
+      assert(btns.map((b) => b.name).join() === server.filter((f) => f.show_button).map((f) => f.flow_name).join() && btns[0].preset && btns[0].name === '清理背景', `流程按钮按服务器的：${JSON.stringify(btns)}`)
+      await page.screenshot({ path: `${OUT}/m20-img-flow-buttons.png` })
+
+      // 存为流程：没有操作时置灰。
+      await click(page, '[data-testid=ops-flow-more]')
+      await page.waitForSelector('[data-testid=flow-menu-save]', { visible: true, timeout: 5000 })
+      assert(await page.$eval('[data-testid=flow-menu-save]', (el) => el.hasAttribute('data-disabled')), '没有操作时"把本次操作存为流程…"置灰')
+      await page.keyboard.press('Escape')
+      await sleep(300)
+      await act(page, 'deskew')
+      await act(page, 'crop_auto')
+      await click(page, '[data-testid=op-btn][data-op=crop]')
+      await dragOnImage(page, 0.1, 0.1, 0.9, 0.9)
+      await click(page, '[data-testid=frame-confirm]')
+      await sleep(100)
+      await waitCanvas(page)
+      await act(page, 'grayscale')
+      await act(page, 'whiten')
+      assert((await opRows(page)).map((r) => r.type).join() === 'deskew,crop_auto,crop,grayscale,whiten', `五步：${JSON.stringify(await opRows(page))}`)
+      await openFlowSave(page)
+      const sum = await page.evaluate(() => {
+        const q = (id) => [...document.querySelectorAll(`[data-testid=${id}] [data-testid=flow-save-step]`)].map((el) => el.dataset.type)
+        return { geo: q('flow-save-geo'), color: q('flow-save-color'), skip: document.querySelector('[data-testid=flow-save-skip]')?.textContent.trim() ?? null, on: document.querySelector('[data-testid=flow-save-button]')?.dataset.state }
+      })
+      assert(sum.geo.join() === 'deskew,crop_auto' && sum.color.join() === 'whiten,grayscale' && sum.skip === '裁剪要在每页上画，不存进流程' && sum.on === 'checked', `存的面板：${JSON.stringify(sum)}`)
+      // 重名：写在面板里。
+      await page.type('[data-testid=flow-save-name]', '清理背景')
+      await click(page, '[data-testid=flow-save-confirm]')
+      await page.waitForSelector('[data-testid=flow-save-error][data-field=flow_name]', { visible: true, timeout: 5000 })
+      const dup = await text(page, '[data-testid=flow-save-error]')
+      assert(dup.includes('清理背景'), `重名：${dup}`)
+      await fillInput(page, '[data-testid=flow-save-name]', name)
+      assert(!(await page.$('[data-testid=flow-save-error]')), '改了名字，重名的提示消失')
+      await page.screenshot({ path: `${OUT}/m20-img-flow-save.png` })
+      await click(page, '[data-testid=flow-save-confirm]')
+      await waitToast(page, `已存为流程"${name}"`)
+      await page.waitForSelector(`[data-testid=ops-flow][data-name="${name}"]`, { visible: true, timeout: 5000 })
+      let mine = (await ctx.admin('GET', '/api/image-flows')).items.find((f) => f.flow_name === name)
+      assert(mine && mine.show_button && mine.steps.map((x) => x.type).join() === 'deskew,crop_auto,whiten,grayscale', `存下的：${JSON.stringify(mine)}`)
+      console.log(`  ✓ 存为流程：没有操作时置灰；面板分"先校正""再清理和调颜色"，裁剪写明不存；重名写在面板里「${dup}」；存好后按钮出现，步骤 ${mine.steps.map((x) => x.type).join('、')}`)
+
+      // 点它：全部还原后点，加上 4 行。
+      await click(page, '[data-testid=ops-reset]')
+      await waitCanvas(page)
+      const t1 = await clickFlow(page, name)
+      let rows = await opRows(page)
+      assert(t1.startsWith(`${name}：加了 4 步`) && rows.map((r) => r.type).join() === 'deskew,crop_auto,whiten,grayscale', `点新流程：${t1} ${JSON.stringify(rows)}`)
+
+      // 管理：不显示为按钮、再显示；预置的没有删除。
+      await openFlowManage(page)
+      const mg = await page.$$eval('[data-testid=flow-row]', (els) => els.map((el) => ({ name: el.dataset.name, preset: el.dataset.preset === 'true', del: !!el.querySelector('[data-testid=flow-delete]') })))
+      assert(mg[0].preset && mg[0].name === '清理背景' && !mg[0].del && mg.find((x) => x.name === name)?.del, `管理面板：${JSON.stringify(mg)}`)
+      const row = `[data-testid=flow-row][data-name="${name}"]`
+      await click(page, `${row} [data-testid=flow-switch]`)
+      await page.waitForFunction((n) => !document.querySelector(`[data-testid=ops-flow][data-name="${n}"]`), { timeout: 5000 }, name)
+      mine = (await ctx.admin('GET', '/api/image-flows')).items.find((f) => f.flow_name === name)
+      assert(!mine.show_button, '关掉显示为按钮')
+      await page.screenshot({ path: `${OUT}/m20-img-flow-manage.png` })
+      await click(page, `${row} [data-testid=flow-switch]`)
+      await page.waitForSelector(`[data-testid=ops-flow][data-name="${name}"]`, { timeout: 5000 })
+      const pre = await ctx.admin('DELETE', `/api/image-flows/${server.find((f) => f.is_preset).id}`, undefined, { allow: [409] })
+      assert(pre?.code === 'invalid_state', `预置的不能删：${JSON.stringify(pre)}`)
+      console.log('  ✓ 管理：预置的没有删除（接口 409 invalid_state）；开关关掉按钮消失、打开又出现')
+
+      // 改：在这一页上，加右转，拖到最前，改名，保存流程。
+      await click(page, `${row} [data-testid=flow-edit]`)
+      await page.waitForSelector('[data-testid=flow-edit-banner]', { visible: true, timeout: 5000 })
+      await sleep(300)
+      await waitCanvas(page)
+      let st = await editState(page)
+      assert(st.editing === name && st.saveDisabled && st.name === name && st.types.join() === 'deskew,crop_auto,whiten,grayscale' && st.drag.join() === 'deskew,crop_auto', `进改流程：${JSON.stringify(st)}`)
+      await act(page, 'rotate-right')
+      st = await editState(page)
+      assert(st.types.join() === 'deskew,crop_auto,rotate,whiten,grayscale', `加右转（校正几步在前）：${JSON.stringify(st)}`)
+      await dragRow(page, 'rotate', 'deskew', async () => page.screenshot({ path: `${OUT}/m20-img-flow-drag.png` }))
+      await waitCanvas(page)
+      st = await editState(page)
+      const pv = (await opsCalls(page, 'imageops_preview')).at(-1)
+      assert(st.types.join() === 'rotate,deskew,crop_auto,whiten,grayscale' && pv.args.ops[0].type === 'rotate', `拖到最前：${JSON.stringify(st)}；预览 ${JSON.stringify(pv.args.ops.map((o) => o.type))}`)
+      // 键盘：把手上按 ↓ 下移一格，再按 ↑ 回来（焦点留在把手上）。
+      await page.focus('[data-testid=op-row][data-type=rotate] [data-testid=op-drag]')
+      await page.keyboard.press('ArrowDown')
+      await sleep(100)
+      await waitCanvas(page)
+      const down = (await editState(page)).types.join()
+      await page.keyboard.press('ArrowUp')
+      await sleep(100)
+      await waitCanvas(page)
+      st = await editState(page)
+      assert(down === 'deskew,rotate,crop_auto,whiten,grayscale' && st.types.join() === 'rotate,deskew,crop_auto,whiten,grayscale', `键盘上移下移：${down} → ${st.types.join()}`)
+      await fillInput(page, '[data-testid=flow-edit-name]', name2)
+      await page.screenshot({ path: `${OUT}/m20-img-flow-edit.png` })
+      await click(page, '[data-testid=flow-edit-save]')
+      await waitToast(page, `流程"${name2}"已保存`)
+      await page.waitForFunction(() => !document.querySelector('[data-testid=flow-edit-banner]'), { timeout: 5000 })
+      await waitCanvas(page)
+      mine = (await ctx.admin('GET', '/api/image-flows')).items.find((f) => f.id === mine.id)
+      st = await editState(page)
+      assert(mine.flow_name === name2 && mine.steps.map((x) => x.type).join() === 'rotate,deskew,crop_auto,whiten,grayscale' && mine.steps[0].by === 90, `PATCH 后：${JSON.stringify(mine)}`)
+      assert(!st.editing && !st.saveDisabled && st.types.join() === 'deskew,crop_auto,whiten,grayscale', `保存后回到原来的操作：${JSON.stringify(st)}`)
+      await page.waitForSelector(`[data-testid=ops-flow][data-name="${name2}"]`, { timeout: 5000 })
+      console.log(`  ✓ 改：顶上一条、"保存…"不能点；加右转排在校正几步里，拖到最前、预览跟着变；改名保存 → 服务器上 ${mine.steps.map((x) => x.type).join('、')}；回到原来的 4 行`)
+
+      // 取消：回到原来的操作。
+      await openFlowManage(page)
+      await click(page, `[data-testid=flow-row][data-name="${name2}"] [data-testid=flow-edit]`)
+      await page.waitForSelector('[data-testid=flow-edit-banner]', { visible: true, timeout: 5000 })
+      await waitCanvas(page)
+      await click(page, `[data-testid=op-row][data-type=rotate] [data-testid=op-remove]`)
+      await waitCanvas(page)
+      await click(page, '[data-testid=flow-edit-cancel]')
+      await waitCanvas(page)
+      st = await editState(page)
+      mine = (await ctx.admin('GET', '/api/image-flows')).items.find((f) => f.id === mine.id)
+      assert(!st.editing && st.types.join() === 'deskew,crop_auto,whiten,grayscale' && mine.steps.length === 5, `取消：${JSON.stringify(st)}`)
+      // 改流程时"管理流程…""存为流程…"不能点；离开（点别的文件夹）先确认；原来的操作里手画的框换页时一起去掉，不会回到别的页上。
+      await click(page, '[data-testid=op-btn][data-op=crop]')
+      await dragOnImage(page, 0.1, 0.1, 0.9, 0.9)
+      await click(page, '[data-testid=frame-confirm]')
+      await sleep(100)
+      await waitCanvas(page)
+      assert((await editState(page)).types.includes('crop'), '原来的操作里有裁剪')
+      await openFlowManage(page)
+      await click(page, `[data-testid=flow-row][data-name="${name2}"] [data-testid=flow-edit]`)
+      await page.waitForSelector('[data-testid=flow-edit-banner]', { visible: true, timeout: 5000 })
+      await waitCanvas(page)
+      await click(page, '[data-testid=ops-flow-more]')
+      await page.waitForSelector('[data-testid=flow-menu-manage]', { visible: true, timeout: 5000 })
+      const menuOff = await page.evaluate(() => ['flow-menu-manage', 'flow-menu-save'].map((id) => document.querySelector(`[data-testid=${id}]`).hasAttribute('data-disabled')))
+      assert(menuOff.every(Boolean), `改流程时"管理流程…""存为流程…"置灰：${menuOff}`)
+      await page.keyboard.press('Escape')
+      await sleep(300)
+      await click(page, `[data-testid=image-source-panel] [data-testid=tree-folder][data-folder-id="${ctx.boxA.id}"]`)
+      const leave = await alertText(page)
+      assert(leave.includes('放弃正在改的流程？'), `改流程时离开先确认：${leave}`)
+      await confirmAlert(page, '取消')
+      assert((await editState(page)).editing === name2, '不放弃：还在改')
+      await click(page, thumb('F_02.jpg'))
+      const sw = await alertText(page)
+      assert(sw.includes('换一页会去掉手画的框'), `原来的操作里有手画的框，换页先确认：${sw}`)
+      await confirmAlert(page, '换页')
+      await waitCanvas(page)
+      await click(page, '[data-testid=flow-edit-cancel]')
+      await waitCanvas(page)
+      st = await editState(page)
+      assert(!st.editing && st.types.join() === 'deskew,crop_auto,whiten,grayscale', `换到 F_02 后取消：F_01 的裁剪不回来：${JSON.stringify(st)}`)
+      console.log(`  ✓ 改流程时"管理流程…"不能点；点别的文件夹先确认「${leave}」；原来的操作里 F_01 的裁剪换页时去掉，取消后不回到 F_02 上`)
+
+      // 别人刚改过：没保存，提示、退出改流程。
+      await openFlowManage(page)
+      await click(page, `[data-testid=flow-row][data-name="${name2}"] [data-testid=flow-edit]`)
+      await page.waitForSelector('[data-testid=flow-edit-banner]', { visible: true, timeout: 5000 })
+      await waitCanvas(page)
+      await ctx.admin('PATCH', `/api/image-flows/${mine.id}`, { show_button: false, expected_updated_at: mine.updated_at })
+      await click(page, `[data-testid=op-row][data-type=grayscale] [data-testid=op-remove]`)
+      await waitCanvas(page)
+      await click(page, '[data-testid=flow-edit-save]')
+      await waitToast(page, '被别人改过')
+      await page.waitForFunction(() => !document.querySelector('[data-testid=flow-edit-banner]'), { timeout: 5000 })
+      mine = (await ctx.admin('GET', '/api/image-flows')).items.find((f) => f.id === mine.id)
+      assert(mine.steps.length === 5 && !(await page.$(`[data-testid=ops-flow][data-name="${name2}"]`)), `别人改过：没保存，按钮跟着服务器（不显示）：${JSON.stringify(mine)}`)
+      console.log('  ✓ 取消回到原来的操作；别人刚改过时提示没保存、退出改流程、重新载入')
+
+      // 删除：先确认（应用里的确认框）。
+      await openFlowManage(page)
+      await click(page, `[data-testid=flow-row][data-name="${name2}"] [data-testid=flow-delete]`)
+      const ask = await alertText(page)
+      assert(ask.includes(name2), `删除的确认：${ask}`)
+      // 确认框开在管理面板上（面板还开着，body 的 pointer-events 不会恢复，不用 confirmAlert）。
+      await page.evaluate(() => [...document.querySelectorAll('[role=alertdialog] button')].find((b) => b.textContent.trim() === '删除').click())
+      await page.waitForFunction((n) => !document.querySelector('[role=alertdialog]') && !document.querySelector(`[data-testid=flow-row][data-name="${n}"]`), { timeout: 5000 }, name2)
+      assert(!(await ctx.admin('GET', '/api/image-flows')).items.some((f) => f.id === mine.id), '服务器上删掉了')
+      await click(page, '[data-testid=flow-manage-done]')
+      console.log(`  ✓ 删除：先确认「${ask}」，删掉后列表、服务器上都没有了`)
+    } finally {
+      await dropFlows(ctx, '截图验证流程')
+    }
+  }),
+
+  shell('m20-image-flows-scanner', async (page) => {
+    const ctx = await context()
+    await openImage(page, ctx.boxA.id, 6)
+    const btns = await flowButtons(page)
+    assert(btns.length >= 1 && btns[0].name === '清理背景' && !(await page.$('[data-testid=ops-flow-more]')), `没有 image.flows：${JSON.stringify(btns)}`)
+    console.log('  ✓ 扫描员（没有"管理处理流程"）：/image 只有流程按钮，没有"···"')
+  }),
+
+  shellAs(
+    'm20-image-old-server',
+    'admin',
+    async (page) => {
+      const ctx = await context()
+      await openImage(page, ctx.boxA.id, 6)
+      await sleep(500)
+      const btns = await flowButtons(page)
+      assert(btns.length === 1 && btns[0].name === '清理背景' && btns[0].wide && !(await page.$('[data-testid=ops-flow-more]')), `旧服务器：${JSON.stringify(btns)}`)
+      const t1 = await clickClean(page)
+      assert(t1.startsWith('清理背景：加了'), `内置的清理背景照常：${t1}`)
+      await page.screenshot({ path: `${OUT}/m20-img-old-server.png` })
+      console.log(`  ✓ 旧服务器（流程接口 404）：admin 也只有内置的"清理背景"、没有"···"；点了照常「${t1}」`)
+    },
+    { init: { noFlows: true } },
+  ),
 
   shell(
     'm17-image-from-files',
