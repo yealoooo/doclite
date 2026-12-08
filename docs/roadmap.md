@@ -1194,7 +1194,11 @@
 - /image 有 `image.flows` 时："···"菜单（存为流程、管理流程）、存的面板、管理的面板、改流程（顶上一条、拖校正几步、页面保存不可用）。原地编辑器只显示按钮。
 - 角色的菜单勾选树显示"图像处理"下的"管理处理流程"。
 - 截图脚本：存、改（拖）、显示 / 不显示、删、没有权限的人看不到"···"、旧服务器只有清理背景。
-#### [ ] M20-2a server + imaging：文件夹自动处理（设计见需求 5.14"文件夹自动处理"，2026-12-08 细化）
+#### [x] M20-2a server + imaging：文件夹自动处理（2026-12-08，0a9be4e；独立审查 9 条都改了）
+- **结果**：`imaging/cover`（规则同客户端，客户端暂不换）；`imageops.Job` 能顺带出封面；`imaging.Service.Process` 加选项 `{Wait, Cover}`（后台任务等名额和内存，不算失败；处理接口照旧不等待、满了 503）。迁移 0011：`folder_image_flows`、`image_flow_runs`（复合外键到 folders(id, project_id)，库里的列是 `image_flow_id`、接口仍叫 `flow_id`；状态和结果、完成时间的 CHECK），`background_jobs` 加部分索引 `ix_background_jobs_active`。上传、重扫在同一个事务里记处理记录、建任务，提交后叫醒；任务 `image_flow`（优先级 −1，max_attempts 8）在 `internal/imageflow`（`auto.go`、`run.go`、`auto_store.go`、`folders.go`）。三个新接口照需求；`GET image-flows` 加 `folder_count`；删在用的流程 409 带 `details.folders`。硬性规则 11、13 已改（CLAUDE.md、需求第 2 节），需求 3.6 加了加锁顺序。
+- **状态**：queued → done（存了版本）/ unchanged（一步没做成、参数没变）/ skipped（页删了、流程删了、版本变了、已通过或已驳回、存时版本冲突或 404）/ failed（解不了、太大、超过 32 KiB、重试用完）。存版本出错时：写库、S3 的错、409 `storage_changed`、≥ 500 和超时重试，404、409 `conflict` 跳过。结果按页现在所在的文件夹取每页最近的一条；流程的步骤用执行时的，名字在入库时抄下；封面出问题只记警告、存成没有封面的版本；已封存的文件夹也能设。
+- **验证**：imaging、server 的 gofmt、vet、单元测试；API 测试 `ImageFlow`（Auto、Folders、Failed、Busy、Perms 等）、`Folder|Upload|TestPermsFiles|Review|Rescan|Image|TestMigrations|TestUploadCheckMatchesExport`、`Export|StorageMigrate` 过（总控复跑 ImageFlow、Migrations、Upload）。
+- **遗留**：等名额的任务占着执行槽（`JOB_CONCURRENCY`），一大批自动处理时导出要排在后面；存时刚好被人修了就跳过、不按新版本重做；客户端还用自己的封面代码。
 - imaging：新包生成封面（照客户端 `client/internal/upload/cover.go` 的规则，不依赖客户端代码）；处理的 Job 能顺带出封面。
 - 迁移 0011：`folder_image_flows`、`image_flow_runs`（状态 queued / done / unchanged / skipped / failed，没做的步骤 jsonb，触发的版本、生成的版本、原因、时间）；`background_jobs` 不改表。
 - 上传、重扫入库时记处理记录、建任务（同一个事务），提交后叫醒执行器；后台任务 `image_flow`（跳过的规则、取原图、Process、busy 重试、封面、`review.Service.Edit`、记结果、发 `files.changed`）。
