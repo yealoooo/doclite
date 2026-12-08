@@ -1423,7 +1423,8 @@
 - **发版**（由用户定）：server 和客户端一起换；`MIN_CLIENT_VERSION` 提到带 `imageops6` 的客户端版本（`client/VERSION` 现在还是 0.2.0，
   发版时一起定版本号）。
 
-### [ ] M22-5 处理记录区分"测不出"（用户 2026-12-08："改吧，按你说的来"）
+### [x] M22-5 处理记录区分"测不出"（用户 2026-12-08："改吧，按你说的来"；536ddb0）
+- **验证**：imaging、client、server 的检查和测试（server API `ImageFlow|Imaging|Edit`），`npm run build`；截图 `m20-image-auto` 5/5（新加：空白页的历史版本写"测不出方向""测不出倾斜"）、`m22-compare` 7/7（总控看过截图、复跑了 imaging、client 测试和 web 编译）。客户端要重新编译，新存的版本才带这个标记。
 - 起因：M20 验证时一张空白页的缩略图气泡写"测不出方向、测不出倾斜"，历史版本里同一步却写"不用转""已经是正的"——`edit_ops.steps` 只记状态，`nothing` 分不出"已经是正的"和"测不出"。
 - 做法：`imageedit.Step` 加 `undetected`（只在自动摆正、自动纠斜 `nothing` 且没有测出值时为 true，其余不写）；`imageops.Steps` 按 results 填；处理记录（History、BRIDGE.md 的 StepInfo）原样带出；界面写"测不出方向""测不出倾斜"。以前存的版本没有这个键，照旧。不换引擎版本、不改表。
 
