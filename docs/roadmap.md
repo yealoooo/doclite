@@ -1546,5 +1546,19 @@
 
 ### [ ] M24-4 server 测试瘦身（权限表 → 路由菜单对照的单元测试；纯校验改单元测试；图像接口测试不连库；长场景 t.Run；eventually 替换 sleep；删重复）
 ### [ ] M24-5 截图脚本瘦身（26 → 5 个冒烟，公共助手一份，文字从源码常量取）
-### [ ] M24-6 清理僵尸和重复（client 旧批量路径、imageedit 旧操作模型、能力分档；client 封面改用 imaging/cover；imaging 重复算法、错误码；server 写别人表、重复助手、TMP_DIR 默认值）
+### [x] M24-6 client、imaging 清理僵尸和重复、测试提速（2026-12-09，a9ff844）
+- 删 4 个桥命令（imageedit_detect、imageedit_batch_preview、imageedit_batch_start、imageedit_save）、`Executor.Start` 和执行器里第二套操作模型；
+  imaging `imageedit/batch.go` → `resettle.go`（删 Ops、ParseOps、Merge、WithCleanup）。旧批次记录（只有 ops、没有 op_list）能看、能撤销，
+  继续时回 invalid_state。`BatchStatus` 没有 `ops` 了。能力去掉 imageops2…6（`imageedit` 留着：imageedit_preview、batch_status/pause/resume/undo）。
+  BRIDGE.md 删对应各节、分档并进 imageops，"不删已有命令"加上用户 2026-12-09 的例外。`handle` 重名时 panic。
+- 封面：`imaging/cover.EncodeLongEdge`，客户端的封面、缩略图都用它（删 upload 的那份和 tiles.Shrink），400、360 两种长边逐字节相同。
+- imaging：EditOps 只留一个；Settings.Clone、Dewarp.Equal 去掉双胞胎；删 Geometry.OriginalSize；`imageedit.Level`；`layout.Error` 用代码
+  （missing、mismatch、no_runtime、load），server 换回原来的说法；`infer.ErrNotEmbedded`，测试按 errors.Is 跳过；`imaging/internal/testkit`。
+  按样本 90 次生成（5 组操作）前后逐字节相同。
+- client：`proxy.ErrServerChanged`、`proxy.DescribeRequestError` 合并重复；上传重试等待可注入；去掉 sleep（detectcache 测试钩子、layoutdetect 用 channel）；
+  集成测试改 `//go:build integration`（`go test -tags integration`），公共助手 `internal/ittest`。
+- **测试时间**：client 整套 20 s → 3.5 s（imagebatch 14 s → 1.7 s）；imaging 约 14 s → 约 10 s。
+- **没做（留给 M24-7）**：亮度、连通域、TIFF 标签、JPEG 段的合并（公式不全一样或要新导出）；`docmodel.ReasonLoadFailed` 还是中文句子；
+  server 测试里按"没有这个系统"跳过的两处；serverapi、editsvc 抽取。
+
 ### [ ] M24-7 结构调整（client 抽修图服务和连服务器的客户端；imaging 拆基础类型、编码；imaging 测试按单元重组、模型测试放进 -short 之外；web 大页面抽逻辑）
