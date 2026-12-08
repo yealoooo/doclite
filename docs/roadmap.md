@@ -1596,3 +1596,14 @@
 - 7c web：大页面（CatalogView、ImageView、OpsPanel、ReviewAssignView、ItemDetail、FilesView）抽逻辑并测；文件命名统一；compare.ts、imageedit.ts 纯逻辑和桥分开；api/types.ts 按领域拆。
 - 7d server：剩下的长函数、参数多的函数；internal/imaging 和 imaging 模块同名；config 不引用 imaging/layout；注释里的里程碑编号。
 - 7a client（7b 之后）：从 shell 抽出修图服务；连服务器的客户端合成一个；业务包不依赖桥的错误类型；命名；自检挪子包。
+- **7c 完成**（2026-12-09，0e6d21b）：大页面的规则、状态抽到旁边的模块（审核台 useReviewCurrent 等、归类 catalog-refresh、编辑器 ops-history、
+  导出 export-tasks……），模板不动；ReviewView 1674 → 1383、OpsPanel 1091 → 707、useExportTasks 562 → 246 行等。归类的 catalog.changed 累积成
+  `collectCatalogEvents`。防旧响应大部分改用 latestOnly（"有些调用只读不加"的计数器、按键的序号表、卸载用的 alive 没改）。
+  `image-edit.ts` / `image-edit-bridge.ts`、`compare.ts` / `compare-bridge.ts` 纯的和调壳的分开；lib 文件名统一 kebab-case；
+  `api/types.ts` 按领域拆到 `api/types/`（index 汇总，引用不变）；注释里的里程碑编号 770 → 152。测试 458 → 938 个（约 4 秒），冒烟 5 个都过。
+  顺带修了一个 bug：导出任务列表"加载更多"进行中切换项目，loadingMore 一直是 true，新项目加载不了更多。
+- **7d 完成**（2026-12-09）：拆了 16 个长函数（UpdateItem 169 → 57、Migrator.Run 163 → 41、readTIFFLayout 178 → 42、app.New 101 → 18……），
+  纯的部分加了表驱动单元测试（plan_test、renumberChanges、segment、fieldOrder）；writePages、switchObject、finish、renumberSubtree 用参数结构体；
+  后台任务只按 errors.Is 认 storage.ErrSecretUnreadable 重试；config 不再引用 imaging/layout（默认模型路径在 app）；
+  folder.Item、FileUpdated…、catalog.ArchiveCounts 等去掉重复前缀（JSON 不变）；注释去掉里程碑编号；TestLicenseExpiry 不再空等。
+  独立审查一轮（锁顺序、事务、迁移流水线、检查顺序、错误码）：没有问题。遗留：internal/imaging 和 imaging 模块同名没改；85–99 行的几个函数没拆。
