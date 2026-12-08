@@ -86,7 +86,7 @@ async function start() {
   const info = await shell.loadInfo()
   // 壳以 --smoke 启动时只跑自检（自检到"ui"一步才挂载界面）。
   if (info?.smoke) {
-    const { runSmoke } = await import('@/lib/smoke')
+    const { runSmoke } = await import('@/smoke/smoke')
     await runSmoke({ mountApp })
     return
   }

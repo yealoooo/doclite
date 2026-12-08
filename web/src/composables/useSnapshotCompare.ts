@@ -5,9 +5,9 @@
 //   const cmp = useSnapshotCompare({ refetch: (fid) => …, onStale: (fid) => images.reportBroken(fid) })
 //   void cmp.open(async () => ({ fileId, left, right }))   // 返回字符串是错误（显示在对比区），null 是不对比
 //
-// 版本对比（M22-2，客户端有能力 imageops5 时，`rich`）：打开后问客户端两版怎么对齐、中间几版做了哪几步（imageops_compare，
+// 版本对比（M22-2，在客户端里时，`rich`）：打开后问客户端两版怎么对齐、中间几版做了哪几步（imageops_compare，
 // `geo`）；看法换成"差异"时算差异（imageops_diff，`diff`，同一对只算一次）。命令出错时对比照常（没有位置、差异，写原因）。
-// 没有 imageops5 时这两样一直是 off，看法只有 side、toggle（老样子）。
+// 浏览器里这两样一直是 off，看法只有 side、toggle（老样子）。
 
 import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue'
 
@@ -16,7 +16,7 @@ import type { SnapshotItem } from '@/api/types'
 import type { CompareMode, CompareSide, CompareSideKey } from '@/components/viewer/CompareViewer.vue'
 import type { ViewerStatus } from '@/components/viewer/ImageViewer.vue'
 import { staleInfo } from '@/components/viewer/viewer-status'
-import { type CompareDiff, compareErrorText, type CompareInfo, fetchCompare, fetchDiff, imageOps5Available } from '@/lib/compare'
+import { type CompareDiff, compareErrorText, type CompareInfo, fetchCompare, fetchDiff, versionCompareAvailable } from '@/lib/compare'
 import { type OriginalUrl, urlFresh } from '@/lib/original'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
 
@@ -62,7 +62,7 @@ export function useSnapshotCompare(opts: {
   /** 正在对比（含正在取、出错）。 */
   const active = computed(() => loading.value || !!error.value || !!pair.value)
   /** 客户端有版本对比（M22-2）：四种看法、几步、位置、差异。 */
-  const rich = imageOps5Available()
+  const rich = versionCompareAvailable()
   const geo = shallowRef<CompareGeo>(GEO_OFF)
   const diff = shallowRef<CompareDiffState>(DIFF_IDLE)
   let seq = 0

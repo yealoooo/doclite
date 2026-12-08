@@ -13,15 +13,15 @@
 // - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句（已驳回的回去再审、锁定的件会标记）：
 //   这里取它的 snapshots 和归类信息。历史版本里点一版在中间看它（imageedit_preview），"恢复为当前"调 restore 接口。
 // - 有没保存的操作时进历史版本先确认放弃。
-// - 历史版本（M22-2，客户端有能力 imageops5）：每版的几步（imageops_history）；中间正在看的那一版一步一行，指着一步在图上亮出位置
+// - 历史版本（M22-2）：每版的几步（imageops_history）；中间正在看的那一版一步一行，指着一步在图上亮出位置
 //   （imageops_compare(上一版, 这一版) 的 right marks，按版本记住），点一下放大过去；每版的"对比"发 compare（它和它的上一版），
 //   编辑器里打开对比。
 // - 做不了的按钮置灰，说明气泡（title）写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
-//   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。印章增强、文字增强要能力 imageops2，没有就不显示。
-//   印章增强只加深服务器找到的章（M19-6，能力 imageops3）：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
+//   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。
+//   印章增强只加深服务器找到的章（M19-6）：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
 //   说不能时置灰、写原因；能点时说明气泡写"只加深印章"。文字增强照常能点。行上：印章增强没找到章标"这一页没找到章"，测不了标原因；
-//   去书脊阴影没找到（M21-3，能力 imageops4 的客户端才给出）标"这一页没找到书脊阴影"。
-// - 局部处理（M22-3，客户端有能力 imageops6；没有时这些都不显示）：文字增强、去噪、锐化和亮度、对比度的滑杆那一行下面有"整页 / 框选"，
+//   去书脊阴影没找到（M21-3）标"这一页没找到书脊阴影"。
+// - 局部处理（M22-3）：文字增强、去噪、锐化和亮度、对比度的滑杆那一行下面有"整页 / 框选"，
 //   选框选在图上拖框（useOpsEditor 的 startAreaFrame），框选的行写"n 处"和"改范围"；亮度、对比度那一行框选后变成"亮度对比度 · 框选"
 //   一行，两个值都在这一行上改（不能都是 0）。去底色、黑白那一行写"照片框 n 个"和"改照片框"，印章增强那一行写"章框 n 个"和"改章框"
 //   （n 是最近的预览的 boxes）；页上已经开着去底色、印章增强时点按钮是"已经是这样了"、没有那一行，所以工具里另有"照片框…"（1 位黑白的
@@ -48,7 +48,6 @@ import {
   type CompareVersion,
   fetchCompare,
   fetchHistory,
-  imageOps5Available,
   markShape,
   shapesBounds,
   type VersionSteps,
@@ -63,9 +62,6 @@ import {
   type EditTarget,
   editShellErrorText,
   fetchSealsStatus,
-  imageOps2Available,
-  imageOps3Available,
-  imageOps6Available,
   isAreaOp,
   isAreaType,
   isLevelOp,
@@ -136,12 +132,8 @@ interface Action {
   colorOnly?: boolean
   /** 要文字检测模型。 */
   model?: boolean
-  /** 要能力 imageops2（M18），没有就不显示。 */
-  ops2?: boolean
-  /** 要服务器找章（M19-6；客户端有能力 imageops3 时）：本机图片、服务器说不能时做不了。 */
+  /** 要服务器找章（M19-6）：本机图片、服务器说不能时做不了。 */
   seals?: boolean
-  /** 要能力 imageops6（M22-3，局部处理），没有就不显示。 */
-  ops6?: boolean
 }
 const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
   {
@@ -163,7 +155,7 @@ const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
     actions: [
       { key: 'holes', label: '去装订孔', op: { type: 'holes' } },
       { key: 'erase', label: '擦除…', frame: 'erase' },
-      { key: 'photo_boxes', label: '照片框…', frame: 'photos', noBw: true, ops6: true, tip: '画、删照片框：框里不拉白，黑白时框里用网点' },
+      { key: 'photo_boxes', label: '照片框…', frame: 'photos', noBw: true, tip: '画、删照片框：框里不拉白，黑白时框里用网点' },
       { key: 'despeckle', label: '去噪', op: { type: 'despeckle', level: 'medium' } },
       { key: 'whiten', label: '去底色', op: { type: 'whiten', level: 'medium' }, noBw: true },
     ],
@@ -174,28 +166,23 @@ const GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
       { key: 'grayscale', label: '灰度', op: { type: 'grayscale' } },
       { key: 'binarize', label: '黑白', op: { type: 'binarize', threshold: 0 } },
       { key: 'sharpen', label: '锐化', op: { type: 'sharpen', level: 'medium' }, noBw: true },
-      { key: 'seal', label: '印章增强', op: { type: 'seal', level: 'medium' }, colorOnly: true, ops2: true, seals: true },
-      { key: 'seal_boxes', label: '章框…', frame: 'seals', colorOnly: true, ops2: true, ops6: true, tip: '画、删章框：印章增强只加深框里的' },
-      { key: 'text_enhance', label: '文字增强', op: { type: 'text_enhance', level: 'medium' }, noBw: true, model: true, ops2: true },
+      { key: 'seal', label: '印章增强', op: { type: 'seal', level: 'medium' }, colorOnly: true, seals: true },
+      { key: 'seal_boxes', label: '章框…', frame: 'seals', colorOnly: true, tip: '画、删章框：印章增强只加深框里的' },
+      { key: 'text_enhance', label: '文字增强', op: { type: 'text_enhance', level: 'medium' }, noBw: true, model: true },
     ],
     slider: ['brightness', 'contrast'],
   },
 ]
-const ops2 = imageOps2Available()
-/** 客户端有局部处理（M22-3）。 */
-const ops6 = imageOps6Available()
-const groups = GROUPS.map((g) => ({ ...g, actions: g.actions.filter((a) => (ops2 || !a.ops2) && (ops6 || !a.ops6)) }))
 const BW_REASON = '黑白图做不了'
 const GRAY_REASON = '灰度图做不了'
 
 /** 修图用的模型能不能用（文字增强要它）：进来时问一次，还没回来时为 null。 */
 const models = shallowRef<ModelsStatus | null>(null)
-if (ops2) void modelsStatus().then((m) => (models.value = m))
+void modelsStatus().then((m) => (models.value = m))
 
 /** 印章增强找章要服务器（M19-6）：进来时问一次能不能找（壳现问服务器），还没回来时为 null。 */
-const sealsByServer = imageOps3Available()
 const seals = shallowRef<SealsStatus | null>(null)
-if (sealsByServer) void fetchSealsStatus().then((s) => (seals.value = s))
+void fetchSealsStatus().then((s) => (seals.value = s))
 /** 正在修的是本机图片（不连服务器找印章）。 */
 const localSource = computed(() => !!ed.source.value && 'localId' in ed.source.value)
 
@@ -208,7 +195,7 @@ function offReason(a: Action): string | null {
     if (!m) return '正在检查文字检测模型…'
     if (!m.available) return m.reason || MODELS_UNAVAILABLE
   }
-  if (a.seals && sealsByServer) {
+  if (a.seals) {
     if (localSource.value) return SEALS_LOCAL
     const s = seals.value
     if (!s) return SEALS_CHECKING
@@ -219,16 +206,16 @@ function offReason(a: Action): string | null {
 
 /** 按钮的说明气泡：做不了时写原因；印章增强能点时写它只加深印章（M19-6）。 */
 function tip(a: Action): string | undefined {
-  return offReason(a) ?? (a.seals && sealsByServer ? SEAL_TIP : a.tip)
+  return offReason(a) ?? (a.seals ? SEAL_TIP : a.tip)
 }
 
 /** 因为原图的颜色做不了的按钮，操作栏底下写一句（照片框…、章框… 跟着去底色、印章增强，不另写）。 */
 const colorNote = computed(() => {
   const bw = ed.bwOriginal.value
   if (!bw && !ed.nonColorOriginal.value) return ''
-  const names = groups
+  const names = GROUPS
     .flatMap((g) => g.actions)
-    .filter((a) => !a.ops6 && ((a.noBw && bw) || (a.colorOnly && ed.nonColorOriginal.value)))
+    .filter((a) => !a.frame && ((a.noBw && bw) || (a.colorOnly && ed.nonColorOriginal.value)))
   return `${bw ? '黑白图' : '灰度图'}：${names.map((a) => a.label).join('、')}做不了`
 })
 
@@ -244,14 +231,14 @@ const flows = useImageFlowsStore()
 void flows.load()
 
 const ALL_ACTIONS = GROUPS.flatMap((g) => g.actions)
-/** 流程里有这个客户端做不了的操作（旧客户端没有那个按钮）。 */
+/** 流程里有这个版本的界面没有按钮的操作（别人用更新的客户端存的流程）。 */
 const CLIENT_OLD_REASON = '这个版本的客户端做不了'
 
 /** 流程的一步为什么做不了（null：能做）：同那个按钮的；客户端没有那个按钮的做不了。亮度对比度是滑杆，总能做。 */
 function stepOff(op: Op): string | null {
   if (op.type === 'adjust') return null
   const a = ALL_ACTIONS.find((x) => x.op?.type === op.type)
-  if (!a || (a.ops2 && !ops2) || (a.ops6 && !ops6)) return CLIENT_OLD_REASON
+  if (!a) return CLIENT_OLD_REASON
   return offReason(a)
 }
 
@@ -435,7 +422,7 @@ function rowLabel(r: OpRow): string {
 
 /** 这一行下面有"整页 / 框选"或框选的范围：文字增强、去噪、锐化，亮度、对比度（滑杆的那一行，或框选的亮度对比度）。 */
 function areaLine(r: OpRow): boolean {
-  return ops6 && isAreaType(r.op.type)
+  return isAreaType(r.op.type)
 }
 /** 框选的亮度对比度那一行（两个值都在行上改，没有"整页"）。 */
 function areaAdjust(r: OpRow): boolean {
@@ -469,7 +456,7 @@ const photoCount = computed(() => ed.shown.value?.boxes?.photos.length ?? null)
 const sealCount = computed(() => ed.shown.value?.boxes?.seals.length ?? null)
 /** 去底色、黑白那一行写照片框（1 位黑白的原图没有照片框）。 */
 function photoLine(r: OpRow): boolean {
-  return ops6 && (r.op.type === 'whiten' || r.op.type === 'binarize') && !ed.bwOriginal.value
+  return (r.op.type === 'whiten' || r.op.type === 'binarize') && !ed.bwOriginal.value
 }
 function photoText(r: OpRow): string {
   const n = photoCount.value
@@ -535,8 +522,6 @@ async function loadFile() {
   }
 }
 
-/** 客户端有版本对比（M22-2）：每版的几步、位置、对比。 */
-const rich = imageOps5Available()
 const history = shallowRef<Map<string, VersionSteps> | null>(null)
 /** 每一版的位置（它和它的上一版比；按 snapshot_id 记住）。 */
 const marksCache = new Map<string, Promise<CompareVersion | null>>()
@@ -649,7 +634,7 @@ let historySeq = 0
 
 async function loadHistory() {
   const fid = props.file?.file_id
-  if (!rich || !fid) return
+  if (!fid) return
   const my = ++historySeq
   try {
     const h = await fetchHistory(fid)
@@ -826,7 +811,7 @@ async function doRestore(s: SnapshotItem) {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <template v-for="g in groups" :key="g.title">
+        <template v-for="g in GROUPS" :key="g.title">
           <h4>{{ g.title }}</h4>
           <div class="mb-1 grid grid-cols-2 gap-[5px]">
             <button
@@ -1029,7 +1014,7 @@ async function doRestore(s: SnapshotItem) {
                 @click="ed.startFrame('photos')"
               >改照片框</button>
             </div>
-            <div v-else-if="ops6 && r.op.type === 'seal'" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
+            <div v-else-if="r.op.type === 'seal'" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
               <span class="text-muted-foreground" data-testid="op-seals">{{ sealText() }}</span>
               <span class="flex-1" />
               <button
@@ -1080,7 +1065,6 @@ async function doRestore(s: SnapshotItem) {
           :history="history"
           :expanded="expanded"
           :active-step="activeStep"
-          :can-compare="rich"
           @view="viewVersion"
           @restore="askRestore"
           @hover-step="onHoverStep"

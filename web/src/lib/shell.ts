@@ -264,7 +264,7 @@ export interface SmokeConfig {
     expect?: 'done' | 'incomplete'
   }
   /**
-   * 主流程几步（M6-4，lib/smoke-flow.ts）的参数：给了 DOCLITE_SMOKE_FLOW_SAMPLES 才跑。旧版壳没有这一项。
+   * 主流程几步（M6-4，smoke/smoke-flow.ts）的参数：给了 DOCLITE_SMOKE_FLOW_SAMPLES 才跑。旧版壳没有这一项。
    */
   flow?: {
     enabled: boolean

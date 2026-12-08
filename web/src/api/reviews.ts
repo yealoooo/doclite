@@ -73,11 +73,15 @@ export function listReviewers(projectId: string, handle?: Handle) {
   return request<ProjectReviewers>(`/api/projects/${projectId}/reviewers`, { handle })
 }
 
-/** 一个文件夹（不传是根文件夹）和它每个子文件夹的子树状态计数。文件夹不在这个项目里或已删除 404。 */
-export function getReviewSummary(projectId: string, folderId?: string | null, handle?: Handle) {
+/**
+ * 一个文件夹（不传是根文件夹）和它每个子文件夹的子树状态计数。文件夹不在这个项目里或已删除 404。
+ * quiet403：403 不走全局处理（侧栏的数只是顺带显示，见 useNavCounts）。
+ */
+export function getReviewSummary(projectId: string, folderId?: string | null, handle?: Handle, quiet403 = false) {
   return request<ReviewSummary>(`/api/projects/${projectId}/review-summary`, {
     query: { folder_id: folderId },
     handle,
+    quiet403,
   })
 }
 
@@ -126,8 +130,8 @@ export interface MyReviewsQuery {
   cursor?: string | null
 }
 
-/** 我的审核（审核员的待办），keyset 分页；计数、文件夹、其他项目的待审数每页都有。 */
-export function listMyReviews(q: MyReviewsQuery, handle?: Handle) {
+/** 我的审核（审核员的待办），keyset 分页；计数、文件夹、其他项目的待审数每页都有。quiet403 同 getReviewSummary。 */
+export function listMyReviews(q: MyReviewsQuery, handle?: Handle, quiet403 = false) {
   return request<MyReviews>('/api/me/reviews', {
     query: {
       project_id: q.project_id,
@@ -138,6 +142,7 @@ export function listMyReviews(q: MyReviewsQuery, handle?: Handle) {
       cursor: q.cursor,
     },
     handle,
+    quiet403,
   })
 }
 

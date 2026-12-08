@@ -65,6 +65,9 @@ import {
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
+import { useSelection } from '@/composables/useSelection'
+import { latestOnly } from '@/lib/latest-only'
+import { collectEvents, RESYNC, touchedFolders } from '@/lib/project-events'
 import { CLIENT_TOO_OLD, isShell, SHELL_ONLY } from '@/lib/client'
 import {
   type BatchSource,
@@ -169,8 +172,7 @@ function resetPages() {
   // 上一批的结果是上一个来源的：做完了的不再显示（还在跑的照常显示进度）。
   if (!liveActive.value) sessionBatchId.value = null
   currentKey.value = null
-  selected.value = new Set()
-  anchor = null
+  sel.clear()
   void ed.open(null)
 }
 
@@ -240,7 +242,7 @@ const folderQuery = computed(() => (typeof route.query.folder === 'string' ? rou
 const detail = ref<FolderItem | null>(null)
 let lastProjectId: string | null = null
 let adopting = false
-let openSeq = 0
+const openReq = latestOnly()
 let alive = true
 let folderConfirmed = false
 
@@ -253,7 +255,7 @@ function readHandoff(folderId: string) {
 }
 
 async function openFolder(id: string | null) {
-  const my = ++openSeq
+  const isLatest = openReq.next()
   if (srcKind.value === 'project') resetPages()
   if (detail.value?.id !== id) detail.value = null
   if (!id) {
@@ -267,7 +269,7 @@ async function openFolder(id: string | null) {
   void auto.loadRuns(id)
   try {
     const d = await getFolder(id, ['not_found', 'forbidden'])
-    if (my !== openSeq || !alive) return
+    if (!isLatest() || !alive) return
     if (d.project_id !== project.current?.id) {
       // 别的项目里的文件夹（例如从别处带过来的链接）：能进就切过去。
       const other = project.projects.find((x) => x.id === d.project_id)
@@ -280,10 +282,10 @@ async function openFolder(id: string | null) {
     detail.value = d
     // 展开祖先和它自己（看得到下级文件夹和它们的页数）。
     void tree.revealPath(d).then(() => {
-      if (my === openSeq && !tree.expanded.value.includes(d.id)) tree.expanded.value = [...tree.expanded.value, d.id]
+      if (isLatest() && !tree.expanded.value.includes(d.id)) tree.expanded.value = [...tree.expanded.value, d.id]
     })
   } catch (e) {
-    if (my !== openSeq || !alive) return
+    if (!isLatest() || !alive) return
     if (isApiError(e, 'not_found')) toast.error('文件夹不存在或已被删除')
     await router.replace({ query: {} })
   }
@@ -323,8 +325,9 @@ const unit = computed(() => (srcKind.value === 'local' ? '张' : '页'))
 const listState = computed(() => (srcKind.value === 'local' ? (local.value ? 'ready' : 'idle') : sub.state.value))
 
 const currentKey = ref<string | null>(null)
-const selected = shallowRef<ReadonlySet<string>>(new Set())
-let anchor: string | null = null
+// 多选（同 useSelection）：单击换页并只选它，Ctrl/⌘ 单击加选或取消，Shift 单击在已选的基础上加一段（从上次单击的那一页起）。
+const sel = useSelection(() => items.value.map((it) => it.key))
+const selected = sel.selected
 const current = computed(() => (currentKey.value ? (itemByKey.value.get(currentKey.value) ?? null) : null))
 const selectedItems = computed(() => items.value.filter((it) => selected.value.has(it.key)))
 
@@ -336,18 +339,17 @@ watch([items, listState], ([list, st]) => {
     const picked = list.filter((it) => want.has(it.key))
     handoff = null
     if (picked.length) {
-      selected.value = new Set(picked.map((it) => it.key))
+      sel.set(picked.map((it) => it.key))
       currentKey.value = picked[0]!.key
-      anchor = currentKey.value
       return
     }
   }
   const present = itemByKey.value
-  if ([...selected.value].some((k) => !present.has(k))) selected.value = new Set([...selected.value].filter((k) => present.has(k)))
+  sel.prune()
   if (!currentKey.value || !present.has(currentKey.value)) {
     currentKey.value = list[0]?.key ?? null
-    anchor = currentKey.value
-    if (currentKey.value && !selected.value.size) selected.value = new Set([currentKey.value])
+    sel.anchor.value = currentKey.value
+    if (currentKey.value && !sel.count.value) sel.set([currentKey.value])
   }
 })
 
@@ -372,23 +374,13 @@ watch(currentKey, () => {
 })
 
 async function pick(key: string, mods: { toggle: boolean; range: boolean }) {
-  if (mods.range && anchor) {
-    const list = items.value
-    const a = list.findIndex((it) => it.key === anchor)
-    const b = list.findIndex((it) => it.key === key)
-    if (a >= 0 && b >= 0) {
-      const next = new Set(selected.value)
-      for (const it of list.slice(Math.min(a, b), Math.max(a, b) + 1)) next.add(it.key)
-      selected.value = next
-    }
+  if (mods.range) {
+    // 加一段（不换当前页）；还没点过哪一页时不做。
+    if (sel.anchor.value) sel.click(key, { ctrl: true, shift: true })
     return
   }
   if (mods.toggle) {
-    const next = new Set(selected.value)
-    if (next.has(key)) next.delete(key)
-    else next.add(key)
-    selected.value = next
-    anchor = key
+    sel.click(key, { ctrl: true })
     return
   }
   if (key !== currentKey.value) {
@@ -399,12 +391,11 @@ async function pick(key: string, mods: { toggle: boolean; range: boolean }) {
     }
     currentKey.value = key
   }
-  selected.value = new Set([key])
-  anchor = key
+  sel.click(key)
 }
 
 function selectAll() {
-  selected.value = new Set(items.value.map((it) => it.key))
+  sel.selectAll()
 }
 
 /** 操作栏要的"正在修的页"（本机图片没有）。 */
@@ -680,25 +671,19 @@ function showMissing() {
 
 // ---------- 实时事件 ----------
 
-const pendingFolders = new Set<string>()
-const pendingFiles = new Set<string>()
-let pendingFull = false
+/** 攒着的事件（collectEvents 合成一批）。 */
+const queued: ProjectEvent[] = []
 const events = useEventBatch(applyEvents, { burstMaxWaitMs: 3000 })
 
 function onEvent(e: ProjectEvent) {
-  if (e.type === 'resync') pendingFull = true
-  else if (e.type === 'folders.changed' || e.type === 'files.changed') {
-    e.folder_ids?.forEach((id) => pendingFolders.add(id))
-    e.file_ids?.forEach((id) => pendingFiles.add(id))
-  } else return
+  if (e.type !== 'resync' && e.type !== 'folders.changed' && e.type !== 'files.changed') return
+  queued.push(e)
   events.schedule()
 }
 
 async function applyEvents() {
-  if (pendingFull) {
-    pendingFull = false
-    pendingFolders.clear()
-    pendingFiles.clear()
+  const c = collectEvents(queued.splice(0))
+  if (c.full) {
     images.invalidate()
     if (current.value?.fileId) images.request([current.value.fileId]) // 当前页出了新版本没有（见 newerVersion）
     void auto.loadRows(project.currentId)
@@ -706,10 +691,8 @@ async function applyEvents() {
     await Promise.all([sub.refresh(sub.loadedIds()), tree.refreshShown()])
     return
   }
-  const folders = new Set(pendingFolders)
-  const files = [...pendingFiles]
-  pendingFolders.clear()
-  pendingFiles.clear()
+  const folders = touchedFolders(c)
+  const files = [...c.files]
   if (files.length) {
     images.invalidate(files)
     images.request(files.filter((id) => itemByKey.value.has(id)))
@@ -752,7 +735,7 @@ useProjectStream(() => (available ? project.currentId : null), {
   onEvent,
   onOpen: (first) => {
     if (!first) {
-      pendingFull = true
+      queued.push(RESYNC)
       events.schedule()
     }
   },

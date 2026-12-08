@@ -127,7 +127,7 @@ cd server && go test -run 'Review|Rescan' ./apitest/               # 改到的�
 cd server && go test -timeout 60m ./...                            # 定版本前：全部（API 测试 104 个 + 单元测试）
 cd client && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && go test ./...   # 客户端的纯逻辑（Mac 上要 cgo，Wails 需要）
 cd imaging && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./... && go test ./...   # 共用模块（本机的 Go 1.25）
-cd web && npm run build                                            # vue-tsc 类型检查 + 构建
+cd web && npm run build && npm test                                # vue-tsc 类型检查 + 构建；单元测试（Vitest，src/**/*.test.ts）
 ```
 
 **各模块的 API 测试**（`-run` 按测试名的一部分匹配，可以用 `|` 连起来跑几个模块；只跑一个测试写全名加 `$`，例如 `-run 'TestUpload$'`）：

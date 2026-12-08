@@ -11,8 +11,8 @@
 import { computed, onScopeDispose, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
-import { HANDLE_ALL, request } from '@/api/http'
-import type { MyReviews, ReviewSummary } from '@/api/types'
+import { HANDLE_ALL } from '@/api/http'
+import { getReviewSummary, listMyReviews } from '@/api/reviews'
 import { onProjectEvent, useEventBatch } from '@/composables/useProjectStream'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
@@ -27,8 +27,6 @@ export function useNavCounts() {
   const assign = ref<number | null>(null)
   const counts = computed<Record<string, number | null>>(() => ({ review: review.value, review_assign: assign.value }))
 
-  /** 失败不提示、403 不走全局处理（侧栏的数只是顺带显示）。 */
-  const quiet = { handle: HANDLE_ALL, quiet403: true } as const
 
   async function load() {
     const pid = project.currentId
@@ -38,7 +36,8 @@ export function useNavCounts() {
     if (!wantAssign) assign.value = null
     await Promise.all([
       wantReview &&
-        request<MyReviews>('/api/me/reviews', { query: { project_id: pid, limit: 1 }, ...quiet }).then(
+        // 失败不提示、403 不走全局处理（侧栏的数只是顺带显示）。
+        listMyReviews({ project_id: pid, limit: 1 }, HANDLE_ALL, true).then(
           (r) => {
             if (project.currentId === pid) review.value = r.counts.open
           },
@@ -47,7 +46,7 @@ export function useNavCounts() {
           },
         ),
       wantAssign &&
-        request<ReviewSummary>(`/api/projects/${pid}/review-summary`, quiet).then(
+        getReviewSummary(pid, null, HANDLE_ALL, true).then(
           (r) => {
             if (project.currentId === pid) assign.value = r.counts.unassigned
           },

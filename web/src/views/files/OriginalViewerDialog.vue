@@ -8,7 +8,7 @@
 // - comparePair（M22-6）：打开时直接进对比（文件目录详情栏的"版本历史 ›"传 'default'，"和当前对比"传那两版）。
 // - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、版本历史、修图（editable 时，发 edit，调用方进编辑器）、
 //   下载原图。键盘只有 Esc 关闭（审核台的键位在 M2-6）。
-// - 版本对比（M22-2，客户端有能力 imageops5 时）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置，在它上面一行选两版；
+// - 版本对比（M22-2，在客户端里时）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置，在它上面一行选两版；
 //   V 在洋葱皮里切换），工具栏只留"退出对比"。
 import {
   ChevronLeftIcon,
@@ -112,7 +112,7 @@ function go(delta: number) {
 
 const viewerRef = ref<InstanceType<typeof ImageViewer> | null>(null)
 const compareRef = ref<InstanceType<typeof CompareViewer> | null>(null)
-/** M22-2 的版本对比（客户端有能力 imageops5 时代替 compareRef）。 */
+/** M22-2 的版本对比（在客户端里时代替 compareRef）。 */
 const richRef = ref<InstanceType<typeof VersionCompare> | null>(null)
 const status = ref<ViewerStatus | null>(null)
 const view = ref<ViewerView | null>(null)

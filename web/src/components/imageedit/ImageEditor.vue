@@ -9,7 +9,7 @@
 // - 409 conflict："这一页已经有新版本（vN），请重新打开再修"，什么都不存，要"重新打开"才能接着修；too_large 等照常提示。
 // - files 不止一页时（/files）工具栏有 ‹ ›：换一页接着修；有没保存的操作先确认放弃。离开页面（点别的菜单）同样先确认。
 // - 历史版本里恢复了旧版本也发 saved（kind: restore），留在编辑器里。
-// - 历史版本里的"对比"（M22-2，客户端有能力 imageops5）：盖住编辑器打开版本对比（VersionCompare，同审核台、看原图的），返回按钮
+// - 历史版本里的"对比"（M22-2）：盖住编辑器打开版本对比（VersionCompare，同审核台、看原图的），返回按钮
 //   "‹ 编辑器"（或 Esc）回到历史版本；对比开着时编辑器的键不管。
 // 截图脚本用的属性：data-testid=image-editor（data-file-id、data-version（打开时的版本号）、data-dirty、data-save：idle、saving、
 // conflict）；edit-cancel、edit-prev、edit-next、edit-title、edit-undo、edit-redo、edit-hold-original、edit-done、edit-progress、

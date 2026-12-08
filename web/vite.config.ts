@@ -20,7 +20,8 @@ export default defineConfig({
     },
   },
   server: {
-    // web 是独立的模块（M7-5）：server 只提供 /api、不托管界面，页面由 vite 提供（部署时是 nginx 容器，M8）。
+    // web 是独立的模块（M7-5）：server 只提供 /api、不托管界面。交付时界面嵌在客户端里（npm run release 的产物包），
+    // 这里的开发、预览服务只给开发和截图脚本用。
     // npm run dev 和 npm run preview（preview.proxy 默认沿用 server.proxy）都把 /api（包括实时推送）转发给 server：
     // 默认本机 9080（server/.env 里的 LISTEN_ADDR），别的地址用环境变量 DOCLITE_SERVER 指定，例如
     //   DOCLITE_SERVER=http://127.0.0.1:29080 npm run preview -- --port 24173 --strictPort
@@ -34,7 +35,7 @@ export default defineConfig({
         changeOrigin: true,
         // SSE（M1-10）：Node 的 http 响应在第一次写 body 之前不发响应头，而 server 的事件流连上后要等第一条事件
         // 或 15 秒的保活注释才有 body，页面会一直以为没连上。收到 text/event-stream 时，等代理把状态码和响应头
-        // 设好（同一轮里同步完成）后马上发出响应头。只影响 vite 开发和预览；部署时 nginx 对实时推送关缓冲（M8）。
+        // 设好（同一轮里同步完成）后马上发出响应头。只影响 vite 开发和预览。
         configure(proxy) {
           proxy.on('proxyRes', (proxyRes, _req, res) => {
             if (!String(proxyRes.headers['content-type'] ?? '').startsWith('text/event-stream')) return

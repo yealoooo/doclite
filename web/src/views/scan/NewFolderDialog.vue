@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // 选目标文件夹时"新建文件夹"（M1-13，放在 FolderPicker 的 footer-start 插槽里）：在当前选中的文件夹下面建一个
 // 子文件夹，可以带备注（原件位置，重扫时用来找原纸）。`POST /api/folders`（菜单码 scan 或 files 都行，design §7）。
-// 名字的规则由 server 校验（design §1.7：不能有 \ / : * ? < > | 和双引号、不能是 Windows 保留名……），
-// 同名返回 409 `conflict`；错误都显示在对话框里。
+// 名字、备注先按 lib/validate.ts 预检（同 server，design §1.7：不能有 \ / : * ? < > | 和双引号、不能是 Windows 保留名……），
+// server 仍会校验；同名返回 409 `conflict`；错误都显示在对话框里。
 import { ref, watch } from 'vue'
 
-import { errorMessage, HANDLE_ALL, request } from '@/api/http'
+import { createFolder } from '@/api/folders'
+import { errorMessage, HANDLE_ALL } from '@/api/http'
 import type { FolderItem } from '@/api/types'
 import { Button } from '@/components/ui/button'
 import {
@@ -19,11 +20,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
-
-/** 备注最长多少个字符（和 server 的 MAX_REMARK_CHARS 一致）。 */
-const MAX_REMARK_CHARS = 500
-/** 文件夹名最长多少个字符（design §1.7）。 */
-const MAX_NAME_CHARS = 255
+import { checkEntryName, checkRemark } from '@/lib/validate'
 
 const open = defineModel<boolean>('open', { required: true })
 const props = defineProps<{
@@ -51,22 +48,18 @@ async function submit() {
     error.value = '请填写文件夹名'
     return
   }
-  if ([...folderName].length > MAX_NAME_CHARS) {
-    error.value = `文件夹名最长 ${MAX_NAME_CHARS} 个字符`
-    return
-  }
-  if ([...remark.value.trim()].length > MAX_REMARK_CHARS) {
-    error.value = `备注最长 ${MAX_REMARK_CHARS} 个字符`
+  const bad = checkEntryName(folderName, 'folder') || checkRemark(remark.value)
+  if (bad) {
+    error.value = bad
     return
   }
   saving.value = true
   error.value = ''
   try {
-    const folder = await request<FolderItem>('/api/folders', {
-      method: 'POST',
-      body: { parent_id: props.parent.id, folder_name: folderName, remark: remark.value.trim() || undefined },
-      handle: HANDLE_ALL,
-    })
+    const folder = await createFolder(
+      { parent_id: props.parent.id, folder_name: folderName, remark: remark.value.trim() || undefined },
+      HANDLE_ALL,
+    )
     emit('created', folder)
     open.value = false
   } catch (e) {

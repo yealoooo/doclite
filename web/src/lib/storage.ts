@@ -150,7 +150,6 @@ export const MIGRATION_FAILURE_LABEL: Record<StorageMigrationFailureCode, string
 // ---------- 表单校验（只做预检，后端仍会校验） ----------
 
 export const MAX_PROFILE_NAME_CHARS = 64
-export const MAX_REMARK_CHARS = 500
 
 export function checkProfileName(v: string): string {
   const s = v.trim()
@@ -211,10 +210,5 @@ export function checkKey(v: string, label: string, required: boolean): string {
 export function checkUrlExpireHours(v: number | string): string {
   const n = Number(v)
   if (!Number.isInteger(n) || n < 1 || n > 168) return 'URL 有效期要在 1 到 168 小时之间'
-  return ''
-}
-
-export function checkRemark(v: string): string {
-  if (charCount(v.trim()) > MAX_REMARK_CHARS) return `备注最长 ${MAX_REMARK_CHARS} 个字符`
   return ''
 }

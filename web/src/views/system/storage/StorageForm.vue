@@ -32,9 +32,10 @@ import {
   checkPathPrefix,
   checkProfileName,
   checkRegion,
-  checkRemark,
   checkUrlExpireHours,
 } from '@/lib/storage'
+// 备注同文件夹备注（去掉首尾空白后最长 500 个字符，不能有控制字符；同 server 的 names.OptionalText）。
+import { checkRemark } from '@/lib/validate'
 
 import TestResultPanel from './TestResultPanel.vue'
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 编辑器的"历史版本"（requirements 5.12"编辑器"）：从新到旧，标出当前版本；每版写类型（原始上传、重扫、修图、恢复、复制）、
 // 谁、什么时候、审过这一版的结果；文件夹自动处理存的版本写"自动处理（流程名）"（M20-2）。点一版在中间看它；不是当前的有"恢复为当前"。
-// M22-2（客户端有能力 imageops5 时，history 给了）：每版下面写那一次做的几步（imageops_history）；中间正在看的那一版（expanded）
+// M22-2（history 给了时）：每版下面写那一次做的几步（imageops_history）；中间正在看的那一版（expanded）
 // 一步一行，指着一步（hover-step）在图上亮出位置、点一下（focus-step）放大过去；有更早的版本的有"对比"（它和它的上一版）。
 // 截图脚本用的属性：data-testid=edit-versions；edit-version（data-version、data-current、data-viewing、data-expanded）；version-restore；
 // edit-version-review；edit-version-compare；edit-version-steps（没展开时的一句）；edit-step（data-index、data-type、data-on）；edit-step-inferred。
@@ -20,14 +20,12 @@ const props = defineProps<{
   viewing: string | null
   /** 正在恢复的版本。 */
   restoring: string | null
-  /** 每一版的几步（按 snapshot_id；M22-2，没有 imageops5 时不给）。 */
+  /** 每一版的几步（按 snapshot_id；M22-2，还没取到时不给）。 */
   history?: ReadonlyMap<string, VersionSteps> | null
   /** 一步一行列出来的那一版（中间正在显示的）。 */
   expanded?: string | null
   /** 亮着的那一步（第几步）。 */
   activeStep?: number | null
-  /** 能对比（M22-2）。 */
-  canCompare?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -81,7 +79,7 @@ function summary(s: SnapshotItem): string {
         <span v-if="s.snapshot_id === currentSid" class="text-muted-foreground">当前</span>
         <span class="flex-1" />
         <button
-          v-if="props.canCompare && s.snapshot_id !== firstSid"
+          v-if="s.snapshot_id !== firstSid"
           type="button"
           class="text-primary hover:opacity-70"
           title="和它的上一版对比"

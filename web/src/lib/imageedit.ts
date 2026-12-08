@@ -8,11 +8,10 @@
 // - 看某个旧版本 `imageedit_preview {fileId, snapshotId, settings: {}}`（历史版本里点一版）。
 // - 本机图片 `imageops_pick_local`、`imageops_local_clear`，输出文件夹 `imageops_pick_output_dir`（/image 用）。
 // - 框（裁剪、擦除）的坐标是做这个操作时看到的那张图上的全尺寸整数像素（预览给的 output_width × output_height）。
-// - 印章增强、文字增强（M18）要能力 imageops2（旧客户端不认这两个操作，不显示按钮）；文字增强要文字检测模型，能不能用问
-//   `imageops_models`（modelsStatus）。
-// - 印章增强只加深服务器找到的章（M19-6，能力 imageops3）：本机图片不连服务器找印章；项目里的页能不能找问 `imageops_seals`
+// - 印章增强、文字增强（M18）：文字增强要文字检测模型，能不能用问 `imageops_models`（modelsStatus）。
+// - 印章增强只加深服务器找到的章（M19-6）：本机图片不连服务器找印章；项目里的页能不能找问 `imageops_seals`
 //   （fetchSealsStatus，打开编辑器、进 /image 时现问）。测出没有章是 nothing（"这一页没找到章"），测不了是 unavailable（带原因）。
-// - 局部处理（M22-3，能力 imageops6；BRIDGE"局部处理"）：文字增强、去噪、锐化、亮度对比度可以带 `boxes`（框选，只处理框里的）；
+// - 局部处理（M22-3，BRIDGE"局部处理"）：文字增强、去噪、锐化、亮度对比度可以带 `boxes`（框选，只处理框里的）；
 //   `photo_boxes`、`seal_boxes` 手画、删照片框和章框（add 是看到的图上的像素，remove 是预览结果 `boxes` 里原样的原图坐标）。
 //   预览结果的 `boxes` 是现有的照片框、章框、框选的框在这张预览上的位置。
 
@@ -64,7 +63,7 @@ export type Op =
 
 export type OpType = Op['type']
 
-/** 带轻 / 中 / 重的操作（seal：印章增强，text_enhance：文字增强，M18，要能力 imageops2）。 */
+/** 带轻 / 中 / 重的操作（seal：印章增强，text_enhance：文字增强，M18）。 */
 export type LevelOpType = 'despeckle' | 'whiten' | 'seal' | 'text_enhance' | 'sharpen'
 export type LevelOp = Extract<Op, { level: Level }>
 
@@ -72,7 +71,7 @@ export function isLevelOp(op: Op): op is LevelOp {
   return 'level' in op
 }
 
-/** 可以框选的操作（M22-3，能力 imageops6）：带档的三种和亮度对比度。 */
+/** 可以框选的操作（M22-3）：带档的三种和亮度对比度。 */
 export type AreaLevelOpType = 'despeckle' | 'text_enhance' | 'sharpen'
 export type AreaOpType = AreaLevelOpType | 'adjust'
 export const AREA_TYPES: readonly AreaOpType[] = ['text_enhance', 'despeckle', 'sharpen', 'adjust']
@@ -165,7 +164,7 @@ export interface OpsPreview {
   settings_after: Record<string, unknown>
   results: OpResult[]
   preview: EditPreview
-  /** 现有的框在这张预览上的位置（M22-3，能力 imageops6；更早的客户端没有）。 */
+  /** 现有的框在这张预览上的位置（M22-3）。 */
   boxes?: PreviewBoxes
 }
 
@@ -222,16 +221,6 @@ export function imageEditUnavailableText(): string {
   return isShell() ? CLIENT_TOO_OLD : SHELL_ONLY
 }
 
-/** 客户端认印章增强、文字增强（能力 imageops2，M18）。 */
-export function imageOps2Available(): boolean {
-  return shellHas('imageops2')
-}
-
-/** 客户端认局部处理（能力 imageops6，M22-3）：框选、改照片框、改章框。 */
-export function imageOps6Available(): boolean {
-  return shellHas('imageops6')
-}
-
 /** `imageops_models` 的结果：修图用的模型在这台电脑上能不能用，用不了时 reason 是给人看的原因。 */
 export interface ModelsStatus {
   available: boolean
@@ -253,11 +242,6 @@ export function modelsStatus(): Promise<ModelsStatus> {
     () => ({ available: false, reason: null }),
   )
   return models
-}
-
-/** 客户端的印章增强用服务器找的章框（能力 imageops3，M19-6）：要问 `imageops_seals`，本机图片做不了。 */
-export function imageOps3Available(): boolean {
-  return shellHas('imageops3')
 }
 
 /** `imageops_seals` 的结果：现在能不能找印章（服务器这一头），不能时 reason 是给人看的原因。 */

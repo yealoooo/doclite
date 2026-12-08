@@ -30,6 +30,7 @@ import PageHeader from '@/components/app/PageHeader.vue'
 import StreamStatus from '@/components/app/StreamStatus.vue'
 import { useFolderSummaries } from '@/composables/useFolderSummaries'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
+import { collectEvents, RESYNC } from '@/lib/project-events'
 import { formatClock } from '@/lib/format'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
@@ -204,30 +205,26 @@ async function refreshNow() {
 
 // ---------- 实时事件 ----------
 
-const pendingFolders = new Set<string>()
-let pendingAll = false
-let pendingStructure = false
+/** 攒着的事件（collectEvents 合成一批）。 */
+const queued: ProjectEvent[] = []
 // 一轮超过去抖时间时不叠加，跑完再补一次（审查第 1 轮，useEventBatch）。
 const batch = useEventBatch(applyEvents)
 
+const EVENT_TYPES = new Set(['resync', 'catalog.changed', 'folders.changed', 'files.changed'])
+
 function onEvent(e: ProjectEvent) {
-  if (e.type === 'resync' || e.type === 'catalog.changed') pendingAll = true
-  else if (e.type === 'folders.changed') pendingStructure = true
-  else if (e.type === 'files.changed') {
-    if (e.folder_ids?.length) e.folder_ids.forEach((id) => pendingFolders.add(id))
-    else pendingAll = true
-  } else return
+  if (!EVENT_TYPES.has(e.type)) return
+  queued.push(e)
   batch.schedule()
 }
 
 async function applyEvents() {
   if (!alive) return
-  const folders = new Set(pendingFolders)
-  const structure = pendingStructure
-  const all = pendingAll || structure
-  pendingFolders.clear()
-  pendingAll = false
-  pendingStructure = false
+  const c = collectEvents(queued.splice(0))
+  const folders = c.fileFolders
+  const structure = c.structure
+  // 归类变了（归档、解除封存改了状态）、不知道是哪些文件夹的文件事件、文件夹结构变了：全部刷新。
+  const all = c.full || c.catalog || c.filesWithoutFolders || structure
   if (rootState.value !== 'ready') {
     // 第一次还没取到（或失败了）：重新取根文件夹。
     await loadRoot()
@@ -245,7 +242,7 @@ const stream = useProjectStream(() => project.currentId, {
   onOpen: (first) => {
     if (!first || rootState.value === 'ready') {
       // 重连（断开期间的事件不会补发），或第一次连上时已经取好了（加载和连接建立之间可能漏了事件）：全部刷新。
-      pendingAll = true
+      queued.push(RESYNC)
       batch.schedule()
     }
   },

@@ -1,5 +1,5 @@
-// 处理记录和版本对比（requirements 5.12"处理记录和版本对比"，M22-2；约定见 client/BRIDGE.md 的"版本对比（能力 imageops5）"）。
-// 只在客户端里、有能力 imageops5 时可用；没有时对比照旧只有并排和同位切换（CompareViewer 的老样子）。
+// 处理记录和版本对比（requirements 5.12"处理记录和版本对比"，M22-2；约定见 client/BRIDGE.md 的"版本对比"）。
+// 只在客户端里（能力 imageops）可用；浏览器里对比只有并排和同位切换（CompareViewer 的老样子）。
 //
 // - `imageops_history {fileId}`：每一版做了哪几步（不带位置）。编辑器的历史版本、审核台小条的"比上一版"用。
 // - `imageops_compare {fileId, left, right}`：两版怎么对齐（transform：左边那版的像素 → 右边那版的像素，只有转角和平移），
@@ -8,7 +8,7 @@
 // 这里还有：几步的中文写法（"自动纠斜 −3.0°""去装订孔 2 个""去掉擦除 1 处"；M22-3 起"文字增强 框选 2 处""照片框 加 1 个 · 去掉 1 个"）、
 // 画在图上的形状（Shape）、对齐的换算（Align）。
 
-import { CLIENT_TOO_OLD, shellHas } from '@/lib/client'
+import { shellHas } from '@/lib/client'
 import { snapshotLabel } from '@/lib/files'
 import { LEVEL_LABEL, type Level, opTypeLabel, signedText } from '@/lib/imageedit'
 import { isShellError } from '@/lib/shell'
@@ -129,9 +129,9 @@ export interface CompareDiff {
 
 // ---------- 能不能用、桥 ----------
 
-/** 客户端有版本对比的三个命令（能力 imageops5，M22-2）。浏览器里、旧客户端为 false。 */
-export function imageOps5Available(): boolean {
-  return shellHas('imageops5')
+/** 有版本对比的三个命令（M22-2）：在客户端里（能力 imageops）。浏览器里为 false。 */
+export function versionCompareAvailable(): boolean {
+  return shellHas('imageops')
 }
 
 export function fetchHistory(fileId: string) {
@@ -158,7 +158,6 @@ export function compareErrorText(e: unknown): string {
   if (code === 'not_found') return '这个版本已经不在了，请重新打开'
   if (code === 'too_large') return '图太大，这台电脑上算不了'
   if (code === 'source_unavailable') return `取不到图：${isShellError(e) ? e.message : String(e)}`
-  if (isShellError(e) && e.kind === 'unsupported') return CLIENT_TOO_OLD
   if (isShellError(e)) return e.message
   return e instanceof Error ? e.message : String(e)
 }

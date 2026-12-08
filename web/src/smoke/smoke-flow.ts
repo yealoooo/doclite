@@ -1,4 +1,4 @@
-// `--smoke` 自检的主流程（M6-4，见 lib/smoke.ts 和 client/internal/shell/smokeflow.go）：用打包的壳把一批新页从上传
+// `--smoke` 自检的主流程（M6-4，见 smoke/smoke.ts 和 client/internal/shell/smokeflow.go）：用打包的壳把一批新页从上传
 // 走到导出下载。只在设置了 DOCLITE_SMOKE_FLOW_SAMPLES 时跑；账号要有扫描、审核分配、审核、归类、导出这几个菜单（admin）。
 //   flow_upload     壳里上传：壳把样本复制一份（每个文件写进本次独有的注释，内容不重复），页面经真实的
 //                   pick_and_enqueue_upload（自检里用复制好的「壳里上传」文件夹代替系统对话框）加入上传队列，等全部入库；

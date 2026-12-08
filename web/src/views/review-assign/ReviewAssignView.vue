@@ -68,6 +68,8 @@ import StreamStatus from '@/components/app/StreamStatus.vue'
 import { useFolderBrowser } from '@/composables/useFolderBrowser'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
+import { latestOnly } from '@/lib/latest-only'
+import { collectEvents, RESYNC, touchedFolders } from '@/lib/project-events'
 import { useSelection } from '@/composables/useSelection'
 import { REVIEW_STATUS } from '@/lib/files'
 import { formatCount } from '@/lib/format'
@@ -182,7 +184,7 @@ const selectedFiles = computed(() =>
  * 给"改派给 X"去掉已经是 X 在审的（M2-8 验收：原来这些也算进个数，点了 server 只是跳过），单个改派用分配行的 id。
  */
 const openReviewers = ref<Map<string, { reviewerId: string; assignmentId: string }> | null>(null)
-let openReviewersSeq = 0
+const openReviewersReq = latestOnly()
 /** 选中的各状态个数。 */
 const selectedBy = computed(() => {
   const c = { unassigned: 0, pending: 0, approved: 0, rejected: 0 }
@@ -220,10 +222,10 @@ const reassignRefresh = ref(0)
 /** 可以分给的人（null：还在加载）；target 是改派对话框里选的目标。 */
 const reviewers = ref<ProjectReviewer[] | null>(null)
 const target = ref<string | null>(null)
-let reviewersSeq = 0
+const reviewersReq = latestOnly()
 /** 当前文件夹子树里有待审、但已不能再审的人（工具栏下的细横条和名单里标红）。 */
 const problemReviewers = ref<AssignmentReviewer[]>([])
-let problemsSeq = 0
+const problemsReq = latestOnly()
 const busy = ref(false)
 /** 最近一次分配、改派的结果（列表下面一行灰字，含"跳过了 n 个"）。 */
 const lastResult = ref<string | null>(null)
@@ -272,13 +274,13 @@ watch(
 async function loadOpenReviewers(id: string) {
   const pid = project.currentId
   if (!pid) return
-  const my = ++openReviewersSeq
+  const isLatest = openReviewersReq.next()
   try {
     const map = new Map<string, { reviewerId: string; assignmentId: string }>()
     let cursor: string | null = null
     for (;;) {
       const res = await listOpenAssignments(pid, { folder_id: id, limit: 2000, cursor }, HANDLE_ALL)
-      if (my !== openReviewersSeq || folder.value?.id !== id) return
+      if (!isLatest() || folder.value?.id !== id) return
       let passed = false
       for (const it of res.items) {
         if (it.folder_id !== id) {
@@ -292,7 +294,7 @@ async function loadOpenReviewers(id: string) {
     }
     openReviewers.value = map
   } catch {
-    if (my === openReviewersSeq) openReviewers.value = null
+    if (isLatest()) openReviewers.value = null
   }
 }
 
@@ -326,15 +328,15 @@ watch(
 async function loadReviewers() {
   const pid = project.currentId
   if (!pid) return
-  const my = ++reviewersSeq
+  const isLatest = reviewersReq.next()
   try {
     const res = await listReviewers(pid, HANDLE_ALL)
-    if (my !== reviewersSeq || project.currentId !== pid) return
+    if (!isLatest() || project.currentId !== pid) return
     reviewers.value = res.reviewers
     // 选中的人已经不能再分配了（停用、失去授权）：取消选中。
     if (target.value && !res.reviewers.some((r) => r.id === target.value)) target.value = null
   } catch (e) {
-    if (my !== reviewersSeq) return
+    if (!isLatest()) return
     if (!reviewers.value) {
       reviewers.value = []
       toast.error(`取不到审核人列表：${errorMessage(e)}`)
@@ -348,10 +350,10 @@ async function loadProblems() {
   const pid = project.currentId
   const fid = folder.value?.id
   if (!pid || !fid) return
-  const my = ++problemsSeq
+  const isLatest = problemsReq.next()
   try {
     const res = await listOpenAssignments(pid, { folder_id: fid, limit: 1 }, HANDLE_ALL)
-    if (my !== problemsSeq || folder.value?.id !== fid) return
+    if (!isLatest() || folder.value?.id !== fid) return
     problemReviewers.value = res.reviewers.filter((r) => !r.can_review)
   } catch {
     // 只是提醒，取不到就不显示。
@@ -623,43 +625,27 @@ function filterLabel(s: StatusFilter): string {
 
 // ---------- 实时事件 ----------
 
-const pendingFolders = new Set<string>()
-const pendingFiles = new Set<string>()
-/** folders.changed 带的文件夹（树要刷新）。 */
-const pendingTreeFolders = new Set<string>()
-let pendingFull = false
+/** 攒着的事件（collectEvents 合成一批）。 */
+const queued: ProjectEvent[] = []
 // 去抖：最后一条事件后 300 ms，最多等 1 秒；连续不断（上传、批量分配期间）时最多等 3 秒（children 只能整个文件夹重取）。
 const batch = useEventBatch(applyEvents, { burstMaxWaitMs: 3000 })
 
 function onEvent(e: ProjectEvent) {
-  if (e.type === 'resync') pendingFull = true
-  else if (e.type === 'files.changed') {
-    e.folder_ids?.forEach((id) => pendingFolders.add(id))
-    e.file_ids?.forEach((id) => pendingFiles.add(id))
-  } else if (e.type === 'folders.changed') {
-    e.folder_ids?.forEach((id) => {
-      pendingFolders.add(id)
-      pendingTreeFolders.add(id)
-    })
-  } else return
+  if (e.type !== 'resync' && e.type !== 'folders.changed' && e.type !== 'files.changed') return
+  queued.push(e)
   batch.schedule()
 }
 
 async function applyEvents() {
-  if (pendingFull) {
-    pendingFull = false
-    pendingFolders.clear()
-    pendingFiles.clear()
-    pendingTreeFolders.clear()
+  const c = collectEvents(queued.splice(0))
+  if (c.full) {
     await refreshAll()
     return
   }
-  const folders = new Set(pendingFolders)
-  const fileIds = new Set(pendingFiles)
-  const treeFolders = new Set(pendingTreeFolders)
-  pendingFolders.clear()
-  pendingFiles.clear()
-  pendingTreeFolders.clear()
+  const folders = touchedFolders(c)
+  const fileIds = c.files
+  /** folders.changed 带的文件夹（树要刷新）。 */
+  const treeFolders = c.structureFolders
 
   if (!canBrowse.value) {
     // 只有页头的计数（没有 files、scan 菜单）。
@@ -711,7 +697,7 @@ const stream = useProjectStream(() => project.currentId, {
   onEvent,
   onOpen: (first) => {
     if (!first) {
-      pendingFull = true
+      queued.push(RESYNC)
       batch.schedule()
     } else if (!canBrowse.value) {
       void counts.refreshAll()

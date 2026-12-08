@@ -7,6 +7,7 @@
 //   `imageedit_batch_resume {batchId, retryFailed?}`、撤销 `imageedit_batch_undo`。
 // - 事件 `imageedit:batch {batch（不带 pages）, page | null}`：处理、撤销中每页的状态变了就发。
 
+import { formatShortDateTime, pad2 } from '@/lib/format'
 import { isShellError } from '@/lib/shell'
 import { invoke, listen } from '@/lib/wails'
 
@@ -169,15 +170,12 @@ export function pausedReasonText(reason: PausedReason | null | undefined): strin
   }
 }
 
-/** 批次的时间：今天的写"今天 14:20"，否则"10-31 14:20"。 */
-export function batchTime(ms: number | null | undefined): string {
+/** 批次的时间：今天的写"今天 14:20"，今年的"10-31 14:20"，别的年份带年（同 formatShortDateTime）。 */
+export function batchTime(ms: number | null | undefined, now: Date = new Date()): string {
   if (!ms) return ''
   const d = new Date(ms)
-  const now = new Date()
-  const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
-  if (d.toDateString() === now.toDateString()) return `今天 ${hm}`
-  const md = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
-  return d.getFullYear() === now.getFullYear() ? `${md} ${hm}` : `${d.getFullYear()}-${md} ${hm}`
+  if (d.toDateString() === now.toDateString()) return `今天 ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+  return formatShortDateTime(d, now)
 }
 
 // ---------- 从 /files 带过来的选择 ----------

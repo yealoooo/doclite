@@ -107,6 +107,7 @@ import {
 import { useFolderBrowser } from '@/composables/useFolderBrowser'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
+import { collectEvents, RESYNC, touchedFolders } from '@/lib/project-events'
 import { useSelection } from '@/composables/useSelection'
 import { treeFolderModifying } from '@/lib/catalog'
 import type { RescanTarget } from '@/lib/rescan'
@@ -279,9 +280,8 @@ function navigate(id: string | null, replace = false) {
 
 // ---------- 实时事件 ----------
 
-const pendingFolders = new Set<string>()
-const pendingFiles = new Set<string>()
-let pendingFull = false
+/** 攒着的事件（collectEvents 合成一批）。 */
+const queued: ProjectEvent[] = []
 // 去抖：最后一条事件后 300 ms 刷新，但从第一条起最多等 1 秒；连续不断（上传、批量操作期间）时最多等 3 秒。
 // children 接口只能整个文件夹重取（没有按 file_id 取行的接口），所以事件多时少取几次。
 const batch = useEventBatch(applyEvents, { burstMaxWaitMs: 3000 })
@@ -293,29 +293,23 @@ const batch = useEventBatch(applyEvents, { burstMaxWaitMs: 3000 })
 const catalogRefresh = ref(0)
 
 function onEvent(e: ProjectEvent) {
-  if (e.type === 'resync') pendingFull = true
-  else if (e.type === 'folders.changed' || e.type === 'files.changed') {
-    e.folder_ids?.forEach((id) => pendingFolders.add(id))
-    e.file_ids?.forEach((id) => pendingFiles.add(id))
-  } else if (e.type === 'catalog.changed') {
+  if (e.type === 'catalog.changed') {
     catalogRefresh.value++
     return
-  } else return
+  }
+  if (e.type !== 'resync' && e.type !== 'folders.changed' && e.type !== 'files.changed') return
+  queued.push(e)
   batch.schedule()
 }
 
 async function applyEvents() {
-  if (pendingFull) {
-    pendingFull = false
-    pendingFolders.clear()
-    pendingFiles.clear()
+  const c = collectEvents(queued.splice(0))
+  if (c.full) {
     await refreshAll()
     return
   }
-  const folders = new Set(pendingFolders)
-  const files = new Set(pendingFiles)
-  pendingFolders.clear()
-  pendingFiles.clear()
+  const folders = touchedFolders(c)
+  const files = c.files
 
   if (files.size) images.invalidate(files)
   // 详情面板的日志：事件带了 file_ids 时看有没有当前这个文件；一次涉及超过 500 个文件时事件只带 folder_ids
@@ -354,7 +348,7 @@ const stream = useProjectStream(() => project.currentId, {
   onOpen: (first) => {
     if (!first) {
       // 重连成功（含从往返缓存回来）：断开期间的事件不会补发，整体刷新。
-      pendingFull = true
+      queued.push(RESYNC)
       batch.schedule()
     } else if (browser.loaded()) {
       // 第一次连上时列表已经加载好了：补刷列表和树（加载和连接建立之间可能漏了事件）。

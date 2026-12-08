@@ -13,6 +13,7 @@ export function isShell(): boolean {
 /**
  * 客户端的能力（shell_info 的 capabilities）。客户端可能比网页旧：页面按能力决定显示哪些本机功能，没有的隐藏或
  * 提示升级客户端，不报错。每一项对应哪些命令、事件、地址见 client/BRIDGE.md。
+ * 修图只看 `imageops`（M24-3）：网页嵌在客户端里、和它一起定版本，修图的分档（imageops2…6）已经合并进去。
  */
 export type ShellCapability =
   | 'api'
@@ -26,11 +27,6 @@ export type ShellCapability =
   | 'settings'
   | 'imageedit'
   | 'imageops'
-  | 'imageops2'
-  | 'imageops3'
-  | 'imageops4'
-  | 'imageops5'
-  | 'imageops6'
   | 'smoke'
 
 let capabilities: Set<string> | null = null
@@ -61,9 +57,6 @@ export function commandCapability(cmd: string): ShellCapability | null {
   if (cmd === 'prepare_tiles' || cmd.startsWith('cache_')) return 'images'
   if (cmd === 'local_dirs' || cmd === 'open_local_dir') return 'settings'
   if (cmd.startsWith('imageedit_')) return 'imageedit'
-  if (cmd === 'imageops_models') return 'imageops2'
-  if (cmd === 'imageops_seals') return 'imageops3'
-  if (cmd === 'imageops_history' || cmd === 'imageops_compare' || cmd === 'imageops_diff') return 'imageops5'
   if (cmd.startsWith('imageops_')) return 'imageops'
   if (cmd.startsWith('upload_') || cmd.startsWith('hotfolder_') || cmd === 'pick_and_enqueue_upload') return 'upload'
   if (cmd.startsWith('smoke_')) return 'smoke'

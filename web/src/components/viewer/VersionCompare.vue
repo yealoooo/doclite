@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 版本对比（M22-2，客户端有能力 imageops5 时；requirements 5.12"处理记录和版本对比"，Mockup doclite-version-compare.html 第 2 版）：
-// 审核台（C）、文件目录"看原图"、编辑器的历史版本共用这一个。没有 imageops5 的客户端、浏览器里页面照旧用 CompareViewer 的并排和同位切换。
+// 版本对比（M22-2，在客户端里时；requirements 5.12"处理记录和版本对比"，Mockup doclite-version-compare.html 第 2 版）：
+// 审核台（C）、文件目录"看原图"、编辑器的历史版本共用这一个。浏览器里页面照旧用 CompareViewer 的并排和同位切换。
 //
 // - 上面一行：返回（backLabel，例如"‹ 编辑器"）、标题、四种看法（并排、滑动、洋葱皮、差异）、选两版（v3 → v4；pick 事件，页面重新打开）。
 // - 中间：CompareViewer（按 imageops_compare 的 transform 对齐；不是同一张原图的、对齐信息取不到的先把两张的中心对上，滑动、洋葱皮里

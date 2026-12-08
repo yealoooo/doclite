@@ -34,7 +34,7 @@
 // 审的必须是看到的那一版（验收第 1 轮，用户决定；design §4.4）：原图和封面都没显示出来时不能审；原图加载失败、
 // 只显示了封面时先确认再审；原图太大或看不了、只显示了封面时可以审，画面上醒目标出"只看了封面"；对比时右边不是
 // 当前版本、同位切换正在看左边（上一轮）时不能审（并排时第一次按 V 直接显示左边）。见下面的 seen、canAct。
-// 版本对比（M22-2，客户端有能力 imageops5 时，cmp.rich）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置），
+// 版本对比（M22-2，在客户端里时，cmp.rich）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置），
 // 当前版在两边之一就能审（不在时照旧不能审）；在滑动、洋葱皮、差异里按通过（A 或按钮）先切回并排、提示"再按一次 A"，不提交；V 交给它
 // （洋葱皮里两版之间切换）。已修图的页（edited）图上方的小条写"修过 比上一版：<几步>"（imageops_history，按版本记住）和"对比"。
 //
@@ -101,6 +101,8 @@ import { staleInfo } from '@/components/viewer/viewer-status'
 import PageHeader from '@/components/app/PageHeader.vue'
 import StreamStatus from '@/components/app/StreamStatus.vue'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
+import { latestOnly } from '@/lib/latest-only'
+import { collectEvents, RESYNC } from '@/lib/project-events'
 import { useSelection } from '@/composables/useSelection'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { shellImages } from '@/lib/client'
@@ -120,6 +122,7 @@ import ReviewBatch from './ReviewBatch.vue'
 import ReviewDetail from './ReviewDetail.vue'
 import ReviewStrip from './ReviewStrip.vue'
 import { defaultComparePair, previousRejection, rejectionForSnapshot } from './review-file'
+import { actionHint as gateHint, canAct as gateCanAct, type CompareState, compareNotSide as notSide, type GateInput, nextPendingAfter as nextPending, seenOf } from './review-gate'
 import { REFRESH_FILES_MAX, useMyReviews } from './useMyReviews'
 import { useReviewKeys } from './useReviewKeys'
 
@@ -191,13 +194,13 @@ watch(pendingItems, () => selection.prune())
  * 全局的 403 处理，所以不调）；否则这个文件夹里直接有分给我的文件时用 folders 里的名字，再不行写"所选文件夹"。
  */
 const scopeFolderInfo = ref<{ id: string; name: string; path: string } | null>(null)
-let scopeFolderSeq = 0
+const scopeFolderReq = latestOnly()
 // 等"我的审核"按这个文件夹取成功了再取名字：说明它在当前项目里、能进（进不了项目的文件夹，folders 接口返回 403
 // forbidden，会触发全局的无权处理）。
 watch(
   () => list.loadedFolderId.value,
   async (id) => {
-    const my = ++scopeFolderSeq
+    const isLatest = scopeFolderReq.next()
     if (!id) {
       scopeFolderInfo.value = null
       return
@@ -206,7 +209,7 @@ watch(
     if (!(session.menuCodes.has('files') || session.menuCodes.has('scan'))) return
     try {
       const f = await getFolder(id, HANDLE_ALL)
-      if (my !== scopeFolderSeq) return
+      if (!isLatest()) return
       const name = f.parent_id ? f.folder_name : (project.current?.project_name ?? f.folder_name)
       const path = [...f.ancestors.map((a) => a.folder_name), f.folder_name].join('/')
       scopeFolderInfo.value = { id, name, path }
@@ -316,21 +319,9 @@ function isPending(it: MyReviewItem) {
   return it.status === 'open'
 }
 
-function pendingIn(from: number, to: number): string | null {
-  const list_ = items.value
-  for (let k = from; k < to; k++) if (isPending(list_[k]!) && !busyIds.has(list_[k]!.file_id)) return list_[k]!.file_id
-  return null
-}
-
-/**
- * 下一张待审：先从 fileId 之后找；后面没有而且也没有没加载的页了，才从头找跳过的（不含它自己）。后面还有页没加载时
- * 返回 null（由 jumpAfterReview 先加载，验收第 1 轮：不能先回绕到前面）。
- */
+/** 下一张待审（规则见 review-gate 的 nextPendingAfter；后面还有页没加载时 null，由 jumpAfterReview 先加载）。 */
 function nextPendingAfter(fileId: string): string | null {
-  const i = list.indexOf.value.get(fileId) ?? -1
-  const after = pendingIn(i + 1, items.value.length)
-  if (after || list.hasMore.value) return after
-  return pendingIn(0, Math.max(0, i))
+  return nextPending(items.value, list.indexOf.value.get(fileId) ?? -1, list.hasMore.value, busyIds)
 }
 
 /**
@@ -386,16 +377,16 @@ watch(missing, (m) => {
 const settings = ref<ReviewSettings | null>(null)
 /** 取驳回原因列表失败的原因（操作区显示，带"重试"；打开驳回面板时也会再取一次）。 */
 const settingsError = ref<string | null>(null)
-let settingsSeq = 0
+const settingsReq = latestOnly()
 async function loadSettings(pid: string) {
-  const my = ++settingsSeq
+  const isLatest = settingsReq.next()
   settings.value = null
   settingsError.value = null
   try {
     const res = await getReviewSettings(pid, HANDLE_ALL)
-    if (my === settingsSeq) settings.value = res
+    if (isLatest()) settings.value = res
   } catch (e) {
-    if (my === settingsSeq) settingsError.value = errorMessage(e)
+    if (isLatest()) settingsError.value = errorMessage(e)
   }
 }
 
@@ -408,7 +399,7 @@ const detail = reactive({
   state: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
   error: null as string | null,
 })
-let detailSeq = 0
+const detailReq = latestOnly()
 let detailTimer: ReturnType<typeof setTimeout> | null = null
 let detailPromise: Promise<void> | null = null
 /** 换文件之后停多久再取（快速翻页时中间那几张不取）。 */
@@ -416,7 +407,7 @@ const DETAIL_SETTLE_MS = 120
 
 function loadDetail(fileId: string, quiet = false): Promise<void> {
   if (!alive) return Promise.resolve()
-  const my = ++detailSeq
+  const isLatest = detailReq.next()
   if (!quiet || detail.fileId !== fileId) {
     detail.fileId = fileId
     detail.snapshots = null
@@ -427,13 +418,13 @@ function loadDetail(fileId: string, quiet = false): Promise<void> {
   detailPromise = (async () => {
     try {
       const [snaps, revs] = await Promise.all([getFileSnapshots(fileId, HANDLE_ALL), getFileReviews(fileId, HANDLE_ALL)])
-      if (my !== detailSeq) return
+      if (!isLatest()) return
       detail.snapshots = snaps.snapshots
       detail.reviews = revs
       detail.state = 'ready'
       detail.error = null
     } catch (e) {
-      if (my !== detailSeq) return
+      if (!isLatest()) return
       if (detail.state !== 'ready') {
         detail.state = 'error'
         detail.error = errorMessage(e)
@@ -448,7 +439,7 @@ function loadDetail(fileId: string, quiet = false): Promise<void> {
 watch(currentId, (fid) => {
   if (detailTimer) clearTimeout(detailTimer)
   detailTimer = null
-  detailSeq++
+  detailReq.cancel()
   detail.fileId = fid
   detail.snapshots = null
   detail.reviews = null
@@ -493,7 +484,7 @@ const prevReject = computed(() =>
 
 const viewerRef = ref<InstanceType<typeof ImageViewer> | null>(null)
 const compareRef = ref<InstanceType<typeof CompareViewer> | null>(null)
-/** M22-2 的版本对比（客户端有能力 imageops5 时代替 compareRef）。 */
+/** M22-2 的版本对比（在客户端里时代替 compareRef）。 */
 const richRef = ref<InstanceType<typeof VersionCompare> | null>(null)
 const view = ref<ViewerView | null>(null)
 /** 当前文件的原图状态（对比时取右侧，即当前版本那一侧）。 */
@@ -670,68 +661,28 @@ watch(currentId, () => {
   rejectError.value = null
 })
 
-/**
- * 对比时右边显示的不是当前版本（在快照时间线上挑了两个旧版本，或对比期间重扫出了新版本）：这时不能审，审的必须是
- * 看到的那一版（审查第 1 轮）。M22-2 的对比：当前版不在两边之一时不能审。
- */
-const compareHidesCurrent = computed(() => {
-  const s = compareSids.value
-  if (!s) return false
-  const cur = info.value?.snapshot_id
-  return rich ? s[0] !== cur && s[1] !== cur : s[1] !== cur
-})
+// 能不能审、为什么不能审：规则在 review-gate.ts（审的必须是看到的那一版；对比时当前版要在看；请求在途时不接受新的操作）。
+const compareState = computed<CompareState>(() => ({
+  sides: compareSids.value,
+  rich,
+  mode: compareMode.value,
+  showing: compareShowing.value,
+}))
 /** M22-2：在滑动、洋葱皮、差异里（当前版没有完整显示）。 */
-const compareNotSide = computed(() => rich && !!compare.value && compareMode.value !== 'side')
-/** 对比的同位切换正在显示左边（旧版本）：当前版本没在看，不能审（验收第 1 轮）。 */
-const compareShowsOld = computed(() => !!compare.value && compareMode.value === 'toggle' && compareShowing.value === 'left')
-
-/**
- * 当前这一版看到了什么（验收第 1 轮，用户决定；design §4.4"审核台"）：
- * - original：原图画出来了；
- * - cover：原图太大或看不了（too_large、unsupported），封面显示出来了：可以审，画面上醒目标出"只看了封面"；
- * - cover-confirm：原图加载失败（网络、502、503、tiles_failed、地址取不到……），封面显示出来了：可以审，但先确认；
- * - none：原图和封面都没显示出来：不能审；
- * - loading：原图还在加载（或者状态还没到）：不能审。
- */
-type Seen = 'loading' | 'original' | 'cover' | 'cover-confirm' | 'none'
-const seen = computed<Seen>(() => {
+const compareNotSide = computed(() => notSide(compareState.value))
+/** 当前这一版看到了什么（见 review-gate 的 Seen）。 */
+const seen = computed(() => {
   const vs = viewerStatus.value
-  if (!vs || vs.fileId !== currentId.value) return 'loading'
-  const s = vs.status
-  const coverShown = s.cover === 'loaded'
-  switch (s.phase) {
-    case 'ready':
-      return 'original'
-    case 'too_large':
-    case 'unsupported':
-      return coverShown ? 'cover' : 'none'
-    case 'failed':
-      return coverShown ? 'cover-confirm' : 'none'
-    default:
-      return 'loading'
-  }
+  return seenOf(vs && vs.fileId === currentId.value ? vs.status : null)
 })
-
-/** 能不能通过、驳回当前文件（见文件开头"同一张图的请求在途时不接受新的操作"和上面的 seen）。 */
-const canAct = computed(() => {
+const gate = computed<GateInput>(() => {
   const it = current.value
-  if (!it || !isPending(it) || busyIds.has(it.file_id)) return false
-  if (!info.value?.snapshot_id || compareHidesCurrent.value || compareShowsOld.value) return false
-  return seen.value === 'original' || seen.value === 'cover' || seen.value === 'cover-confirm'
+  return { item: it, busy: !!it && busyIds.has(it.file_id), info: info.value, compare: compareState.value, seen: seen.value }
 })
-
-/** 图上方小条里的一句：现在为什么不能审。warn：要人留意的（橙色），其余是灰字。 */
-const actionHint = computed<{ text: string; warn?: boolean } | null>(() => {
-  const it = current.value
-  if (!it || !isPending(it)) return null
-  if (busyIds.has(it.file_id)) return { text: '正在提交…' }
-  if (!info.value) return null
-  if (compareHidesCurrent.value) return { text: rich ? '当前版不在对比里：把一边选成当前版，或退出对比再审' : '右边不是当前版本，退出对比再审', warn: true }
-  if (compareShowsOld.value) return { text: '正在看上一轮，切回当前版本再审', warn: true }
-  if (seen.value === 'loading') return { text: '原图加载中' }
-  if (seen.value === 'none') return { text: '没看到这一版，不能审', warn: true }
-  return null
-})
+/** 能不能通过、驳回当前文件。 */
+const canAct = computed(() => gateCanAct(gate.value))
+/** 图上方小条里的一句：现在为什么不能审。 */
+const actionHint = computed(() => gateHint(gate.value))
 
 // 只看了封面（原图没显示出来）时，审之前先确认；同一个文件的同一版确认过一次就不再问。
 const coverConfirm = reactive({ open: false, action: 'approve' as 'approve' | 'reject', key: '' })
@@ -1086,41 +1037,30 @@ useReviewKeys({
 
 // ---------- 实时事件 ----------
 
-const pendingFiles = new Set<string>()
-const pendingFolderOnly = new Set<string>()
-let pendingFolders = false
-let pendingFull = false
-/** M3-7：收到 `catalog.changed`（档号、题名、页序可能变了），详情栏的归类信息要重新取。 */
-let pendingCatalog = false
-/** M3-7：详情栏"归类信息"的刷新令牌。 */
+/** 攒着的事件（collectEvents 合成一批）。 */
+const queued: ProjectEvent[] = []
+/** M3-7：详情栏"归类信息"的刷新令牌（`catalog.changed`：档号、题名、页序可能变了）。 */
 const catalogRefresh = ref(0)
 const batch = useEventBatch(applyEvents)
+const EVENT_TYPES = new Set(['resync', 'files.changed', 'folders.changed', 'catalog.changed'])
 
 function onEvent(e: ProjectEvent) {
-  if (e.type === 'resync') pendingFull = true
-  else if (e.type === 'files.changed') {
-    if (e.file_ids?.length) e.file_ids.forEach((id) => pendingFiles.add(id))
-    else e.folder_ids?.forEach((id) => pendingFolderOnly.add(id))
-  } else if (e.type === 'folders.changed') pendingFolders = true
-  else if (e.type === 'catalog.changed') pendingCatalog = true
-  else return
+  if (!EVENT_TYPES.has(e.type)) return
+  queued.push(e)
   batch.schedule()
 }
 
 async function applyEvents() {
   if (!alive) return
-  const full = pendingFull || pendingFolders
-  const fileIds = [...pendingFiles]
-  const folderOnly = [...pendingFolderOnly]
-  pendingFull = false
-  pendingFolders = false
-  pendingFiles.clear()
-  pendingFolderOnly.clear()
+  const c = collectEvents(queued.splice(0))
+  // 文件夹结构变了：整体重拉。没带 file_ids 的 files.changed（超过 500 个文件）只有文件夹（folderOnly）。
+  const full = c.full || c.structure
+  const fileIds = [...c.files]
+  const folderOnly = [...c.folderOnly]
   const cur = currentId.value
   // 归类信息（详情栏）：catalog.changed 不带文件，任何一条都重新取当前这张的（一次 1 ms 左右）；当前这张的 files.changed
   // （挂接、移出）在下面和版本、审核记录一起刷新。
-  if (pendingCatalog || full) catalogRefresh.value++
-  pendingCatalog = false
+  if (c.catalog || full) catalogRefresh.value++
 
   if (full) {
     images.invalidate()
@@ -1161,7 +1101,7 @@ const stream = useProjectStream(() => project.currentId, {
   onEvent,
   onOpen: (first) => {
     if (!first) {
-      pendingFull = true
+      queued.push(RESYNC)
       batch.schedule()
     } else if (list.state.value === 'ready') {
       // 第一次连上时列表已经取好：加载和连接建立之间可能漏了事件，核对一次计数。
@@ -1219,7 +1159,7 @@ onBeforeUnmount(() => {
   images.clearVisible(CURRENT_OWNER)
   list.dispose()
   if (detailTimer) clearTimeout(detailTimer)
-  detailSeq++
+  detailReq.cancel()
 })
 
 // ---------- 显示 ----------
@@ -1234,14 +1174,14 @@ const otherProjectRows = computed(() =>
 // 文件夹下拉：没缩范围时就是这次列表带回来的（有我的页的文件夹）；缩到一个文件夹之后列表只带这个子树的，打开下拉时另取
 // 一次整个项目的（只要 1 行）。
 const allFolders = ref<{ folders: MyReviewFolder[]; open: number } | null>(null)
-let allFoldersSeq = 0
+const allFoldersReq = latestOnly()
 async function onScopeMenu(open: boolean) {
   const pid = project.currentId
   if (!open || !pid || !folderScope.value) return
-  const my = ++allFoldersSeq
+  const isLatest = allFoldersReq.next()
   try {
     const res = await listMyReviews({ project_id: pid, limit: 1 }, HANDLE_ALL)
-    if (my === allFoldersSeq && project.currentId === pid) allFolders.value = { folders: res.folders, open: res.counts.open }
+    if (isLatest() && project.currentId === pid) allFolders.value = { folders: res.folders, open: res.counts.open }
   } catch {
     // 取不到就只列当前范围里的。
   }
