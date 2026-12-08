@@ -127,20 +127,24 @@ docs/
 
 ## 测试
 
-**原则（用户决定 2026-10-15）：测试少而有用，API 测试为主。**
+**原则（用户决定 2026-10-15，2026-12-09 改成按层分）：测试少而有用、快的在下面。** 参考成熟项目的测试金字塔：
 
-- **API 测试**（`server/apitest/`）：每个接口用真实的 PostgreSQL 和 SeaweedFS 测——正常流程、主要错误码、菜单权限（每个模块一张紧凑的"接口 × 角色"表）。内部重构不影响它们。
-- **单元测试**：只给纯算法：文件头解析、文件名规则、档号模板和撞号、页序操作、PDF 原样嵌入的判断等。不连数据库和 S3。
-- **并发测试**：只测 requirements 里点名的几个场景（多人同时归档、同一文件夹同时归档和上传、审核和归类同时操作、同内容并发上传只入库一个、导出执行中重启后恢复）。
+- **单元测试（最多，日常跑）**：不连数据库、S3、网络，不起服务，一个测试毫秒级，一个模块几秒跑完。所有纯逻辑都在这一层测：
+  - Go（server、client、imaging）：校验、规则、算法、解析、页序、档号、权限表（"路由 → 菜单码"对照）……；要依赖的用假的（httptest、内存里的假实现）；
+  - web（Vitest，`npm test`）：`lib/`、`composables/`、store、从页面抽出来的规则；接口用假的 `request`、桥用假的 `invoke`（见 `web/src/test/`）。
+  - 写法：按行为命名（不带里程碑编号），能表驱动就表驱动；断言行为（角度在误差内、点被去掉），不断言调出来的具体数值；不 sleep 等时序。
+- **API 测试（server/apitest，改了 server 才跑改到的模块）**：真实的 PostgreSQL（本机 Docker）和 SeaweedFS，测接口的约定：正常流程、每个接口一个主要错误码、事务和并发场景（只测 requirements 里点名的：多人同时归档、同一文件夹同时归档和上传、审核和归类同时操作、同内容并发上传只入库一个、导出执行中重启后恢复）。长场景用 `t.Run` 分步。纯校验、权限表不在这一层重复测。
+- **端到端冒烟（web/scripts/shots，只在定版本前跑）**：几条主流程的截图脚本，证明整套能跑通；界面上的文字从源码常量取，不手抄。
 - **不写**：大量边角用例、性能压测（除非完成标志要求）、逐个格式的罕见变体。
-- **两种跑法**（用户决定 2026-10-16：功能稳定后不频繁跑全部测试）：
-  - **平时只跑改到的模块**：`cd server && go test -run '<模块>' ./apitest/`（各模块的 `-run` 写法见 README"跑测试"），加上改到的包的单元测试（`go test ./internal/...` 不连远程，几秒）；
-  - **定版本前跑一遍完整的**：`cd server && go test -timeout 60m ./...`（API 测试远程 8–11 分钟）。
+- **什么时候跑什么**：
+  - **日常（每个任务、每次改动）**：改到的模块的 `gofmt`、`go vet`、单元测试；web 改了跑 `npm run build` 和 `npm test`。几十秒内。
+  - **改了 server**：再加改到的模块的 API 测试（`go test -run '<模块>' ./apitest/`，写法见 README"跑测试"）。
+  - **定版本前**：完整的 `cd server && go test -timeout 60m ./...` 和冒烟脚本。
+  - 子任务不跑截图脚本；子任务报告过的检查，总控合并后不再重跑（有冲突、改了别的才跑相关的）。
 - **连接参数**：测试启动时读 `server/.env`（已经设了的环境变量优先）：`TEST_DATABASE_URL`（只拿它建库删库）、`TEST_S3_ENDPOINT`、`TEST_S3_ACCESS_KEY`、`TEST_S3_SECRET_KEY`、`TEST_S3_BUCKET`、`TEST_S3_BUCKET2`（存储迁移的第二个桶，默认 `doclite-migrate-test`）。连不上 S3 时 S3 测试明确报错，不悄悄跳过。
 - **隔离**：测试可能在不同 worktree 同时跑。每个测试用自己的库（从模板库 `CREATE DATABASE … TEMPLATE` 克隆，库名 `doclite_test_<建库时间><随机>`），S3 用独立的 key 前缀 `apitest/<日期>/<测试名>-<随机>/`，结束时删掉。
 - **并发和连接数**：没在命令行给 `-parallel` 时同时跑 `TEST_PARALLEL` 个（默认 4；给了 `-parallel` 以命令行为准），远程时不要超过 4。每个测试的连接池最多 10 个连接（连接用到时才建，一般一两个；`TEST_DATABASE_URL` 里写了 `pool_max_conns` 时以它为准），建库删库的连接池最多 4 个。测试里的 HTTP 请求都走 `testTransport`（连接复用、不走代理）：新建、关闭的连接一多，本机临时端口会用完（macOS 上关掉的连接要占着端口约 30 秒），报 `connect: can't assign requested address`。
 - **自动清理**：测试被强杀、超时会留下库和 S3 前缀。每次跑测试时在后台顺带清理：建了超过 6 小时、没人连着的 `doclite_test_<16 位十六进制>` 库（不带 FORCE，有人连着就删不掉），两个测试桶里 `apitest/<日期>/` 下日期早于今天的对象（0 点到 6 点之间只删前天及更早的）。几个 worktree 同时跑也不会删到别人正在用的；当天留下的要等第二天，急着清可以手工删（只删 `doclite_test_<16 位十六进制>` 库和 `apitest/` 下的前缀）。
-- **网页回归**：`web/scripts/shots/` 里的截图脚本（上一版留下的）是现成的验收：Go 服务端某个模块做完后，跑那个模块的主流程脚本，证明前端照常工作。`--base` 是 web 的入口（vite preview 或 dev，`/api` 代理到自己起的 server），不是 server 本身。
 
 ## 硬性规则（违反就是 bug）
 
@@ -173,7 +177,7 @@ docs/
   - server：`gofmt -l .` 没有输出、`go vet ./...`、`go test ./internal/...`（单元测试）、改到的模块的 API 测试（`go test -run '<模块>' ./apitest/`）；定版本前（验收）跑完整的 `go test -timeout 60m ./...`（见"测试"）；
   - client 有改动时：`gofmt -l .`、`go vet ./...`、`GOOS=windows go vet ./...`、`go test ./...`；
   - imaging 有改动时：`gofmt -l .`、`go vet ./...`、`GOOS=windows go vet ./...`、`GOOS=linux go vet ./...`、`go test ./...`（用本机的 Go 1.25 跑），引用它的 client、server（M19-2 起，server 另加 `GOOS=linux go build ./...`，上传和导出的测试）也照上面跑一遍；
-  - web 有改动时：`npm run build`；
-  - 涉及界面行为的，跑对应的截图脚本。
+  - web 有改动时：`npm run build`、`npm test`；
+  - 截图脚本只在定版本前跑（见"测试"）。
 - **任务完成后**在 `docs/roadmap.md` 里勾选，写下遗留问题和后续任务要知道的事（由总控统一写）。
 - **Git**：在 main 分支上工作，每个任务一个 commit，消息以任务编号开头，例如 `M1-1: server 骨架、登录和系统管理`。没有用户要求不要 push。

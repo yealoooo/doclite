@@ -5,13 +5,13 @@
 **背景（用户决定 2026-10-15）：** 上一版（Rust，`../bak/doclite-v3`）做到 M4 导出，交付慢、维护成本高，改用 Go（服务端）+ Wails（客户端）重写。需求和规则不变，见 `docs/requirements.md`；建表 SQL、接口约定、网页前端沿用。目标仍是"图像处理以外的流程全部做完"：服务端（M1–M5）→ 客户端（M6）→ 部署交付（M7）。插件和二期不排期。
 
 **节奏（用户决定 2026-10-15）：**
-- 测试少而有用：API 测试为主，单元测试只给纯算法，并发测试只测点名的场景（见 CLAUDE.md"测试"）。
+- 测试少而有用，按层分（2026-12-09 起）：单元测试日常跑、API 测试改了 server 才跑改到的模块、截图冒烟只在定版本前跑（见 CLAUDE.md"测试"）。
 - 按单台服务器、常见图片格式、主流程做；requirements 里"（可简化：…）"的按简化的做。
-- 独立审查只给有风险的服务端任务（并发、加锁、导出执行），审一轮；其余由总控自己验证（检查、API 测试、截图脚本）。
+- 独立审查只给有风险的服务端任务（并发、加锁、导出执行），审一轮；其余由总控自己验证（检查、单元测试、改到的 API 测试）。
 - 同时最多 3 个子任务。
 - 服务端做完（M5 结束）向用户报告一次；客户端、部署各报告一次。
 
-**每个任务的通用完成标志：** `gofmt -l .` 没有输出、`go vet ./...`、`go test ./...` 通过；接口和上一版前端对得上，用对应的截图脚本回归。下面只写各任务另外的要求。
+**每个任务的通用完成标志：** `gofmt -l .` 没有输出、`go vet ./...`、`go test ./...` 通过；接口和上一版前端对得上。截图脚本只在定版本前跑（2026-12-09 起）。下面只写各任务另外的要求。
 
 **排期：**
 1. M1-1 ∥ M1-2
@@ -1513,3 +1513,18 @@
   保存后的"已保存为新版本"照旧在顶上（保存完编辑器就关了）。
 - 截图脚本 m23-edit-clean、m23-image-clean 加断言（`noteInCanvas`）：提示和 ✕ 整个在大图区域里、左右居中、离区域底边至少 40、在缩略图条
   上面；m23-image-clean 另把窗口调到 1024 宽再点一次（m23-img-clean-narrow），提示收窄在区域里。
+
+## M24 工程整理：测试分层、清理、结构（用户 2026-12-09："改一个小功能要跑几十分钟测试……先优化单元测试和代码 review"）
+
+审查结论和每条的位置见 `docs/review-2026-12-09.md`。用户的决定（2026-12-09，"都按你的建议来"）：测试用本机 Docker 的 PostgreSQL 18（只给测试，9080 和 doclite_dev 照旧连远程）；删掉网页不调的 4 个旧桥命令（`imageedit_detect`、`imageedit_batch_preview`、`imageedit_batch_start`、`imageedit_save`）和它们连带的旧批量操作模型；合并能力分档 imageops2…6；web 装 Vitest、@vue/test-utils、happy-dom。审查找到的命名、复杂度、重复问题直接改。
+
+- **先后**：M24-0 → M24-1 → M24-2 → M24-3 ∥ M24-4 ∥ M24-6 → M24-5 → M24-7。不改接口、不改表、不改界面行为。
+
+### [~] M24-0 测试规则按层分（CLAUDE.md"测试"、本文件"节奏"）
+### [ ] M24-1 测试用本机 PostgreSQL（server/dev/compose.yml 加 postgres:18，tmpfs、fsync=off；TEST_DATABASE_URL 指本机，并发按本机放开）
+### [ ] M24-2 imaging：并行工作线程的 panic 接回调用方（4 处合成一个助手）；imagehdr 加 fuzz
+### [ ] M24-3 web 单元测试层（Vitest；`src/test/` 假的 request、invoke；先测现成纯逻辑和 api/http.ts、lib/catalog.ts、stores/image-info.ts、useOpsEditor；抽 review-gate、collectEvents、latestOnly）
+### [ ] M24-4 server 测试瘦身（权限表 → 路由菜单对照的单元测试；纯校验改单元测试；图像接口测试不连库；长场景 t.Run；eventually 替换 sleep；删重复）
+### [ ] M24-5 截图脚本瘦身（26 → 5 个冒烟，公共助手一份，文字从源码常量取）
+### [ ] M24-6 清理僵尸和重复（client 旧批量路径、imageedit 旧操作模型、能力分档；client 封面改用 imaging/cover；imaging 重复算法、错误码；server 写别人表、重复助手、TMP_DIR 默认值）
+### [ ] M24-7 结构调整（client 抽修图服务和连服务器的客户端；imaging 拆基础类型、编码；imaging 测试按单元重组、模型测试放进 -short 之外；web 大页面抽逻辑）
