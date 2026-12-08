@@ -1,17 +1,16 @@
 // Package imageedit 是修图的处理引擎（requirements 5.12、第 6 节"修图引擎"）：参数模型（edit_ops 的 settings）、
 // 按固定顺序从原图生成（旋转 → 纠斜 → 弯曲矫正 → 擦除 → 裁剪 / 涂白 → 书脊阴影 → 去噪点 → 背景白化 → 印章增强 → 文字增强 →
 // 亮度对比度 → 灰度 → 锐化 → 二值化）、按输出规则编码（JPEG 质量 95、PNG、1 位 TIFF G4、TIFF Deflate，DPI 照抄原图，带上原图的 ICC 和 EXIF 的几项）。
-// 纯算法加编码，不依赖调用方（客户端、服务端都用，M19-1 起在共用模块 imaging）；解码、读像素、转正用 imaging/imgdecode，
-// 模型、内存预算（imaging/membudget）、像素上限由调用方建的 [Env] 给，没有全局状态。
+// 纯算法，不依赖调用方（客户端、服务端都用，在共用模块 imaging）；解码、读像素、转正用 imaging/imgdecode，编码用 imaging/imgencode，
+// 基础类型（图、框）在 imaging/raster；模型、内存预算（imaging/membudget）、像素上限由调用方建的 [Env] 给，没有全局状态。
 //
-// M12-2 有旋转、手动纠斜、裁剪和涂白；M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）；几何变了之后跟着重测、
-// 参数的比较在 resettle.go（操作列表的合成用，imaging/imageops）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）；M13 加了自动转正（orient.go）、擦除和找装订孔
-// （erase.go、holes.go）、亮度对比度和灰度（adjust.go）；M14 加了弯曲矫正（dewarp.go）、书脊阴影（spine.go）、锐化（sharpen.go）、
-// 黑白存 TIFF G4（g4.go）、保留 ICC 和 EXIF（meta.go）；M18-4a 加了印章增强（seal.go），背景白化的纸色改成能跟上阴影
-// （cleanup.go，引擎版本因此换成 doclite-client/2）；M18-4b 加了文字增强（textenhance.go，用文字检测模型找文字行）；M19-3 加了
-// 章框 seals（seals.go：印章增强、文字增强按框分哪里是印章，框由调用方给的版面检测器找）；M21-3 加了照片框 photos（photos.go：
-// 背景白化、去噪点保住照片），合成时书脊阴影找不到记 nothing；M22-3 加了局部处理 areas（areas.go：文字增强、去噪点、锐化、亮度对比度
-// 只处理框里的，没有 areas 时结果逐字节不变）。
+// 各步在哪：旋转、纠斜、裁剪和涂白（geometry.go）；自动纠斜、自动去黑边（detect.go、cropband.go，在预览的缩小图上测）；几何变了
+// 之后跟着重测、参数的比较（resettle.go，操作列表的合成用，imaging/imageops）；去噪点、背景白化（cleanup.go）、二值化（binarize.go）；
+// 自动转正（orient.go）、擦除和找装订孔（erase.go、holes.go）、亮度对比度和灰度（adjust.go）；弯曲矫正（dewarp.go）、书脊阴影
+// （spine.go）、锐化（sharpen.go）；印章增强（seal.go）；文字增强（textenhance.go，用文字检测模型找文字行）；章框 seals（seals.go：
+// 印章增强、文字增强按框分哪里是印章，框由调用方给的版面检测器找）；照片框 photos（photos.go：背景白化、去噪点保住照片）；局部处理
+// areas（areas.go：文字增强、去噪点、锐化、亮度对比度只处理框里的，没有 areas 时结果逐字节不变）。背景白化的纸色改成能跟上阴影时
+// 引擎版本换成 doclite-client/2，书脊阴影、文字增强按真实扫描件改过之后换成 doclite-client/3。
 // 同一组参数生成两次结果逐字节一样：几何变换、清理全用整数运算（纠斜的三角函数只在开头算一次、换成定点数；清理用
 // 查表和定点数），多线程只按行分工，压缩器是确定的。
 package imageedit
@@ -28,13 +27,13 @@ import (
 )
 
 // Engine 是算法版本（edit_ops 的 engine）。算法改了要换一个，旧版本照旧，下次保存按新算法算。
-// doclite-client/2（M18-4a）：去噪点、背景白化的纸色能跟上阴影（cleanup.go），同样的参数结果和 /1 不一样。
-// doclite-client/3（M21-3，按真实扫描件改的生成时才算的几项，同样的参数结果和 /2 不一样；参数、操作、结果的意思都不变）：
+// doclite-client/2：去噪点、背景白化的纸色能跟上阴影（cleanup.go），同样的参数结果和 /1 不一样。
+// doclite-client/3（按真实扫描件改的生成时才算的几项，同样的参数结果和 /2 不一样；参数、操作、结果的意思都不变）：
 //   - 书脊阴影（spine.go）：贴边的只找沿纸的长边的（上下页边的阴影不当书脊）；黑边按纸面的 50% 以下算、不提亮；只在一头的阴影
 //     （折页图纸中间只在下半段的折缝）也找；提亮按 1.5 mm 的格子算、彩色图三个通道各自提亮、提亮后的颗粒不放大；
 //   - 文字增强（textenhance.go）：文字行里的纸面按局部的算，阴影里的字行不再整框压暗成深色方块；
 //   - 去噪点（cleanup.go）：彩色图另去孤立的黄褐色的斑（约 1 mm 的霉斑、锈斑）。
-//   - 二值化（binarize.go，M21-4）：自动阈值按纸色归一后按局部定（Sauvola），不再整页一个阈值；照片框里用误差扩散的点（自动、
+//   - 二值化（binarize.go）：自动阈值按纸色归一后按局部定（Sauvola），不再整页一个阈值；照片框里用误差扩散的点（自动、
 //     手动都是）。手动阈值、没有照片框时和 /2 一样。
 const Engine = "doclite-client/3"
 
@@ -45,40 +44,40 @@ type Settings struct {
 	Rotate int `json:"rotate"`
 	// Deskew 是纠斜：在旋转之后再转 Angle 度（−15～15，正数顺时针，同 CSS 的 rotate），画布尺寸不变、转出去的角补白。
 	Deskew *Deskew `json:"deskew,omitempty"`
-	// Dewarp 是弯曲矫正的位移网格（M14，dewarp.go）：只由自动检测给出；位移全是 0 的规整成 nil（不写）。
+	// Dewarp 是弯曲矫正的位移网格（dewarp.go）：只由自动检测给出；位移全是 0 的规整成 nil（不写）。
 	Dewarp *Dewarp `json:"dewarp,omitempty"`
-	// Erase 是擦除框（M13，旋转、纠斜之后的像素，同 Crop 的坐标系；最多 MaxErase 个）：框里填成周围的纸色。
+	// Erase 是擦除框（旋转、纠斜之后的像素，同 Crop 的坐标系；最多 MaxErase 个）：框里填成周围的纸色。
 	// 规整后空的是 nil（不写）。
 	Erase []EraseBox `json:"erase,omitempty"`
 	// Crop 是裁剪框（旋转、纠斜之后的像素）：cut 裁掉框外，fill 框外涂白、尺寸不变。
 	Crop *Crop `json:"crop,omitempty"`
-	// Spine：书脊阴影（M14，spine.go）；false 不写。
+	// Spine：书脊阴影（spine.go）；false 不写。
 	Spine bool `json:"spine,omitempty"`
-	// 清理（M12-5，cleanup.go）：despeckle、whiten 是 small / medium / large，binarize.threshold 0 = 自动、1–255 手动
+	// 清理（cleanup.go）：despeckle、whiten 是 small / medium / large，binarize.threshold 0 = 自动、1–255 手动
 	// （亮度低于阈值的算黑）。
 	Despeckle *string `json:"despeckle,omitempty"`
 	Whiten    *string `json:"whiten,omitempty"`
-	// Seal 是印章增强（M18-4a，seal.go）：small / medium / large；只对彩色原图有效果。
+	// Seal 是印章增强（seal.go）：small / medium / large；只对彩色原图有效果。
 	Seal *string `json:"seal,omitempty"`
-	// TextEnhance 是文字增强（M18-4b，textenhance.go）：small / medium / large；要文字检测模型，1 位黑白的原图不做。
+	// TextEnhance 是文字增强（textenhance.go）：small / medium / large；要文字检测模型，1 位黑白的原图不做。
 	TextEnhance *string `json:"text_enhance,omitempty"`
-	// Seals 是章框（M19-3，seals.go）：印章增强、文字增强按它分哪里是印章。坐标是原图按文件里的方向转正后的全尺寸像素（不受
-	// 旋转、纠斜、弯曲矫正、裁剪影响），最多 MaxSeals 个，超出图的部分生成时不算。nil（不写）= 没测过，照 M18 按颜色（印章增强
+	// Seals 是章框（seals.go）：印章增强、文字增强按它分哪里是印章。坐标是原图按文件里的方向转正后的全尺寸像素（不受
+	// 旋转、纠斜、弯曲矫正、裁剪影响），最多 MaxSeals 个，超出图的部分生成时不算。nil（不写）= 没测过，按颜色（印章增强
 	// 全图按颜色加深，文字增强印章色都不加深）；空的 = 测过、没有章（印章增强什么都不加深，文字增强红字当普通的字加深）；有框 =
 	// 印章增强只加深框里的，文字增强只有框里的印章色不加深。nil 和空的意思不一样：空的照样写成 `[]`（omitzero），规整时不变成 nil。
 	Seals []SealBox `json:"seals,omitzero"`
-	// Photos 是照片框（M21-3，photos.go）：背景白化、去噪点按它保住照片（框里不拉白、不去噪点），二值化在框里用误差扩散的点（M21-4）。
+	// Photos 是照片框（photos.go）：背景白化、去噪点按它保住照片（框里不拉白、不去噪点），二值化在框里用误差扩散的点。
 	// 写法、坐标系同 Seals，最多 MaxPhotos 个。nil（不写）= 没测过，空的 = 测过、没有照片，两种生成的结果一样（白化、二值化照旧）；
 	// 空的照样写成 `[]`（omitzero）。
 	Photos []PhotoBox `json:"photos,omitzero"`
-	// Areas 是局部处理的框（M22-3，areas.go）：文字增强、去噪点、锐化、亮度对比度只处理框里的（框里的效果是整页的加上框的）。坐标系同
+	// Areas 是局部处理的框（areas.go）：文字增强、去噪点、锐化、亮度对比度只处理框里的（框里的效果是整页的加上框的）。坐标系同
 	// Seals，四种合起来最多 MaxAreas 个。规整后空的组去掉、全空的是 nil（不写）；没有时和没有这一项逐字节一样。
 	Areas *Areas `json:"areas,omitempty"`
-	// Adjust 是亮度、对比度（M13，各 −100～100）：两项都是 0 时规整成 nil（不写）。
+	// Adjust 是亮度、对比度（各 −100～100）：两项都是 0 时规整成 nil（不写）。
 	Adjust *Adjust `json:"adjust,omitempty"`
-	// Grayscale：彩色转灰度（M13）；false 不写。
+	// Grayscale：彩色转灰度；false 不写。
 	Grayscale bool `json:"grayscale,omitempty"`
-	// Sharpen 是锐化（M14，sharpen.go）：small / medium / large。
+	// Sharpen 是锐化（sharpen.go）：small / medium / large。
 	Sharpen  *string   `json:"sharpen,omitempty"`
 	Binarize *Binarize `json:"binarize,omitempty"`
 }
@@ -102,6 +101,14 @@ type Adjust struct {
 type Deskew struct {
 	Angle float64 `json:"angle"`
 	Auto  bool    `json:"auto,omitempty"`
+}
+
+// Degrees 是纠斜的角度（d 为 nil、不纠斜时是 0）。
+func (d *Deskew) Degrees() float64 {
+	if d == nil {
+		return 0
+	}
+	return d.Angle
 }
 
 // Crop 是裁剪框。Auto 同 Deskew.Auto。
@@ -139,7 +146,7 @@ const (
 	CodeInvalidSettings = "invalid_settings" // 参数不对（含裁剪框超出旋转、纠斜后的图）
 	CodeTooLarge        = "too_large"        // 超过内存预算、像素上限：这张图太大
 	CodeCanceled        = "canceled"         // ctx 到期或取消
-	// CodeModelUnavailable：开了文字增强，但文字检测模型用不了（M18-4b）。
+	// CodeModelUnavailable：开了文字增强，但文字检测模型用不了。
 	CodeModelUnavailable = "model_unavailable"
 )
 
@@ -258,7 +265,7 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 }
 
 // UnknownSettingsKeys 列出 raw（settings 的 JSON 对象）里 [ParseSettings] 不认识的键（ParseSettings 照样拒绝它们，这里只是为了
-// 写明是哪几个；服务端的处理接口用，M19-5：比如更新的修图引擎写的参数）。顶层的写键名，里面的写路径（"crop.rotation"、
+// 写明是哪几个；服务端的处理接口用：比如更新的修图引擎写的参数）。顶层的写键名，里面的写路径（"crop.rotation"、
 // "erase[].z"），按字母排序、同一个只列一次；键名和字段名的对应同 encoding/json（不分大小写）。raw 不是合法的 JSON 时返回 nil
 // （格式错由 ParseSettings 报）。
 func UnknownSettingsKeys(raw json.RawMessage) []string {
@@ -320,7 +327,7 @@ func jsonField(t reflect.Type, key string) (reflect.StructField, bool) {
 }
 
 // normalized 是规整后的写法：空的 erase、两项都是 0 的 adjust、位移全是 0 的 dewarp 是 nil（edit_ops 里不写）；areas 里空的组去掉、
-// 全空的是 nil（M22-3）；空的 seals、photos 不动（`[]` 是"测过、没有"，和不写意思不一样）。不改 st 指向的值。
+// 全空的是 nil；空的 seals、photos 不动（`[]` 是"测过、没有"，和不写意思不一样）。不改 st 指向的值。
 func (st Settings) normalized() Settings {
 	st.Areas = st.Areas.normalized()
 	if d := st.Dewarp; d != nil && d.zero() {
@@ -366,9 +373,9 @@ func (st Settings) OutputSize(w, h int) (int, int) {
 	return GeometrySize(w, h, st.Rotate)
 }
 
-// Step 是处理记录 edit_ops.steps 的一项（M22-1，requirements 5.12"处理记录和版本对比"）：操作的种类（client/BRIDGE.md 的
+// Step 是处理记录 edit_ops.steps 的一项（requirements 5.12"处理记录和版本对比"）：操作的种类（client/BRIDGE.md 的
 // Op.type）和结果（applied、nothing、not_applicable、unavailable），不带坐标——位置从这一版和上一版的 settings 比出来。
-// Undetected（M22-5）：自动摆正、自动纠斜 nothing 且没有测出值（测不出，不是"已经是正的"）；其余不写，以前存的没有这个键。
+// Undetected：自动摆正、自动纠斜 nothing 且没有测出值（测不出，不是"已经是正的"）；其余不写，以前存的没有这个键。
 // 由 imageops.Steps 给。
 type Step struct {
 	Type       string `json:"type"`

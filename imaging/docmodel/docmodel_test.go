@@ -6,6 +6,7 @@ import (
 	_ "image/jpeg"
 	"math"
 	"os"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -13,6 +14,7 @@ import (
 	"doclite/imaging/imageedit"
 	"doclite/imaging/infer"
 	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
 var testModels *Models
@@ -41,16 +43,16 @@ func models(t *testing.T) *Models {
 }
 
 // loadRaster 读 testdata 里的样本，转成 RGB 的 Raster。
-func loadRaster(t *testing.T, name string) *imageedit.Raster {
+func loadRaster(t *testing.T, name string) *raster.Raster {
 	return testkit.LoadRaster(t, "testdata/"+name)
 }
 
 // rotateCW 把 r 顺时针转 deg（90 的倍数）。
-func rotateCW(r *imageedit.Raster, deg int) *imageedit.Raster {
+func rotateCW(r *raster.Raster, deg int) *raster.Raster {
 	out := r
 	for k := 0; k < deg/90; k++ {
 		src := out
-		out = &imageedit.Raster{W: src.H, H: src.W, Ch: src.Ch, Pix: make([]byte, len(src.Pix))}
+		out = &raster.Raster{W: src.H, H: src.W, Ch: src.Ch, Pix: make([]byte, len(src.Pix))}
 		for y := 0; y < src.H; y++ {
 			for x := 0; x < src.W; x++ {
 				dx, dy := src.H-1-y, x
@@ -61,7 +63,8 @@ func rotateCW(r *imageedit.Raster, deg int) *imageedit.Raster {
 	return out
 }
 
-// 推理库和模型的对接（M18-1）：同一个固定输入（伪随机的图案），输出和记录的一致（对接层、函数表的位置出错时对不上）。
+// 推理库和模型的对接：同一个固定输入（伪随机的图案），输出是四个方向的概率（和为 1），最大的是记录的那个；在录的平台
+// （macOS arm64）上和记录的值一致（对接层、函数表的位置出错时对不上）。别的平台的浮点、指令集可能有细微差别，只比哪个最大。
 func TestOrientFixedInput(t *testing.T) {
 	m := models(t)
 	in := make([]float32, 3*orientCrop*orientCrop)
@@ -77,6 +80,16 @@ func TestOrientFixedInput(t *testing.T) {
 	if len(dims) != 2 || dims[0] != 1 || dims[1] != 4 || len(probs) != len(want) {
 		t.Fatalf("输出 %v %v", dims, probs)
 	}
+	var sum float64
+	for _, p := range probs {
+		sum += float64(p)
+	}
+	if math.Abs(sum-1) > 1e-3 || argmax(probs) != argmax(want) {
+		t.Fatalf("输出 %v（和 %.4f），记录的是 %v", probs, sum, want)
+	}
+	if !recordedPlatform() {
+		return
+	}
 	for i := range want {
 		if math.Abs(float64(probs[i]-want[i])) > 1e-4 {
 			t.Fatalf("输出 %v，记录的是 %v", probs, want)
@@ -84,7 +97,20 @@ func TestOrientFixedInput(t *testing.T) {
 	}
 }
 
-// 推理层按名字跑（M19-2，infer.Session.RunNamed）：模型的输入输出列得出来；和 Run 的结果逐位一样；名字、类型不对时报错。
+// recordedPlatform：模型输出的记录值是在这个平台上跑出来的（macOS arm64）。
+func recordedPlatform() bool { return runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" }
+
+func argmax(v []float32) int {
+	best := 0
+	for i, x := range v {
+		if x > v[best] {
+			best = i
+		}
+	}
+	return best
+}
+
+// 推理层按名字跑（infer.Session.RunNamed）：模型的输入输出列得出来；和 Run 的结果逐位一样；名字、类型不对时报错。
 func TestRunNamed(t *testing.T) {
 	m := models(t)
 	ins, outs := m.orient.Inputs(), m.orient.Outputs()
@@ -122,7 +148,7 @@ func TestRunNamed(t *testing.T) {
 	}
 }
 
-// 方向（M18-1）：一张正的合成扫描件按四个方向转，都测对、把握够；空白页没把握。
+// 方向：一张正的合成扫描件按四个方向转，都测对、把握够；空白页没把握。
 func TestOrient(t *testing.T) {
 	m := models(t)
 	page := loadRaster(t, "scan-stamp.jpg")
@@ -132,19 +158,19 @@ func TestOrient(t *testing.T) {
 			t.Errorf("正的页顺时针转 %d° 存着：测出 %d（%.3f，%v），应为 %d", stored, rot, conf, ok, want)
 		}
 	}
-	gray := &imageedit.Raster{W: 600, H: 850, Ch: 1, Pix: make([]byte, 600*850)}
+	gray := &raster.Raster{W: 600, H: 850, Ch: 1, Pix: make([]byte, 600*850)}
 	for i := range gray.Pix {
 		gray.Pix[i] = 240
 	}
 	if _, conf, ok := m.Orient(gray); !ok || conf > 0.5 {
 		t.Errorf("空白页：把握 %.3f（%v），应很低", conf, ok)
 	}
-	if _, _, ok := m.Orient(&imageedit.Raster{W: 40, H: 56, Ch: 1, Pix: make([]byte, 40*56)}); ok {
+	if _, _, ok := m.Orient(&raster.Raster{W: 40, H: 56, Ch: 1, Pix: make([]byte, 40*56)}); ok {
 		t.Error("太小的图不该测")
 	}
 }
 
-// 输入转 90°（M21，四个方向一起看）：顺时针，左上角转到右上角、左下角转到左上角（每个通道一样）；转四次回到原样。
+// 输入转 90°（四个方向一起看）：顺时针，左上角转到右上角、左下角转到左上角（每个通道一样）；转四次回到原样。
 func TestRotateCHW(t *testing.T) {
 	const s = orientCrop
 	in := make([]float32, 3*s*s)
@@ -166,7 +192,7 @@ func TestRotateCHW(t *testing.T) {
 // 并发（批量处理几页同时测）：结果和单独测的一样。
 func TestOrientConcurrent(t *testing.T) {
 	m := models(t)
-	pages := []*imageedit.Raster{}
+	pages := []*raster.Raster{}
 	page := loadRaster(t, "scan-stamp.jpg")
 	for _, deg := range []int{0, 90, 180, 270} {
 		pages = append(pages, rotateCW(page, deg))
@@ -197,4 +223,7 @@ func TestOrientConcurrent(t *testing.T) {
 	}
 }
 
+var _ imageedit.Models = (*Models)(nil)
+
+// Models 是引擎要的模型。
 var _ imageedit.Models = (*Models)(nil)

@@ -1,6 +1,6 @@
 package imageedit
 
-// 去黑边的另外两种边（M23-1，小册子平扫的页）：[cropSide.band] 找不到时再看。
+// 去黑边的另外两种边（小册子平扫的页）：[cropSide.band] 找不到时再看。
 //
 // 细黑线（[cropSide.thinBand]）：扫描床露出来的一条黑，缩小图上只有一两个到几个像素宽，band 要每条线上的黑边至少 minBorder，
 // 测不出。不要求宽度，证据要更强：差不多每条线上都有、排成一条直线、真的黑，往里没有连着的细横线（表格外框连着表格里的线）。
@@ -9,16 +9,20 @@ package imageedit
 // 之类）和这一页之间的阴影带、书口那一条灰，从外面的亮处暗下去、再亮回这一页的纸面；灰带和这一页的正文之间是空白，没有
 // 表格线和字穿过（[cropSide.crosses]）。框的这条边裁在灰带靠正文的一侧。灰带不是真的黑：表格外框、横线、黑边都比它黑。
 
-import "slices"
+import (
+	"slices"
+
+	"doclite/imaging/raster"
+)
 
 const (
 	// cropThinRows：细黑线要在这么多比例的线上都有（跳过白框之后就是它），而且排在一条直线上。
 	cropThinRows = 0.8
 	// cropValleyRows：相邻页的边、书口的灰带要在这么多比例的线上都有，而且灰带的里沿排在一条直线上；cropValleySpan：从有灰带的
-	// 第一条线到最后一条线要横穿这么多比例（这一页上的表格外框到不了两头，M23-1：成绩单的表格右框 71%～74%）。
+	// 第一条线到最后一条线要横穿这么多比例（这一页上的表格外框到不了两头：成绩单的表格右框 71%～74%）。
 	cropValleyRows = 0.7
 	cropValleySpan = 0.85
-	// cropValleyStart、cropValleyWidth：灰带从离图边这么远以内开始（千分之几），最宽这么多（千分之几）。M23-1：真实的小册子
+	// cropValleyStart、cropValleyWidth：灰带从离图边这么远以内开始（千分之几），最宽这么多（千分之几）。真实的小册子
 	// 上灰带从离图边 1%～5% 开始，宽 0.5%～2%。
 	cropValleyStart = 60
 	cropValleyWidth = 30
@@ -35,9 +39,11 @@ const (
 
 // thinBand 找细黑线：每条线上跳过白框（最多 frame）以后，和图边连着的那一段纸外（同 [cropSide.band] 的 start、pos），这样的
 // 线占 cropThinRows 以上、纸边排成一条直线（残差的中位数不超过 2 像素）、是细线（宽度的中位数不到 minBorder：宽的灰条是复印件
-// 的边，上面可能印着页码，M21-2）、够黑（每条线上最暗的，中位数不超过 coreDark：细线在缩小图上和白边混在一起会变淡），而且
+// 的边，上面可能印着页码）、够黑（每条线上最暗的，中位数不超过 coreDark：细线在缩小图上和白边混在一起会变淡），而且
 // 不是表格外框（[cropSide.spurs]）时返回这些线，不然为 nil。
-func (sd cropSide) thinBand(pass []bool, dark func(int) bool, g []byte, coreDark, minBorder, frame, spurMin int) []cropObs {
+func (sd cropSide) thinBand() []cropObs {
+	pass, dark, coreDark, minBorder, frame, spurMin := sd.pg.pass, sd.pg.dark, sd.pg.veryDark, sd.pg.minBorder, sd.pg.frame,
+		sd.pg.glyphMax
 	lines, length, at := sd.lines, sd.length, sd.at
 	scan := int(float64(length) * cropMaxScan)
 	var obs []cropObs
@@ -80,7 +86,7 @@ func (sd cropSide) thinBand(pass []bool, dark func(int) bool, g []byte, coreDark
 	for i, o := range inliers {
 		widths[i] = o.pos - o.start
 	}
-	if median(widths) >= minBorder || median(sd.cores(inliers, g)) > coreDark || sd.spurs(obs, full, spurMin) {
+	if raster.Median(widths) >= minBorder || raster.Median(sd.cores(inliers)) > coreDark || sd.spurs(obs, full, spurMin) {
 		return nil
 	}
 	return inliers
@@ -95,7 +101,7 @@ func (sd cropSide) spurs(obs []cropObs, full []bool, spurMin int) bool {
 		pos[i] = o.pos
 	}
 	deep := slices.Clone(full)
-	mid := median(pos)
+	mid := raster.Median(pos)
 	for _, o := range obs {
 		deep[o.line] = o.pos-mid >= spurMin
 	}
@@ -117,10 +123,11 @@ func (sd cropSide) spurs(obs []cropObs, full []bool, spurMin int) bool {
 // pass），外侧比它亮、里侧很快亮回纸面、再往里一段没有字和线的，是这条线上的灰带（[cropSide.valleyAt]）。这样的线占
 // cropValleyRows 以上、横穿 cropValleySpan 以上、灰带的里沿排成一条直线（可以略斜）、灰带不是细线也不是真的黑时返回这些线
 // （start、pos 是灰带的外沿、里沿），不然为 nil。
-func (sd cropSide) valley(pass []bool, g []byte, paper float64) []cropObs {
+func (sd cropSide) valley() []cropObs {
+	paper := sd.pg.paper
 	var obs []cropObs
 	for l := 0; l < sd.lines; l++ {
-		if s, p, ok := sd.valleyAt(l, pass, g, paper); ok {
+		if s, p, ok := sd.valleyAt(l); ok {
 			obs = append(obs, cropObs{l, s, p})
 		}
 	}
@@ -136,14 +143,15 @@ func (sd cropSide) valley(pass []bool, g []byte, paper float64) []cropObs {
 	for i, o := range inliers {
 		widths[i] = o.pos - o.start
 	}
-	if median(widths) < max(3, sd.length/400) || median(sd.cores(inliers, g)) < int(cropValleyCore*paper) {
+	if raster.Median(widths) < max(3, sd.length/400) || raster.Median(sd.cores(inliers)) < int(cropValleyCore*paper) {
 		return nil
 	}
 	return inliers
 }
 
 // valleyAt 看第 l 条线上有没有灰带，有的话是 [s, p)（离图边）。
-func (sd cropSide) valleyAt(l int, pass []bool, g []byte, paper float64) (s, p int, ok bool) {
+func (sd cropSide) valleyAt(l int) (s, p int, ok bool) {
+	pass, g, paper := sd.pg.pass, sd.pg.g, sd.pg.paper
 	length, at := sd.length, sd.at
 	maxStart := length * cropValleyStart / 1000
 	maxWidth := max(4, length*cropValleyWidth/1000)
@@ -204,7 +212,8 @@ func outerStart(band []cropObs) int {
 // crosses：框的这条边（离图边 e，框里的一段是第 [lo, hi) 条线）有东西穿过（相邻页的边、书口的灰带用）：离两头各 3% 以外，
 // 有线在 e 和再往里 d 的地方都是深色的线条——比 ink 暗、比隔几条线的地方暗 cropCrossContrast·P 以上（表格的竖线、字的笔画；
 // 纸面一大片发暗的阴影不算）。有就说明灰带在这一页里面（折痕、底纹），不是另一页的边。
-func (sd cropSide) crosses(e, lo, hi, d int, g []byte, ink int, paper float64) bool {
+func (sd cropSide) crosses(e, lo, hi, d int) bool {
+	g, ink, paper := sd.pg.g, sd.pg.textDark, sd.pg.paper
 	if e+d >= sd.length {
 		return true
 	}
@@ -222,10 +231,11 @@ func (sd cropSide) crosses(e, lo, hi, d int, g []byte, ink int, paper float64) b
 	return false
 }
 
-// wedge：卷角处一头宽一头窄的黑边（M23-1）。框的这条边（离图边 e，框里的一段是第 [lo, hi) 条线）上，从 e 往里还连着很黑
+// wedge：卷角处一头宽一头窄的黑边。框的这条边（离图边 e，框里的一段是第 [lo, hi) 条线）上，从 e 往里还连着很黑
 // （比 veryDark 暗）的像素：连着 minBorder 以上的线只在靠两头的地方（各自从框的角开始连成一段）、最多 maxW、裁过去不越过字
 // （离边 textLimit）时，返回要再往里裁多少，不然为 0。
-func (sd cropSide) wedge(e, lo, hi int, g []byte, veryDark, minBorder, maxW, textLimit int) int {
+func (sd cropSide) wedge(e, lo, hi, maxW, textLimit int) int {
+	g, veryDark, minBorder := sd.pg.g, sd.pg.veryDark, sd.pg.minBorder
 	ext := func(l int) int {
 		k := e
 		for k < min(sd.length, e+maxW+1) && int(g[sd.at(l, k)]) < veryDark {

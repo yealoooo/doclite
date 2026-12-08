@@ -10,9 +10,11 @@ import (
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
-// 框选、改照片框和章框的操作（M22-3）：解析（boxes 的个数和框、框选的亮度对比度、add / remove 至少一个框、不能是 null）、都是【手动】、
+// 框选、改照片框和章框的操作：解析（boxes 的个数和框、框选的亮度对比度、add / remove 至少一个框、不能是 null）、都是【手动】、
 // 写出去再读回来一样。
 func TestParseAreas(t *testing.T) {
 	ops := parse(t, `[{"type":"despeckle","level":"small","boxes":[{"x":0,"y":0,"w":5,"h":5}]},
@@ -60,11 +62,11 @@ func settingsJSON(t *testing.T, st imageedit.Settings) string {
 	return string(b)
 }
 
-// 框选的合成（M22-3）：右转之后画的框换回原图转正后的坐标（同 server 处理接口的 API 测试）；纠斜过的取四个角的外接矩形、往外取整；
+// 框选的合成：右转之后画的框换回原图转正后的坐标（同 server 处理接口的 API 测试）；纠斜过的取四个角的外接矩形、往外取整；
 // 整页那一项不变；框出了看到的图、四种合起来超过 30 个是 invalid_ops；文字增强、锐化对 1 位黑白的原图 not_applicable、不写；批量里
 // 不是 current 的页跳过；Prelim 按框占位；处理记录里带框的和整页的合成一项。
 func TestComposeAreas(t *testing.T) {
-	d := &fakeDetector{seals: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.Box{}}}
+	d := &fakeDetector{seals: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: scored()}}
 	ops := parse(t, `[{"type":"rotate","by":90},{"type":"sharpen","level":"large","boxes":[{"x":100,"y":200,"w":500,"h":300}]},`+
 		`{"type":"text_enhance","level":"medium","boxes":[{"x":300,"y":100,"w":600,"h":400}]}]`)
 	cur := imageedit.Settings{Areas: &imageedit.Areas{Adjust: []imageedit.AreaAdjust{{X: 200, Y: 300, W: 600, H: 400,
@@ -86,7 +88,7 @@ func TestComposeAreas(t *testing.T) {
 	}
 
 	// 纠斜 5°：取四个角的外接矩形，往外取整，比画的稍大；整页的锐化不变。
-	skew := imageedit.Settings{Deskew: &imageedit.Deskew{Angle: 5}, Sharpen: str("small")}
+	skew := imageedit.Settings{Deskew: &imageedit.Deskew{Angle: 5}, Sharpen: testkit.Ptr("small")}
 	st, _ = compose(t, skew, `[{"type":"sharpen","level":"large","boxes":[{"x":300,"y":400,"w":200,"h":100}]}]`, true,
 		imagehdr.ColorColor, &fakeDetector{})
 	g := imageedit.NewGeometry(skew, w, h)
@@ -150,23 +152,23 @@ func TestComposeAreas(t *testing.T) {
 	}
 }
 
-// 手画、删照片框和章框（M22-3）：参数里还没有框时先照常找一次（照片、章一个请求），再按先后改（先删后加）；找不了当作没有框；删光写
+// 手画、删照片框和章框：参数里还没有框时先照常找一次（照片、章一个请求），再按先后改（先删后加）；找不了当作没有框；删光写
 // `[]`；超过上限是 invalid_ops；seal_boxes 对灰度图、photo_boxes 对 1 位黑白不适用；起点已经有框时不再找；add 的框按做这一步时的
 // 参数换回原图。
 func TestComposeBoxEdits(t *testing.T) {
-	p1, p2 := imageedit.Box{X: 10, Y: 10, W: 50, H: 50}, imageedit.Box{X: 300, Y: 300, W: 80, H: 60}
-	s1 := imageedit.Box{X: 700, Y: 900, W: 100, H: 100}
+	p1, p2 := raster.Box{X: 10, Y: 10, W: 50, H: 50}, raster.Box{X: 300, Y: 300, W: 80, H: 60}
+	s1 := raster.Box{X: 700, Y: 900, W: 100, H: 100}
 	found := func() *fakeDetector {
-		return &fakeDetector{photos: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.Box{p1, p2}},
-			seals: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.Box{s1}}}
+		return &fakeDetector{photos: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: scored(p1, p2)},
+			seals: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: scored(s1)}}
 	}
 	d := found()
 	st, res := compose(t, imageedit.Settings{}, `[{"type":"photo_boxes","add":[{"x":100,"y":100,"w":20,"h":30}],`+
 		`"remove":[{"x":10,"y":10,"w":50,"h":50}]},{"type":"rotate","by":90},{"type":"seal_boxes","add":[{"x":100,"y":200,"w":40,"h":50}]}]`,
 		true, imagehdr.ColorColor, d)
 	// 右转之后画的章框：看到的图上 (100, 200)–(140, 250) 是原图的 (200, 1260)–(250, 1300)。
-	wantP := []imageedit.Box{p2, {X: 100, Y: 100, W: 20, H: 30}}
-	wantS := []imageedit.Box{s1, {X: 200, Y: 1260, W: 50, H: 40}}
+	wantP := []raster.Box{p2, {X: 100, Y: 100, W: 20, H: 30}}
+	wantS := []raster.Box{s1, {X: 200, Y: 1260, W: 50, H: 40}}
 	if res[0].Status != StatusApplied || res[2].Status != StatusApplied || !reflect.DeepEqual(st.Photos, wantP) ||
 		!reflect.DeepEqual(st.Seals, wantS) || d.calls["layout"] != 1 || d.calls["seals"] != 1 || d.calls["photos"] != 1 {
 		t.Fatalf("%+v %+v %+v %v", res, st.Photos, st.Seals, d.calls)
@@ -179,11 +181,11 @@ func TestComposeBoxEdits(t *testing.T) {
 	}
 	// 起点已经有框：不再找；删光写 []；拖角（删旧的、加新的）。
 	d = found()
-	cur := imageedit.Settings{Photos: []imageedit.Box{p1}, Seals: []imageedit.Box{s1}}
+	cur := imageedit.Settings{Photos: []raster.Box{p1}, Seals: []raster.Box{s1}}
 	st, _ = compose(t, cur, `[{"type":"photo_boxes","remove":[{"x":10,"y":10,"w":50,"h":50}]},`+
 		`{"type":"seal_boxes","remove":[{"x":700,"y":900,"w":100,"h":100}],"add":[{"x":700,"y":900,"w":100,"h":100}]}]`,
 		true, imagehdr.ColorColor, d)
-	if st.Photos == nil || len(st.Photos) != 0 || !reflect.DeepEqual(st.Seals, []imageedit.Box{s1}) || d.calls["layout"] != 0 {
+	if st.Photos == nil || len(st.Photos) != 0 || !reflect.DeepEqual(st.Seals, []raster.Box{s1}) || d.calls["layout"] != 0 {
 		t.Errorf("起点有框：%+v %+v %v", st.Photos, st.Seals, d.calls)
 	}
 	// 画了章框后印章增强按改完的章框判：起点 seals: []，[seal_boxes 加 1 个, seal] → applied、写进参数；找章测不了但画了框的同样
@@ -198,11 +200,11 @@ func TestComposeBoxEdits(t *testing.T) {
 		want string
 		n    int
 	}{
-		{"起点 seals: []", imageedit.Settings{Seals: []imageedit.Box{}}, found(),
+		{"起点 seals: []", imageedit.Settings{Seals: []raster.Box{}}, found(),
 			`[{"type":"seal_boxes","add":[{"x":5,"y":5,"w":50,"h":50}]},{"type":"seal","level":"medium"}]`, 1, StatusApplied, 1},
 		{"找章测不了、画了框", imageedit.Settings{}, unavailable,
 			`[{"type":"seal","level":"medium"},{"type":"seal_boxes","add":[{"x":5,"y":5,"w":50,"h":50}]}]`, 0, StatusApplied, 1},
-		{"删光了", imageedit.Settings{Seals: []imageedit.Box{s1}}, found(),
+		{"删光了", imageedit.Settings{Seals: []raster.Box{s1}}, found(),
 			`[{"type":"seal","level":"large"},{"type":"seal_boxes","remove":[{"x":700,"y":900,"w":100,"h":100}]}]`, 0, StatusNothing, 0},
 	} {
 		st, res := compose(t, c.cur, c.ops, true, imagehdr.ColorColor, c.d)
@@ -218,9 +220,9 @@ func TestComposeBoxEdits(t *testing.T) {
 	if res[0].Status != StatusNotApplicable || res2[0].Status != StatusNotApplicable || st2.Photos != nil {
 		t.Errorf("不适用：%+v %+v", res, res2)
 	}
-	ten := imageedit.Settings{Photos: make([]imageedit.Box, imageedit.MaxPhotos)}
+	ten := imageedit.Settings{Photos: make([]raster.Box, imageedit.MaxPhotos)}
 	for i := range ten.Photos {
-		ten.Photos[i] = imageedit.Box{X: i, Y: i, W: 5, H: 5}
+		ten.Photos[i] = raster.Box{X: i, Y: i, W: 5, H: 5}
 	}
 	var oe *Error
 	if _, _, err := Compose(ten, parse(t, `[{"type":"photo_boxes","add":[{"x":500,"y":5,"w":5,"h":5}]}]`), true, w, h,
@@ -230,104 +232,5 @@ func TestComposeBoxEdits(t *testing.T) {
 	if _, _, err := Compose(imageedit.Settings{}, parse(t, `[{"type":"seal_boxes","add":[{"x":995,"y":5,"w":10,"h":5}]}]`), true, w, h,
 		imagehdr.ColorColor, found()); !errors.As(err, &oe) {
 		t.Errorf("画的框出了图应当是 invalid_ops：%v", err)
-	}
-}
-
-// 处理记录、位置、差异的原因（M22-3）：areas 那一组的变化（只改了它的 page 为 false、加的和去掉的框数、位置是这些框）；整页那一项变了
-// page 为 true、没有位置；改照片框记在 photo_boxes 上（加的、去掉的），背景白化只看自己的键（照片框删了不补 extra）；差异按框重叠找到
-// 这一步。
-func TestHistoryAreas(t *testing.T) {
-	a := map[string]any{"x": 100, "y": 200, "w": 300, "h": 100, "level": "large"}
-	p := map[string]any{"x": 500, "y": 600, "w": 100, "h": 100}
-	edit := func(id, parent string, no int64, settings map[string]any, steps ...string) Version {
-		var list []any
-		for _, s := range steps {
-			list = append(list, map[string]any{"type": s, "status": "applied"})
-		}
-		return Version{SnapshotID: id, VersionNo: no, Type: SnapshotEdit, Base: "s1", Parent: parent, Width: 1000, Height: 1400,
-			EditOps: mustJSON(map[string]any{"engine": imageedit.Engine, "settings": settings, "steps": list})}
-	}
-	versions := []Version{
-		{SnapshotID: "s1", VersionNo: 1, Type: SnapshotOriginal, Width: 1000, Height: 1400},
-		edit("s2", "s1", 2, map[string]any{"areas": map[string]any{"sharpen": []any{a}}}, "sharpen"),
-		edit("s3", "s2", 3, map[string]any{"sharpen": "small", "areas": map[string]any{"sharpen": []any{a}}}, "sharpen"),
-		edit("s4", "s3", 4, map[string]any{"sharpen": "small", "areas": map[string]any{"sharpen": []any{a}}, "whiten": "medium",
-			"photos": []any{p}}, "whiten", "photo_boxes"),
-		edit("s5", "s4", 5, map[string]any{"sharpen": "small", "areas": map[string]any{"sharpen": []any{a}}, "whiten": "medium",
-			"photos": []any{}}, "photo_boxes"),
-	}
-	hist, err := History(versions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := [][]string{{}, {"sharpen/applied/added"}, {"sharpen/applied/changed*"}, {"whiten/applied/added*", "photo_boxes/applied/added"},
-		{"photo_boxes/applied/removed"}}
-	for i, v := range hist.Versions {
-		if got := stepLines(v.Steps); !sameLines(got, want[i]) {
-			t.Errorf("v%d：%v，应是 %v", v.VersionNo, got, want[i])
-		}
-	}
-	if d := hist.Versions[1].Steps[0].Detail; d.Added == nil || *d.Added != 1 || *d.Removed != 0 || d.Level != nil {
-		t.Errorf("v2 的 detail：%+v", d)
-	}
-	if d := hist.Versions[2].Steps[0].Detail; d.Added != nil || *d.Level != "small" {
-		t.Errorf("v3 的 detail：%+v", d)
-	}
-	if d := hist.Versions[4].Steps[0].Detail; *d.Added != 0 || *d.Removed != 1 {
-		t.Errorf("v5 的 detail：%+v", d)
-	}
-	c, err := Compare(versions, "s1", "s5")
-	if err != nil {
-		t.Fatal(err)
-	}
-	marks := map[string]int{}
-	for _, v := range c.Versions {
-		for _, s := range v.Steps {
-			marks[s.Type+"@"+string(rune('0'+v.VersionNo))] = len(s.Marks.Right)
-		}
-	}
-	if marks["sharpen@2"] != 1 || marks["sharpen@3"] != 0 || marks["photo_boxes@4"] != 1 || marks["photo_boxes@5"] != 1 {
-		t.Errorf("位置：%v", marks)
-	}
-	if m := c.Versions[0].Steps[0].Marks.Right[0]; m.Shape != ShapeBox || m.Points[0] != [2]float64{100, 200} ||
-		m.Points[1] != [2]float64{400, 300} || m.Removed {
-		t.Errorf("框选的框：%+v", m)
-	}
-	d := Explain(c, imageedit.DiffResult{Regions: []imageedit.DiffRegion{{X: 150, Y: 250, W: 10, H: 10, Kind: imageedit.DiffMore},
-		{X: 550, Y: 650, W: 10, H: 10, Kind: imageedit.DiffLess}}})
-	if r := d.Regions[0]; r.Cause == nil || *r.Cause != (StepRef{2, TypeSharpen}) || r.CausePage {
-		t.Errorf("框选的框里的差异：%+v", r)
-	}
-	if r := d.Regions[1]; r.Cause == nil || *r.Cause != (StepRef{5, TypePhotoBoxes}) {
-		t.Errorf("删掉的照片框里的差异：%+v", r)
-	}
-}
-
-// 预览结果的 boxes（M22-3）：照片框、章框一一对应，局部处理的框按文字增强、去噪点、锐化、亮度对比度的顺序；右转、裁掉之后的图上是
-// box，纠斜过的是 polygon，裁掉了的为 null。
-func TestBoxesOn(t *testing.T) {
-	st := imageedit.Settings{Rotate: 90, Crop: &imageedit.Crop{X: 400, Y: 0, W: 1000, H: 900, Mode: imageedit.CropCut},
-		Photos: []imageedit.Box{{X: 100, Y: 100, W: 50, H: 40}, {X: 900, Y: 1300, W: 50, H: 50}},
-		Seals:  []imageedit.Box{},
-		Areas: &imageedit.Areas{Adjust: []imageedit.AreaAdjust{{X: 1, Y: 2, W: 3, H: 4, Brightness: 5}},
-			Sharpen: []imageedit.AreaLevel{{X: 10, Y: 20, W: 30, H: 40, Level: "small"}}}}
-	b := BoxesOn(st, w, h)
-	raw, _ := json.Marshal(b)
-	// 右转：原图 (x, y) → (1400 − y, x)，再减去裁掉的 400；第二个照片框转过去在 x < 100，裁掉了（null）。
-	if want := `{"photos":[{"box":{"x":100,"y":100,"w":50,"h":40},"mark":{"shape":"box","removed":false,` +
-		`"points":[[860,100],[900,150]]}},{"box":{"x":900,"y":1300,"w":50,"h":50},"mark":null}],"seals":[],` +
-		`"areas":[{"box":{"x":10,"y":20,"w":30,"h":40},"mark":{"shape":"box","removed":false,"points":[[940,10],[980,40]]},` +
-		`"type":"sharpen","level":"small"},{"box":{"x":1,"y":2,"w":3,"h":4},"mark":{"shape":"box","removed":false,` +
-		`"points":[[994,1],[998,4]]},"type":"adjust","brightness":5,"contrast":0}]}`; string(raw) != want {
-		t.Errorf("boxes：%s", raw)
-	}
-	st = imageedit.Settings{Deskew: &imageedit.Deskew{Angle: 3}, Crop: &imageedit.Crop{X: 0, Y: 0, W: 500, H: 500, Mode: imageedit.CropCut},
-		Photos: []imageedit.Box{{X: 100, Y: 100, W: 50, H: 40}, {X: 800, Y: 1200, W: 50, H: 50}}}
-	b = BoxesOn(st, w, h)
-	if m := b.Photos[0].Mark; m == nil || m.Shape != ShapePolygon || len(m.Points) != 4 || b.Photos[1].Mark != nil {
-		t.Errorf("纠斜、裁掉：%+v %+v", b.Photos[0].Mark, b.Photos[1].Mark)
-	}
-	if empty, _ := json.Marshal(BoxesOn(imageedit.Settings{}, w, h)); string(empty) != `{"photos":[],"seals":[],"areas":[]}` {
-		t.Errorf("没有框：%s", empty)
 	}
 }

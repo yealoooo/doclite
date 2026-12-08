@@ -1,6 +1,6 @@
 package imageedit
 
-// 书脊阴影（requirements 5.12，M14；M21-3 按真实扫描件改了找和提亮，引擎换成 doclite-client/3）：裁剪之后、去噪点之前，把靠近书脊
+// 书脊阴影（requirements 5.12；按真实扫描件改过找和提亮，引擎因此换成 doclite-client/3）：裁剪之后、去噪点之前，把靠近书脊
 // 发暗的一条（贴着纸的一条边，两页摊开扫时的中间，折页图纸中间的折缝）提亮到旁边纸面：字、线、印章跟着按比例变亮但仍是深的。阴影在
 // 哪儿、多宽每次从图上找（不记数值），找不到就完全不动（输出和没开一样；[spineFind] 分得出找没找到）。1 位黑白的原图不做。预览和保存
 // 同一套算法（尺寸按毫米换算），全是整数。
@@ -14,21 +14,21 @@ package imageedit
 //     的黑边，不动）；两页摊开的在中间 spineMidLo%～spineMidHi% 里找最暗的一格，从它分成两半，每一半当作书脊在这一头的一页，
 //     和贴边的同一套判断（书脊那头没有黑边，不跳），两半都成立才算。从带的起点往纸面走到亮度连着 3 格回到旁边纸面的
 //     spineFlatEnd%（旁边纸面是带外紧挨着的一段格子的中位数，[spineRefWindow]，迭代三次）。要同时满足：
-//     - 贴边的只找沿纸的长边的（M21-3，[spineEdgeAxis]）：书脊、装订边总是沿着长边，沿短边贴着上下页边的暗带是页边的阴影（真实件
+//     - 贴边的只找沿纸的长边的（[spineEdgeAxis]）：书脊、装订边总是沿着长边，沿短边贴着上下页边的暗带是页边的阴影（真实件
 //       0001/0001、0044 原来被当成书脊）；差不多是方的（长边不到短边的 spineSquare%）两个方向都找；
-//     - 黑边不提亮（M21-3：spineBorder 35% → 50%；0001/0002 左边 1.5～31 mm 的黑条是纸面的 29%～44%，原来被提亮成灰白的花条）；
+//     - 黑边不提亮（spineBorder 35% → 50%；0001/0002 左边 1.5～31 mm 的黑条是纸面的 29%～44%，原来被提亮成灰白的花条）；
 //     - 够深：最暗处比旁边的纸面暗 spineMinDepth% 以上；宽度在 spineMinWidthMM 到这一页（一半）长的 spineMaxWidth% 之间；
 //     - 是逐渐变暗的：带里相邻两格的亮度差不超过阴影深度的 spineMaxStep%（陡的是黑边、底板、照片和表格的边）；
 //     - 带以外的纸面至少有这一页（一半）长的 1/spineMinOutside、是平的（spineFlatLo～spineFlatHi 分位相差不超过
 //       spineFlatTol%：整页从一边渐暗、四周暗角不是一条带；另一头的黑边不算）；
 //     - 沿书脊方向都有：有数据的段至少一半，其中至少 spineConsist% 的段上这条带的深度不小于整条的一半（只在一角、一块的暗
 //       不算）。
-//     整条找不到时（M21-3，[spineProfile.findRuns]）再试只在一头的阴影：从图的一头起连着的 L 段（L 从 spineSegments − 1 往下到
+//     整条找不到时（[spineProfile.findRuns]）再试只在一头的阴影：从图的一头起连着的 L 段（L 从 spineSegments − 1 往下到
 //     spineMinRun，两头都试，取能找到的最长的）的曲线，同样的判断，这几段每段都要有、深度都不小于整条的一半。真实件上折页图纸中间
 //     的折缝只在下面 2～4 段（0002/0149、0152、0153、0157，往上逐渐变浅），书页的装订边也常常一头深一头浅。
 //     六个位置里只取深度 × 宽度 × 段数最大的一条；另有一条也成立、深度不小于它 1/spineRivalRatio 的（几条边都暗：纸边阴影、暗角），
 //     一条都不算。
-//  4. 提亮（M21-3 改成按格子算，[spineProfile.field]；原来每段一条曲线，跟不上沿书脊变宽变窄的折缝，折缝两边留两条灰带）：
+//  4. 提亮（按格子算，[spineProfile.field]；原来每段一条曲线，跟不上沿书脊变宽变窄的折缝，折缝两边留两条灰带）：
 //     - 提亮的段：整条的是全部；只在一头的从找到的几段往另一头延长到这条带不到 spineMinDepth% 深为止，头尾（不在图边的）
 //       spineTaper 格里逐渐减到不提亮；提亮的格子是带里，再往纸面那边多带宽的 spineSpread%；
 //     - 每格的纸面值：格子里像素的中位数（彩色图 R、G、B 各自，[spineMedians]；陡的阴影边上不偏亮，压着字、线的格子不算），
@@ -38,9 +38,14 @@ package imageedit
 //     - 每个像素的系数、旁边纸面在格子中心之间双线性插值；乘上去以后跟纸面差得不多的颗粒离纸面的差缩回约 1 倍（[spineLift]：
 //       深的折缝提亮两三倍，颗粒跟着放大，背景白化以后成了花斑）。
 //
-// 参数先在合成的书页扫描件上调（M14-2a），M21-3 在真实扫描件（202 页）上重调了标着 M21-3 的几项。
+// 参数先在合成的书页扫描件上调，后来在真实扫描件（202 页）上重调了几项。
 
-import "slices"
+import (
+	"slices"
+
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
+)
 
 const (
 	spineCellMM     = 1.5  // 纸面亮度格子的边长（毫米）
@@ -49,7 +54,7 @@ const (
 	spineMinCells   = 16   // 曲线（去掉两头整段缺的）至少这么多格
 	spinePaperQ     = 0.75 // 整条曲线的这个分位是纸面亮度 p0（黑边按它判断）
 	spineMinPaper   = 60   // 纸面比这还暗的页不做
-	spineBorder     = 50   // 贴边、比纸面暗到这个百分比以下的是黑边（M21-3：35 → 50）
+	spineBorder     = 50   // 贴边、比纸面暗到这个百分比以下的是黑边（35 → 50）
 	spineMaxBorder  = 4    // 黑边最多是这一边长的 1/这么多
 	spineFlatEnd    = 97   // 亮度回到旁边纸面的这个百分比是阴影带的终点
 	spineRefDiv     = 4    // 旁边纸面的参考窗口：带外紧挨着的 max(spineRefMin, 这一页长 / spineRefDiv) 格
@@ -67,9 +72,9 @@ const (
 	spineConsist    = 70   // 至少这个百分比的段上看得到这条带
 	spineMaxGain    = 1024 // 最多提亮 4 倍（系数是 256 的定点数）
 	spineRivalRatio = 2    // 另一条带的深度 × 它 ≥ 最好的那条的深度时，一条都不算
-	spineSquare     = 115  // 长边不到短边的这个百分比算差不多是方的：贴边的带两个方向都找（M21-3）
-	spineMinRun     = 2    // 只在一头的阴影至少连着这么多段（M21-3）
-	// 提亮（M21-3，按格子算）：沿书脊 spineLocalH 格以内取中位数；带往纸面那边多带宽的 spineSpread%；只在一头的阴影，提亮的段的
+	spineSquare     = 115  // 长边不到短边的这个百分比算差不多是方的：贴边的带两个方向都找
+	spineMinRun     = 2    // 只在一头的阴影至少连着这么多段
+	// 提亮（按格子算）：沿书脊 spineLocalH 格以内取中位数；带往纸面那边多带宽的 spineSpread%；只在一头的阴影，提亮的段的
 	// 头尾 spineTaper 格里逐渐减到不提亮；跟纸面差得不多的颗粒按 spineGrain/256 的比例只按 1 倍算（[spineLift]）。
 	spineLocalH = 3
 	spineSpread = 50
@@ -110,37 +115,37 @@ type spineBand struct {
 
 // spineShadow 找书脊阴影并提亮（见文件开头）；找不到时原样返回 r。owned 为 false 时 r 不能改（要提亮时复制一份）。
 // mm 是 r 上每毫米的像素数。
-func spineShadow(r *Raster, owned bool, mm float64) *Raster {
+func spineShadow(r *raster.Raster, owned bool, mm float64) *raster.Raster {
 	band, pr, cell, ok := spineFind(r, mm)
 	if !ok {
 		return r
 	}
 	if !owned {
-		r = r.clone()
+		r = r.Clone()
 	}
 	pr.brighten(r, band, cell)
 	return r
 }
 
 // DetectSpine 在缩小图按 st 生成到书脊阴影这一步的输入（旋转、纠斜、弯曲矫正、擦除、裁剪，同 [Env.Render]）上找书脊阴影（合成时
-// 书脊阴影的"没找到"，M21-3）：找得到时 true。1 位黑白的原图不做书脊阴影，总是 false。保存时在全尺寸上重新找，挨着门槛的页可能
-// 不一样（M21-3a 的遗留）。
+// 书脊阴影的"没找到"）：找得到时 true。1 位黑白的原图不做书脊阴影，总是 false。保存时在全尺寸上重新找，挨着门槛的页可能
+// 不一样（遗留）。
 func (d *previewDetector) DetectSpine(st Settings) bool {
 	info := d.p.Info
 	if isBilevelSource(info) {
 		return false
 	}
-	img, _ := d.geometry(st.Rotate, deskewAngle(st.Deskew), st.Dewarp, false)
+	img, _ := d.geometry(st.Rotate, st.Deskew.Degrees(), st.Dewarp, false)
 	gw, gh := GeometrySize(info.Width, info.Height, st.Rotate)
 	scale := float64(img.W) / float64(gw)
 	r, _ := eraseCrop(img, false, st, info, gw, gh, scale)
-	_, _, _, ok := spineFind(r, pxPerMM(info.DPI, scale))
+	_, _, _, ok := spineFind(r, PxPerMM(info.DPI, scale))
 	return ok
 }
 
 // spineFind 找书脊阴影（见文件开头的 1–3）：找到的带、它那个方向（和那几段）的曲线、格子的边长（像素）。找不到时 ok 为
-// false（M21-3：内部分得出找没找到）。
-func spineFind(r *Raster, mm float64) (spineBand, *spineProfile, int, bool) {
+// false（内部分得出找没找到）。
+func spineFind(r *raster.Raster, mm float64) (spineBand, *spineProfile, int, bool) {
 	cell := max(4, int(spineCellMM*mm+0.5))
 	gx, gy := (r.W+cell-1)/cell, (r.H+cell-1)/cell
 	if gx < spineMinCells || gy < spineMinCells {
@@ -186,7 +191,7 @@ func spineDetect(cells []int, gx, gy int, cellMM float64) (spineBand, *spineProf
 	return best, profs[bi], true
 }
 
-// spineEdgeAxis：axis 这个方向上找不找贴边的带（M21-3）。书脊、装订边总是沿着纸的长边（竖版的页在左右，横版的页在上下）；
+// spineEdgeAxis：axis 这个方向上找不找贴边的带。书脊、装订边总是沿着纸的长边（竖版的页在左右，横版的页在上下）；
 // 沿短边贴着上下页边的暗带是页边的阴影，不是书脊（真实件 0001/0001、0044）。差不多是方的（长边不到短边的 spineSquare/100）
 // 两个方向都找。两页摊开在中间的不受影响。
 func spineEdgeAxis(axis, gx, gy int) bool {
@@ -198,7 +203,7 @@ func spineEdgeAxis(axis, gx, gy int) bool {
 }
 
 // spineProfile 是一个方向上的纸面亮度曲线：n 格（垂直书脊的方向），k 段（沿书脊）。q[s][i] 是第 s 段第 i 格（−1 是缺），
-// starts[s] 是第 s 段的第一个格子（沿书脊）。[r0, r1) 是用到的段（M21-3：整条，或只在一头的几段），p 是这几段的中位数（缺的
+// starts[s] 是第 s 段的第一个格子（沿书脊）。[r0, r1) 是用到的段（整条，或只在一头的几段），p 是这几段的中位数（缺的
 // 格子按两边插值；lo、hi 之外两头整段缺的不算）。
 type spineProfile struct {
 	n, k   int
@@ -240,7 +245,7 @@ func newSpineProfile(cells []int, gx, gy, axis int) *spineProfile {
 				pr.q[s][i] = -1
 				continue
 			}
-			pr.q[s][i] = quantile(vals, spineSegQ)
+			pr.q[s][i] = raster.Quantile(vals, spineSegQ)
 		}
 	}
 	return pr
@@ -264,7 +269,7 @@ func (pr *spineProfile) run(r0, r1 int) *spineProfile {
 			out.p[i] = -1
 			continue
 		}
-		out.p[i] = median(vals)
+		out.p[i] = raster.Median(vals)
 	}
 	out.lo, out.hi = 0, pr.n
 	for out.lo < pr.n && out.p[out.lo] < 0 {
@@ -280,10 +285,10 @@ func (pr *spineProfile) run(r0, r1 int) *spineProfile {
 	return &out
 }
 
-// partial：只用了一头的几段（M21-3）。
+// partial：只用了一头的几段。
 func (pr *spineProfile) partial() bool { return pr.r1-pr.r0 < pr.k }
 
-// findRuns 找 side 的阴影带（见文件开头的 3）：先用整条（所有段）的曲线；找不到时（M21-3）再试只在一头的几段——从图的一头
+// findRuns 找 side 的阴影带（见文件开头的 3）：先用整条（所有段）的曲线；找不到时再试只在一头的几段——从图的一头
 // （上、下，或左、右）起连着的 L 段（L 从 k − 1 往下到 spineMinRun，两头都试），取能找到的最长的（一样长取分数大的）。
 // 返回带和找到它的那条曲线。
 func (pr *spineProfile) findRuns(side int, cellMM float64) (spineBand, *spineProfile, bool) {
@@ -344,7 +349,7 @@ func spineRefWindow(e, n int) (int, int) {
 func (pr *spineProfile) find(side int, cellMM float64) (spineBand, bool) {
 	P := pr.p[pr.lo:pr.hi]
 	n := len(P)
-	p0 := quantile(P, spinePaperQ)
+	p0 := raster.Quantile(P, spinePaperQ)
 	if p0 < spineMinPaper {
 		return spineBand{}, false
 	}
@@ -405,7 +410,7 @@ func (pr *spineProfile) findSide(P []int, v spineView, p0, minW int, skipBorder 
 			return spineSide{}, false
 		}
 		r0, r1 := spineRefWindow(e, n)
-		pf = median(Q[r0:r1])
+		pf = raster.Median(Q[r0:r1])
 	}
 	if e-b < minW || (e-b)*100 > spineMaxWidth*n {
 		return spineSide{}, false
@@ -468,11 +473,11 @@ func spineFlat(v []int, pf int) bool {
 	if len(v) < 3 {
 		return true
 	}
-	return (quantile(v, spineFlatHi)-quantile(v, spineFlatLo))*100 <= spineFlatTol*pf
+	return (raster.Quantile(v, spineFlatHi)-raster.Quantile(v, spineFlatLo))*100 <= spineFlatTol*pf
 }
 
 // alongSpine：沿书脊方向都有。整条的：有数据的段至少一半，其中至少 spineConsist% 的段上，这条带（带里最暗的格子比参考
-// 窗口的中位数）的深度不小于整条的一半。只在一头的几段（M21-3）：这几段每段都要有数据、深度都不小于整条的一半。
+// 窗口的中位数）的深度不小于整条的一半。只在一头的几段：这几段每段都要有数据、深度都不小于整条的一半。
 func (pr *spineProfile) alongSpine(sd spineSide) bool {
 	seen, good := 0, 0
 	for s := pr.r0; s < pr.r1; s++ {
@@ -486,7 +491,7 @@ func (pr *spineProfile) alongSpine(sd spineSide) bool {
 			continue
 		}
 		seen++
-		if d := 1000 - slices.Min(in)*1000/max(1, median(ref)); 2*d >= sd.depth {
+		if d := 1000 - slices.Min(in)*1000/max(1, raster.Median(ref)); 2*d >= sd.depth {
 			good++
 		} else if pr.partial() {
 			return false
@@ -507,7 +512,7 @@ func spineValid(v []int) []int {
 }
 
 // brighten 按找到的带提亮 r（就地；见文件开头的 4）。
-func (pr *spineProfile) brighten(r *Raster, band spineBand, cell int) {
+func (pr *spineProfile) brighten(r *raster.Raster, band spineBand, cell int) {
 	g0, g1 := pr.brightenRun(band)
 	f := pr.field(r, band, cell, g0, g1)
 	if f == nil {
@@ -551,7 +556,7 @@ func (pr *spineProfile) brighten(r *Raster, band spineBand, cell int) {
 		}
 	}
 	if band.axis == 0 {
-		parallelFor(b1-b0, minRows, func(y0, y1 int) {
+		parallel.For(b1-b0, parallel.MinRows, func(y0, y1 int) {
 			for y := b0 + y0; y < b0+y1; y++ {
 				row := r.Pix[y*r.W*ch : (y+1)*r.W*ch]
 				for x := a0; x < a1; x++ {
@@ -561,7 +566,7 @@ func (pr *spineProfile) brighten(r *Raster, band spineBand, cell int) {
 		})
 		return
 	}
-	parallelFor(a1-a0, minRows, func(y0, y1 int) {
+	parallel.For(a1-a0, parallel.MinRows, func(y0, y1 int) {
 		for y := a0 + y0; y < a0+y1; y++ {
 			row := r.Pix[y*r.W*ch : (y+1)*r.W*ch]
 			for x := b0; x < b1; x++ {
@@ -572,7 +577,7 @@ func (pr *spineProfile) brighten(r *Raster, band spineBand, cell int) {
 }
 
 // spineLift 把像素 px（1 或 3 个通道）按每个通道的系数 g（256 的定点数，≥ 256）提亮，t 是这里提亮后的纸面值（旁边纸面）。字、线、
-// 印章按系数乘（和纸面的比例不变）；跟纸面差得不多的（纸面的颗粒、JPEG 的噪点）离纸面的差只按 1 倍算（M21-3：深的折缝提亮两三倍时
+// 印章按系数乘（和纸面的比例不变）；跟纸面差得不多的（纸面的颗粒、JPEG 的噪点）离纸面的差只按 1 倍算（深的折缝提亮两三倍时
 // 颗粒跟着放大，背景白化以后成了花斑，0002/0149）。按亮度定：乘出来的亮度比纸面暗 d，d ≤ D 时离纸面的差缩成 d·256/g，D～2D 之间
 // 线性回到 d，D = t·(1 − 256/g)·spineGrain/256（t、g 是亮度的）；各通道离纸面的差按同一个比例缩（颜色不变）。
 func spineLift(px []byte, g, t []int32) {
@@ -582,6 +587,7 @@ func spineLift(px []byte, g, t []int32) {
 	}
 	yl, tl, gl := y[0], t[0], g[0]
 	if len(g) == 3 {
+		// 同 raster.Luma 的公式，但作用在 int32 上（t、g 是放大过的值，超出 8 位），不能直接用它。
 		luma := func(v [3]int32) int32 { return (19595*v[0] + 38470*v[1] + 7471*v[2] + 1<<15) >> 16 }
 		yl, tl, gl = luma(y), luma([3]int32(t)), luma([3]int32(g))
 	}
@@ -614,8 +620,8 @@ type spineField struct {
 	g, t           [][]int32
 }
 
-// field 算提亮的系数（见文件开头的 4；M21-3 改成按格子算，跟得上沿书脊变宽变窄的阴影）。[g0, g1) 是要提亮的段。
-func (pr *spineProfile) field(r *Raster, band spineBand, cell, g0, g1 int) *spineField {
+// field 算提亮的系数（见文件开头的 4；按格子算，跟得上沿书脊变宽变窄的阴影）。[g0, g1) 是要提亮的段。
+func (pr *spineProfile) field(r *raster.Raster, band spineBand, cell, g0, g1 int) *spineField {
 	n := pr.n
 	m := pr.gy
 	if pr.axis == 1 {
@@ -667,7 +673,7 @@ func (pr *spineProfile) field(r *Raster, band spineBand, cell, g0, g1 int) *spin
 					}
 				}
 				if len(vals) > 0 {
-					loc[j*n+i] = median(vals)
+					loc[j*n+i] = raster.Median(vals)
 				}
 			}
 		}
@@ -694,7 +700,7 @@ func (pr *spineProfile) field(r *Raster, band spineBand, cell, g0, g1 int) *spin
 			for k, sp := range spans {
 				targets[k] = 0
 				if ref := spineValid(sm[sp.rb:sp.re]); len(ref) > 0 {
-					targets[k] = median(ref)
+					targets[k] = raster.Median(ref)
 				}
 				for i := sp.b; i < sp.e && targets[k] > 0; i++ {
 					x := max(1, sm[i])
@@ -723,12 +729,12 @@ func (pr *spineProfile) field(r *Raster, band spineBand, cell, g0, g1 int) *spin
 	return f
 }
 
-// spineMedians 是提亮用的纸面值（M21-3）：垂直书脊 [i0, i1)、沿书脊 [j0, j1) 的格子里像素值的中位数，彩色图 R、G、B 各一张，
+// spineMedians 是提亮用的纸面值：垂直书脊 [i0, i1)、沿书脊 [j0, j1) 的格子里像素值的中位数，彩色图 R、G、B 各一张，
 // 灰度图一张（按 [gy][gx] 换成 j·n + i 排，算的范围外是 −1）。找阴影用的纸面亮度（[paperGrid]）是亮的 10% 的，在陡的阴影边上偏亮
 // （一格里亮的那头），提亮后阴影的两边留着两条灰带（0002/0149）；中位数在一格里是中间的亮度，噪点也平均掉。亮度的中位数比
 // paperGrid 的暗到 spineContent% 以下的格子压着字、线（和带平行的图框线：0002/0166），算缺；全白、算不了的格子同 paperGrid
 // （255、−1）。
-func spineMedians(r *Raster, pr *spineProfile, cell, i0, i1, j0, j1 int) [][]int {
+func spineMedians(r *raster.Raster, pr *spineProfile, cell, i0, i1, j0, j1 int) [][]int {
 	n, ch := pr.n, r.Ch
 	out := make([][]int, ch)
 	for c := range out {
@@ -746,7 +752,7 @@ func spineMedians(r *Raster, pr *spineProfile, cell, i0, i1, j0, j1 int) [][]int
 		}
 		return 255
 	}
-	parallelFor(j1-j0, 4, func(a, b int) {
+	parallel.For(j1-j0, 4, func(a, b int) {
 		var hist [4][256]int32 // R、G、B（灰度图只用第一个）、亮度
 		for j := j0 + a; j < j0+b; j++ {
 			for i := i0; i < i1; i++ {
@@ -776,7 +782,7 @@ func spineMedians(r *Raster, pr *spineProfile, cell, i0, i1, j0, j1 int) [][]int
 						hist[0][row[x]]++
 						hist[1][row[x+1]]++
 						hist[2][row[x+2]]++
-						hist[3][lumaOf(row[x], row[x+1], row[x+2])]++
+						hist[3][raster.Luma(row[x], row[x+1], row[x+2])]++
 					}
 				}
 				half := int32((x1-x0)*(y1-y0)+1) / 2
@@ -796,7 +802,7 @@ func spineMedians(r *Raster, pr *spineProfile, cell, i0, i1, j0, j1 int) [][]int
 	return out
 }
 
-// brightenRun 是要提亮的段 [g0, g1)：整条的是所有段；只在一头的（M21-3）从找到的几段往另一头接着延长，到这条带在那一段上
+// brightenRun 是要提亮的段 [g0, g1)：整条的是所有段；只在一头的从找到的几段往另一头接着延长，到这条带在那一段上
 // 不到 spineMinDepth% 深为止（阴影往一头渐渐变浅：0002/0149 的折缝在找到的下四段以上还有一段浅的）。
 func (pr *spineProfile) brightenRun(band spineBand) (int, int) {
 	g0, g1 := pr.r0, pr.r1
@@ -807,7 +813,7 @@ func (pr *spineProfile) brightenRun(band spineBand) (int, int) {
 		q := pr.q[s][pr.lo:pr.hi]
 		for _, sd := range band.sides {
 			in, ref := spineValid(q[sd.b:sd.e]), spineValid(q[sd.rb:sd.re])
-			if len(in) > 0 && len(ref) > 0 && 1000-slices.Min(in)*1000/max(1, median(ref)) >= spineMinDepth*10 {
+			if len(in) > 0 && len(ref) > 0 && 1000-slices.Min(in)*1000/max(1, raster.Median(ref)) >= spineMinDepth*10 {
 				return true
 			}
 		}

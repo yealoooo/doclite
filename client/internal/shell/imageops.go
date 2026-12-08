@@ -32,6 +32,7 @@ import (
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/imageops"
+	"doclite/imaging/versions"
 )
 
 const (
@@ -143,7 +144,7 @@ type OpsPreview struct {
 	Results        []imageops.Result  `json:"results"`
 	Preview        *EditPreview       `json:"preview"`
 	// Boxes 是 settings_after 里的照片框、章框、局部处理的框在这张预览对应的全尺寸输出上的位置（M22-3）。
-	Boxes     imageops.PreviewBoxes `json:"boxes"`
+	Boxes     versions.PreviewBoxes `json:"boxes"`
 	ElapsedMS int64                 `json:"elapsed_ms"`
 }
 
@@ -472,7 +473,7 @@ func inspectLocal(env *imageedit.Env, path string) (item LocalItem, reason strin
 		}
 		return item, "corrupt"
 	}
-	if src.Estimate(imageedit.OutputFor(src.Info, imageedit.Settings{}), imageedit.Settings{}) > env.MemoryLimit() {
+	if src.GenerateMemory(imageedit.Settings{}, false) > env.MemoryLimit() {
 		return item, "too_large"
 	}
 	info := src.Info
@@ -757,7 +758,7 @@ func (s *Shell) opsPreview(ctx context.Context, src opsSource, rawOps json.RawMe
 	if res.Preview, err = e.renderPreview(pg.pv, after, false, pg.cached, stillLatest); err != nil {
 		return nil, err
 	}
-	res.Boxes = imageops.BoxesOn(after, pg.pv.Info.Width, pg.pv.Info.Height)
+	res.Boxes = versions.BoxesOn(after, pg.pv.Info.Width, pg.pv.Info.Height)
 	// binarize 的 value 是这次预览的阈值（自动时是整页一个阈值的等价值）。
 	if t := res.Preview.BinarizeThreshold; t != nil {
 		for i, op := range ops {

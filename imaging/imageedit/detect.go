@@ -1,6 +1,6 @@
 package imageedit
 
-// 自动纠斜、自动去黑边（requirements 5.12，M12-4）：都在预览用的缩小图上测（[Preview]，长边约 2400，同一张原图在修图窗口
+// 自动纠斜、自动去黑边（requirements 5.12）：都在预览用的缩小图上测（[Preview]，长边约 2400，同一张原图在修图窗口
 // 和批量里是同一张缩小图，所以测出来一样），结果换算到全尺寸、记成具体数值。纯算法，结果只取决于输入的像素
 // （三角函数只在开头算、换成定点数，投影、计数全是整数）。
 //
@@ -8,31 +8,33 @@ package imageedit
 // 红色（印章）→ 只留字大小的连通块（照片、大片深色、印章、表格框线不算）→ 这些像素在 −15°～15° 上做投影：每个角度把像素
 // 投到"转正之后的行"上，分数是相邻两行像素数之差的平方和（文字行转正时行的上下沿最陡，分数最高）。先 0.5° 一档粗找，再在
 // 最好的附近 0.1° 一档细找，三点抛物线插值后按 0.1° 取整。测不出：字太少（空白页）、太多（大片深色），分数的峰不够高
-// （最好的分数 < 各角度分数中位数的 skewMinPeak 倍：照片、没有成行的字），或峰顶在 ±15° 的边上（离边不到 skewEdge，M21-2：
+// （最好的分数 < 各角度分数中位数的 skewMinPeak 倍：照片、没有成行的字），或峰顶在 ±15° 的边上（离边不到 skewEdge：
 // 真正的峰多半在范围外，歪得超出范围或是照片、图案的纹路；真实扫描件里整页照片在这里测出 −15°）。有文字检测模型时和模型
-// 找到的文字行互相印证（[chooseSkew]；和没把握的文字行差 2° 以上时测不出，M21-2）。
+// 找到的文字行互相印证（[chooseSkew]；和没把握的文字行差 2° 以上时测不出）。
 //
 // 去黑边（[detectCrop]）：在转过、纠斜之后的缩小图上，纸面亮度 P 取中间一块的 75% 分位；比 0.75P 暗（或纠斜后角上补白）的
-// 像素算"纸外"。每条边逐行（逐列）从图边往里看：先跳过一圈不暗的边（扫描软件补的白框、盖板的白边，最宽 cropMaxFrame，M21-2：
+// 像素算"纸外"。每条边逐行（逐列）从图边往里看：先跳过一圈不暗的边（扫描软件补的白框、盖板的白边，最宽 cropMaxFrame：
 // 真实扫描件的黑条和图边之间普遍隔着这样一圈，原来要黑边贴着图边，都找不到），再往里连着的纸外有多宽：至少 4 成的行有
 // ≥ minBorder 的深色、纸边是陡的（离纸边 3% 以内有比 0.5P 还暗的像素；书脊、折痕的阴影是慢慢变暗的），而且这些行上纸边的
 // 位置排成一条直线（稳健拟合的残差小；照片、图案不会）才算这条边有黑边；和图边隔着白框的还要真的黑（每条线上黑边里最暗的
-// 像素，中位数 ≤ cropFrameCore·P；复印件底边的灰条、书口不算，灰条上可能印着页码，M21-2）。框的这条边取纸边位置的 90% 分位
+// 像素，中位数 ≤ cropFrameCore·P；复印件底边的灰条、书口不算，灰条上可能印着页码）。框的这条边取纸边位置的 90% 分位
 // （偏里），再往里跳过纸边的阴影（亮度回到 0.9P 为止），但不越过字：比 0.7P 暗、不和图边或黑边连着的像素（孤立的一个像素
-// 是噪点，黑边外面白框里的不算，M21-2）。框边切过和黑边连着的字（压在黑条上的页码）时这条边不裁（[cropSide.cutsGlyph]，
-// M21-2）。四条边都没有黑边、或有黑边但都不能裁时为 null。
+// 是噪点，黑边外面白框里的不算）。框边切过和黑边连着的字（压在黑条上的页码）时这条边不裁（[cropSide.cutsGlyph]）。
+// 四条边都没有黑边、或有黑边但都不能裁时为 null。
 //
-// 一条边上找不到这样的黑边时（M23-1，cropband.go）：纸的长边上再看相邻页的边、书口的灰带（翻页处露出的上一页和这一页之间的
+// 一条边上找不到这样的黑边时（cropband.go）：纸的长边上再看相邻页的边、书口的灰带（翻页处露出的上一页和这一页之间的
 // 阴影带，框裁在阴影带靠正文的一侧），再看细黑线（扫描床露出来的一两个像素宽的黑）。黑边、细黑线在框的角上一头宽一头窄
 // （卷角）时，靠角的那一段黑也裁掉（[cropSide.wedge]）。
 //
-// 参数是在合成的公文扫描件上调的（M12-4）；M21-2 在用户的真实扫描件（一卷档案 202 页）上加了白框、灰条、噪点、压在黑条上的
-// 字几条；M23-1 在同一卷的小册子平扫页上加了相邻页的边、书口、细黑线、卷角。
+// 参数是在合成的公文扫描件上调的；后来在用户的真实扫描件（一卷档案 202 页）上加了白框、灰条、噪点、压在黑条上的
+// 字几条；再后来在同一卷的小册子平扫页上加了相邻页的边、书口、细黑线、卷角。
 
 import (
-	"cmp"
 	"math"
 	"slices"
+
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
 )
 
 const (
@@ -42,7 +44,7 @@ const (
 	skewFine   = 0.1
 	// skewMinPeak：最好的分数至少是各角度分数中位数的这么多倍，才算测得出（成行的字）。
 	skewMinPeak = 2.0
-	// skewEdge：测出的角度离 ±skewRange 不到这么多（度）算峰顶在范围的边上，测不出（M21-2）。
+	// skewEdge：测出的角度离 ±skewRange 不到这么多（度）算峰顶在范围的边上，测不出。
 	skewEdge = 0.25
 	// skewMaxPoints：投影最多用这么多个深色像素（多了按扫描顺序等间隔抽取）。
 	skewMaxPoints = 400_000
@@ -51,13 +53,14 @@ const (
 	textMinContrast = 40
 )
 
-// luma 是灰度（单通道直接用；RGB 按 0.299/0.587/0.114，同 imgdecode 读成灰度的权重）。
-func luma(r *Raster) []byte {
+// luma 是灰度（单通道直接用；RGB 按 0.299/0.587/0.114，同 imgdecode 读成灰度的权重）。按千分之一取整（(299r + 587g + 114b + 500)
+// / 1000），和 raster.Luma（16 位定点，解码、清理用）个别值差 1：纠斜、去黑边、转正等检测的门槛是按这个算法调的，不合并。
+func luma(r *raster.Raster) []byte {
 	if r.Ch == 1 {
 		return r.Pix
 	}
 	g := make([]byte, r.W*r.H)
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		for i := y0 * r.W; i < y1*r.W; i++ {
 			p := r.Pix[i*3 : i*3+3]
 			g[i] = byte((299*int(p[0]) + 587*int(p[1]) + 114*int(p[2]) + 500) / 1000)
@@ -67,65 +70,12 @@ func luma(r *Raster) []byte {
 }
 
 // reddish：明显偏红的像素（红章、红头），不算文字行。
-func reddish(r *Raster, i int) bool {
+func reddish(r *raster.Raster, i int) bool {
 	if r.Ch != 3 {
 		return false
 	}
 	p := r.Pix[i*3 : i*3+3]
 	return int(p[0]) > int(p[1])+50 && int(p[0]) > int(p[2])+50
-}
-
-func histogram(g []byte) *[256]int {
-	var h [256]int
-	for _, v := range g {
-		h[v]++
-	}
-	return &h
-}
-
-// percentile 是直方图的 q 分位（0–1）。
-func percentile(h *[256]int, q float64) int {
-	total := 0
-	for _, n := range h {
-		total += n
-	}
-	want := int(math.Ceil(q * float64(total)))
-	acc := 0
-	for v, n := range h {
-		acc += n
-		if acc >= want && acc > 0 {
-			return v
-		}
-	}
-	return 255
-}
-
-// otsu 是 Otsu 阈值：v < t 算暗。
-func otsu(h *[256]int) int {
-	var total, sum int64
-	for v, n := range h {
-		total += int64(n)
-		sum += int64(v) * int64(n)
-	}
-	var wb, sb int64
-	best, t := -1.0, 128
-	for v := 0; v < 256; v++ {
-		wb += int64(h[v])
-		if wb == 0 {
-			continue
-		}
-		wf := total - wb
-		if wf == 0 {
-			break
-		}
-		sb += int64(v) * int64(h[v])
-		mb, mf := float64(sb)/float64(wb), float64(sum-sb)/float64(wf)
-		between := float64(wb) * float64(wf) * (mb - mf) * (mb - mf)
-		if between > best {
-			best, t = between, v+1
-		}
-	}
-	return t
 }
 
 // floodFromEdges：从图的四条边出发，沿 pass 为 true 的像素（4 连通）能走到的地方。
@@ -176,12 +126,12 @@ func flood(w, h int, pass []bool, seeds func(push func(int))) []bool {
 // textMask 是取字的第一步（自动纠斜、自动转正、测弯曲共用）：灰度 → 阈值（Otsu，且至少比纸面——亮度的 textPaperQ 分位——
 // 暗 textMinContrast）→ 去掉和图边连着的深色（黑边、底板；从图边泛洪）和红色（印章、红头）。阈值不到 1（整张很暗）时 ok
 // 为 false。
-func textMask(r *Raster) ([]bool, bool) {
+func textMask(r *raster.Raster) ([]bool, bool) {
 	w, h := r.W, r.H
 	g := luma(r)
-	hist := histogram(g)
-	paper := percentile(hist, textPaperQ)
-	t := min(otsu(hist), paper-textMinContrast)
+	hist := raster.Histogram(g)
+	paper := raster.Percentile(hist, textPaperQ)
+	t := min(raster.Otsu(hist), paper-textMinContrast)
 	if t <= 0 {
 		return nil, false
 	}
@@ -198,7 +148,7 @@ func textMask(r *Raster) ([]bool, bool) {
 
 // detectSkew 测 r（转过、没纠斜的缩小图）上文字行的倾斜：返回要纠正的角度（正数顺时针，同 Settings.Deskew.Angle，
 // 按 0.1° 取整）；测不出时 ok 为 false。
-func detectSkew(r *Raster) (angle float64, ok bool) {
+func detectSkew(r *raster.Raster) (angle float64, ok bool) {
 	w, h := r.W, r.H
 	if w < 32 || h < 32 {
 		return 0, false
@@ -228,7 +178,7 @@ func detectSkew(r *Raster) (angle float64, ok bool) {
 	coarse := angles(-skewRange, skewRange, skewCoarse)
 	cs := scores(coarse, score)
 	bi := argmax(cs)
-	med := median(cs)
+	med := raster.Median(cs)
 	if med <= 0 || float64(cs[bi]) < skewMinPeak*float64(med) {
 		return 0, false
 	}
@@ -243,7 +193,7 @@ func detectSkew(r *Raster) (angle float64, ok bool) {
 		}
 	}
 	a = math.Round(a*10) / 10
-	// 峰顶在范围的边上（离 ±15° 不到 skewEdge）：真正的峰多半在范围外——歪得超出 ±15°，或者是照片、图案的纹路（M21-2：整页
+	// 峰顶在范围的边上（离 ±15° 不到 skewEdge）：真正的峰多半在范围外——歪得超出 ±15°，或者是照片、图案的纹路（整页
 	// 照片在这里测出 −15°），测不出。
 	if math.Abs(a) > skewRange-skewEdge {
 		return 0, false
@@ -256,42 +206,17 @@ func detectSkew(r *Raster) (angle float64, ok bool) {
 
 // smallComponents 是 dark 里外接框高不超过 maxH 的 8 连通块的像素，坐标是相对画布中心的 2 倍坐标（按扫描顺序）。
 func smallComponents(dark []bool, w, h, maxH int) (xs, ys []int32) {
-	seen := make([]bool, len(dark))
-	var comp, stack []int32
-	for start, d := range dark {
-		if !d || seen[start] {
-			continue
-		}
-		comp, stack = comp[:0], append(stack[:0], int32(start))
-		seen[start] = true
-		y0, y1 := start/w, start/w
-		for len(stack) > 0 {
-			i := int(stack[len(stack)-1])
-			stack = stack[:len(stack)-1]
-			comp = append(comp, int32(i))
-			x, y := i%w, i/w
-			y0, y1 = min(y0, y), max(y1, y)
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					nx, ny := x+dx, y+dy
-					if nx < 0 || ny < 0 || nx >= w || ny >= h {
-						continue
-					}
-					if j := ny*w + nx; dark[j] && !seen[j] {
-						seen[j] = true
-						stack = append(stack, int32(j))
-					}
-				}
+	var comp []int32
+	raster.EachBlob(dark, w, h, func(i int) { comp = append(comp, int32(i)) }, func(b raster.Blob) bool {
+		if b.Y1-b.Y0+1 <= maxH {
+			for _, i := range comp {
+				xs = append(xs, int32(2*(int(i)%w)+1-w))
+				ys = append(ys, int32(2*(int(i)/w)+1-h))
 			}
 		}
-		if y1-y0+1 > maxH {
-			continue
-		}
-		for _, i := range comp {
-			xs = append(xs, int32(2*(int(i)%w)+1-w))
-			ys = append(ys, int32(2*(int(i)/w)+1-h))
-		}
-	}
+		comp = comp[:0]
+		return true
+	})
 	return xs, ys
 }
 
@@ -308,7 +233,7 @@ func angles(lo, hi, step float64) []float64 {
 // scores 并行算各角度的分数。
 func scores(degs []float64, score func(float64) int64) []int64 {
 	out := make([]int64, len(degs))
-	parallelFor(len(degs), 1, func(i0, i1 int) {
+	parallel.For(len(degs), 1, func(i0, i1 int) {
 		for i := i0; i < i1; i++ {
 			out[i] = score(degs[i])
 		}
@@ -324,21 +249,6 @@ func argmax(v []int64) int {
 		}
 	}
 	return bi
-}
-
-// median 是 v 的中位数：排好序后下标 n/2 的那个（偶数个时取中间两个里大的那个）。不改 v；v 不能是空的。
-func median[T cmp.Ordered](v []T) T {
-	s := slices.Clone(v)
-	slices.Sort(s)
-	return s[len(s)/2]
-}
-
-// quantile 是 v 的 q 分位（0–1，最近的秩：排好序后的第 ⌈q·n⌉ 个，至少第 1 个；q·n 按浮点算）。不改 v；v 不能是空的。
-// 和 [median] 的取法不同（q = 0.5、偶数个时取中间两个里小的那个）：两种都是原来各处的取法，检测的参数是按它们调的，不合并。
-func quantile[T cmp.Ordered](v []T, q float64) T {
-	s := slices.Clone(v)
-	slices.Sort(s)
-	return s[min(len(s)-1, max(0, int(math.Ceil(q*float64(len(s))))-1))]
 }
 
 // projectionScore：把点（相对画布中心的 2 倍坐标）顺时针转 deg 度后的纵坐标 y' = x·sin + y·cos 按 1 像素分行计数，
@@ -372,13 +282,13 @@ const (
 	cropMinRows       = 0.4  // 至少这么多比例的行（列）上有黑边，这条边才算有黑边
 	cropMaxScan       = 0.4  // 从边往里最多找这么远（图宽、高的比例）的纸边
 	// cropMaxFrame：黑边和图边之间可以隔着一圈不暗的边（扫描软件补的白框、扫描仪盖板的白边），最宽这么多（长边的千分之一，
-	// 缩小图上约 60 像素）。M21-2：真实扫描件的黑条外面普遍有 10～40 像素（缩小图上）的白框，原来要黑边贴着图边，都找不到。
+	// 缩小图上约 60 像素）。真实扫描件的黑条外面普遍有 10～40 像素（缩小图上）的白框，原来要黑边贴着图边，都找不到。
 	cropMaxFrame = 25
-	// cropFrameCore：和图边隔着白框的黑边要真的黑，每条线上最暗的像素（中位数）不超过纸面的这个比例（M21-2：黑条、黑底板
+	// cropFrameCore：和图边隔着白框的黑边要真的黑，每条线上最暗的像素（中位数）不超过纸面的这个比例（黑条、黑底板
 	// 0～0.25P；复印件底边的灰条、书口 0.31～0.48P，复印件底边的灰条上印着页码）。
 	cropFrameCore = 0.28
 	// cropGlyphMin、cropGlyphInk：框边切过的和黑边连着的一块算字（这条边不裁，[cropSide.cutsGlyph]）要横着至少这么多条线、
-	// 里面很暗的像素至少这么多，伸进纸面至少 minBorder（M21-2：压在黑条上的页码伸进纸面 20 多像素、很暗的像素一百多个；
+	// 里面很暗的像素至少这么多，伸进纸面至少 minBorder（压在黑条上的页码伸进纸面 20 多像素、很暗的像素一百多个；
 	// 黑条边上的毛刺只伸进几个像素）。
 	cropGlyphMin = 3
 	cropGlyphInk = 5
@@ -386,7 +296,7 @@ const (
 
 // detectCrop 在 r（转过、纠斜之后的缩小图）上找纸面：返回框 [x0, x1)×[y0, y1)（r 上的坐标）。outside 标出纠斜后角上补白的
 // 像素（没纠斜时为 nil）：它们不是纸，和图边一样算"纸外"的起点。没有明显的黑边时 ok 为 false。
-func detectCrop(r *Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
+func detectCrop(r *raster.Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
 	w, h := r.W, r.H
 	if w < 32 || h < 32 {
 		return 0, 0, 0, 0, false
@@ -399,41 +309,40 @@ func detectCrop(r *Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
 			hist[v]++
 		}
 	}
-	paper := float64(percentile(&hist, 0.75))
+	paper := float64(raster.Percentile(&hist, 0.75))
 	if paper < 80 {
 		return 0, 0, 0, 0, false
 	}
-	tb, tt, ts, tv := int(paper*cropBorderDark), int(paper*cropTextDark), int(paper*cropShadowEnd), int(paper*cropVeryDark)
-	tc := int(paper * cropFrameCore)
+	tb, tt := int(paper*cropBorderDark), int(paper*cropTextDark)
 	pass := make([]bool, w*h)
 	for i, v := range g {
 		pass[i] = int(v) < tb || (outside != nil && outside[i])
 	}
-	dark := func(i int) bool { return int(g[i]) < tb && (outside == nil || !outside[i]) }
+	long := max(w, h)
+	pg := &cropPage{g: g, paper: paper, pass: pass, dark: func(i int) bool { return int(g[i]) < tb && (outside == nil || !outside[i]) },
+		textDark: tt, shadowEnd: int(paper * cropShadowEnd), veryDark: int(paper * cropVeryDark), frameCore: int(paper * cropFrameCore),
+		minBorder: max(3, (long*3+500)/1000), frame: max(4, (long*cropMaxFrame+500)/1000), glyphMax: max(8, long/25)}
+	minBorder := pg.minBorder
 
 	// 四条边。左：第 line 行从左往右第 k 个；右：从右往左；上、下同理。
 	sides := [4]cropSide{
-		{h, w, func(y, k int) int { return y*w + k }},
-		{h, w, func(y, k int) int { return y*w + w - 1 - k }},
-		{w, h, func(x, k int) int { return k*w + x }},
-		{w, h, func(x, k int) int { return (h-1-k)*w + x }},
+		{h, w, func(y, k int) int { return y*w + k }, pg},
+		{h, w, func(y, k int) int { return y*w + w - 1 - k }, pg},
+		{w, h, func(x, k int) int { return k*w + x }, pg},
+		{w, h, func(x, k int) int { return (h-1-k)*w + x }, pg},
 	}
-	long := max(w, h)
-	minBorder := max(3, (long*3+500)/1000)
-	frame := max(4, (long*cropMaxFrame+500)/1000)
-	glyphMax := max(8, long/25)
-	// 黑边找不到时：纸的长边上看相邻页的边、书口的灰带，再看细黑线（M23-1，cropband.go）。
+	// 黑边找不到时：纸的长边上看相邻页的边、书口的灰带，再看细黑线（cropband.go）。
 	var bands [4][]cropObs
 	var valley [4]bool
 	found := false
 	for i, sd := range sides {
-		bands[i] = sd.band(pass, dark, g, tv, tc, minBorder, frame)
+		bands[i] = sd.band()
 		if bands[i] == nil && sd.lines >= sd.length {
-			bands[i] = sd.valley(pass, g, paper)
+			bands[i] = sd.valley()
 			valley[i] = bands[i] != nil
 		}
 		if bands[i] == nil {
-			bands[i] = sd.thinBand(pass, dark, g, tv, minBorder, frame, glyphMax)
+			bands[i] = sd.thinBand()
 		}
 		found = found || bands[i] != nil
 	}
@@ -442,7 +351,7 @@ func detectCrop(r *Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
 	}
 
 	// 纸外：和图边（或纠斜补白的角）连着的深色，加上找到的黑边（和图边隔着白框的也算）和它连着的深色。
-	off := flood(w, h, pass, func(push func(int)) {
+	pg.off = flood(w, h, pass, func(push func(int)) {
 		for x := 0; x < w; x++ {
 			push(x)
 			push((h-1)*w + x)
@@ -459,9 +368,9 @@ func detectCrop(r *Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
 			}
 		}
 	})
-	// 字（框不能越过）：比 0.7P 暗、不在纸外的像素，上下左右至少有一个也是（孤立的一个像素是噪点：M21-2，白框里零星的噪点
+	// 字（框不能越过）：比 0.7P 暗、不在纸外的像素，上下左右至少有一个也是（孤立的一个像素是噪点：白框里零星的噪点
 	// 原来会让整条边不裁）。
-	ink := func(i int) bool { return int(g[i]) < tt && !off[i] }
+	ink := func(i int) bool { return int(g[i]) < tt && !pg.off[i] }
 	text := func(i int) bool {
 		x, y := i%w, i/w
 		return ink(i) && (x > 0 && ink(i-1) || x < w-1 && ink(i+1) || y > 0 && ink(i-w) || y < h-1 && ink(i+w))
@@ -471,20 +380,20 @@ func detectCrop(r *Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
 		switch {
 		case valley[i]:
 			lim[i] = sides[i].textLimit(band, text, outerStart(band))
-			e[i] = sides[i].edge(band, g, ts, lim[i], 98)
+			e[i] = sides[i].edge(band, lim[i], 98)
 		case band != nil:
 			lim[i] = sides[i].textLimit(band, text, 0)
-			e[i] = sides[i].edge(band, g, ts, lim[i], 90)
+			e[i] = sides[i].edge(band, lim[i], 90)
 		}
 	}
-	// 卷角处一头宽一头窄的黑边（M23-1，[cropSide.wedge]）：靠框的角还连着的黑，再往里裁一点。
+	// 卷角处一头宽一头窄的黑边（[cropSide.wedge]）：靠框的角还连着的黑，再往里裁一点。
 	for i := range e {
 		if e[i] > 0 && !valley[i] {
 			lo, hi := e[2], h-e[3]
 			if i >= 2 {
 				lo, hi = e[0], w-e[1]
 			}
-			e[i] += sides[i].wedge(e[i], lo, hi, g, tv, minBorder, max(minBorder, sides[i].length*3/100), lim[i])
+			e[i] += sides[i].wedge(e[i], lo, hi, max(minBorder, sides[i].length*3/100), lim[i])
 		}
 	}
 	// 框边切过和黑边连着的字的、相邻页的边上有东西穿过的，这条边不裁；不裁了以后框变大，别的边再看一遍。
@@ -505,8 +414,7 @@ func detectCrop(r *Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
 			} else {
 				clear(seen)
 			}
-			if sides[i].cutsGlyph(e[i], lo, hi, off, seen, g, tv, minBorder, glyphMax) ||
-				valley[i] && sides[i].crosses(e[i], lo, hi, max(4, sides[i].length/100), g, tt, paper) {
+			if sides[i].cutsGlyph(e[i], lo, hi, seen) || valley[i] && sides[i].crosses(e[i], lo, hi, max(4, sides[i].length/100)) {
 				e[i], changed = 0, true
 			}
 		}
@@ -525,14 +433,34 @@ func detectCrop(r *Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) {
 type cropSide struct {
 	lines, length int
 	at            func(line, k int) int
+	pg            *cropPage
+}
+
+// cropPage 是去黑边检测时一页（缩小图转过、纠斜之后）的公共数据，四条边（[cropSide]）共用：灰度 g、纸面亮度 paper（P）和按它定的
+// 几个门槛、按图的长边定的几个尺寸、"纸外"的像素。
+type cropPage struct {
+	g     []byte
+	paper float64
+	// pass 是"纸外"的候选（比 0.75P 暗，或纠斜后角上补白的），dark 是其中真的暗的（不算补白的角）；off 是和图边、黑边连着的纸外
+	// （定了黑边之后才有）。
+	pass []bool
+	dark func(int) bool
+	off  []bool
+	// 门槛（亮度）：字（cropTextDark·P）、纸边阴影到头（cropShadowEnd·P）、很暗（cropVeryDark·P）、和图边隔着白框的黑边要多黑
+	// （cropFrameCore·P）。
+	textDark, shadowEnd, veryDark, frameCore int
+	// minBorder 是黑边至少多宽，frame 是黑边外最宽的白框，glyphMax 是字的大小上限（像素，按图的长边定）。
+	minBorder, frame, glyphMax int
 }
 
 // cropObs 是一条线上的黑边：从离边 start 个像素到 pos（不含）是纸外，pos 是纸边。
 type cropObs struct{ line, start, pos int }
 
-// band 看这条边有没有黑边：有的话返回排成直线的那些线上的黑边（[cropSide.edge] 由它定框），没有为 nil。pass 是"纸外"的像素
-// （比 0.75P 暗、补白的角），dark 是其中真的暗的（不算补白的角）。
-func (sd cropSide) band(pass []bool, dark func(int) bool, g []byte, veryDark, coreDark, minBorder, frame int) []cropObs {
+// band 看这条边有没有黑边：有的话返回排成直线的那些线上的黑边（[cropSide.edge] 由它定框），没有为 nil。纸外的候选（pass、dark）见
+// [cropPage]。
+func (sd cropSide) band() []cropObs {
+	pass, dark, g, veryDark, coreDark, minBorder, frame := sd.pg.pass, sd.pg.dark, sd.pg.g, sd.pg.veryDark, sd.pg.frameCore,
+		sd.pg.minBorder, sd.pg.frame
 	lines, length, at := sd.lines, sd.length, sd.at
 	scan := int(float64(length) * cropMaxScan)
 	maxTransition := max(4, length*cropMaxTransition/100)
@@ -578,12 +506,12 @@ func (sd cropSide) band(pass []bool, dark func(int) bool, g []byte, veryDark, co
 		return nil
 	}
 	// 和图边隔着白框的，要真的黑：每条线上黑边里最暗的像素，中位数不超过 coreDark（扫描仪盖板、书外的黑底）。灰的条（复印件
-	// 的边、书口）上可能印着页码，不裁（M21-2；纸的长边上的书口、相邻页的边另看，[cropSide.valley]，M23-1）。
+	// 的边、书口）上可能印着页码，不裁（纸的长边上的书口、相邻页的边另看，[cropSide.valley]）。
 	starts := make([]int, len(inliers))
 	for i, o := range inliers {
 		starts[i] = o.start
 	}
-	if median(starts) > 0 && median(sd.cores(inliers, g)) > coreDark {
+	if raster.Median(starts) > 0 && raster.Median(sd.cores(inliers)) > coreDark {
 		return nil
 	}
 	return inliers
@@ -611,7 +539,7 @@ func straight(obs []cropObs, maxRes int) []cropObs {
 	for i, o := range obs {
 		res[i] = int64(math.Abs(float64(o.pos) - (a + b*float64(o.line))))
 	}
-	medRes := median(res)
+	medRes := raster.Median(res)
 	if medRes > int64(maxRes) {
 		return nil
 	}
@@ -625,7 +553,8 @@ func straight(obs []cropObs, maxRes int) []cropObs {
 }
 
 // cores 是每条线上纸外那一段（[start, pos)）里最暗的像素。
-func (sd cropSide) cores(obs []cropObs, g []byte) []int {
+func (sd cropSide) cores(obs []cropObs) []int {
+	g := sd.pg.g
 	cores := make([]int, len(obs))
 	for i, o := range obs {
 		cores[i] = 255
@@ -639,8 +568,9 @@ func (sd cropSide) cores(obs []cropObs, g []byte) []int {
 // cutsGlyph：框的这条边（离图边 e，框里的一段是第 [lo, hi) 条线）切过一个和黑边连着的字（压在黑条上的页码……）。从框边上
 // 纸外的像素往里，沿纸外的像素（4 连通，只看框里）连成块：有一块伸进纸面至少 minReach 个像素、横着至少 cropGlyphMin 条线、
 // 里面比 0.5P 还暗的像素至少 cropGlyphInk 个，长宽都不超过 glyphMax（字的大小；更大的是另一条边的黑边、底板），而且不碰到
-// 框的角（角上连着的是另一条边的黑条）时为 true。字和黑条连在一起，分不出字在黑条里的那一半，所以这条边不裁（M21-2）。
-func (sd cropSide) cutsGlyph(e, lo, hi int, off, seen []bool, g []byte, veryDark, minReach, glyphMax int) bool {
+// 框的角（角上连着的是另一条边的黑条）时为 true。字和黑条连在一起，分不出字在黑条里的那一半，所以这条边不裁。
+func (sd cropSide) cutsGlyph(e, lo, hi int, seen []bool) bool {
+	off, g, veryDark, minReach, glyphMax := sd.pg.off, sd.pg.g, sd.pg.veryDark, sd.pg.minBorder, sd.pg.glyphMax
 	if e >= sd.length {
 		return false
 	}
@@ -679,8 +609,8 @@ func (sd cropSide) cutsGlyph(e, lo, hi int, off, seen []bool, g []byte, veryDark
 	return false
 }
 
-// textLimit 是这一侧离边最近的字到边的距离。有黑边的线上黑边外面（白框里）的不算：那是纸外的东西（M21-2）；没有黑边的线上
-// 离边 outer 以内的也不算（相邻页的边：外面那一页上的页码、表格，M23-1；别的为 0）。
+// textLimit 是这一侧离边最近的字到边的距离。有黑边的线上黑边外面（白框里）的不算：那是纸外的东西；没有黑边的线上
+// 离边 outer 以内的也不算（相邻页的边：外面那一页上的页码、表格；别的为 0）。
 func (sd cropSide) textLimit(band []cropObs, text func(int) bool, outer int) int {
 	skip := make([]int, sd.lines)
 	for l := range skip {
@@ -703,7 +633,8 @@ func (sd cropSide) textLimit(band []cropObs, text func(int) bool, outer int) int
 
 // edge 是框的这条边离图边多远：黑边上纸边位置的 q% 分位（偏里；黑边 90，相邻页的边、书口的灰带 98：整条都要裁掉），再往里
 // 跳过纸边的阴影，但不越过字（字离这条边 textLimit）。
-func (sd cropSide) edge(band []cropObs, g []byte, shadowEnd, textLimit, q int) int {
+func (sd cropSide) edge(band []cropObs, textLimit, q int) int {
+	g, shadowEnd := sd.pg.g, sd.pg.shadowEnd
 	pos := make([]int64, len(band))
 	for i, o := range band {
 		pos[i] = int64(o.pos)
@@ -720,7 +651,7 @@ func (sd cropSide) edge(band []cropObs, g []byte, shadowEnd, textLimit, q int) i
 		}
 		sh = append(sh, int64(k))
 	}
-	e += int(median(sh)) + 1
+	e += int(raster.Median(sh)) + 1
 	// 不越过字：框至少留 2 个像素。
 	if textLimit-2 < e {
 		e = max(0, textLimit-2)
@@ -728,10 +659,10 @@ func (sd cropSide) edge(band []cropObs, g []byte, shadowEnd, textLimit, q int) i
 	return e
 }
 
-// Detector 是这张缩小图上的自动检测（[Detector] 的实现）。转过、纠斜、弯曲矫正之后的图和图外掩码按（方向, 角度, 网格）
+// Detector 是这张缩小图上的自动检测（[AutoDetector] 的实现）。转过、纠斜、弯曲矫正之后的图和图外掩码按（方向, 角度, 网格）
 // 留着上一次的：同一次合成里先测纠斜、再测弯曲、再找黑边和装订孔，旋转、纠斜、矫正都只做一次（能从上一次
-// 接着做的接着做）。一个 Detector 不并发用，用完就丢（不长期占着内存）；同一张 Preview 可以同时有几个。
-func (p *Preview) Detector() Detector { return &previewDetector{p: p} }
+// 接着做的接着做）。一个 AutoDetector 不并发用，用完就丢（不长期占着内存）；同一张 Preview 可以同时有几个。
+func (p *Preview) Detector() AutoDetector { return &previewDetector{p: p} }
 
 type previewDetector struct {
 	p *Preview
@@ -740,18 +671,18 @@ type previewDetector struct {
 	deg        int
 	angle      float64
 	dw         *Dewarp
-	img        *Raster
+	img        *raster.Raster
 	outside    []bool
 	hasOutside bool
-	// text 是文字检测模型找到的框（M18-2，[previewDetector.textBoxes]；换几何时留着）。
+	// text 是文字检测模型找到的框（[previewDetector.textBoxes]；换几何时留着）。
 	text textCache
 }
 
 // geometry 是缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正之后的图；withOutside 时另给图外掩码（[outsideMask]）。
 // 返回的图、掩码是共用的，不能改。
-func (d *previewDetector) geometry(deg int, angle float64, dw *Dewarp, withOutside bool) (*Raster, []bool) {
+func (d *previewDetector) geometry(deg int, angle float64, dw *Dewarp, withOutside bool) (*raster.Raster, []bool) {
 	if d.img == nil || d.deg != deg || d.angle != angle || !d.dw.Equal(dw) {
-		var r *Raster
+		var r *raster.Raster
 		switch {
 		case d.img != nil && d.deg == deg && d.dw == nil && d.angle == angle: // 只差弯曲矫正
 			r = d.img
@@ -777,7 +708,7 @@ func outsideMask(w, h int, angle float64, d *Dewarp) []bool {
 	if angle == 0 && d == nil {
 		return nil
 	}
-	r := &Raster{W: w, H: h, Ch: 1, Pix: make([]byte, w*h)}
+	r := &raster.Raster{W: w, H: h, Ch: 1, Pix: make([]byte, w*h)}
 	r = deskew(r, angle)
 	if d != nil {
 		r = dewarp(r, d)
@@ -790,13 +721,13 @@ func outsideMask(w, h int, angle float64, d *Dewarp) []bool {
 }
 
 // DetectOrient 在缩小图（只按文件里的方向转正）上测这一页应该用的 settings.rotate（自动转正）：方向模型优先，规则法兜底
-// （[detectOrientAuto]，M18-1）；测不出（空白页、照片、模型没把握且规则法证据不够）时 ok 为 false。
+// （[detectOrientAuto]）；测不出（空白页、照片、模型没把握且规则法证据不够）时 ok 为 false。
 func (d *previewDetector) DetectOrient() (int, bool) {
 	return d.p.env.detectOrientAuto(d.p.Img)
 }
 
 // DetectDeskew 在缩小图按 deg 转过、没纠斜的图上测文字行的倾斜（自动纠斜）：返回要纠正的角度（0.1° 一档，正数顺时针）；
-// 测不出（空白页、照片、没有成行的字）时 ok 为 false。投影法（[detectSkew]）和文字检测模型的文字框（M18-2，[chooseSkew]）
+// 测不出（空白页、照片、没有成行的字）时 ok 为 false。投影法（[detectSkew]）和文字检测模型的文字框（[chooseSkew]）
 // 互相印证，没有模型时只用投影法。
 func (d *previewDetector) DetectDeskew(deg int) (float64, bool) {
 	r, _ := d.geometry(deg, 0, nil, false)
@@ -821,7 +752,7 @@ func (d *previewDetector) DetectDewarp(deg int, angle float64) *Dewarp {
 	return detectDewarp(r)
 }
 
-// DetectCrop 在缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正（M14，可为 nil）之后的图上找纸面（自动去黑边）：返回全尺寸、
+// DetectCrop 在缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正（可为 nil）之后的图上找纸面（自动去黑边）：返回全尺寸、
 // 旋转纠斜之后的整数坐标的框（Mode 为空）；纸边外没有明显的深色边、找不到纸边时为 nil。
 func (d *previewDetector) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
 	r, outside := d.geometry(deg, angle, dw, true)
@@ -834,7 +765,7 @@ func (d *previewDetector) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
 	}
 	gw, gh := GeometrySize(d.p.Info.Width, d.p.Info.Height, deg)
 	// 换算到全尺寸：左上取下整、右下取上整（框里的东西不会少），落在图内。
-	fx0, fy0, fx1, fy1 := toFull(x0, y0, x1, y1, r.W, r.H, gw, gh)
+	fx0, fy0, fx1, fy1 := toFull([4]int{x0, y0, x1, y1}, r.W, r.H, gw, gh)
 	if fx1 <= fx0 || fy1 <= fy0 {
 		return nil
 	}

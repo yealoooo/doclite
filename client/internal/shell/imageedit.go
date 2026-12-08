@@ -34,6 +34,7 @@ import (
 	"doclite/client/internal/upload"
 	"doclite/imaging/cover"
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imgencode"
 )
 
 const (
@@ -300,7 +301,7 @@ func (e *editState) renderPreview(pv *imageedit.Preview, st imageedit.Settings, 
 	}
 	renderMS := time.Since(t).Milliseconds()
 	t = time.Now()
-	data, err := imageedit.EncodePreview(r)
+	data, err := imgencode.EncodePreview(r)
 	if err != nil {
 		return nil, err
 	}

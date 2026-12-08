@@ -5,6 +5,9 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
 type fakeModels struct {
@@ -12,22 +15,22 @@ type fakeModels struct {
 	conf  float64
 	ok    bool
 	calls int
-	// 文字检测（M18-2）：TextBoxes 给的框和 ok，调了几次。
-	boxes     []TextBox
+	// 文字检测：TextBoxes 给的框和 ok，调了几次。
+	boxes     []raster.TextBox
 	boxesOK   bool
 	textCalls int
-	// unavailable 不为空时 Available 说用不了（M18-4b）。
+	// unavailable 不为空时 Available 说用不了。
 	unavailable string
 }
 
 func (f *fakeModels) Available() (bool, string) { return f.unavailable == "", f.unavailable }
 
-func (f *fakeModels) Orient(*Raster) (int, float64, bool) {
+func (f *fakeModels) Orient(*raster.Raster) (int, float64, bool) {
 	f.calls++
 	return f.rot, f.conf, f.ok
 }
 
-func (f *fakeModels) TextBoxes(*Raster) ([]TextBox, bool) {
+func (f *fakeModels) TextBoxes(*raster.Raster) ([]raster.TextBox, bool) {
 	f.textCalls++
 	return f.boxes, f.boxesOK
 }
@@ -40,17 +43,17 @@ func fakeEnv(f *fakeModels, log *slog.Logger) *Env {
 	return testEnv(f, log)
 }
 
-// 自动摆正（M18-1）：方向模型把握够用模型的（和规则法不一样时记日志），把握不够、出错、没装用规则法；规则法测不出时模型
+// 自动摆正：方向模型把握够用模型的（和规则法不一样时记日志），把握不够、出错、没装用规则法；规则法测不出时模型
 // 有把握也能测出。
 func TestDetectOrientWithModels(t *testing.T) {
-	page := rotate(docPage(false, 1), 90) // 规则法测出 270
-	blank := plain(620, 860, 240)         // 规则法测不出
+	page := rotate(testkit.DocPage(false, 1), 90) // 规则法测出 270
+	blank := testkit.Plain(620, 860, 240)         // 规则法测不出
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	for _, tc := range []struct {
 		name   string
 		model  *fakeModels
-		img    *Raster
+		img    *raster.Raster
 		want   int
 		wantOK bool
 		logged bool

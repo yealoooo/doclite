@@ -7,21 +7,24 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
 // lineBox 是中心 (cx, cy)、长 l、高 h、长边方向 deg（度，y 向下，正数往右下斜）的文字框。
-func lineBox(cx, cy, l, h, deg float64) TextBox {
+func lineBox(cx, cy, l, h, deg float64) raster.TextBox {
 	rad := deg * math.Pi / 180
 	ux, uy := math.Cos(rad)*l/2, math.Sin(rad)*l/2
 	vx, vy := -math.Sin(rad)*h/2, math.Cos(rad)*h/2
-	return TextBox{Pts: [4][2]float64{
+	return raster.TextBox{Pts: [4][2]float64{
 		{cx - ux - vx, cy - uy - vy}, {cx + ux - vx, cy + uy - vy}, {cx + ux + vx, cy + uy + vy}, {cx - ux + vx, cy - uy + vy},
 	}, Score: 0.9}
 }
 
 // lines 是 n 行方向 deg 的文字框（竖排时 deg 接近 ±90）。
-func lines(n int, deg float64) []TextBox {
-	var out []TextBox
+func lines(n int, deg float64) []raster.TextBox {
+	var out []raster.TextBox
 	for i := range n {
 		out = append(out, lineBox(450, 150+float64(i)*45, 600, 30, deg))
 	}
@@ -29,8 +32,8 @@ func lines(n int, deg float64) []TextBox {
 }
 
 // table 是表格里的短框：5 列 × 8 行（框是正的，同模型对短字给的），中心排在歪 deg 的格子上。
-func table(deg float64) []TextBox {
-	var out []TextBox
+func table(deg float64) []raster.TextBox {
+	var out []raster.TextBox
 	rad := deg * math.Pi / 180
 	for r := range 8 {
 		for c := range 5 {
@@ -42,7 +45,7 @@ func table(deg float64) []TextBox {
 }
 
 // withScore 把框的分数都换成 score。
-func withScore(boxes []TextBox, score float64) []TextBox {
+func withScore(boxes []raster.TextBox, score float64) []raster.TextBox {
 	out := slices.Clone(boxes)
 	for i := range out {
 		out[i].Score = score
@@ -50,16 +53,16 @@ func withScore(boxes []TextBox, score float64) []TextBox {
 	return out
 }
 
-// 从文字框测倾斜（M18-2）：横排的行、竖排的列、表格里的短框（连线）都测得出；只有一行、方向乱的测不出。只有文字行的结果
-// 才可能有把握，连线的没有（M18-2b）；分数不到 0.7 的短框不参与连线，文字行不看这个门槛。
+// 从文字框测倾斜：横排的行、竖排的列、表格里的短框（连线）都测得出；只有一行、方向乱的测不出。只有文字行的结果
+// 才可能有把握，连线的没有；分数不到 0.7 的短框不参与连线，文字行不看这个门槛。
 func TestTextSkew(t *testing.T) {
-	scattered := []TextBox{}
+	scattered := []raster.TextBox{}
 	for i, d := range []float64{-8, -3, 0, 4, 9, 12} {
 		scattered = append(scattered, lineBox(450, 150+float64(i)*45, 600, 30, d))
 	}
 	for _, tc := range []struct {
 		name              string
-		boxes             []TextBox
+		boxes             []raster.TextBox
 		angle             float64
 		ok, strong, lines bool
 	}{
@@ -81,8 +84,8 @@ func TestTextSkew(t *testing.T) {
 	}
 }
 
-// 纠斜的判定（M18-2）：文字框测不出用投影法的，投影法测不出用文字框的；一致用投影法的；不一致时文字框有把握才用它的；
-// 没把握的文字行（至少 3 行）差 2° 以上时测不出，连线的不否决（M21-2）。
+// 纠斜的判定：文字框测不出用投影法的，投影法测不出用文字框的；一致用投影法的；不一致时文字框有把握才用它的；
+// 没把握的文字行（至少 3 行）差 2° 以上时测不出，连线的不否决。
 func TestChooseSkew(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -108,11 +111,11 @@ func TestChooseSkew(t *testing.T) {
 	}
 }
 
-// 文字框的来源（M18-2b）：连线的结果只在投影法测不出时用，测得出时不盖过它（M18-5：只有两三行短横条的页上，模型在框线、
+// 文字框的来源：连线的结果只在投影法测不出时用，测得出时不盖过它（只有两三行短横条的页上，模型在框线、
 // 噪点上找到几个低分的小块，连线一致地斜 12°）；低分的小块不参与连线；文字行有把握时照旧盖过投影法。
 func TestChooseSkewSources(t *testing.T) {
 	// 4 个小块排在斜 12° 的一条线上。
-	var blobs []TextBox
+	var blobs []raster.TextBox
 	for i := range 4 {
 		blobs = append(blobs, lineBox(300+float64(i)*120, 400+float64(i)*120*math.Tan(12*math.Pi/180), 30, 26, 0))
 	}
@@ -120,7 +123,7 @@ func TestChooseSkewSources(t *testing.T) {
 		name   string
 		angle  float64
 		ok     bool
-		boxes  []TextBox
+		boxes  []raster.TextBox
 		want   float64
 		wantOK bool
 	}{
@@ -138,19 +141,19 @@ func TestChooseSkewSources(t *testing.T) {
 	}
 }
 
-// 自动纠斜接上文字检测（M18-2，假模型）：模型和投影法按 [chooseSkew] 取；投影法测不出的空白页用模型的；没装、模型不可用
-// 用投影法；一个 Detector 上先纠斜再去黑边只跑一次模型。
+// 自动纠斜接上文字检测（假模型）：模型和投影法按 [chooseSkew] 取；投影法测不出的空白页用模型的；没装、模型不可用
+// 用投影法；一个 AutoDetector 上先纠斜再去黑边只跑一次模型。
 func TestDetectDeskewWithModels(t *testing.T) {
-	page := fillRaster(900, 1250, 3, 245)
-	textPage(page, 0, 0, 900, 1250, 7)
+	page := testkit.Plain(900, 1250, 245, 245, 245)
+	testkit.TextPage(page, 0, 0, 900, 1250, 7)
 	skewed := deskew(page, -3) // 投影法测出 3.0
-	blank := plain(900, 1250, 240)
+	blank := testkit.Plain(900, 1250, 240)
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	for _, tc := range []struct {
 		name   string
 		model  *fakeModels
-		img    *Raster
+		img    *raster.Raster
 		want   float64
 		wantOK bool
 		logged bool
@@ -182,11 +185,11 @@ func TestDetectDeskewWithModels(t *testing.T) {
 	}
 }
 
-// 自动去黑边接上文字检测（M18-2，假模型）：框切进文字框（超过它短边的一半）时往外推到包住它；只碰到文字框四周的一圈不推；
+// 自动去黑边接上文字检测（假模型）：框切进文字框（超过它短边的一半）时往外推到包住它；只碰到文字框四周的一圈不推；
 // 没装、模型不可用照旧。纠斜之后的图上的框由没纠斜的图上的转过去。
 func TestDetectCropWithModels(t *testing.T) {
-	canvas := fillRaster(960, 1290, 3, 20)
-	textPage(canvas, 60, 40, 900, 1250, 11)
+	canvas := testkit.Plain(960, 1290, 20, 20, 20)
+	testkit.TextPage(canvas, 60, 40, 900, 1250, 11)
 	pv := &Preview{env: plainEnv, Img: canvas}
 	pv.Info.Width, pv.Info.Height = canvas.W, canvas.H
 	old := pv.Detector().DetectCrop(0, 0, nil)
@@ -201,8 +204,8 @@ func TestDetectCropWithModels(t *testing.T) {
 		x     int
 	}{
 		{"模型不可用", &fakeModels{}, old.X},
-		{"切进文字框", &fakeModels{boxes: []TextBox{deep, shallow}, boxesOK: true}, 20},
-		{"只碰到四周的一圈", &fakeModels{boxes: []TextBox{shallow}, boxesOK: true}, old.X},
+		{"切进文字框", &fakeModels{boxes: []raster.TextBox{deep, shallow}, boxesOK: true}, 20},
+		{"只碰到四周的一圈", &fakeModels{boxes: []raster.TextBox{shallow}, boxesOK: true}, old.X},
 	} {
 		pv.env = fakeEnv(tc.model, nil)
 		c := pv.Detector().DetectCrop(0, 0, nil)
@@ -211,7 +214,7 @@ func TestDetectCropWithModels(t *testing.T) {
 		}
 	}
 	// 绕画布中心转：顺时针 90° 把中心右边的点转到中心下边。
-	b := rotateBoxes([]TextBox{{Pts: [4][2]float64{{580, 645}, {580, 645}, {580, 645}, {580, 645}}}}, 90, 960, 1290)[0]
+	b := rotateBoxes([]raster.TextBox{{Pts: [4][2]float64{{580, 645}, {580, 645}, {580, 645}, {580, 645}}}}, 90, 960, 1290)[0]
 	if p := b.Pts[0]; math.Abs(p[0]-480) > 1e-9 || math.Abs(p[1]-745) > 1e-9 {
 		t.Errorf("转过去的点 %v，应为 (480, 745)", p)
 	}

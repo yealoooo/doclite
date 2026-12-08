@@ -146,7 +146,7 @@ func (h *Handler) detect(w http.ResponseWriter, r *http.Request) error {
 }
 
 // boxesResultOf 是一项检测（印章、照片）的响应；没问的（nil）是 nil。分数保留三位小数。
-func boxesResultOf(d *imageedit.BoxDetection) *boxesResult {
+func boxesResultOf(d *imageedit.FindResult) *boxesResult {
 	if d == nil {
 		return nil
 	}
@@ -154,7 +154,7 @@ func boxesResultOf(d *imageedit.BoxDetection) *boxesResult {
 	switch d.Status {
 	case imageedit.FindDetected:
 		out.Status, out.Model = statusOK, layout.ModelName
-		for _, b := range d.Items {
+		for _, b := range d.Boxes {
 			out.Items = append(out.Items, boxItem{X: b.X, Y: b.Y, W: b.W, H: b.H, Score: math.Round(b.Score*1000) / 1000})
 		}
 	case imageedit.FindNoDetector: // 服务端的 Env 总装着检测器，不会走到这里

@@ -1,6 +1,6 @@
 package imageedit
 
-// 印章增强（requirements 5.14，M18-4a）：背景白化之后、亮度对比度之前，把印章（红为主，蓝、紫也算）的颜色加深。只动"比周围的
+// 印章增强（requirements 5.14）：背景白化之后、亮度对比度之前，把印章（红为主，蓝、紫也算）的颜色加深。只动"比周围的
 // 纸更偏红（或蓝、紫）"的像素，提高饱和度、压暗；黑字、深灰（没有颜色倾向）和章压在字上的地方（深而色度低）不动；只改已经有
 // 颜色的像素、不往外扩，不补画章的线条。没有固定的颜色门槛，都是相对这一页的纸：
 //
@@ -21,9 +21,14 @@ package imageedit
 //
 // 红头文件的红色标题、蓝色的签字、照片里红蓝紫的部分也按同样的方法加深（按颜色分的必然结果，界面写"会改变原貌"）。只对 RGB
 // 图做（灰度、1 位黑白的原图不做；开了二值化的图一开始就转灰度，也不做）。全是整数（查表、定点数），按行并行，同样的输入
-// 结果逐字节一样。参数是在合成的公文扫描件上调的（M18-4a），拿到真实扫描件后重调。
+// 结果逐字节一样。参数是在合成的公文扫描件上调的，拿到真实扫描件后重调。
 
-import "sync"
+import (
+	"sync"
+
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
+)
 
 const (
 	sealBrightLuma = 200 // 归一后亮度不低于它的像素算纸面（估杂色用）
@@ -105,9 +110,9 @@ func sealChroma(p []byte, n0, n1, n2 int) int {
 	return min(max(n0, n1, n2)-min(n0, n1, n2), int(max(p[0], p[1], p[2]))-int(min(p[0], p[1], p[2])))
 }
 
-// sealEnhance 就地增强印章（算法见文件开头）。r 是 RGB 图，mm 是每毫米的像素数。zones 是章框（M19-3，seals.go）：不为 nil 时
+// sealEnhance 就地增强印章（算法见文件开头）。r 是 RGB 图，mm 是每毫米的像素数。zones 是章框（seals.go）：不为 nil 时
 // 只改框里的像素（纸色、色度起点仍在整张上估，框里的结果和按颜色时一样），框是空的什么都不改；nil 时整张按颜色。
-func sealEnhance(r *Raster, level string, mm float64, zones *sealZones) {
+func sealEnhance(r *raster.Raster, level string, mm float64, zones *sealZones) {
 	if r.Ch != 3 || zones.empty() {
 		return
 	}
@@ -115,7 +120,7 @@ func sealEnhance(r *Raster, level string, mm float64, zones *sealZones) {
 	lo := sealChromaFloor(r, base)
 	gain := sealGain[level]
 	whole := [][2]int{{0, r.W}}
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		br := base.clone()
 		for y := y0; y < y1; y++ {
 			spans := whole
@@ -159,10 +164,10 @@ func sealRow(row []byte, b []int32, x0, x1, lo int, gain *[256]int32) {
 }
 
 // sealChromaFloor 是色度的起点 lo（见文件开头第 2 条）：纸面像素色度的 80% 分位 × 2 + 4，限制在 sealLoMin～sealLoMax。
-func sealChromaFloor(r *Raster, base *bgRows) int {
+func sealChromaFloor(r *raster.Raster, base *bgRows) int {
 	var hist [256]int64
 	var mu sync.Mutex
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		var h [256]int64
 		br := base.clone()
 		for y := y0; y < y1; y++ {
@@ -170,7 +175,7 @@ func sealChromaFloor(r *Raster, base *bgRows) int {
 			row := r.Pix[y*r.W*3 : (y+1)*r.W*3]
 			for x := 0; x < r.W; x++ {
 				n0, n1, n2 := norm(row[x*3], b[x*4]), norm(row[x*3+1], b[x*4+1]), norm(row[x*3+2], b[x*4+2])
-				if lumaOf(n0, n1, n2) >= sealBrightLuma {
+				if int(raster.Luma(n0, n1, n2)) >= sealBrightLuma {
 					h[sealChroma(row[x*3:x*3+3], int(n0), int(n1), int(n2))]++
 				}
 			}

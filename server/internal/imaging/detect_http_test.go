@@ -18,6 +18,7 @@ import (
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
 // 服务端图像接口（requirements 5.14、第 8 节；M19-4，M21-3 加了照片）：GET imaging/capabilities、POST imaging/detect。处理接口 POST imaging/process
@@ -188,7 +189,7 @@ func TestImagingDetect(t *testing.T) {
 func TestImagingLimits(t *testing.T) {
 	t.Parallel()
 	small, big := sampleBytes(t, "gif-single.gif"), sampleBytes(t, "jpeg-progressive.jpg") // 40×56；595×842 的渐进式 JPEG
-	ls, lb := previewEstimate(t, small), previewEstimate(t, big)
+	ls, lb := previewMemory(t, small), previewMemory(t, big)
 	if ls >= lb {
 		t.Fatalf("小图的估算 %d 不比大图的 %d 小", ls, lb)
 	}
@@ -219,7 +220,7 @@ func TestImagingLimits(t *testing.T) {
 }
 
 // previewEstimate 是 data 这张图读预览要占的内存（检测接口按它占预算）。
-func previewEstimate(t *testing.T, data []byte) int64 {
+func previewMemory(t *testing.T, data []byte) int64 {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "img")
 	if err := os.WriteFile(path, data, 0o600); err != nil {
@@ -229,7 +230,7 @@ func previewEstimate(t *testing.T, data []byte) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return src.PreviewEstimate()
+	return src.PreviewMemory()
 }
 
 // fakeLayout 是假的版面检测器（imaging.Options.Layout）：记下给它的图的宽高、每次问了什么（数版面模型"跑"了几次），印章返回
@@ -237,22 +238,22 @@ func previewEstimate(t *testing.T, data []byte) int64 {
 type fakeLayout struct {
 	mu     sync.Mutex
 	got    [2]int
-	calls  []imageedit.LayoutWant
-	found  []imageedit.FoundBox
-	photos []imageedit.FoundBox
+	calls  []raster.LayoutWant
+	found  []raster.FoundBox
+	photos []raster.FoundBox
 }
 
-func (f *fakeLayout) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+func (f *fakeLayout) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.got = [2]int{img.W, img.H}
 	f.calls = append(f.calls, want)
-	var out imageedit.LayoutFound
+	var out raster.LayoutFound
 	if want.Seals {
-		out.Seals = imageedit.FoundSet{OK: true, Boxes: f.found}
+		out.Seals = raster.FoundSet{OK: true, Boxes: f.found}
 	}
 	if want.Photos {
-		out.Photos = imageedit.FoundSet{OK: true, Boxes: f.photos}
+		out.Photos = raster.FoundSet{OK: true, Boxes: f.photos}
 	}
 	return out
 }
@@ -264,7 +265,7 @@ func (f *fakeLayout) size() [2]int {
 }
 
 // runs 是到现在每次问了什么（取走，之后从头记）。
-func (f *fakeLayout) runs() []imageedit.LayoutWant {
+func (f *fakeLayout) runs() []raster.LayoutWant {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	out := f.calls
@@ -279,9 +280,9 @@ func TestImagingDetectFound(t *testing.T) {
 	t.Parallel()
 	fake := &fakeLayout{}
 	for i := range 25 {
-		fake.found = append(fake.found, imageedit.FoundBox{X: 10.4 + float64(i)*50, Y: 100.6, W: 30.2, H: 40.9, Score: 0.5 + float64(i)*0.01 + 0.000123})
+		fake.found = append(fake.found, raster.FoundBox{X: 10.4 + float64(i)*50, Y: 100.6, W: 30.2, H: 40.9, Score: 0.5 + float64(i)*0.01 + 0.000123})
 	}
-	fake.found = append(fake.found, imageedit.FoundBox{X: 5, Y: 5, W: 0, H: 9, Score: 0.99})
+	fake.found = append(fake.found, raster.FoundBox{X: 5, Y: 5, W: 0, H: 9, Score: 0.99})
 	env, _ := newImagingEnv(t, "", func(o *envOptions) { o.Imaging.Layout = fake })
 	c := env.c
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
@@ -325,7 +326,7 @@ func TestImagingDetectFound(t *testing.T) {
 	fake.mu.Lock()
 	fake.photos = nil
 	for i := range 12 {
-		fake.photos = append(fake.photos, imageedit.FoundBox{X: 50 + float64(i%6)*200, Y: 300 + float64(i/6)*300, W: 150, H: 180, Score: 0.3 + float64(i)*0.05})
+		fake.photos = append(fake.photos, raster.FoundBox{X: 50 + float64(i%6)*200, Y: 300 + float64(i/6)*300, W: 150, H: 180, Score: 0.3 + float64(i)*0.05})
 	}
 	fake.mu.Unlock()
 	fake.runs()
@@ -334,14 +335,14 @@ func TestImagingDetectFound(t *testing.T) {
 		p.Items[0].Score != 0.85 || p.Items[9].Score != 0.4 {
 		t.Fatalf("what=photos：%+v", got)
 	}
-	if runs := fake.runs(); len(runs) != 1 || runs[0] != (imageedit.LayoutWant{Photos: true}) {
+	if runs := fake.runs(); len(runs) != 1 || runs[0] != (raster.LayoutWant{Photos: true}) {
 		t.Errorf("what=photos：问了 %v", runs)
 	}
 	got = Decode[detectResult](detect(c, "seals,photos", sampleBytes(t, "scans/scan-photo.jpg")).Expect(http.StatusOK))
 	if got.Results.Seals == nil || len(got.Results.Seals.Items) != 20 || got.Results.Photos == nil || len(got.Results.Photos.Items) != 10 {
 		t.Fatalf("what=seals,photos：%+v", got)
 	}
-	if runs := fake.runs(); len(runs) != 1 || runs[0] != (imageedit.LayoutWant{Seals: true, Photos: true}) {
+	if runs := fake.runs(); len(runs) != 1 || runs[0] != (raster.LayoutWant{Seals: true, Photos: true}) {
 		t.Errorf("what=seals,photos 应当只跑一次版面模型，问了 %v", runs)
 	}
 }

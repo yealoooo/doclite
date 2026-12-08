@@ -10,10 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-)
 
-// 样本目录（imaging/testdata/samples，server/testdata/samples 的副本），清单和期望值在它的 README.md 里。
-const samplesDir = "../testdata/samples"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/internal/tifftag"
+)
 
 type sampleRow struct {
 	name               string
@@ -27,7 +27,7 @@ type sampleRow struct {
 // readSampleTable 读 README.md 里的清单表格（以 "| `" 开头的行）。
 func readSampleTable(t *testing.T) []sampleRow {
 	t.Helper()
-	f, err := os.Open(filepath.Join(samplesDir, "README.md"))
+	f, err := os.Open(filepath.Join(testkit.SamplesDir, "README.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -95,7 +95,7 @@ func TestSamplesMatchReadme(t *testing.T) {
 	for _, r := range rows {
 		listed[r.name] = true
 		t.Run(r.name, func(t *testing.T) {
-			f, err := os.Open(filepath.Join(samplesDir, r.name))
+			f, err := os.Open(filepath.Join(testkit.SamplesDir, r.name))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -124,7 +124,7 @@ func TestSamplesMatchReadme(t *testing.T) {
 			}
 		})
 	}
-	entries, err := os.ReadDir(samplesDir)
+	entries, err := os.ReadDir(testkit.SamplesDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestSamplesMatchReadme(t *testing.T) {
 
 func readSample(t *testing.T, name string) []byte {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(samplesDir, name))
+	b, err := os.ReadFile(filepath.Join(testkit.SamplesDir, name))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,10 +165,10 @@ type tiffEntry struct {
 	vals     []uint32
 }
 
-func short(tag uint16, v ...uint32) tiffEntry { return tiffEntry{tag, typeShort, v} }
-func long(tag uint16, v ...uint32) tiffEntry  { return tiffEntry{tag, typeLong, v} }
+func short(tag uint16, v ...uint32) tiffEntry { return tiffEntry{tag, tifftag.TypeShort, v} }
+func long(tag uint16, v ...uint32) tiffEntry  { return tiffEntry{tag, tifftag.TypeLong, v} }
 func rational(tag uint16, num, den uint32) tiffEntry {
-	return tiffEntry{tag, typeRational, []uint32{num, den}}
+	return tiffEntry{tag, tifftag.TypeRational, []uint32{num, den}}
 }
 
 // buildTIFF 拼一个经典 TIFF：文件头、依次的 IFD（next 指针串起来），放不进条目的值紧跟在各自的 IFD 后面。
@@ -194,15 +194,15 @@ func buildTIFF(bo appendOrder, ifds ...[]tiffEntry) []byte {
 			count := len(e.vals)
 			for _, v := range e.vals {
 				switch e.typ {
-				case typeByte:
+				case tifftag.TypeByte:
 					data = append(data, byte(v))
-				case typeShort:
+				case tifftag.TypeShort:
 					data = bo.AppendUint16(data, uint16(v))
 				default:
 					data = bo.AppendUint32(data, v)
 				}
 			}
-			if e.typ == typeRational {
+			if e.typ == tifftag.TypeRational {
 				count /= 2
 			}
 			b = bo.AppendUint16(b, e.tag)
@@ -225,8 +225,8 @@ func buildTIFF(bo appendOrder, ifds ...[]tiffEntry) []byte {
 // 一页 200×100 的 8 位灰度 TIFF 的基本标签。
 func grayPage(extra ...tiffEntry) []tiffEntry {
 	return append([]tiffEntry{
-		short(tagImageWidth, 200), short(tagImageLength, 100),
-		short(tagBitsPerSample, 8), short(tagPhotometric, 1), short(tagSamplesPerPix, 1),
+		short(tifftag.ImageWidth, 200), short(tifftag.ImageLength, 100),
+		short(tifftag.BitsPerSample, 8), short(tifftag.Photometric, 1), short(tifftag.SamplesPerPixel, 1),
 	}, extra...)
 }
 
@@ -303,48 +303,48 @@ func TestParseSynthetic(t *testing.T) {
 		want Info
 	}{
 		// TIFF：方向 5–8 交换宽高；大端；分辨率的几种写法。
-		{"TIFF 方向 6", buildTIFF(le, grayPage(short(tagOrientation, 6), rational(tagXResolution, 300, 1))),
+		{"TIFF 方向 6", buildTIFF(le, grayPage(short(tifftag.Orientation, 6), rational(tifftag.XResolution, 300, 1))),
 			Info{TIFF, 100, 200, 300, ColorGray, 6}},
-		{"TIFF 大端 方向 8", buildTIFF(be, grayPage(short(tagOrientation, 8))),
+		{"TIFF 大端 方向 8", buildTIFF(be, grayPage(short(tifftag.Orientation, 8))),
 			Info{TIFF, 100, 200, 0, ColorGray, 8}},
-		{"TIFF 方向 3 不交换", buildTIFF(le, grayPage(short(tagOrientation, 3))),
+		{"TIFF 方向 3 不交换", buildTIFF(le, grayPage(short(tifftag.Orientation, 3))),
 			Info{TIFF, 200, 100, 0, ColorGray, 3}},
-		{"TIFF 方向不认识按 1", buildTIFF(le, grayPage(short(tagOrientation, 9))),
+		{"TIFF 方向不认识按 1", buildTIFF(le, grayPage(short(tifftag.Orientation, 9))),
 			Info{TIFF, 200, 100, 0, ColorGray, 1}},
-		{"TIFF 分辨率单位厘米", buildTIFF(le, grayPage(rational(tagXResolution, 118, 1), short(tagResolutionUnit, 3))),
+		{"TIFF 分辨率单位厘米", buildTIFF(le, grayPage(rational(tifftag.XResolution, 118, 1), short(tifftag.ResolutionUnit, 3))),
 			Info{TIFF, 200, 100, 300, ColorGray, 1}},
-		{"TIFF 分辨率单位无", buildTIFF(le, grayPage(rational(tagXResolution, 300, 1), short(tagResolutionUnit, 1))),
+		{"TIFF 分辨率单位无", buildTIFF(le, grayPage(rational(tifftag.XResolution, 300, 1), short(tifftag.ResolutionUnit, 1))),
 			Info{TIFF, 200, 100, 0, ColorGray, 1}},
-		{"TIFF 分辨率四舍五入", buildTIFF(le, grayPage(rational(tagXResolution, 2005, 10))),
+		{"TIFF 分辨率四舍五入", buildTIFF(le, grayPage(rational(tifftag.XResolution, 2005, 10))),
 			Info{TIFF, 200, 100, 201, ColorGray, 1}},
-		{"TIFF 分辨率写成 SHORT", buildTIFF(le, grayPage(short(tagXResolution, 200))),
+		{"TIFF 分辨率写成 SHORT", buildTIFF(le, grayPage(short(tifftag.XResolution, 200))),
 			Info{TIFF, 200, 100, 200, ColorGray, 1}},
-		{"TIFF 分辨率分母为 0", buildTIFF(le, grayPage(rational(tagXResolution, 300, 0))),
+		{"TIFF 分辨率分母为 0", buildTIFF(le, grayPage(rational(tifftag.XResolution, 300, 0))),
 			Info{TIFF, 200, 100, 0, ColorGray, 1}},
-		{"TIFF 宽高写成 LONG", buildTIFF(le, []tiffEntry{long(tagImageWidth, 70000), long(tagImageLength, 3), short(tagBitsPerSample, 8, 8, 8), short(tagPhotometric, 2), short(tagSamplesPerPix, 3)}),
+		{"TIFF 宽高写成 LONG", buildTIFF(le, []tiffEntry{long(tifftag.ImageWidth, 70000), long(tifftag.ImageLength, 3), short(tifftag.BitsPerSample, 8, 8, 8), short(tifftag.Photometric, 2), short(tifftag.SamplesPerPixel, 3)}),
 			Info{TIFF, 70000, 3, 0, ColorColor, 1}},
 		// 颜色模式：调色板一律 color；带 alpha 的灰度是 gray；RGBA 是 color；没写 BitsPerSample 按 1 位。
-		{"TIFF 调色板", buildTIFF(le, []tiffEntry{short(tagImageWidth, 10), short(tagImageLength, 10), short(tagBitsPerSample, 8), short(tagPhotometric, 3)}),
+		{"TIFF 调色板", buildTIFF(le, []tiffEntry{short(tifftag.ImageWidth, 10), short(tifftag.ImageLength, 10), short(tifftag.BitsPerSample, 8), short(tifftag.Photometric, 3)}),
 			Info{TIFF, 10, 10, 0, ColorColor, 1}},
-		{"TIFF 灰度 + alpha", buildTIFF(le, []tiffEntry{short(tagImageWidth, 10), short(tagImageLength, 10), short(tagBitsPerSample, 8, 8), short(tagPhotometric, 1), short(tagSamplesPerPix, 2), short(tagExtraSamples, 2)}),
+		{"TIFF 灰度 + alpha", buildTIFF(le, []tiffEntry{short(tifftag.ImageWidth, 10), short(tifftag.ImageLength, 10), short(tifftag.BitsPerSample, 8, 8), short(tifftag.Photometric, 1), short(tifftag.SamplesPerPixel, 2), short(tifftag.ExtraSamples, 2)}),
 			Info{TIFF, 10, 10, 0, ColorGray, 1}},
-		{"TIFF RGBA", buildTIFF(le, []tiffEntry{short(tagImageWidth, 10), short(tagImageLength, 10), short(tagBitsPerSample, 8, 8, 8, 8), short(tagPhotometric, 2), short(tagSamplesPerPix, 4), short(tagExtraSamples, 2)}),
+		{"TIFF RGBA", buildTIFF(le, []tiffEntry{short(tifftag.ImageWidth, 10), short(tifftag.ImageLength, 10), short(tifftag.BitsPerSample, 8, 8, 8, 8), short(tifftag.Photometric, 2), short(tifftag.SamplesPerPixel, 4), short(tifftag.ExtraSamples, 2)}),
 			Info{TIFF, 10, 10, 0, ColorColor, 1}},
-		{"TIFF 没写位数", buildTIFF(le, []tiffEntry{short(tagImageWidth, 10), short(tagImageLength, 10)}),
+		{"TIFF 没写位数", buildTIFF(le, []tiffEntry{short(tifftag.ImageWidth, 10), short(tifftag.ImageLength, 10)}),
 			Info{TIFF, 10, 10, 0, ColorBW, 1}},
 		// 多页：后面的 IFD 是缩略图的不算页。
-		{"TIFF 第二个 IFD 是缩略图", buildTIFF(le, grayPage(), []tiffEntry{long(tagNewSubfileType, 1), short(tagImageWidth, 20), short(tagImageLength, 10)}),
+		{"TIFF 第二个 IFD 是缩略图", buildTIFF(le, grayPage(), []tiffEntry{long(tifftag.NewSubfileType, 1), short(tifftag.ImageWidth, 20), short(tifftag.ImageLength, 10)}),
 			Info{TIFF, 200, 100, 0, ColorGray, 1}},
 		// JPEG：没有 JFIF 时看 EXIF 的分辨率；JFIF 单位是 0 时也看 EXIF；方向 8 交换宽高。
-		{"JPEG EXIF 分辨率和方向", buildJPEG(exif(exifIFD(short(tagOrientation, 8), rational(tagXResolution, 300, 1), short(tagResolutionUnit, 2))), sof(400, 300, 3)),
+		{"JPEG EXIF 分辨率和方向", buildJPEG(exif(exifIFD(short(tifftag.Orientation, 8), rational(tifftag.XResolution, 300, 1), short(tifftag.ResolutionUnit, 2))), sof(400, 300, 3)),
 			Info{JPEG, 300, 400, 300, ColorColor, 8}},
-		{"JPEG JFIF 单位 0 看 EXIF", buildJPEG(jfif(0, 1), exif(exifIFD(rational(tagXResolution, 240, 1))), sof(40, 30, 1)),
+		{"JPEG JFIF 单位 0 看 EXIF", buildJPEG(jfif(0, 1), exif(exifIFD(rational(tifftag.XResolution, 240, 1))), sof(40, 30, 1)),
 			Info{JPEG, 40, 30, 240, ColorGray, 1}},
-		{"JPEG JFIF 优先、单位厘米", buildJPEG(jfif(2, 118), exif(exifIFD(rational(tagXResolution, 72, 1))), sof(40, 30, 3)),
+		{"JPEG JFIF 优先、单位厘米", buildJPEG(jfif(2, 118), exif(exifIFD(rational(tifftag.XResolution, 72, 1))), sof(40, 30, 3)),
 			Info{JPEG, 40, 30, 300, ColorColor, 1}},
-		{"JPEG 坏的 EXIF 跳过、用下一个", buildJPEG(exif([]byte("garbage!")), exif(exifIFD(short(tagOrientation, 6))), sof(40, 30, 3)),
+		{"JPEG 坏的 EXIF 跳过、用下一个", buildJPEG(exif([]byte("garbage!")), exif(exifIFD(short(tifftag.Orientation, 6))), sof(40, 30, 3)),
 			Info{JPEG, 30, 40, 0, ColorColor, 6}},
-		{"JPEG SOF 之后的 EXIF 不看", buildJPEG(sof(40, 30, 3), exif(exifIFD(short(tagOrientation, 6)))),
+		{"JPEG SOF 之后的 EXIF 不看", buildJPEG(sof(40, 30, 3), exif(exifIFD(short(tifftag.Orientation, 6)))),
 			Info{JPEG, 40, 30, 0, ColorColor, 1}},
 		{"JPEG 标记前的 FF 填充", buildJPEG(jfif(1, 300), []byte{0xFF, 0xFF, 0xFF}, sof(40, 30, 4)),
 			Info{JPEG, 40, 30, 300, ColorColor, 1}},
@@ -403,8 +403,8 @@ func TestParseErrors(t *testing.T) {
 		{"JPEG 截在 SOF 之前", jpegRGB[:20], ErrInvalid},
 		{"PNG 截在 IHDR 里", pngAlpha[:20], ErrInvalid},
 		{"TIFF 截掉末尾的 IFD", tiffNone[:len(tiffNone)/2], ErrInvalid},
-		{"TIFF 没有宽", buildTIFF(le, []tiffEntry{short(tagImageLength, 10)}), ErrInvalid},
-		{"TIFF 宽为 0", buildTIFF(le, []tiffEntry{short(tagImageWidth, 0), short(tagImageLength, 10)}), ErrInvalid},
+		{"TIFF 没有宽", buildTIFF(le, []tiffEntry{short(tifftag.ImageLength, 10)}), ErrInvalid},
+		{"TIFF 宽为 0", buildTIFF(le, []tiffEntry{short(tifftag.ImageWidth, 0), short(tifftag.ImageLength, 10)}), ErrInvalid},
 		{"TIFF IFD 偏移越界", []byte("II*\x00\xff\xff\x00\x00"), ErrInvalid},
 		{"TIFF IFD 链成环", selfLoop, ErrInvalid},
 		{"JPEG SOS 在 SOF 之前", buildJPEG(segment(0xDA, []byte{1, 1, 0, 0, 0x3F, 0}), sof(40, 30, 3)), ErrInvalid},
@@ -415,9 +415,9 @@ func TestParseErrors(t *testing.T) {
 		{"PNG 第一个块不是 IHDR", append([]byte("\x89PNG\r\n\x1a\n"), pngChunk("IDAT", nil)...), ErrInvalid},
 		// 多页（400）。
 		{"TIFF 两页", buildTIFF(le, grayPage(), grayPage()), ErrMultiPage},
-		{"TIFF 缩略图之后还有一页", buildTIFF(le, grayPage(), []tiffEntry{long(tagNewSubfileType, 1), short(tagImageWidth, 2), short(tagImageLength, 2)}, grayPage()), ErrMultiPage},
+		{"TIFF 缩略图之后还有一页", buildTIFF(le, grayPage(), []tiffEntry{long(tifftag.NewSubfileType, 1), short(tifftag.ImageWidth, 2), short(tifftag.ImageLength, 2)}, grayPage()), ErrMultiPage},
 		// 超出范围（400）：不设上限也不行。
-		{"TIFF 宽超出 int32", buildTIFF(le, []tiffEntry{long(tagImageWidth, 1<<31), long(tagImageLength, 1)}), ErrTooLarge},
+		{"TIFF 宽超出 int32", buildTIFF(le, []tiffEntry{long(tifftag.ImageWidth, 1<<31), long(tifftag.ImageLength, 1)}), ErrTooLarge},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -490,7 +490,7 @@ func TestFormatAndStoredSize(t *testing.T) {
 	}
 }
 
-// ReadCoding（M19-4，imgdecode 估算内存用）：JPEG 的 SOF 是不是渐进式、分量数；PNG 的位深、颜色类型、IDAT 之前有没有 tRNS
+// ReadCoding（imgdecode 估算内存用）：JPEG 的 SOF 是不是渐进式、分量数；PNG 的位深、颜色类型、IDAT 之前有没有 tRNS
 // （IDAT 之后的不算）；别的格式是零值。
 func TestReadCoding(t *testing.T) {
 	read := func(b []byte) Coding {
@@ -513,7 +513,7 @@ func TestReadCoding(t *testing.T) {
 			t.Errorf("%s：%+v，应为 %+v", name, got, want)
 		}
 	}
-	// 3 个分量的抽样（Y、Cb、Cr 的横竖因子）、存的是不是 RGB（M21）。
+	// 3 个分量的抽样（Y、Cb、Cr 的横竖因子）、存的是不是 RGB。
 	sof3 := func(ids string, y, c byte) []byte {
 		p := []byte{8, 0, 30, 0, 40, 3}
 		for i := range 3 {
@@ -544,7 +544,7 @@ func TestReadCoding(t *testing.T) {
 		{"Adobe 变换 0", buildJPEG(adobe(0), ycc, sos), Coding{Components: 3, Subsample: 1, RGB: true}},
 		{"Adobe 变换 1", buildJPEG(adobe(1), ycc, sos), Coding{Components: 3, Subsample: 1}},
 		{"有 JFIF 不是 RGB", buildJPEG(jfif(1, 300), adobe(0), rgbIDs, sos), Coding{Components: 3, Subsample: 1}},
-		// 照 Go 的解码器：最后一个 APP0 算数，SOF 之后、SOS 之前的段也算（M21 审查）。
+		// 照 Go 的解码器：最后一个 APP0 算数，SOF 之后、SOS 之前的段也算。
 		{"JFIF 后面又有别的 APP0", buildJPEG(jfif(1, 300), app0("AVI1\x00"), rgbIDs, sos), Coding{Components: 3, Subsample: 1, RGB: true}},
 		{"SOF 之后的 Adobe 段", buildJPEG(ycc, adobe(0), sos), Coding{Components: 3, Subsample: 1, RGB: true}},
 		{"SOF 之后的 JFIF", buildJPEG(adobe(0), ycc, jfif(1, 300), sos), Coding{Components: 3, Subsample: 1}},

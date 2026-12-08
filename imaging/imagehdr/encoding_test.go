@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"doclite/imaging/internal/tifftag"
 )
 
 // 上传时拒绝的罕见编码（encoding.go）。
@@ -21,7 +23,7 @@ import (
 //
 //	cd imaging && go test ./imagehdr/ -run TestEncodingFixtures -update
 //
-// server 带着一份同样的文件（server/testdata/encoding，M19-2 从删掉的 server/internal/platform/imagehdr 挪过去），重新生成
+// server 带着一份同样的文件（server/testdata/encoding），重新生成
 // 后复制过去：server 的导出测试（TestUploadCheckMatchesExport）和上传的 API 测试读那一份，导出判为"不支持"的正好是这里
 // 拒绝的。
 // 客户端上传前的检查（client/internal/upload 的测试）带着其中几个的副本（client/internal/upload/testdata/encoding），
@@ -49,16 +51,16 @@ func tiffWith(data []byte, entries ...tiffEntry) []byte {
 		var v []byte
 		for _, x := range e.vals {
 			switch e.typ {
-			case typeByte:
+			case tifftag.TypeByte:
 				v = append(v, byte(x))
-			case typeShort:
+			case tifftag.TypeShort:
 				v = le.AppendUint16(v, uint16(x))
 			default:
 				v = le.AppendUint32(v, x)
 			}
 		}
 		count := len(e.vals)
-		if e.typ == typeRational {
+		if e.typ == tifftag.TypeRational {
 			count /= 2
 		}
 		b = le.AppendUint16(b, e.tag)
@@ -82,8 +84,8 @@ func page8(data []byte, bits, spp, comp, photo uint32, extra ...tiffEntry) []byt
 		bs[i] = bits
 	}
 	return tiffWith(data, append([]tiffEntry{
-		short(tagImageWidth, 8), short(tagImageLength, 8), short(tagBitsPerSample, bs...),
-		short(tagCompression, comp), short(tagPhotometric, photo), short(tagSamplesPerPix, spp),
+		short(tifftag.ImageWidth, 8), short(tifftag.ImageLength, 8), short(tifftag.BitsPerSample, bs...),
+		short(tagCompression, comp), short(tifftag.Photometric, photo), short(tifftag.SamplesPerPixel, spp),
 		short(tagRowsPerStrip, 8), long(tagStripOffsets, 8), long(tagStripByteCounts, uint32(len(data))),
 	}, extra...)...)
 }
@@ -136,8 +138,8 @@ func encodingFixtures() []struct {
 		{"reject-tiff-predictor3.tif", "预测器 3", page8(deflate(zero(64)), 8, 1, 8, 1, short(tagPredictor, 3))},
 		{"reject-tiff-4bit-predictor.tif", "每个样本 4 位又用了差分预测器", page8(deflate(zero(32)), 4, 1, 8, 1, short(tagPredictor, 2))},
 		{"reject-tiff-g4-tiled.tif", "分块存的 CCITT", tiffWith(zero(8),
-			short(tagImageWidth, 8), short(tagImageLength, 8), short(tagBitsPerSample, 1), short(tagCompression, 4),
-			short(tagPhotometric, 0), short(tagSamplesPerPix, 1), short(tagTileWidth, 16), short(tagTileLength, 16),
+			short(tifftag.ImageWidth, 8), short(tifftag.ImageLength, 8), short(tifftag.BitsPerSample, 1), short(tagCompression, 4),
+			short(tifftag.Photometric, 0), short(tifftag.SamplesPerPixel, 1), short(tagTileWidth, 16), short(tagTileLength, 16),
 			long(tagTileOffsets, 8), long(tagTileByteCounts, 8))},
 		{"reject-bmp-rle8.bmp", "RLE 压缩的 BMP", buildBMP(bmpSpec{w: 8, h: 8, bpp: 8, comp: 1, palette: grayPal2})},
 		{"reject-bmp-rgb565.bmp", "位域（BITFIELDS）格式的 BMP", buildBMP(bmpSpec{infoLen: 108, w: 8, h: 8, bpp: 16, comp: 3,
@@ -154,8 +156,8 @@ func encodingFixtures() []struct {
 		{"accept-tiff-gray4.tif", "", page8(zero(32), 4, 1, 1, 1)},
 		{"accept-tiff-16bit-predictor.tif", "", page8(deflate(zero(128)), 16, 1, 8, 1, short(tagPredictor, 2))},
 		{"accept-tiff-planar-rgb.tif", "", tiffWith(zero(192),
-			short(tagImageWidth, 8), short(tagImageLength, 8), short(tagBitsPerSample, 8, 8, 8), short(tagCompression, 1),
-			short(tagPhotometric, 2), short(tagSamplesPerPix, 3), short(tagRowsPerStrip, 8), short(tagPlanarConfig, 2),
+			short(tifftag.ImageWidth, 8), short(tifftag.ImageLength, 8), short(tifftag.BitsPerSample, 8, 8, 8), short(tagCompression, 1),
+			short(tifftag.Photometric, 2), short(tifftag.SamplesPerPixel, 3), short(tagRowsPerStrip, 8), short(tagPlanarConfig, 2),
 			long(tagStripOffsets, 8, 72, 136), long(tagStripByteCounts, 64, 64, 64))},
 	}
 }
@@ -241,16 +243,16 @@ func TestParseUploadSynthetic(t *testing.T) {
 		{"分层 JPEG", "分层编码的 JPEG", jpegWith(0xC5, 8, 1)},
 		{"2 个分量的 JPEG", "2 个颜色分量的 JPEG", jpegWith(0xC0, 8, 2)},
 		{"渐进 JPEG", "", jpegWith(0xC2, 8, 3)},
-		{"各通道位数不同", "各通道位数不同", tiffWith(zero(8), short(tagImageWidth, 8), short(tagImageLength, 8),
-			short(tagBitsPerSample, 8, 8, 16), short(tagPhotometric, 2), short(tagSamplesPerPix, 3))},
+		{"各通道位数不同", "各通道位数不同", tiffWith(zero(8), short(tifftag.ImageWidth, 8), short(tifftag.ImageLength, 8),
+			short(tifftag.BitsPerSample, 8, 8, 16), short(tifftag.Photometric, 2), short(tifftag.SamplesPerPixel, 3))},
 		{"CMYK 以外的分色", "CMYK 以外的分色", page8(zero(256), 8, 4, 1, 5, short(tagInkSet, 2))},
 		{"16 位调色板", "16 位调色板", page8(zero(128), 16, 1, 1, 3)},
 		{"G3 非压缩模式", "CCITT 非压缩模式", page8(zero(8), 1, 1, 3, 0, long(tagT4Options, 2))},
 		{"G4 二维编码（正常）", "", page8(zero(8), 1, 1, 4, 0)},
-		{"条带太多", "条带或分块太多", tiffWith(zero(8), short(tagImageWidth, 8), long(tagImageLength, 300000),
-			short(tagBitsPerSample, 8), short(tagPhotometric, 1), short(tagRowsPerStrip, 1))},
+		{"条带太多", "条带或分块太多", tiffWith(zero(8), short(tifftag.ImageWidth, 8), long(tifftag.ImageLength, 300000),
+			short(tifftag.BitsPerSample, 8), short(tifftag.Photometric, 1), short(tagRowsPerStrip, 1))},
 		{"4 位分平面", "4 位、分平面存或带额外通道", page8(zero(96), 4, 3, 8, 2, short(tagPlanarConfig, 2))},
-		{"8 位带透明（要转换，能做）", "", page8(zero(256), 8, 4, 8, 2, short(tagExtraSamples, 2))},
+		{"8 位带透明（要转换，能做）", "", page8(zero(256), 8, 4, 8, 2, short(tifftag.ExtraSamples, 2))},
 		{"旧式 JPEG 里是算术编码", "里面是算术编码的 JPEG", ojpeg},
 		{"旧式 JPEG 正常", "", okOJPEG},
 		{"JPEG 压缩又分平面", "JPEG 压缩、分平面存", page8(jpegWith(0xC0, 8, 1), 8, 3, 7, 2, short(tagPlanarConfig, 2))},

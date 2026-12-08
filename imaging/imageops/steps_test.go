@@ -5,14 +5,15 @@ import (
 	"testing"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
-// 处理记录（M22-1）：按先后、同一种合成一项（位置按第一次、结果按最后一次）、批量里跳过的手动操作不记、四种结果原样记。
+// 处理记录：按先后、同一种合成一项（位置按第一次、结果按最后一次）、批量里跳过的手动操作不记、四种结果原样记。
 func TestSteps(t *testing.T) {
-	by := func(v int) *int { return &v }
 	ops := []Op{
-		{Type: TypeOrient}, {Type: TypeRotate, By: by(270)}, {Type: TypeDeskew}, {Type: TypeErase, Boxes: []Box{{1, 1, 2, 2}}},
-		{Type: TypeSeal, Level: "medium"}, {Type: TypeRotate, By: by(270)}, {Type: TypeTextEnhance, Level: "small"},
+		{Type: TypeOrient}, {Type: TypeRotate, By: testkit.Ptr(270)}, {Type: TypeDeskew}, {Type: TypeErase, Boxes: []raster.Box{{X: 1, Y: 1, W: 2, H: 2}}},
+		{Type: TypeSeal, Level: "medium"}, {Type: TypeRotate, By: testkit.Ptr(270)}, {Type: TypeTextEnhance, Level: "small"},
 		{Type: TypeGrayscale}, {Type: TypeTextEnhance, Level: "large"}, {Type: TypeCrop, Mode: "cut"},
 	}
 	res := []Result{
@@ -39,7 +40,7 @@ func TestSteps(t *testing.T) {
 	}
 }
 
-// 测不出（M22-5）：自动摆正、自动纠斜 nothing 且没有测出值记 undetected；测出了（已经是正的）、别的种类不写；同一种按最后一次。
+// 测不出：自动摆正、自动纠斜 nothing 且没有测出值记 undetected；测出了（已经是正的）、别的种类不写；同一种按最后一次。
 func TestStepsUndetected(t *testing.T) {
 	ops := []Op{{Type: TypeOrient}, {Type: TypeDeskew}, {Type: TypeCropAuto}, {Type: TypeHoles}, {Type: TypeOrient}}
 	cases := []struct {

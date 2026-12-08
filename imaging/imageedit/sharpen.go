@@ -1,6 +1,6 @@
 package imageedit
 
-// 锐化（requirements 5.12，M14）：在灰度之后、二值化之前，USM（反锐化掩模）只做在亮度上：
+// 锐化（requirements 5.12）：在灰度之后、二值化之前，USM（反锐化掩模）只做在亮度上：
 //
 //	Y 是亮度（灰度图就是像素；彩色按 0.299/0.587/0.114），B 是 Y 的高斯模糊（σ 按毫米定，按原图 DPI（没写按 300，低于 200 的
 //	按 200）和缩小的比例换算成像素），d = Y − B；|d| ≤ 阈值的不动（纸面的颗粒、JPEG 的噪点不放大），阈值到 2 倍阈值之间逐渐
@@ -16,9 +16,14 @@ package imageedit
 // 全是整数运算：高斯核在开头按 σ（取到 1/16 像素）算一次、换成和为 4096 的整数权重；横向、纵向两遍卷积都是整数（抽头在外层，
 // 对称的两个抽头一起乘；整数加法换顺序结果不变），增量查表。多线程只按行分工（每段先把它要的行横向模糊到自己的缓冲里，读的是
 // 不变的 Y），所以同一组参数结果一样。
-// 1 位黑白的原图不锐化（批量也不给这种页写锐化）。参数是在合成的公文扫描件上调的（M14-2c）。
+// 1 位黑白的原图不锐化（批量也不给这种页写锐化）。参数是在合成的公文扫描件上调的。
 
-import "math"
+import (
+	"math"
+
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
+)
 
 // sharpenLevel 是一档锐化：σ（毫米）、强度（/256）、阈值（亮度级）。
 type sharpenLevel struct {
@@ -103,7 +108,7 @@ func sharpenLUT(lv sharpenLevel) []int16 {
 // sharpen 锐化 r（灰度或 RGB），返回结果；没有要改的（档位不认识、图太小、σ 太小）时原样返回 r。dpi 是原图的 DPI（0 是
 // 没写），scale 是缩小的比例（全尺寸是 1）。owned 为 false 时 r 不能改（例如预览缓存着的缩小图）。读 r 写新图：灰度图的
 // 模糊、3×3 直接读 r 的像素（不另存一份亮度），结果写到新的一张；彩色图另算一份亮度，owned 时就地改，否则写到新的一张。
-func sharpen(r *Raster, owned bool, level string, dpi int, scale float64) *Raster {
+func sharpen(r *raster.Raster, owned bool, level string, dpi int, scale float64) *raster.Raster {
 	lv, ok := sharpenLevels[level]
 	if !ok || r.W < 3 || r.H < 3 {
 		return r
@@ -116,20 +121,20 @@ func sharpen(r *Raster, owned bool, level string, dpi int, scale float64) *Raste
 	out := r
 	if r.Ch == 1 {
 		sh.y = r.Pix
-		out = newRaster(r.W, r.H, 1)
+		out = raster.New(r.W, r.H, 1)
 	} else {
 		sh.y = make([]byte, r.W*r.H)
-		parallelFor(r.H, minRows, func(y0, y1 int) {
+		parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 			for i := y0 * r.W; i < y1*r.W; i++ {
 				p := r.Pix[i*3 : i*3+3]
-				sh.y[i] = byte(lumaOf(p[0], p[1], p[2]))
+				sh.y[i] = raster.Luma(p[0], p[1], p[2])
 			}
 		})
 		if !owned {
-			out = newRaster(r.W, r.H, 3)
+			out = raster.New(r.W, r.H, 3)
 		}
 	}
-	parallelFor(r.H, minRows, func(y0, y1 int) { sh.rows(r, out, y0, y1) })
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) { sh.rows(r, out, y0, y1) })
 	return out
 }
 
@@ -143,7 +148,7 @@ type sharpener struct {
 
 // rows 算第 [y0, y1) 行：每 sharpenBand 行一段，先把这一段要的行（上下各多 rad 行，出图的取边上的行）横向模糊到 buf，
 // 再逐行纵向模糊、按增量改像素（src 的像素 → dst）。
-func (s *sharpener) rows(src, dst *Raster, y0, y1 int) {
+func (s *sharpener) rows(src, dst *raster.Raster, y0, y1 int) {
 	w, rad := s.w, len(s.kernel)/2
 	buf := make([]uint16, (min(sharpenBand, y1-y0)+2*rad)*w) // 这一段不到 sharpenBand 行时只要这么多（极宽、很矮的图）
 	acc := make([]int32, w)
@@ -220,7 +225,7 @@ func (s *sharpener) blurColumn(acc []int32, buf []uint16) {
 
 // applyRow 按模糊的结果改第 yy 行：d = Y − B 查表得增量，限制过冲（见文件开头），灰度写 Y'，彩色三个通道加同一个 Y' − Y。
 // src 的这一行 → dst（dst 就是 src 时就地改）。
-func (s *sharpener) applyRow(src, dst *Raster, yy int, acc []int32) {
+func (s *sharpener) applyRow(src, dst *raster.Raster, yy int, acc []int32) {
 	w, ch := s.w, src.Ch
 	if dst != src {
 		copy(dst.Pix[yy*w*ch:(yy+1)*w*ch], src.Pix[yy*w*ch:])
@@ -261,7 +266,7 @@ func (s *sharpener) applyRow(src, dst *Raster, yy int, acc []int32) {
 }
 
 // sharpenBuffers 是 w×h 的图按 level 锐化（全尺寸，dpi 是原图的）时各段的缓冲（[sharpener.rows]：横向模糊的
-// (段的行数，最多 sharpenBand) + 2·半径 行，每个 2 字节，加一行累加，4 字节；最多 8 段同时）一共的字节，内存估算用（M19-5 审查：
+// (段的行数，最多 sharpenBand) + 2·半径 行，每个 2 字节，加一行累加，4 字节；最多 8 段同时）一共的字节，内存估算用（
 // 极宽、很矮的图上它比图本身大得多）。不锐化时是 0。
 func sharpenBuffers(w, h int, level string, dpi int) int64 {
 	lv, ok := sharpenLevels[level]
@@ -270,7 +275,7 @@ func sharpenBuffers(w, h int, level string, dpi int) int64 {
 		return 0
 	}
 	rad := int64(len(sharpenKernel(s16)) / 2)
-	workers := int64(min(8, (h+63)/64))
+	workers := parallel.MaxSegments(h)
 	chunk := (int64(h) + workers - 1) / workers
 	return workers * ((min(sharpenBand, chunk)+2*rad)*int64(w)*2 + 4*int64(w))
 }
@@ -278,9 +283,9 @@ func sharpenBuffers(w, h int, level string, dpi int) int64 {
 // sharpenSigma16 是这一档在图上的 σ（像素的 1/16）：σ（毫米）× 原图 DPI（没写按 300，低于 sharpenMinDPI 的按它）× 缩小的
 // 比例，换成像素。
 func sharpenSigma16(lv sharpenLevel, dpi int, scale float64) int {
-	s := lv.sigmaMM * pxPerMM(dpi, scale)
+	s := lv.sigmaMM * PxPerMM(dpi, scale)
 	if dpi > 0 && dpi < sharpenMinDPI {
-		s = lv.sigmaMM * pxPerMM(sharpenMinDPI, scale)
+		s = lv.sigmaMM * PxPerMM(sharpenMinDPI, scale)
 	}
 	return int(math.Round(s * 16))
 }

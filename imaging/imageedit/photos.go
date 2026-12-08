@@ -1,11 +1,11 @@
 package imageedit
 
-// 照片框（requirements 5.12、5.14，M21-3）：settings.photos 记着照片在哪，背景白化、去噪点按它保住照片（真实件上背景白化按约 3 mm
-// 的格子估纸色，照片里浅的部分——人脸、浅色的底——被当成纸，照片被拉白；M21-1），二值化（黑白）在框里用误差扩散的点（M21-4：按阈值
+// 照片框（requirements 5.12、5.14）：settings.photos 记着照片在哪，背景白化、去噪点按它保住照片（真实件上背景白化按约 3 mm
+// 的格子估纸色，照片里浅的部分——人脸、浅色的底——被当成纸，照片被拉白），二值化（黑白）在框里用误差扩散的点（按阈值
 // 切成黑白，照片变成大块的黑）。
 //
 // 写法、坐标系、换算同章框（seals.go）：原图按文件里的方向转正后的全尺寸整数像素，最多 MaxPhotos 个；不写（nil）= 没测过，`[]` =
-// 测过、没有照片，这两种生成的结果一样（和没有这一项时逐字节一样）。框由版面检测器找（[Detector.DetectLayout]，合成时记下了背景
+// 测过、没有照片，这两种生成的结果一样（和没有这一项时逐字节一样）。框由版面检测器找（[AutoDetector.DetectLayout]，合成时记下了背景
 // 白化或二值化、参数里还没有 photos、原图不是 1 位黑白时找一次）。生成时框换到这一步的图上（[Settings.zoneBoxes]，同章框），有框时：
 //   - 纸色（[estimatePaper]）：和框重叠的格子当作"不知道"，由框外四周的纸色一圈圈补上（照片里的颜色不当纸）；
 //   - 背景白化（[whitenRaster]）：框里的像素只按（补上的）纸色各通道归一，不走曲线、不按颜色另算——照片的深浅、颜色不变，只跟着
@@ -20,13 +20,14 @@ import (
 	"slices"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/raster"
 )
 
-// PhotoBox 是一个照片框（settings.photos 的一项）：写法见 [Box]（同章框）。
-type PhotoBox = Box
+// PhotoBox 是一个照片框（settings.photos 的一项）：写法见 [raster.Box]（同章框）。
+type PhotoBox = raster.Box
 
-// MaxPhotos 是照片框的个数上限：M21-3 时 edit_ops 的上限是 4 KiB，30 个擦除框、200 个点的网格、20 个章框和别的各项都写满
-// （坐标 4 位数、带 batch_id）是 3932 字节，照片框一个 38 字节，4 个正好放得下。M22-1 起上限是 32 KiB，M22-3 照片框改成能手画，
+// MaxPhotos 是照片框的个数上限：当初 edit_ops 的上限是 4 KiB，30 个擦除框、200 个点的网格、20 个章框和别的各项都写满
+// （坐标 4 位数、带 batch_id）是 3932 字节，照片框一个 38 字节，4 个正好放得下。现在上限是 32 KiB，照片框也能手画，
 // 放宽到 10 个（找照片也留前 10 个；写满的大小见 seals_test.go 的 TestEditOpsSize）。
 const MaxPhotos = 10
 

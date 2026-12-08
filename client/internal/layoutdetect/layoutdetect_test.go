@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"doclite/client/internal/proxy"
-	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
 // fakeServer 是假的服务端：能力查询、检测接口的回答由测试定，记下各被问了几次、检测问的 what（没设 wantWhat 时应是 seals）。
 type fakeServer struct {
 	caps        func(w http.ResponseWriter) // nil：能找印章（没有照片：M21-3 之前的服务端）
-	detect      func(w http.ResponseWriter, img *imageedit.Raster)
+	detect      func(w http.ResponseWriter, img *raster.Raster)
 	wantWhat    string
 	capsCalls   atomic.Int32
 	detectCalls atomic.Int32
@@ -63,7 +63,7 @@ func (f *fakeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			f.t.Fatalf("送的图不是 JPEG：%v", err)
 		}
 		b := pic.Bounds()
-		f.detect(w, &imageedit.Raster{W: b.Dx(), H: b.Dy()})
+		f.detect(w, &raster.Raster{W: b.Dx(), H: b.Dy()})
 	default:
 		writeJSON(w, 404, map[string]any{"code": "not_found", "message": "没有这个接口"})
 	}
@@ -87,18 +87,18 @@ func setup(t *testing.T, f *fakeServer) (*Detector, *proxy.Jar) {
 	return New(proxy.New("0.9.0", jar, log), log), jar
 }
 
-func page(w, h int) *imageedit.Raster {
-	return &imageedit.Raster{W: w, H: h, Ch: 3, Pix: make([]byte, w*h*3)}
+func page(w, h int) *raster.Raster {
+	return &raster.Raster{W: w, H: h, Ch: 3, Pix: make([]byte, w*h*3)}
 }
 
 // findSeals 只问印章。
-func findSeals(d *Detector, img *imageedit.Raster) ([]imageedit.FoundBox, bool, string) {
-	f := d.DetectLayout(img, imageedit.LayoutWant{Seals: true}).Seals
+func findSeals(d *Detector, img *raster.Raster) ([]raster.FoundBox, bool, string) {
+	f := d.DetectLayout(img, raster.LayoutWant{Seals: true}).Seals
 	return f.Boxes, f.OK, f.Reason
 }
 
-func sealsOK(items ...map[string]any) func(http.ResponseWriter, *imageedit.Raster) {
-	return func(w http.ResponseWriter, img *imageedit.Raster) {
+func sealsOK(items ...map[string]any) func(http.ResponseWriter, *raster.Raster) {
+	return func(w http.ResponseWriter, img *raster.Raster) {
 		writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
 			"seals": map[string]any{"status": "ok", "model": "PP-DocLayoutV3", "items": items}}})
 	}
@@ -110,7 +110,7 @@ func TestDetectFound(t *testing.T) {
 	d, _ := setup(t, f)
 	for range 2 {
 		found, ok, reason := findSeals(d, page(200, 300))
-		if !ok || reason != "" || len(found) != 1 || found[0] != (imageedit.FoundBox{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}) {
+		if !ok || reason != "" || len(found) != 1 || found[0] != (raster.FoundBox{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}) {
 			t.Fatalf("找到 %+v（%v，%q）", found, ok, reason)
 		}
 	}
@@ -123,11 +123,11 @@ func TestDetectFound(t *testing.T) {
 		t.Fatalf("没有章：%+v %v", found, ok)
 	}
 	// 服务端说的宽高和送的不一样（不会，保险起见）：按比例换。
-	f.detect = func(w http.ResponseWriter, img *imageedit.Raster) {
+	f.detect = func(w http.ResponseWriter, img *raster.Raster) {
 		writeJSON(w, 200, map[string]any{"width": img.W * 2, "height": img.H * 2, "results": map[string]any{
 			"seals": map[string]any{"status": "ok", "items": []any{map[string]any{"x": 10, "y": 20, "w": 30, "h": 40, "score": 0.5}}}}})
 	}
-	if found, ok, _ := findSeals(d, page(200, 300)); !ok || found[0] != (imageedit.FoundBox{X: 5, Y: 10, W: 15, H: 20, Score: 0.5}) {
+	if found, ok, _ := findSeals(d, page(200, 300)); !ok || found[0] != (raster.FoundBox{X: 5, Y: 10, W: 15, H: 20, Score: 0.5}) {
 		t.Fatalf("按比例换：%+v", found)
 	}
 }
@@ -137,7 +137,7 @@ func TestDetectUnavailable(t *testing.T) {
 	cases := []struct {
 		name     string
 		caps     func(http.ResponseWriter)
-		detect   func(http.ResponseWriter, *imageedit.Raster)
+		detect   func(http.ResponseWriter, *raster.Raster)
 		reason   string
 		uploaded bool
 	}{
@@ -150,20 +150,20 @@ func TestDetectUnavailable(t *testing.T) {
 			reason: ReasonOldServer},
 		{name: "能力查询 401", caps: func(w http.ResponseWriter) { writeJSON(w, 401, map[string]any{"code": "unauthorized"}) },
 			reason: ReasonNoLogin},
-		{name: "这一项用不了", detect: func(w http.ResponseWriter, img *imageedit.Raster) {
+		{name: "这一项用不了", detect: func(w http.ResponseWriter, img *raster.Raster) {
 			writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
 				"seals": map[string]any{"status": "unavailable", "reason": "模型还在加载", "items": []any{}}}})
 		}, reason: "服务器上找印章用不了：模型还在加载", uploaded: true},
-		{name: "忙", detect: func(w http.ResponseWriter, _ *imageedit.Raster) {
+		{name: "忙", detect: func(w http.ResponseWriter, _ *raster.Raster) {
 			writeJSON(w, 503, map[string]any{"code": "busy", "message": "图像接口正忙"})
 		}, reason: ReasonBusy, uploaded: true},
-		{name: "不收这张图", detect: func(w http.ResponseWriter, _ *imageedit.Raster) {
+		{name: "不收这张图", detect: func(w http.ResponseWriter, _ *raster.Raster) {
 			writeJSON(w, 413, map[string]any{"code": "payload_too_large", "message": "太大了"})
 		}, reason: "服务器不收这张图：太大了", uploaded: true},
-		{name: "检测 401", detect: func(w http.ResponseWriter, _ *imageedit.Raster) {
+		{name: "检测 401", detect: func(w http.ResponseWriter, _ *raster.Raster) {
 			writeJSON(w, 401, map[string]any{"code": "unauthorized"})
 		}, reason: ReasonNoLogin, uploaded: true},
-		{name: "服务端出错", detect: func(w http.ResponseWriter, _ *imageedit.Raster) {
+		{name: "服务端出错", detect: func(w http.ResponseWriter, _ *raster.Raster) {
 			writeJSON(w, 500, map[string]any{"code": "internal"})
 		}, reason: "服务器没能找印章（HTTP 500）", uploaded: true},
 	}
@@ -251,7 +251,7 @@ func TestDetectNoSession(t *testing.T) {
 // 服务端一直不回答：到时限算超时。
 func TestDetectTimeout(t *testing.T) {
 	release := make(chan struct{})
-	f := &fakeServer{detect: func(w http.ResponseWriter, _ *imageedit.Raster) {
+	f := &fakeServer{detect: func(w http.ResponseWriter, _ *raster.Raster) {
 		<-release
 		writeJSON(w, 200, map[string]any{})
 	}}
@@ -272,8 +272,8 @@ func layoutCaps(w http.ResponseWriter) {
 // 找照片（M21-3）：章和照片一起要时一个请求（what=seals,photos），各给各的；只要照片时 what=photos；能力里没有照片（旧服务端）时
 // 不问照片（问了整个请求 400），印章照样找；照片用不了时只有照片测不了。
 func TestDetectPhotos(t *testing.T) {
-	both := imageedit.LayoutWant{Seals: true, Photos: true}
-	f := &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *imageedit.Raster) {
+	both := raster.LayoutWant{Seals: true, Photos: true}
+	f := &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *raster.Raster) {
 		writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
 			"seals":  map[string]any{"status": "ok", "items": []any{}},
 			"photos": map[string]any{"status": "ok", "items": []any{map[string]any{"x": 10, "y": 20, "w": 30, "h": 40, "score": 0.9}}}}})
@@ -281,11 +281,11 @@ func TestDetectPhotos(t *testing.T) {
 	d, _ := setup(t, f)
 	r := d.DetectLayout(page(200, 300), both)
 	if !r.Seals.OK || r.Seals.Boxes == nil || len(r.Seals.Boxes) != 0 || !r.Photos.OK ||
-		!reflect.DeepEqual(r.Photos.Boxes, []imageedit.FoundBox{{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}}) || f.detectCalls.Load() != 1 {
+		!reflect.DeepEqual(r.Photos.Boxes, []raster.FoundBox{{X: 10, Y: 20, W: 30, H: 40, Score: 0.9}}) || f.detectCalls.Load() != 1 {
 		t.Fatalf("一起找：%+v，检测 %d 次", r, f.detectCalls.Load())
 	}
 	f.wantWhat = "photos"
-	if r := d.DetectLayout(page(200, 300), imageedit.LayoutWant{Photos: true}); !r.Photos.OK || r.Seals.OK || len(r.Photos.Boxes) != 1 {
+	if r := d.DetectLayout(page(200, 300), raster.LayoutWant{Photos: true}); !r.Photos.OK || r.Seals.OK || len(r.Photos.Boxes) != 1 {
 		t.Fatalf("只找照片：%+v", r)
 	}
 
@@ -296,7 +296,7 @@ func TestDetectPhotos(t *testing.T) {
 	if !r.Seals.OK || len(r.Seals.Boxes) != 1 || r.Photos.OK || r.Photos.Reason != ReasonNoPhotos || f.detectCalls.Load() != 1 {
 		t.Fatalf("旧服务端：%+v", r)
 	}
-	if r := d.DetectLayout(page(100, 100), imageedit.LayoutWant{Photos: true}); r.Photos.OK || f.detectCalls.Load() != 1 {
+	if r := d.DetectLayout(page(100, 100), raster.LayoutWant{Photos: true}); r.Photos.OK || f.detectCalls.Load() != 1 {
 		t.Fatalf("旧服务端只要照片时不传图：%+v，检测 %d 次", r, f.detectCalls.Load())
 	}
 
@@ -309,7 +309,7 @@ func TestDetectPhotos(t *testing.T) {
 	if r := d.DetectLayout(page(100, 100), both); !r.Seals.OK || r.Photos.OK || r.Photos.Reason != "服务器上找照片用不了：没有版面模型文件" {
 		t.Fatalf("照片用不了：%+v", r)
 	}
-	f = &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *imageedit.Raster) {
+	f = &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *raster.Raster) {
 		writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
 			"seals":  map[string]any{"status": "ok", "items": []any{}},
 			"photos": map[string]any{"status": "unavailable", "reason": "模型还在加载", "items": []any{}}}})
@@ -319,7 +319,7 @@ func TestDetectPhotos(t *testing.T) {
 		t.Fatalf("这一项用不了：%+v", r)
 	}
 	// 服务器正忙：两样都测不了。
-	f.detect = func(w http.ResponseWriter, _ *imageedit.Raster) { writeJSON(w, 503, map[string]any{"code": "busy"}) }
+	f.detect = func(w http.ResponseWriter, _ *raster.Raster) { writeJSON(w, 503, map[string]any{"code": "busy"}) }
 	if r := d.DetectLayout(page(100, 100), both); r.Seals.OK || r.Photos.OK || r.Seals.Reason != ReasonBusy ||
 		r.Photos.Reason != "服务器正忙，这次没找照片（稍后再试）" {
 		t.Fatalf("忙（各说各的）：%+v", r)
@@ -332,7 +332,7 @@ func TestNetFailRemembered(t *testing.T) {
 	var hang atomic.Bool
 	hang.Store(true)
 	release := make(chan struct{})
-	f := &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *imageedit.Raster) {
+	f := &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *raster.Raster) {
 		if hang.Load() {
 			<-release // 卡住，直到测试放走
 		}
@@ -346,12 +346,12 @@ func TestNetFailRemembered(t *testing.T) {
 		}
 	})
 	d.timeout = 100 * time.Millisecond
-	both := imageedit.LayoutWant{Seals: true, Photos: true}
+	both := raster.LayoutWant{Seals: true, Photos: true}
 	if r := d.DetectLayout(page(50, 50), both); r.Seals.Reason != ReasonTimeout || r.Photos.Reason != "找照片超时（15 秒），这次没找" {
 		t.Fatalf("超时：%+v", r)
 	}
 	calls := f.detectCalls.Load()
-	if r := d.DetectLayout(page(50, 50), imageedit.LayoutWant{Photos: true}); r.Photos.OK ||
+	if r := d.DetectLayout(page(50, 50), raster.LayoutWant{Photos: true}); r.Photos.OK ||
 		r.Photos.Reason != "找照片超时（15 秒），这次没找" || f.detectCalls.Load() != calls {
 		t.Fatalf("记着超时时不该再发请求：%+v，检测 %d 次", r, f.detectCalls.Load()-calls)
 	}
@@ -371,11 +371,11 @@ func TestNetFailRemembered(t *testing.T) {
 	d2, jar := setup(t, f2)
 	jar.Reset(url)
 	jar.Apply(url, []string{"doclite_session=abc; Path=/"}, time.Now())
-	first := d2.DetectLayout(page(50, 50), imageedit.LayoutWant{Seals: true}).Seals.Reason
+	first := d2.DetectLayout(page(50, 50), raster.LayoutWant{Seals: true}).Seals.Reason
 	if !strings.HasPrefix(first, "连不上服务器，不能找印章：") || d2.failed(url) == "" {
 		t.Fatalf("连不上：%q", first)
 	}
-	if r := d2.DetectLayout(page(50, 50), imageedit.LayoutWant{Photos: true}); !strings.HasPrefix(r.Photos.Reason, "连不上服务器，不能找照片：") {
+	if r := d2.DetectLayout(page(50, 50), raster.LayoutWant{Photos: true}); !strings.HasPrefix(r.Photos.Reason, "连不上服务器，不能找照片：") {
 		t.Fatalf("记着的原因按照片说：%q", r.Photos.Reason)
 	}
 	d2.Forget()

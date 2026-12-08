@@ -97,7 +97,7 @@ func (p *Plan) channels() int {
 // 的缓冲，转正后的那一份）+ 下一级；×2 是 Go 的垃圾回收留的余量（堆涨到存活数据的两倍才回收）和解码器读条带时
 // 缓冲逐步变大留下的旧缓冲。实测 200 MB 的无压缩 RGB TIFF（7016×9921）进程峰值约 950 MB，估算约 990 MB。
 func (p *Plan) estimate() int64 {
-	decoded, raw := p.src.DecodeBytes()
+	decoded, raw := p.src.DecodeSizes()
 	level0 := pixels(p.info) * int64(p.channels())
 	return 2*(decoded+max(raw, level0)+level0/4) + 16<<20
 }

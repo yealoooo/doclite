@@ -8,12 +8,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
 // blurBox 是测试用的模糊（3×3 平均做两遍，约 σ 1.15 像素），模拟扫描的模糊。
-func blurBox(r *Raster) *Raster {
+func blurBox(r *raster.Raster) *raster.Raster {
 	for range 2 {
-		out := newRaster(r.W, r.H, r.Ch)
+		out := raster.New(r.W, r.H, r.Ch)
 		for y := 0; y < r.H; y++ {
 			for x := 0; x < r.W; x++ {
 				for c := 0; c < r.Ch; c++ {
@@ -39,18 +42,18 @@ func blurBox(r *Raster) *Raster {
 func TestSharpen(t *testing.T) {
 	rng := rand.New(rand.NewSource(5))
 	// 灰度：纸 235 加 ±3 的颗粒，左边一条粗竖笔（宽 10）、右边一条细横笔（高 2），都是 30，模糊过。
-	g := newRaster(120, 600, 1)
+	g := raster.New(120, 600, 1)
 	for i := range g.Pix {
 		g.Pix[i] = byte(235 + rng.Intn(7) - 3)
 	}
-	rect(g, 30, 20, 40, 580, 30)
-	rect(g, 60, 300, 110, 302, 30)
+	testkit.Rect(g, 30, 20, 40, 580, 30)
+	testkit.Rect(g, 60, 300, 110, 302, 30)
 	g = blurBox(g)
 	paperMax := 0
 	for _, v := range g.Pix {
 		paperMax = max(paperMax, int(v))
 	}
-	grad := func(r *Raster) int { // 粗笔左边的最大台阶
+	grad := func(r *raster.Raster) int { // 粗笔左边的最大台阶
 		best := 0
 		for x := 20; x < 35; x++ {
 			best = max(best, int(px(r, x, 200, 0))-int(px(r, x+1, 200, 0)))
@@ -75,8 +78,8 @@ func TestSharpen(t *testing.T) {
 	}
 
 	// 彩色：黄纸上的红章（模糊过），锐化后每个像素 R−G、G−B 不变（没碰到 0、255 时）。
-	c := plain(80, 80, 240, 228, 190)
-	rect(c, 20, 20, 60, 60, 205, 40, 50)
+	c := testkit.Plain(80, 80, 240, 228, 190)
+	testkit.Rect(c, 20, 20, 60, 60, 205, 40, 50)
 	c = blurBox(c)
 	s := sharpen(c, false, "large", 300, 1)
 	changed := 0
@@ -106,13 +109,13 @@ func TestSharpen(t *testing.T) {
 	}
 
 	// 1 位黑白的原图不锐化：纠斜后边上有灰色，开不开二值化，开了锐化结果都一样。
-	path := filepath.Join(samplesDir, "bmp-1bit.bmp")
+	path := filepath.Join(testkit.SamplesDir, "bmp-1bit.bmp")
 	for _, st := range []Settings{{Deskew: &Deskew{Angle: 3}}, {Deskew: &Deskew{Angle: 3}, Binarize: &Binarize{Threshold: 100}}} {
 		p0, err := plainEnv.Generate(context.Background(), path, st, GenerateOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		st.Sharpen = level("large")
+		st.Sharpen = testkit.Ptr("large")
 		p1, err := plainEnv.Generate(context.Background(), path, st, GenerateOptions{})
 		if err != nil {
 			t.Fatal(err)
@@ -129,13 +132,13 @@ func TestSharpenWhiteEdge(t *testing.T) {
 	for _, noise := range []int{0, 3} {
 		for _, paper := range []int{235, 220, 200} {
 			rng := rand.New(rand.NewSource(1))
-			g := newRaster(400, 200, 1)
+			g := raster.New(400, 200, 1)
 			for i := range g.Pix {
 				g.Pix[i] = byte(paper + rng.Intn(2*noise+1) - noise)
 			}
-			rect(g, 60, 40, 64, 160, 30) // 一条竖笔
+			testkit.Rect(g, 60, 40, 64, 160, 30) // 一条竖笔
 			g = blurBox(g)
-			rect(g, 200, 0, 400, 200, 255) // 右半涂白（在扫描的模糊之后，框边是硬的）
+			testkit.Rect(g, 200, 0, 400, 200, 255) // 右半涂白（在扫描的模糊之后，框边是硬的）
 			s := sharpen(g, false, "large", 600, 1)
 			for x := 197; x <= 199; x++ {
 				d := 0
@@ -159,7 +162,7 @@ func TestSharpenWhiteEdge(t *testing.T) {
 func TestSharpenSigma(t *testing.T) {
 	for name, lv := range sharpenLevels {
 		for _, dpi := range []int{0, 200, 300, 600} {
-			want := int(math.Round(lv.sigmaMM * pxPerMM(dpi, 0.5) * 16))
+			want := int(math.Round(lv.sigmaMM * PxPerMM(dpi, 0.5) * 16))
 			if got := sharpenSigma16(lv, dpi, 0.5); got != want {
 				t.Errorf("%s %d dpi：σ×16 = %d，应为 %d", name, dpi, got, want)
 			}
@@ -171,11 +174,11 @@ func TestSharpenSigma(t *testing.T) {
 		}
 	}
 	rng := rand.New(rand.NewSource(2))
-	g := newRaster(200, 200, 1)
+	g := raster.New(200, 200, 1)
 	for i := range g.Pix {
 		g.Pix[i] = byte(235 + rng.Intn(5) - 2)
 	}
-	rect(g, 50, 50, 54, 150, 30)
+	testkit.Rect(g, 50, 50, 54, 150, 30)
 	g = blurBox(g)
 	for _, lv := range []string{"small", "medium", "large"} {
 		if s := sharpen(g, false, lv, 72, 1); bytes.Equal(s.Pix, g.Pix) {
@@ -194,12 +197,12 @@ func TestSharpenNarrow(t *testing.T) {
 	const pad = 12 // ≥ 600 dpi 时 large 的半径 10
 	for w := 3; w <= 24; w++ {
 		for _, ch := range []int{1, 3} {
-			g := newRaster(w, 150, ch)
+			g := raster.New(w, 150, ch)
 			for i := range g.Pix {
 				g.Pix[i] = byte(200 + rng.Intn(40))
 			}
-			rect(g, w/3, 20, w/3+1, 130, 40)
-			wide := newRaster(w+2*pad, g.H, ch)
+			testkit.Rect(g, w/3, 20, w/3+1, 130, 40)
+			wide := raster.New(w+2*pad, g.H, ch)
 			for y := 0; y < g.H; y++ {
 				for x := 0; x < wide.W; x++ {
 					sx := min(max(x-pad, 0), w-1)
@@ -214,7 +217,7 @@ func TestSharpenNarrow(t *testing.T) {
 					}
 				}
 				if ch == 3 {
-					in := &Raster{W: g.W, H: g.H, Ch: 3, Pix: bytes.Clone(g.Pix)}
+					in := &raster.Raster{W: g.W, H: g.H, Ch: 3, Pix: bytes.Clone(g.Pix)}
 					if o := sharpen(in, true, lv, 600, 1); o != in || !bytes.Equal(o.Pix, s.Pix) {
 						t.Fatalf("宽 %d、%s：彩色就地改和写新图不一样", w, lv)
 					}
@@ -226,8 +229,8 @@ func TestSharpenNarrow(t *testing.T) {
 
 // 锐化的档算在 Same 里、写进 edit_ops（解析、校验见 TestParseSettings）。
 func TestSharpenSame(t *testing.T) {
-	st := Settings{Sharpen: level("small")}
-	if Same(st, Settings{}) || !Same(st, st.Clone()) || Same(st, Settings{Sharpen: level("large")}) {
+	st := Settings{Sharpen: testkit.Ptr("small")}
+	if Same(st, Settings{}) || !Same(st, st.Clone()) || Same(st, Settings{Sharpen: testkit.Ptr("large")}) {
 		t.Fatal("Same 应当比锐化的档")
 	}
 	if ops, _ := EditOps(st, nil, ""); !bytes.Contains(ops, []byte(`"sharpen":"small"`)) {

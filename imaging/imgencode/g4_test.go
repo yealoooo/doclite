@@ -1,4 +1,4 @@
-package imageedit
+package imgencode
 
 import (
 	"bytes"
@@ -11,6 +11,8 @@ import (
 
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/imgdecode"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
 // G4 往返：自己的编码器编、x/image/ccitt 的解码器解，逐像素一样。随机图（各种游程，含超过 2560 的）、全白、全黑、细线、
@@ -28,7 +30,7 @@ func TestG4RoundTrip(t *testing.T) {
 	sizes := []size{{1, 1}, {1, 9}, {7, 3}, {33, 17}, {255, 40}, {6000, 5}}
 	for name, f := range gen {
 		for _, s := range sizes {
-			r := newRaster(s.w, s.h, 1)
+			r := raster.New(s.w, s.h, 1)
 			for y := 0; y < s.h; y++ {
 				for x := 0; x < s.w; x++ {
 					if !f(x, y) {
@@ -40,7 +42,7 @@ func TestG4RoundTrip(t *testing.T) {
 		}
 	}
 	// 游程长度 0–5200 的黑、白各一遍（覆盖每个结尾码、组合码和扩展组合码），上下两行错开（通过、垂直、水平模式都有）。
-	r := newRaster(5300, 3, 1)
+	r := raster.New(5300, 3, 1)
 	for i := range r.Pix {
 		r.Pix[i] = 255
 	}
@@ -61,7 +63,7 @@ func TestG4RoundTrip(t *testing.T) {
 	}
 	checkG4(t, "runs", r)
 	for n := 0; n < 2700; n += 37 {
-		row := newRaster(5300, 1, 1)
+		row := raster.New(5300, 1, 1)
 		for i := range row.Pix {
 			row.Pix[i] = 255
 		}
@@ -72,7 +74,7 @@ func TestG4RoundTrip(t *testing.T) {
 	}
 }
 
-func checkG4(t *testing.T, name string, r *Raster) {
+func checkG4(t *testing.T, name string, r *raster.Raster) {
 	t.Helper()
 	data := encodeG4(r)
 	got := image.NewGray(image.Rect(0, 0, r.W, r.H))
@@ -98,13 +100,15 @@ func checkG4(t *testing.T, name string, r *Raster) {
 // 黑白的结果存成 1 位 TIFF G4：文件头读出 bw、1 位，imgdecode、切块都能解，像素和生成的一样；参数照 BRIDGE（一个条带、
 // T6Options 0、WhiteIsZero、FillOrder 1、DPI）。
 func TestG4TIFF(t *testing.T) {
-	r := newRaster(301, 207, 1)
+	r := raster.New(301, 207, 1)
 	for i := range r.Pix {
 		r.Pix[i] = 255
 	}
-	textPage(r, 10, 10, 280, 180, 3)
-	threshold(r)
-	data, err := Encode(r, Output{Format: imagehdr.TIFF, Gray: true, Bilevel: true}, 300, Meta{})
+	testkit.TextPage(r, 10, 10, 280, 180, 3)
+	for i, v := range r.Pix {
+		r.Pix[i] = 255 * (v / 128) // 只有黑白
+	}
+	data, err := Encode(r, Output{Format: imagehdr.TIFF, Gray: true, Bilevel: true}, 300, imgdecode.Meta{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,13 +120,16 @@ func TestG4TIFF(t *testing.T) {
 		info.DPI != 300 || info.Orientation != 1 {
 		t.Fatalf("文件头 %+v", info)
 	}
-	d := readTIFFTags(t, data)
+	d, _, next := testkit.TIFFTags(t, data)
+	if next != 0 {
+		t.Fatalf("IFD0 后面还有 IFD（%d）", next)
+	}
 	for tag, want := range map[uint16]uint32{259: 4, 262: 0, 266: 1, 258: 1, 277: 1, 278: 207, 293: 0, 296: 2} {
 		if d[tag] != want {
 			t.Errorf("标签 %d = %d，应为 %d", tag, d[tag], want)
 		}
 	}
-	path := writeTemp(t, data)
+	path := testkit.WriteTemp(t, data)
 	src, err := imgdecode.Open(path, 0)
 	if err != nil {
 		t.Fatal(err)

@@ -13,6 +13,7 @@ import (
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/infer"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
 // initEngine 建修图的进程级默认（M19-1，internal/editenv）：memory 是整个进程共用的内存预算（封面、切块、修图），修图用的
@@ -45,7 +46,7 @@ func (r *smokeRun) checkModels() (any, error) {
 	if err := m.Warm(); err != nil {
 		return nil, err
 	}
-	page := &imageedit.Raster{W: 300, H: 400, Ch: 1, Pix: bytes.Repeat([]byte{240}, 300*400)}
+	page := &raster.Raster{W: 300, H: 400, Ch: 1, Pix: bytes.Repeat([]byte{240}, 300*400)}
 	rot, conf, ok := m.Orient(page)
 	if !ok {
 		return nil, errors.New("方向模型没有跑出结果")

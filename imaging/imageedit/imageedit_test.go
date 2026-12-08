@@ -3,24 +3,19 @@ package imageedit
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"image"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"runtime"
-	"strconv"
-	"strings"
 	"testing"
 
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/imgdecode"
+	"doclite/imaging/internal/testkit"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
-
-// 样本目录（imaging/testdata/samples，清单见它的 README.md）。
-const samplesDir = "../testdata/samples"
 
 // testEnv 是测试用的运行环境：内存预算 1.5 GiB（同客户端），像素上限同上传；m 为 nil 时没有模型。
 func testEnv(m Models, log *slog.Logger) *Env {
@@ -30,25 +25,12 @@ func testEnv(m Models, log *slog.Logger) *Env {
 // plainEnv 是没有模型的运行环境。
 var plainEnv = testEnv(nil, nil)
 
-// gradient 是一张 w×h 的测试图，每个像素的值各不相同（按位置算），用来核对像素搬到了哪里。
-func gradient(w, h, ch int) *Raster {
-	r := newRaster(w, h, ch)
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			for c := 0; c < ch; c++ {
-				r.Pix[(y*w+x)*ch+c] = byte(y*w + x + c*7)
-			}
-		}
-	}
-	return r
-}
-
-func px(r *Raster, x, y, c int) byte { return r.Pix[(y*r.W+x)*r.Ch+c] }
+func px(r *raster.Raster, x, y, c int) byte { return r.Pix[(y*r.W+x)*r.Ch+c] }
 
 // 几何：旋转后的尺寸和像素位置（顺时针）、转四次回到原样；纠斜不改尺寸、转出去的角补白；裁剪的坐标
 // （裁掉、涂白、按比例换算到预览图上），裁剪框要在旋转、纠斜之后的图内。
 func TestGeometry(t *testing.T) {
-	src := gradient(5, 3, 3)
+	src := testkit.Gradient(5, 3, 3)
 	for _, tc := range []struct {
 		deg    int
 		w, h   int
@@ -90,7 +72,7 @@ func TestGeometry(t *testing.T) {
 	}
 
 	// 纠斜：全黑的图转 10°，尺寸不变，四个角补白，中间仍是黑的；正数是顺时针（右边往下）。
-	black := newRaster(200, 100, 1)
+	black := raster.New(200, 100, 1)
 	d := deskew(black, 10)
 	if d.W != 200 || d.H != 100 {
 		t.Fatalf("纠斜后 %d×%d，应不变", d.W, d.H)
@@ -104,14 +86,14 @@ func TestGeometry(t *testing.T) {
 		t.Fatal("纠斜后中间应仍是黑的")
 	}
 	// 一条横线（第 50 行）顺时针转 5°：右边那头往下、左边往上。
-	line := newRaster(200, 101, 1)
+	line := raster.New(200, 101, 1)
 	for i := range line.Pix {
 		line.Pix[i] = 255
 	}
 	for x := 0; x < 200; x++ {
 		line.Pix[50*200+x] = 0
 	}
-	darkest := func(r *Raster, x int) int {
+	darkest := func(r *raster.Raster, x int) int {
 		best, by := 256, -1
 		for y := 0; y < r.H; y++ {
 			if v := int(px(r, x, y, 0)); v < best {
@@ -150,7 +132,7 @@ func TestGeometry(t *testing.T) {
 	if filled.W != 3 || filled.H != 5 || px(filled, 0, 0, 0) != 255 || px(filled, 1, 2, 0) != px(rot, 1, 2, 0) {
 		t.Fatal("涂白应尺寸不变、框外白、框内不变")
 	}
-	if !bytes.Equal(src.Pix, gradient(5, 3, 3).Pix) {
+	if !bytes.Equal(src.Pix, testkit.Gradient(5, 3, 3).Pix) {
 		t.Fatal("Render 不能改动输入")
 	}
 	// 框超出旋转之后的图（3×5）。
@@ -162,10 +144,10 @@ func TestGeometry(t *testing.T) {
 	}
 
 	// 预览：A4 300 DPI 缩到长边 2400；全尺寸的框按比例换算到预览图（左上下整、右下上整）。
-	if w, h := PreviewSize(2480, 3508, 2400); w != 1697 || h != 2400 {
+	if w, h := previewSize(2480, 3508, 2400); w != 1697 || h != 2400 {
 		t.Fatalf("PreviewSize = %d×%d", w, h)
 	}
-	if w, h := PreviewSize(800, 600, 2400); w != 800 || h != 600 {
+	if w, h := previewSize(800, 600, 2400); w != 800 || h != 600 {
 		t.Fatal("小图不放大")
 	}
 	x0, y0, x1, y1 := scaleRect(&Crop{X: 101, Y: 201, W: 300, H: 400}, 500, 1000, 1000, 2000)
@@ -173,89 +155,9 @@ func TestGeometry(t *testing.T) {
 		t.Fatalf("换算到预览图的框 (%d,%d)-(%d,%d)", x0, y0, x1, y1)
 	}
 	// 缩小：按面积取平均，2×2 变 1×1 是四个的平均。
-	sq := &Raster{W: 2, H: 2, Ch: 1, Pix: []byte{0, 100, 200, 255}}
-	if s := downscale(sq, 1, 1); s.Pix[0] != 139 {
+	sq := &raster.Raster{W: 2, H: 2, Ch: 1, Pix: []byte{0, 100, 200, 255}}
+	if s := raster.Downscale(sq, 1, 1); s.Pix[0] != 139 {
 		t.Fatalf("缩小后 %d，应为 139", s.Pix[0])
-	}
-}
-
-// 参数（requirements 5.12）：合法的解析出来、规整（空的 erase、0 的 adjust、位移全是 0 的 dewarp、false 的 grayscale、spine 和
-// null 不写）后写成 edit_ops；不认识的键、超出范围的值、个数超了是 invalid_settings；不认识的键列得出来（UnknownSettingsKeys）。
-func TestParseSettings(t *testing.T) {
-	const engine = `{"engine":"doclite-client/3","settings":`
-	for _, tc := range []struct{ raw, settings string }{
-		{`{"rotate":90,"deskew":{"angle":-3.2,"auto":true},"crop":{"x":120,"y":80,"w":4700,"h":6850,"mode":"cut","auto":true},` +
-			`"despeckle":null,"whiten":null,"binarize":null}`,
-			`{"rotate":90,"deskew":{"angle":-3.2,"auto":true},"crop":{"x":120,"y":80,"w":4700,"h":6850,"mode":"cut","auto":true}}`},
-		{`{"despeckle":"small","whiten":"large","seal":"medium","text_enhance":"small","binarize":{"threshold":0}}`,
-			`{"rotate":0,"despeckle":"small","whiten":"large","seal":"medium","text_enhance":"small","binarize":{"threshold":0}}`},
-		{`{"rotate":0,"sharpen":"medium"}`, `{"rotate":0,"sharpen":"medium"}`},
-		{`{"rotate":90,"erase":[{"x":150,"y":900,"w":260,"h":260,"auto":true},{"x":3100,"y":5200,"w":400,"h":120}],` +
-			`"adjust":{"brightness":10,"contrast":20},"grayscale":true}`,
-			`{"rotate":90,"erase":[{"x":150,"y":900,"w":260,"h":260,"auto":true},{"x":3100,"y":5200,"w":400,"h":120}],` +
-				`"adjust":{"brightness":10,"contrast":20},"grayscale":true}`},
-		{`{"rotate":90,"deskew":{"angle":-3.2},"dewarp":{"cols":3,"rows":2,"dy":[40,0,-12,25,0,-30]},` +
-			`"crop":{"x":1,"y":2,"w":3,"h":4,"mode":"fill"},"spine":true}`,
-			`{"rotate":90,"deskew":{"angle":-3.2},"dewarp":{"cols":3,"rows":2,"dy":[40,0,-12,25,0,-30]},` +
-				`"crop":{"x":1,"y":2,"w":3,"h":4,"mode":"fill"},"spine":true}`},
-		{`{"erase":[],"adjust":{"brightness":0,"contrast":0},"grayscale":false}`, `{"rotate":0}`},
-		{`{"dewarp":{"cols":2,"rows":2,"dy":[0,0,0,0]},"spine":false}`, `{"rotate":0}`},
-		{`{"dewarp":null,"spine":null}`, `{"rotate":0}`},
-	} {
-		st, err := ParseSettings(json.RawMessage(tc.raw))
-		if err != nil {
-			t.Errorf("%.60s：%v", tc.raw, err)
-			continue
-		}
-		if ops, _ := EditOps(st, nil, ""); string(ops) != engine+tc.settings+"}" {
-			t.Errorf("%.60s：edit_ops = %s", tc.raw, ops)
-		}
-	}
-	if ops, _ := EditOps(Settings{}, nil, "0199c3aa-0000-7000-8000-000000000001"); string(ops) !=
-		engine+`{"rotate":0},"batch_id":"0199c3aa-0000-7000-8000-000000000001"}` {
-		t.Errorf("带 batch_id 的 edit_ops = %s", ops)
-	}
-
-	grid := func(cols, rows, n int, v string) string {
-		return `{"dewarp":{"cols":` + strconv.Itoa(cols) + `,"rows":` + strconv.Itoa(rows) + `,"dy":[` +
-			strings.TrimSuffix(strings.Repeat(v+",", n), ",") + `]}}`
-	}
-	for _, raw := range []string{
-		`null`, `{"rotate":45}`, `{"deskew":{"angle":15.5}}`,
-		`{"crop":{"x":0,"y":0,"w":0,"h":10,"mode":"cut"}}`, `{"crop":{"x":0,"y":0,"w":5,"h":10,"mode":"trim"}}`,
-		`{"rotate":0,"sharpen":true}`, `{"sharpen":"huge"}`, `{"despeckle":"huge"}`, `{"whiten":"Medium"}`, `{"seal":"max"}`,
-		`{"text_enhance":"max"}`, `{"binarize":{"threshold":256}}`, `{"binarize":{"t":0}}`,
-		`{"erase":[` + strings.Repeat(`{"x":0,"y":0,"w":1,"h":1},`, MaxErase) + `{"x":0,"y":0,"w":1,"h":1}]}`,
-		`{"erase":[{"x":0,"y":0,"w":0,"h":1}]}`, `{"erase":[{"x":-1,"y":0,"w":5,"h":1}]}`, `{"erase":{"x":0}}`,
-		`{"adjust":{"brightness":101,"contrast":0}}`, `{"adjust":{"brightness":0,"contrast":-101}}`,
-		`{"adjust":{"brightness":1.5,"contrast":0}}`, `{"adjust":{"gamma":1}}`, `{"grayscale":1}`,
-		grid(1, 2, 2, "0"), grid(26, 2, 52, "1"), grid(2, 26, 52, "1"), grid(15, 14, 210, "1"), grid(3, 2, 5, "1"),
-		grid(2, 2, 4, "1001"), grid(2, 2, 4, "-1001"), grid(2, 2, 4, "1.5"), `{"dewarp":{"cols":2,"rows":2}}`,
-		`{"dewarp":{"cols":2,"rows":2,"dy":[1,2,3,4],"auto":true}}`, `{"spine":1}`, `{"spine":"true"}`,
-	} {
-		_, err := ParseSettings(json.RawMessage(raw))
-		var e *Error
-		if !errors.As(err, &e) || e.Code != CodeInvalidSettings {
-			t.Errorf("%.70s：%v，应为 invalid_settings", raw, err)
-		}
-	}
-
-	// UnknownSettingsKeys：列出 ParseSettings 不认识的键（顶层的、里面的带路径），排序、去重；大小写同 encoding/json；
-	// 认识的、不是合法 JSON 的是 nil。
-	for raw, want := range map[string]string{
-		`{"rotate":90,"Deskew":{"angle":1},"crop":{"x":1,"y":1,"w":2,"h":2,"mode":"cut"},"seals":[]}`:         "",
-		`{"rotate":90,"zoom":2,"blur":"x","crop":{"x":1,"y":1,"w":2,"h":2,"mode":"cut","rotation":3}}`:        "blur crop.rotation zoom",
-		`{"erase":[{"x":1,"y":1,"w":2,"h":2,"z":1},{"x":1,"y":1,"w":2,"h":2,"z":2}],"seals":[{"x":1,"r":2}]}`: "erase[].z seals[].r",
-		`{"binarize":{"t":0},"dewarp":{"cols":2,"rows":2,"dy":[0,0,0,0],"k":1},"adjust":5}`:                   "binarize.t dewarp.k",
-		`{"rotate":`: "",
-		`[1,2]`:      "",
-	} {
-		if got := strings.Join(UnknownSettingsKeys(json.RawMessage(raw)), " "); got != want {
-			t.Errorf("%s：不认识的键 %q，应为 %q", raw, got, want)
-		}
-		if _, err := ParseSettings(json.RawMessage(raw)); want != "" && err == nil {
-			t.Errorf("%s：ParseSettings 应当拒绝", raw)
-		}
 	}
 }
 
@@ -272,7 +174,7 @@ func TestOutput(t *testing.T) {
 		{"jpeg-cmyk.jpg", imagehdr.JPEG, imagehdr.ColorColor},    // CMYK → RGB
 		{"tiff-lzw-rgb.tif", imagehdr.TIFF, imagehdr.ColorColor}, // TIFF → TIFF（Deflate）
 		{"tiff-none-gray8.tif", imagehdr.TIFF, imagehdr.ColorGray},
-		{"tiff-g4-1bit.tif", imagehdr.TIFF, imagehdr.ColorBW}, // 1 位 → 1 位 TIFF G4（M14）
+		{"tiff-g4-1bit.tif", imagehdr.TIFF, imagehdr.ColorBW}, // 1 位 → 1 位 TIFF G4
 		{"png-1bit.png", imagehdr.TIFF, imagehdr.ColorBW},
 		{"bmp-1bit.bmp", imagehdr.TIFF, imagehdr.ColorBW},
 		{"png-alpha.png", imagehdr.PNG, imagehdr.ColorColor}, // 透明铺白
@@ -281,7 +183,7 @@ func TestOutput(t *testing.T) {
 		{"gif-single.gif", imagehdr.PNG, imagehdr.ColorColor}, // 没有 DPI
 		{"webp-lossy-alpha.webp", imagehdr.PNG, imagehdr.ColorColor},
 	} {
-		path := filepath.Join(samplesDir, tc.file)
+		path := filepath.Join(testkit.SamplesDir, tc.file)
 		src, err := plainEnv.Open(path)
 		if err != nil {
 			t.Fatalf("%s：%v", tc.file, err)
@@ -312,7 +214,7 @@ func TestOutput(t *testing.T) {
 		if b := cover.Bounds(); b.Dx() != h/2 || b.Dy() != w/2 {
 			t.Errorf("%s：给封面的图 %v", tc.file, b)
 		}
-		dec, err := imgdecode.Open(writeTemp(t, p.Data), 0)
+		dec, err := imgdecode.Open(testkit.WriteTemp(t, p.Data), 0)
 		if err == nil {
 			_, err = dec.Decode(context.Background())
 		}
@@ -324,12 +226,12 @@ func TestOutput(t *testing.T) {
 
 // 1 位黑白的原图纠斜后仍是纯黑白（边上的灰色重新阈值）。
 func TestBilevelStaysBilevel(t *testing.T) {
-	p, err := plainEnv.Generate(context.Background(), filepath.Join(samplesDir, "bmp-1bit.bmp"),
+	p, err := plainEnv.Generate(context.Background(), filepath.Join(testkit.SamplesDir, "bmp-1bit.bmp"),
 		Settings{Deskew: &Deskew{Angle: 7}}, GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := imgdecode.Open(writeTemp(t, p.Data), 0)
+	src, err := imgdecode.Open(testkit.WriteTemp(t, p.Data), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -352,7 +254,7 @@ func TestBilevelStaysBilevel(t *testing.T) {
 func TestDeterministic(t *testing.T) {
 	st := Settings{Rotate: 270, Deskew: &Deskew{Angle: -3.2}, Crop: &Crop{X: 30, Y: 40, W: 500, H: 300, Mode: CropFill}}
 	for _, f := range []string{"jpeg-exif6.jpg", "tiff-lzw-rgb.tif", "bmp-1bit.bmp"} {
-		path := filepath.Join(samplesDir, f)
+		path := filepath.Join(testkit.SamplesDir, f)
 		s := st
 		if f == "bmp-1bit.bmp" {
 			s.Crop = &Crop{X: 2, Y: 3, W: 20, H: 30, Mode: CropFill}
@@ -369,7 +271,7 @@ func TestDeterministic(t *testing.T) {
 			t.Fatalf("%s：两次生成的结果不一样", f)
 		}
 	}
-	pv, err := plainEnv.LoadPreview(context.Background(), filepath.Join(samplesDir, "jpeg-exif6.jpg"), 800)
+	pv, err := plainEnv.LoadPreview(context.Background(), filepath.Join(testkit.SamplesDir, "jpeg-exif6.jpg"), 800)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,26 +288,17 @@ func TestDeterministic(t *testing.T) {
 	}
 }
 
-func writeTemp(t *testing.T, data []byte) string {
-	t.Helper()
-	p := filepath.Join(t.TempDir(), "out")
-	if err := os.WriteFile(p, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	return p
-}
-
-// PreviewEstimate（M19-4，服务端在读图之前按它另占自己的预算）就是 LoadPreview 占内存预算的数：预算比它少一个字节时 too_large、
+// PreviewMemory（服务端在读图之前按它另占自己的预算）就是 LoadPreview 占内存预算的数：预算比它少一个字节时 too_large、
 // Need 是它；正好够时读得出来。彩色带方向、灰度、黑白、TIFF 的样本都试。
-func TestPreviewEstimate(t *testing.T) {
+func TestPreviewMemory(t *testing.T) {
 	ctx := context.Background()
 	for _, name := range []string{"jpeg-exif6.jpg", "jpeg-gray.jpg", "png-1bit.png", "tiff-lzw-rgb.tif"} {
-		path := filepath.Join(samplesDir, name)
+		path := filepath.Join(testkit.SamplesDir, name)
 		src, err := plainEnv.Open(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		need := src.PreviewEstimate()
+		need := src.PreviewMemory()
 		_, err = NewEnv(EnvConfig{Memory: membudget.New(need - 1)}).LoadPreview(ctx, path, PreviewLongEdge)
 		var ee *Error
 		if !errors.As(err, &ee) || ee.Code != CodeTooLarge || ee.Need != need {
@@ -417,15 +310,15 @@ func TestPreviewEstimate(t *testing.T) {
 	}
 }
 
-// 极宽、极高的图缩到预览大小（M19-4 审查：3000 万×1 的灰度 PNG 实测是估算的 2.46 倍）：缩小实际分配的（除了输出的图）不超过
+// 极宽、极高的图缩到预览大小（3000 万×1 的灰度 PNG 实测是估算的 2.46 倍）：缩小实际分配的（除了输出的图）不超过
 // 估算里算的和边长成正比的那份（downscaleBuffers）；普通大小的图那份只有几百 KB，在固定余量里（估算不变）。
 func TestDownscaleBuffers(t *testing.T) {
 	for _, c := range []struct{ w, h, ch int }{{2_000_000, 1, 1}, {1, 2_000_000, 1}, {1_000_000, 3, 3}, {4000, 6000, 3}} {
-		r := newRaster(c.w, c.h, c.ch)
-		tw, th := PreviewSize(c.w, c.h, PreviewLongEdge)
+		r := raster.New(c.w, c.h, c.ch)
+		tw, th := previewSize(c.w, c.h, PreviewLongEdge)
 		var m0, m1 runtime.MemStats
 		runtime.ReadMemStats(&m0)
-		out := downscale(r, tw, th)
+		out := raster.Downscale(r, tw, th)
 		runtime.ReadMemStats(&m1)
 		got := int64(m1.TotalAlloc-m0.TotalAlloc) - int64(len(out.Pix))
 		want := downscaleBuffers(c.w, c.h, c.ch)

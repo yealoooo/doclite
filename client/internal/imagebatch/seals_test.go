@@ -14,17 +14,17 @@ import (
 
 	"doclite/client/internal/detectcache"
 	"doclite/client/internal/editenv"
-	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
 // unavailableSeals 是测不了的版面检测器（像服务器正忙）：记下被问了几次。
 type unavailableSeals struct{ calls atomic.Int32 }
 
-func (u *unavailableSeals) DetectLayout(*imageedit.Raster, imageedit.LayoutWant) imageedit.LayoutFound {
+func (u *unavailableSeals) DetectLayout(*raster.Raster, raster.LayoutWant) raster.LayoutFound {
 	u.calls.Add(1)
-	down := imageedit.FoundSet{Reason: "服务器正忙，这次没找印章（稍后再试）"}
-	return imageedit.LayoutFound{Seals: down, Photos: down}
+	down := raster.FoundSet{Reason: "服务器正忙，这次没找印章（稍后再试）"}
+	return raster.LayoutFound{Seals: down, Photos: down}
 }
 
 // colorPage 是一张彩色的页（几行黑字、一个红圈），JPEG。
@@ -115,11 +115,11 @@ func TestOpsSealsUnavailable(t *testing.T) {
 // countLayout 是数调用次数的版面检测器：照片框是左上角一块，没有章。
 type countLayout struct{ calls atomic.Int32 }
 
-func (c *countLayout) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+func (c *countLayout) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	c.calls.Add(1)
-	out := imageedit.LayoutFound{Seals: imageedit.FoundSet{OK: want.Seals}, Photos: imageedit.FoundSet{OK: want.Photos}}
+	out := raster.LayoutFound{Seals: raster.FoundSet{OK: want.Seals}, Photos: raster.FoundSet{OK: want.Photos}}
 	if want.Photos {
-		out.Photos.Boxes = []imageedit.FoundBox{{X: 10, Y: 10, W: float64(img.W) / 4, H: float64(img.H) / 4, Score: 0.9}}
+		out.Photos.Boxes = []raster.FoundBox{{X: 10, Y: 10, W: float64(img.W) / 4, H: float64(img.H) / 4, Score: 0.9}}
 	}
 	return out
 }

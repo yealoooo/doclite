@@ -1,6 +1,6 @@
 package docmodel
 
-// 文字检测模型（PP-OCRv6_tiny_det，M18-2）：找出图上一行行字的位置（不认字），给出每行的旋转矩形。
+// 文字检测模型（PP-OCRv6_tiny_det）：找出图上一行行字的位置（不认字），给出每行的旋转矩形。
 //
 // 预处理照模型自带的 models/text_det.yml：长边缩到 detLongEdge（本来不到就不缩），宽高各取最近的 32 的倍数（至少 32）
 // → 通道按 BGR → 每个像素 ÷255、减均值、除标准差（yml 里的 ImageNet 值按 B、G、R 的次序用，同 PaddleOCR）→ CHW，输入
@@ -15,11 +15,11 @@ import (
 	"math"
 	"slices"
 
-	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
 const (
-	// detLongEdge：检测时长边缩到这么多像素（M18-2 比过 640、736、960、1280：960 和 1280 的结果一样，960 快一倍；更小的
+	// detLongEdge：检测时长边缩到这么多像素（比过 640、736、960、1280：960 和 1280 的结果一样，960 快一倍；更小的
 	// 在 300 dpi 的成绩单上字太小，行的方向不准）。
 	detLongEdge = 960
 	// detMinSide：短边不到这么多像素的图不测。
@@ -40,7 +40,7 @@ var (
 
 // TextBoxes 找 img 上的字（[imageedit.Models]）：返回每行的旋转矩形，坐标是 img 的像素。模型不可用、图太小、出错时 ok 为
 // false；没有字时 ok 为 true、没有框。
-func (m *Models) TextBoxes(img *imageedit.Raster) ([]imageedit.TextBox, bool) {
+func (m *Models) TextBoxes(img *raster.Raster) ([]raster.TextBox, bool) {
 	if m.Warm() != nil || img == nil || min(img.W, img.H) < detMinSide || (img.Ch != 1 && img.Ch != 3) {
 		return nil, false
 	}
@@ -73,7 +73,7 @@ func detSize(w, h int) (int, int) {
 
 // detInput 是 img 缩到 w×h、预处理之后的输入（CHW，通道按 B、G、R）：每个输出像素是它在原图上覆盖的那块像素的平均
 // （放大时就是最近的那个像素）。
-func detInput(img *imageedit.Raster, w, h int) []float32 {
+func detInput(img *raster.Raster, w, h int) []float32 {
 	span := func(i, src, dst int) (int, int) {
 		a := i * src / dst
 		return a, max(a+1, (i+1)*src/dst)
@@ -112,9 +112,9 @@ func detInput(img *imageedit.Raster, w, h int) []float32 {
 }
 
 // dbBoxes 是 DB 后处理：w×h 的概率图上的字块的旋转矩形（概率图的坐标），按块在图上出现的先后（从上到下扫）排。
-func dbBoxes(prob []float32, w, h int) []imageedit.TextBox {
+func dbBoxes(prob []float32, w, h int) []raster.TextBox {
 	seen := make([]bool, w*h)
-	var out []imageedit.TextBox
+	var out []raster.TextBox
 	var stack, comp []int32
 	blocks := 0
 	for start, p := range prob {
@@ -124,7 +124,8 @@ func dbBoxes(prob []float32, w, h int) []imageedit.TextBox {
 		if blocks++; blocks > dbMaxBoxes {
 			break
 		}
-		// 8 连通的一块。
+		// 8 连通的一块（直接在概率图上走，不先转成掩码再用 raster.EachBlob：起点的判断是"不 ≤ 门槛"，NaN 的像素也能当起点，
+		// 换成掩码后结果会不一样）。
 		comp, stack = comp[:0], append(stack[:0], int32(start))
 		seen[start] = true
 		for len(stack) > 0 {
@@ -293,9 +294,9 @@ func rectMean(prob []float32, w, h int, r rotRect) float64 {
 	return sum / float64(n)
 }
 
-// box 把矩形换成 [imageedit.TextBox]：四个角落在 [0, w]×[0, h] 里，按左上、右上、右下、左下排（同 PaddleOCR：按 x 分成
+// box 把矩形换成 [raster.TextBox]：四个角落在 [0, w]×[0, h] 里，按左上、右上、右下、左下排（同 PaddleOCR：按 x 分成
 // 左右两对，每对里 y 小的在上）。
-func (r rotRect) box(score, w, h float64) imageedit.TextBox {
+func (r rotRect) box(score, w, h float64) raster.TextBox {
 	c := r.corners()
 	for i := range c {
 		c[i][0] = min(w, max(0, c[i][0]))
@@ -311,5 +312,5 @@ func (r rotRect) box(score, w, h float64) imageedit.TextBox {
 	if br[1] < tr[1] {
 		tr, br = br, tr
 	}
-	return imageedit.TextBox{Pts: [4][2]float64{tl, tr, br, bl}, Score: score}
+	return raster.TextBox{Pts: [4][2]float64{tl, tr, br, bl}, Score: score}
 }

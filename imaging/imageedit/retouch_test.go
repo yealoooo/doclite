@@ -7,14 +7,16 @@ import (
 	"testing"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
-// 擦除（M13）：框里填成周围的纸色（发黄、渐变的纸上按位置过渡，不是白块），框外不动、原图不动；1 位黑白填白；
+// 擦除：框里填成周围的纸色（发黄、渐变的纸上按位置过渡，不是白块），框外不动、原图不动；1 位黑白填白；
 // 框跟着旋转；框要在图内。
 func TestErase(t *testing.T) {
 	// 300×200 的纸：R 240，G、B 随位置渐变（发黄、光照不匀）；中间一块黑的（污渍）。
 	paperAt := func(x, y int) [3]int { return [3]int{240, 230 - x/10, 200 - y/10} }
-	src := newRaster(300, 200, 3)
+	src := raster.New(300, 200, 3)
 	for y := 0; y < 200; y++ {
 		for x := 0; x < 300; x++ {
 			p, c := src.Pix[(y*300+x)*3:], paperAt(x, y)
@@ -56,8 +58,8 @@ func TestErase(t *testing.T) {
 		t.Fatalf("贴边的框填成了 %v", p[:3])
 	}
 	// 1 位黑白的原图填白。
-	bw := plain(60, 40, 255)
-	rect(bw, 10, 10, 30, 30, 0)
+	bw := testkit.Plain(60, 40, 255)
+	testkit.Rect(bw, 10, 10, 30, 30, 0)
 	out, _, _ = plainEnv.Render(bw, Settings{Erase: []EraseBox{{X: 5, Y: 5, W: 30, H: 30}}},
 		imagehdr.Info{Width: 60, Height: 40, ColorMode: imagehdr.ColorBW}, false)
 	if darkest(out, 0, 0, 60, 40) != 255 {
@@ -84,7 +86,7 @@ func TestErase(t *testing.T) {
 	}
 }
 
-// 亮度对比度（M13）的查表；灰度在亮度对比度之后转；彩色开了灰度存成灰度图（JPEG、TIFF、PNG），预览也是灰度；
+// 亮度对比度的查表；灰度在亮度对比度之后转；彩色开了灰度存成灰度图（JPEG、TIFF、PNG），预览也是灰度；
 // 同一组参数生成两次结果一样。
 func TestAdjustGray(t *testing.T) {
 	id := adjustLUT(0, 0)
@@ -104,11 +106,11 @@ func TestAdjustGray(t *testing.T) {
 			t.Errorf("亮度 %d 对比度 %d：%d → %d，应为 %d", tc.b, tc.c, tc.v, got, want)
 		}
 	}
-	src := plain(40, 30, 200, 60, 40)
+	src := testkit.Plain(40, 30, 200, 60, 40)
 	info := imagehdr.Info{Width: 40, Height: 30, ColorMode: imagehdr.ColorColor}
 	out, _, _ := plainEnv.Render(src, Settings{Adjust: &Adjust{Brightness: 10, Contrast: 30}, Grayscale: true}, info, false)
 	lut := adjustLUT(10, 30)
-	if want := lumaOf(lut[200], lut[60], lut[40]); out.Ch != 1 || int(out.Pix[0]) != want {
+	if want := int(raster.Luma(lut[200], lut[60], lut[40])); out.Ch != 1 || int(out.Pix[0]) != want {
 		t.Fatalf("先调再转灰度：%d 通道、%d，应为 1 通道、%d", out.Ch, out.Pix[0], want)
 	}
 
@@ -124,7 +126,7 @@ func TestAdjustGray(t *testing.T) {
 		{"jpeg-gray.jpg", imagehdr.JPEG, imagehdr.ColorGray},
 		{"bmp-1bit.bmp", imagehdr.TIFF, imagehdr.ColorBW},
 	} {
-		path := filepath.Join(samplesDir, tc.file)
+		path := filepath.Join(testkit.SamplesDir, tc.file)
 		p, err := plainEnv.Generate(context.Background(), path, gray, GenerateOptions{})
 		if err != nil {
 			t.Fatalf("%s：%v", tc.file, err)
@@ -138,7 +140,7 @@ func TestAdjustGray(t *testing.T) {
 			t.Errorf("%s：两次生成的结果不一样", tc.file)
 		}
 	}
-	pv, err := plainEnv.LoadPreview(context.Background(), filepath.Join(samplesDir, "jpeg-exif6.jpg"), 800)
+	pv, err := plainEnv.LoadPreview(context.Background(), filepath.Join(testkit.SamplesDir, "jpeg-exif6.jpg"), 800)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,14 +149,5 @@ func TestAdjustGray(t *testing.T) {
 	}
 	if OutputFor(pv.Info, gray).ColorMode() != imagehdr.ColorGray || pv.Info.ColorMode != imagehdr.ColorColor {
 		t.Fatal("彩色原图开了灰度应存成灰度")
-	}
-}
-
-// Same：擦除框不看先后、不看 auto；亮度对比度都是 0 同不调；灰度算。
-func TestSameEraseAndAdjust(t *testing.T) {
-	a := Settings{Erase: []EraseBox{{X: 1, Y: 1, W: 2, H: 2, Auto: true}, {X: 5, Y: 5, W: 1, H: 1}}, Adjust: &Adjust{}}
-	b := Settings{Erase: []EraseBox{{X: 5, Y: 5, W: 1, H: 1}, {X: 1, Y: 1, W: 2, H: 2}}}
-	if !Same(a, b) || Same(a, Settings{Erase: b.Erase[:1]}) || Same(b, Settings{Erase: b.Erase, Grayscale: true}) {
-		t.Fatal("Same 不对")
 	}
 }

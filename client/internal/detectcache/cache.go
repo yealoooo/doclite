@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
 // UnavailableTTL：找印章、照片测不了的结果按来源记这么久，期间同一页再要直接给它，不再问服务端。30 秒：一次编辑里接着拖滑块、
@@ -105,16 +106,16 @@ func (c *Cache) unavailableEntry(r imageedit.FindResult) layoutEntry {
 
 // Detector 给 d 包一层：测过的（同一个 key、同样的几何参数）直接用上次的结果。key 是来源（项目里的页是文件和原图快照，
 // 本机图片是它的编号；本机图片用 [Cache.LocalDetector]）；c 为 nil 时就是 d。
-func (c *Cache) Detector(key string, d imageedit.Detector) imageedit.Detector {
+func (c *Cache) Detector(key string, d imageedit.AutoDetector) imageedit.AutoDetector {
 	return c.detector(key, d, false)
 }
 
 // LocalDetector 同 Detector，来源是本机图片（M19-6：找印章、照片不连服务端，见 [Cache.SetLocal]）。
-func (c *Cache) LocalDetector(key string, d imageedit.Detector) imageedit.Detector {
+func (c *Cache) LocalDetector(key string, d imageedit.AutoDetector) imageedit.AutoDetector {
 	return c.detector(key, d, true)
 }
 
-func (c *Cache) detector(key string, d imageedit.Detector, local bool) imageedit.Detector {
+func (c *Cache) detector(key string, d imageedit.AutoDetector, local bool) imageedit.AutoDetector {
 	if c == nil {
 		return d
 	}
@@ -142,7 +143,7 @@ func (c *Cache) detector(key string, d imageedit.Detector, local bool) imageedit
 type cachedDetector struct {
 	c  *Cache
 	sc *sourceCache
-	d  imageedit.Detector
+	d  imageedit.AutoDetector
 	// local 不为空时找印章、照片不问 d，直接测不了、原因是它（本机图片）。
 	local localReasons
 }
@@ -222,7 +223,7 @@ func (c *cachedDetector) DetectHoles(deg int, angle float64, dw *imageedit.Dewar
 // [UnavailableTTL]（[Cache.Forget] 时作废）；没有检测器的不记。没记着的几样一次问 d（一个请求），问的时候不占着这个来源的锁
 // （别的检测照常做），同时要同一样的等这一次的结果。转角在键里：版面模型要正的图，同一张原图按不同的转角送过去结果可能略有不同
 // （BRIDGE.md"找印章"的实现说明）。本机图片（local）不问检测器。
-func (c *cachedDetector) DetectLayout(deg int, want imageedit.LayoutWant) imageedit.LayoutResult {
+func (c *cachedDetector) DetectLayout(deg int, want raster.LayoutWant) imageedit.LayoutResult {
 	var out imageedit.LayoutResult
 	if c.local != (localReasons{}) {
 		if want.Seals {
@@ -245,7 +246,7 @@ func (c *cachedDetector) DetectLayout(deg int, want imageedit.LayoutWant) imagee
 		{want.Seals, fmt.Sprintf("seals/%d", deg), &out.Seals, func(r imageedit.LayoutResult) imageedit.FindResult { return r.Seals }, nil},
 		{want.Photos, fmt.Sprintf("photos/%d", deg), &out.Photos, func(r imageedit.LayoutResult) imageedit.FindResult { return r.Photos }, nil},
 	}
-	var ask imageedit.LayoutWant
+	var ask raster.LayoutWant
 	asked := []*bool{&ask.Seals, &ask.Photos}
 	sc := c.sc
 	sc.mu.Lock()
@@ -319,7 +320,7 @@ func (c *cachedDetector) DetectSpine(st imageedit.Settings) bool {
 // cloneFind 复制一份（改返回的框不影响缓存；没有时仍是空的、不是 nil：合成时写 seals: []、photos: []）。
 func cloneFind(r imageedit.FindResult) imageedit.FindResult {
 	if r.Boxes != nil {
-		r.Boxes = append(make([]imageedit.Box, 0, len(r.Boxes)), r.Boxes...)
+		r.Boxes = append(make([]imageedit.ScoredBox, 0, len(r.Boxes)), r.Boxes...)
 	}
 	return r
 }

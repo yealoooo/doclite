@@ -1,5 +1,5 @@
-// Package testkit 是 imaging 里几个包的测试共用的小工具（只给测试用，internal：别的模块引用不了）。imageedit 自己的测试不能用它
-// （它引用 imageedit，会成环）。
+// Package testkit 是 imaging 里各包的测试共用的小工具（只给测试用，internal：别的模块引用不了）：读样本、画合成的页、写临时
+// 文件、造带 ICC 和 EXIF 的文件。只依赖 raster，引擎（imageedit）自己的测试也能用。
 package testkit
 
 import (
@@ -7,13 +7,17 @@ import (
 	"image/color"
 	_ "image/jpeg" // 样本是 JPEG
 	"os"
+	"path/filepath"
 	"testing"
 
-	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
+// SamplesDir 是样本目录（imaging/testdata/samples，清单见它的 README.md），相对各包的目录。
+const SamplesDir = "../testdata/samples"
+
 // LoadRaster 读 path 的图（JPEG 等标准库认识的格式），转成 RGB 的 Raster；读不了时测试失败。
-func LoadRaster(t testing.TB, path string) *imageedit.Raster {
+func LoadRaster(t testing.TB, path string) *raster.Raster {
 	t.Helper()
 	f, err := os.Open(path)
 	if err != nil {
@@ -25,7 +29,7 @@ func LoadRaster(t testing.TB, path string) *imageedit.Raster {
 		t.Fatal(err)
 	}
 	b := img.Bounds()
-	r := &imageedit.Raster{W: b.Dx(), H: b.Dy(), Ch: 3, Pix: make([]byte, b.Dx()*b.Dy()*3)}
+	r := &raster.Raster{W: b.Dx(), H: b.Dy(), Ch: 3, Pix: make([]byte, b.Dx()*b.Dy()*3)}
 	for y := 0; y < r.H; y++ {
 		for x := 0; x < r.W; x++ {
 			c := color.RGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.RGBA)
@@ -35,3 +39,16 @@ func LoadRaster(t testing.TB, path string) *imageedit.Raster {
 	}
 	return r
 }
+
+// WriteTemp 把 data 写进测试的临时目录，返回路径。
+func WriteTemp(t testing.TB, data []byte) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "out")
+	if err := os.WriteFile(p, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// Ptr 是 v 的指针（参数里可选的项）。
+func Ptr[T any](v T) *T { return &v }

@@ -2,99 +2,38 @@ package imageedit
 
 import (
 	"bytes"
-	"encoding/json"
-	"errors"
-	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
-
-// 照片框的写法（M21-3）：不写、null 没有；`[]` 留着、写回去还是 `[]`；框照写；超过 MaxPhotos 个、坐标不对、多余的键是 invalid_settings。
-// 生成的结果：没有照片框和 `[]` 一样（Same 也算一样），只在开了背景白化、去噪点或二值化时比框。
-func TestPhotosSettings(t *testing.T) {
-	parse := func(raw string) Settings {
-		t.Helper()
-		st, err := ParseSettings(json.RawMessage(raw))
-		if err != nil {
-			t.Fatalf("%s：%v", raw, err)
-		}
-		return st
-	}
-	ops := func(st Settings) string { b, _ := EditOps(st, nil, ""); return string(b) }
-	for _, raw := range []string{`{"whiten":"medium"}`, `{"whiten":"medium","photos":null}`} {
-		if st := parse(raw); st.Photos != nil || strings.Contains(ops(st), "photos") {
-			t.Errorf("%s：应当没有 photos，得到 %v %s", raw, st.Photos, ops(st))
-		}
-	}
-	empty := parse(`{"whiten":"small","photos":[]}`)
-	if empty.Photos == nil || len(empty.Photos) != 0 || empty.Clone().Photos == nil || !strings.Contains(ops(empty), `"photos":[]`) {
-		t.Fatalf("[] 应当留着：%#v %s", empty.Photos, ops(empty))
-	}
-	boxes := parse(`{"whiten":"large","seals":[],"photos":[{"x":10,"y":20,"w":300,"h":400}]}`)
-	if want := []PhotoBox{{10, 20, 300, 400}}; !reflect.DeepEqual(boxes.Photos, want) ||
-		!strings.Contains(ops(boxes), `"seals":[],"photos":[{"x":10,"y":20,"w":300,"h":400}]`) {
-		t.Fatalf("框：%v %s", boxes.Photos, ops(boxes))
-	}
-	many := strings.Repeat(`{"x":1,"y":1,"w":1,"h":1},`, MaxPhotos+1)
-	for _, bad := range []string{
-		`{"photos":[` + many[:len(many)-1] + `]}`,
-		`{"photos":[{"x":-1,"y":0,"w":5,"h":5}]}`,
-		`{"photos":[{"x":0,"y":0,"w":0,"h":5}]}`,
-		`{"photos":[{"x":0,"y":0,"w":5,"h":5,"score":0.9}]}`,
-	} {
-		var ie *Error
-		if _, err := ParseSettings(json.RawMessage(bad)); !errors.As(err, &ie) || ie.Code != CodeInvalidSettings {
-			t.Errorf("%s：%v", bad, err)
-		}
-	}
-	if got := UnknownSettingsKeys(json.RawMessage(`{"photos":[{"x":1,"y":1,"w":1,"h":1,"score":1}]}`)); !reflect.DeepEqual(got, []string{"photos[].score"}) {
-		t.Errorf("不认识的键：%v", got)
-	}
-
-	w := Settings{Whiten: level("medium")}
-	with := func(st Settings, p []PhotoBox) Settings { st.Photos = p; return st }
-	box := []PhotoBox{{10, 20, 30, 40}}
-	if !Same(w, with(w, []PhotoBox{})) || Same(w, with(w, box)) || !Same(with(w, box), with(w, []PhotoBox{{10, 20, 30, 40}})) {
-		t.Error("开了背景白化：没有和 [] 一样，有框的不一样")
-	}
-	if g := (Settings{Grayscale: true}); !Same(g, with(g, box)) {
-		t.Error("没开背景白化、去噪点：照片框不影响结果")
-	}
-	if d := (Settings{Despeckle: level("small")}); Same(d, with(d, box)) {
-		t.Error("开了去噪点：有框的不一样")
-	}
-	if b := (Settings{Binarize: &Binarize{}}); Same(b, with(b, box)) || !Same(b, with(b, []PhotoBox{})) {
-		t.Error("开了二值化（M21-4）：有框的不一样，没有和 [] 一样")
-	}
-}
 
 // photoPage 是 600×800 的发黄的纸（230, 220, 190），中间 [200, 400)×[250, 500) 是一张"照片"：浅色的底（脸、浅色的背景，比纸只暗
 // 一点）上一块深色（头发、衣服），右下角一个深色的点（"痣"，去噪点的候选）；框外有一个孤立的小黑点。
-func photoPage() *Raster {
-	r := plain(600, 800, 230, 220, 190)
+func photoPage() *raster.Raster {
+	r := testkit.Plain(600, 800, 230, 220, 190)
 	for y := 250; y < 500; y++ {
 		for x := 200; x < 400; x++ {
 			k := 200 + (x-200)/10 // 浅色的底：200～219
 			copy(r.Pix[(y*600+x)*3:], []byte{byte(k), byte(k - 12), byte(k - 25)})
 		}
 	}
-	rect(r, 240, 400, 360, 500, 60, 50, 45)
-	disk(r, 380, 300, 4, 40, 40, 40)
-	disk(r, 100, 100, 4, 40, 40, 40)
+	testkit.Rect(r, 240, 400, 360, 500, 60, 50, 45)
+	testkit.Disk(r, 380, 300, 4, 40, 40, 40)
+	testkit.Disk(r, 100, 100, 4, 40, 40, 40)
 	return r
 }
 
 var photoInfo = imagehdr.Info{Width: 600, Height: 800, DPI: 300, ColorMode: imagehdr.ColorColor}
 
-// 背景白化有照片框（M21-3）：框里只按框外的纸色归一（照片的浅色底不被拉白，深浅、颜色比例不变），框外的纸照样变白；框边上没有
+// 背景白化有照片框：框里只按框外的纸色归一（照片的浅色底不被拉白，深浅、颜色比例不变），框外的纸照样变白；框边上没有
 // 接缝（框里一圈纸和框外的纸一样白，框外过渡的一圈也是白的）；照片里接近纸白的一段逐渐跟着变白、不出台阶；没有照片框、`[]`、框都在图外的，结果和没有这一项逐字节一样；灰度图同样。
 func TestWhitenPhotos(t *testing.T) {
 	src := photoPage()
 	keep := bytes.Clone(src.Pix)
-	render := func(st Settings) *Raster {
+	render := func(st Settings) *raster.Raster {
 		t.Helper()
 		out, _, err := plainEnv.Render(src, st, photoInfo, false)
 		if err != nil {
@@ -102,7 +41,7 @@ func TestWhitenPhotos(t *testing.T) {
 		}
 		return out
 	}
-	st := Settings{Whiten: level("medium")}
+	st := Settings{Whiten: testkit.Ptr("medium")}
 	plainOut := render(st)
 	for _, p := range [][]PhotoBox{{}, {{X: 700, Y: 900, W: 50, H: 50}}} {
 		st.Photos = p
@@ -110,7 +49,7 @@ func TestWhitenPhotos(t *testing.T) {
 			t.Errorf("照片框 %v：应当和没有照片框一样", p)
 		}
 	}
-	st.Despeckle = level("small")
+	st.Despeckle = testkit.Ptr("small")
 	st.Photos = nil
 	ref := render(st)
 	st.Photos = []PhotoBox{}
@@ -119,12 +58,12 @@ func TestWhitenPhotos(t *testing.T) {
 	}
 
 	// 框比照片每边大 15 像素（框里有一圈纸）。
-	st = Settings{Whiten: level("medium"), Photos: []PhotoBox{{X: 185, Y: 235, W: 230, H: 280}}}
+	st = Settings{Whiten: testkit.Ptr("medium"), Photos: []PhotoBox{{X: 185, Y: 235, W: 230, H: 280}}}
 	out := render(st)
 	if !bytes.Equal(src.Pix, keep) {
 		t.Fatal("输入被改了")
 	}
-	at := func(r *Raster, x, y int) [3]int {
+	at := func(r *raster.Raster, x, y int) [3]int {
 		p := r.Pix[(y*r.W+x)*3:]
 		return [3]int{int(p[0]), int(p[1]), int(p[2])}
 	}
@@ -152,7 +91,7 @@ func TestWhitenPhotos(t *testing.T) {
 	prev := 0
 	for x := 205; x < 395; x++ {
 		p := at(out, x, 280)
-		l := lumaOf(byte(p[0]), byte(p[1]), byte(p[2]))
+		l := int(raster.Luma(byte(p[0]), byte(p[1]), byte(p[2])))
 		if l+1 < prev {
 			t.Fatalf("(%d, 280) 比左边暗：%d < %d", x, l, prev)
 		}
@@ -177,11 +116,11 @@ func TestWhitenPhotos(t *testing.T) {
 	}
 }
 
-// 去噪点有照片框（M21-3）：框里的像素一个都不改（照片里的"痣"留着），框外孤立的小点照样去掉；碰到框边的点也不去。
+// 去噪点有照片框：框里的像素一个都不改（照片里的"痣"留着），框外孤立的小点照样去掉；碰到框边的点也不去。
 func TestDespecklePhotos(t *testing.T) {
 	src := photoPage()
-	disk(src, 186, 260, 4, 40, 40, 40) // 跨着框边（框从 185 起）的小点
-	render := func(st Settings) *Raster {
+	testkit.Disk(src, 186, 260, 4, 40, 40, 40) // 跨着框边（框从 185 起）的小点
+	render := func(st Settings) *raster.Raster {
 		t.Helper()
 		out, _, err := plainEnv.Render(src, st, photoInfo, false)
 		if err != nil {
@@ -189,7 +128,7 @@ func TestDespecklePhotos(t *testing.T) {
 		}
 		return out
 	}
-	st := Settings{Despeckle: level("medium")}
+	st := Settings{Despeckle: testkit.Ptr("medium")}
 	plainOut := render(st)
 	if darkest(plainOut, 375, 295, 386, 306) < 150 || darkest(plainOut, 95, 95, 106, 106) < 150 {
 		t.Fatal("没有照片框时这两个小点都应当去掉（测试的前提）")
@@ -215,12 +154,12 @@ func TestDespecklePhotos(t *testing.T) {
 func TestPhotoZones(t *testing.T) {
 	st := Settings{Rotate: 90, Photos: []PhotoBox{{X: 100, Y: 200, W: 50, H: 80}},
 		Crop: &Crop{X: 10, Y: 20, W: 700, H: 500, Mode: CropCut}}
-	z := st.photoZonesAt(photoInfo, 800, 600, pxPerMM(300, 1))
+	z := st.photoZonesAt(photoInfo, 800, 600, PxPerMM(300, 1))
 	// 转 90°：原图 (x, y) → (800 − y, x)，框 [100, 150)×[200, 280) → [520, 600)×[100, 150)；减去裁剪的 (10, 20)。
 	if z == nil || len(z.boxes) != 1 || z.boxes[0] != [4]int{510, 80, 590, 130} || z.ramp != 12 {
 		t.Fatalf("%+v", z)
 	}
-	if half := st.photoZonesAt(photoInfo, 400, 300, pxPerMM(300, 0.5)); half == nil || half.boxes[0] != [4]int{255, 40, 295, 65} ||
+	if half := st.photoZonesAt(photoInfo, 400, 300, PxPerMM(300, 0.5)); half == nil || half.boxes[0] != [4]int{255, 40, 295, 65} ||
 		half.ramp != 6 {
 		t.Fatalf("预览（一半）：%+v", half)
 	}
@@ -243,45 +182,5 @@ func TestPhotoZones(t *testing.T) {
 	}
 	if !zz.touches(0, 0, 10, 10) || zz.touches(0, 0, 9, 60) || zz.touches(50, 0, 60, 60) {
 		t.Error("touches")
-	}
-}
-
-// 合成时找书脊阴影（M21-3）：在书脊阴影这一步的输入（转、纠斜、擦除、裁剪之后）上找；左边有阴影的页找得到、和生成时提亮一致，
-// 裁掉阴影那一段的、均匀的页、1 位黑白的原图找不到。
-func TestDetectSpine(t *testing.T) {
-	const W, H = 900, 1200
-	info := imagehdr.Info{Width: W, Height: H, DPI: 300, ColorMode: imagehdr.ColorColor}
-	shadow := shadedPage(func(x, y int) float64 { return 1 - 0.45*float64(max(0, 110-x))/110 })
-	flat := shadedPage(func(int, int) float64 { return 1 })
-	for _, tc := range []struct {
-		name string
-		img  *Raster
-		info imagehdr.Info
-		st   Settings
-		want bool
-	}{
-		{"左边的阴影", shadow, info, Settings{}, true},
-		{"转 180°", shadow, info, Settings{Rotate: 180}, true},
-		{"裁掉阴影", shadow, info, Settings{Crop: &Crop{X: 200, Y: 0, W: 700, H: 1200, Mode: CropCut}}, false},
-		{"均匀的页", flat, info, Settings{}, false},
-		{"1 位黑白", shadow, imagehdr.Info{Width: W, Height: H, DPI: 300, ColorMode: imagehdr.ColorBW}, Settings{}, false},
-	} {
-		pv := &Preview{env: plainEnv, Img: tc.img, Info: tc.info}
-		if got := pv.Detector().DetectSpine(tc.st); got != tc.want {
-			t.Errorf("%s：%v，应为 %v", tc.name, got, tc.want)
-		}
-		if tc.info.ColorMode == imagehdr.ColorBW {
-			continue
-		}
-		on := tc.st
-		on.Spine = true
-		off, _, err1 := pv.Render(tc.st, false)
-		lit, _, err2 := pv.Render(on, false)
-		if err1 != nil || err2 != nil {
-			t.Fatal(err1, err2)
-		}
-		if changed := !bytes.Equal(off.Pix, lit.Pix); changed != tc.want {
-			t.Errorf("%s：生成时提亮了 %v，合成时找到 %v", tc.name, changed, tc.want)
-		}
 	}
 }

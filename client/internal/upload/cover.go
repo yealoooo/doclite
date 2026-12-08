@@ -33,7 +33,7 @@ var coverSlot = make(chan struct{}, 1)
 var errCoverCanceled = errors.New("已取消，没有生成封面")
 
 // MakeCover 给本机图片生成封面（规格和编码在 imaging/cover：长边 400 的 JPEG，≤ 256 KiB）。生成不了（格式解不了、超过内存上限、文件读不了、ctx 取消了）时 Data 为 nil，
-// 不报错：封面可以缺，不能因封面丢页。整张解码的内存按 imgdecode 的 DecodeEstimate 估，占 mem（和切块、修图共用进程的
+// 不报错：封面可以缺，不能因封面丢页。整张解码的内存按 imgdecode 的 DecodeMemory 估，占 mem（和切块、修图共用进程的
 // 那一个预算）：单张超过预算的不生成，预算不够时等别的解码做完。
 func MakeCover(ctx context.Context, mem *membudget.Budget, path string) Cover {
 	return MakeThumb(ctx, mem, path, cover.LongEdge)
@@ -61,7 +61,7 @@ func makeCover(ctx context.Context, mem *membudget.Budget, path string, longEdge
 	if err != nil {
 		return nil, err
 	}
-	need := src.DecodeEstimate()
+	need := src.DecodeMemory()
 	if need > mem.Limit() {
 		sw, sh := src.Info.StoredSize()
 		return nil, fmt.Errorf("图片太大（%d×%d），整张解码约要 %d MB，超过生成封面的内存上限 %d MB", sw, sh, need>>20,

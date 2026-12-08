@@ -20,8 +20,8 @@ func OrientedSize(orientation, w, h int) (int, int) {
 	return w, h
 }
 
-// OrientPoint 把存的像素 (x, y) 换到转正后的位置。不认识的方向按 1。
-func OrientPoint(orientation, w, h, x, y int) (int, int) {
+// orientPoint 把存的像素 (x, y) 换到转正后的位置。不认识的方向按 1。
+func orientPoint(orientation, w, h, x, y int) (int, int) {
 	switch orientation {
 	case 2:
 		return w - 1 - x, y
@@ -41,14 +41,14 @@ func OrientPoint(orientation, w, h, x, y int) (int, int) {
 	return x, y
 }
 
-// RowPlacement：存的第 y 行转正后第一个像素的下标和逐像素的步长（以像素计，转正后的图宽 ow）。
+// rowPlacement：存的第 y 行转正后第一个像素的下标和逐像素的步长（以像素计，转正后的图宽 ow）。
 // 每行内的映射对 x 是线性的，所以只要算 x=0、x=1 两个点。
-func RowPlacement(orientation, w, h, ow, y int) (start, step int) {
-	x0, y0 := OrientPoint(orientation, w, h, 0, y)
+func rowPlacement(orientation, w, h, ow, y int) (start, step int) {
+	x0, y0 := orientPoint(orientation, w, h, 0, y)
 	start = y0*ow + x0
 	if w == 1 {
 		return start, 0
 	}
-	x1, y1 := OrientPoint(orientation, w, h, 1, y)
+	x1, y1 := orientPoint(orientation, w, h, 1, y)
 	return start, (y1*ow + x1) - start
 }

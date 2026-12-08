@@ -1,6 +1,6 @@
 package imageedit
 
-// 文字增强（requirements 5.14，M18-4b；M21-3 改了阴影里的纸面和门槛，引擎换成 doclite-client/3）：印章增强之后、亮度对比度之前，
+// 文字增强（requirements 5.14；阴影里的纸面和门槛改过一次，引擎因此换成 doclite-client/3）：印章增强之后、亮度对比度之前，
 // 在文字检测模型（[Models.TextBoxes]）找到的文字行里，把比纸暗的像素按这一档往更深拉（淡字变清楚）。文字行外的像素、行里的纸面一个
 // 字节都不变；不加粗、不补画笔画（只改已经比纸暗的像素，一笔按同一个倍数加深吸的墨，轮廓不变）。
 //
@@ -9,18 +9,18 @@ package imageedit
 //     长、宽各往外放宽短边的 textPad/256，像素中心落在矩形里的算这一行（定点数）。几行重叠的地方只算一次；
 //  2. 纸色：同背景白化（[estimateBackground]，在这一步的输入上重新估，跟得上阴影、发黄）。背景白化的纸色是 3 mm 格子、平滑过的，
 //     跟不上折缝这种又深又窄的阴影：阴影里的纸面比它暗二三成，整片都被当成墨，整个文字行的框压暗成深色方块（真实件 0002/0153
-//     折缝里的字行、0001/0124 页码那一行）。所以文字行里再看局部纸面（M21-3，[textLocal]，约 1 mm 的格子）：局部纸面加纸色的
+//     折缝里的字行、0001/0124 页码那一行）。所以文字行里再看局部纸面（[textLocal]，约 1 mm 的格子）：局部纸面加纸色的
 //     textShadowSlack/256 还比纸色暗时，纸色按这个比例 ρ 压低（各通道同一个比例），阴影就不算墨了；不比纸色暗的地方（正常的纸、
 //     纸色跟得上的阴影）和原来一样。吸墨 a = 255 − 按纸的亮度归一后的亮度（纸面是 0，越暗越大）；
 //  3. 门槛：a ≤ 门槛（比纸暗不到 8%：纸面的杂色、JPEG 的色斑）不改；门槛往上 textRamp 之间按比例逐渐加到全量（笔画边上不出硬边）。
-//     门槛是 textGate；纸色压低了的地方（M21-3）按压低的比例加 textShadowGate（暗下去的阴影里噪点相对纸面更大），还跟着纸面颗粒
+//     门槛是 textGate；纸色压低了的地方按压低的比例加 textShadowGate（暗下去的阴影里噪点相对纸面更大），还跟着纸面颗粒
 //     抬高（格子里亮度的四分位距取 3×3 格里最小的，× textNoiseK/16 换算成吸墨；ρ 从 1 降到 textFade1/256 时逐渐全算）；ρ 从
 //     textFade1/256 降到 textFade0/256 时加深的量逐渐减到 0（深的阴影里加深的多是颗粒，0002/0153 折缝里的字行）；
 //  4. 印章色不算：红、品红、紫（260°～285° 逐渐算满，285°～360°～8° 全算，8°～20° 逐渐减到 0）、色度（同印章增强，[sealChroma]）
 //     过了 textChromaLo 的像素按程度不加深（全算的一点不动），也不算进下面的 D；离这样的像素 textCoreMM 以内的也按它的程度不加深
 //     （章的笔画边上颜色淡、JPEG 色度被平均掉的一圈）。印章几乎总是盖在落款的文字行上，环、星、章上的字一部分落在文字行的矩形里：
 //     加深了会在章上出一块块方的深色。红章、红头的字要加深用印章增强。蓝、黑、灰、铅笔的字照常加深（压在章上、挨着章的笔画不动）。
-//     参数里有章框时（M19-3，seals.go）只有框里的印章色这样不加深，框外的红、紫笔画（红头、红笔字）当普通的字加深（色相不变）；
+//     参数里有章框时（seals.go）只有框里的印章色这样不加深，框外的红、紫笔画（红头、红笔字）当普通的字加深（色相不变）；
 //     章框是空的时哪里都不算印章色；
 //  5. 笔画的深浅 D：周围 textCoreMM（半径，方形窗口）里、文字行内比门槛深的 a 的最大值，就是这一笔最深的地方。同一笔的边缘和中间
 //     D 一样，所以整笔按同一个倍数加深、轮廓不变；深字旁边的淡边 D 大、倍数小，不会被拉成粗黑边；
@@ -33,7 +33,7 @@ package imageedit
 //
 // 模型用不了（[Env] 没给模型、推理库加载失败）、模型出错时这一页生成不了：model_unavailable。1 位黑白的原图不做（开不开一样，也不要模型）。
 // 逐像素的运算全是整数（查表、定点数），按行并行；模型在同一台电脑上对同样的输入给同样的框，所以同一台电脑上同样的输入结果逐字节
-// 一样。参数是在合成的扫描件上调的（M18-4b）；M21-3 在真实扫描件（202 页）上加了第 2、3 条里阴影的部分：正常的文字页结果
+// 一样。参数是在合成的扫描件上调的；后来在真实扫描件（202 页）上加了第 2、3 条里阴影的部分：正常的文字页结果
 // 基本不变（和原来不同的像素中位数 0.2%，看不出差别）。
 
 import (
@@ -43,6 +43,8 @@ import (
 	"sync"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
 )
 
 const (
@@ -58,7 +60,7 @@ const (
 	// 印章色（文件开头第 4 条）：色度过了 textChromaLo 开始算，再多 textChromaRamp 算满。
 	textChromaLo   = 8
 	textChromaRamp = 16
-	// 局部纸面（文件开头第 2、3 条，M21-3）：textLocalMM 的格子里亮度的中位数，取 3×3 格里最大的；比纸色暗的时候，纸面按它
+	// 局部纸面（文件开头第 2、3 条）：textLocalMM 的格子里亮度的中位数，取 3×3 格里最大的；比纸色暗的时候，纸面按它
 	// 加纸色的 textShadowSlack/256 算（最多到纸色），门槛按变暗的比例加 textShadowGate（暗一半时门槛 20 → 50）。
 	textLocalMM     = 1.0
 	textShadowSlack = 16
@@ -122,12 +124,11 @@ var textGain = func() map[string]*[256]int32 {
 }()
 
 // textEnhance 就地做文字增强（算法见文件开头）。level 是整页的档（nil：整页没开，只做局部处理的框里的），layers 是局部处理的框
-// （M22-3，[levelLayers]，已经和整页的档取大的；areas 是它们的换算）：框里每个像素加深的倍数从整页那一档的按权重往框那一档的混
-// （从小到大一层层混，框外不变）。mm 是每毫米的像素数，scale 是 r 相对全尺寸的比例（[Env.Render]），info 是原图的文件头（按它算
-// 预览的比例）。zones 是章框（M19-3）：不为 nil 时只有框里的印章色不加深，nil 时整张的印章色都不加深。
-func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *areaMap, mm, scale float64,
-	info imagehdr.Info, zones *sealZones) error {
-	boxes, err := e.textLines(r, scale, info)
+// （[levelLayers]，已经和整页的档取大的；sg.areas 是它们的换算）：框里每个像素加深的倍数从整页那一档的按权重往框那一档的混
+// （从小到大一层层混，框外不变）。sg.seals 是章框：不为 nil 时只有框里的印章色不加深，nil 时整张的印章色都不加深。
+func (e *Env) textEnhance(r *raster.Raster, level *string, layers []*areaLayer, sg *stage) error {
+	mm, areas, zones := sg.mm, sg.areas, sg.seals
+	boxes, err := e.textLines(r, sg.scale, sg.info)
 	if err != nil || len(boxes) == 0 || (level == nil && len(layers) == 0) {
 		return err
 	}
@@ -145,7 +146,7 @@ func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *
 		spans1 = clipSpans(spans, roi[0]-rad, roi[1]-rad, roi[2]+rad, roi[3]+rad)
 		spans2 = clipSpans(spans, roi[0], roi[1], roi[2], roi[3])
 	}
-	// paperAt 把第 y 行的纸色 b（同 [bgRows.at]）在文字行里（这一遍看的 row）换成跟得上局部阴影的（文件开头第 2 条，M21-3），每个
+	// paperAt 把第 y 行的纸色 b（同 [bgRows.at]）在文字行里（这一遍看的 row）换成跟得上局部阴影的（文件开头第 2 条），每个
 	// 像素的门槛写进 gate（低 16 位）和加深的比例（高位，0～256：深的阴影里逐渐不加深）。
 	paperAt := func(y int, row [][2]int, b []int32, gate []int32, lr *textLocalRow) {
 		lr.at(y, row)
@@ -183,7 +184,7 @@ func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *
 			return 255 - int(norm(row[x], b[x])), 256
 		}
 		p := row[x*3 : x*3+3]
-		a := 255 - int(norm(byte(lumaOf(p[0], p[1], p[2])), b[x*4+3]))
+		a := 255 - int(norm(raster.Luma(p[0], p[1], p[2]), b[x*4+3]))
 		if a <= gate || !sealy {
 			return a, 256
 		}
@@ -199,7 +200,7 @@ func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *
 	// 第一遍：文字行里比门槛深的像素的 a（印章色的按程度减掉）、印章色的程度（256 − keep）各自往左右各 rad 个像素取最大（core、
 	// seal 是每行的结果，第二遍再往上下取最大）。
 	core, seal := make([]byte, r.W*r.H), make([]byte, r.W*r.H)
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		br, lr, gate := bg.clone(), local.row(), make([]int32, r.W)
 		for y := y0; y < y1; y++ {
 			if len(spans1[y]) == 0 {
@@ -233,7 +234,7 @@ func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *
 			}
 		}
 	})
-	// 第二遍：加深（每个像素只读 core、seal，只改自己）。框里（M22-3）每一层的权重逐行算。
+	// 第二遍：加深（每个像素只读 core、seal，只改自己）。框里每一层的权重逐行算。
 	var gain *[256]int32
 	if level != nil {
 		gain = textGain[*level]
@@ -242,7 +243,7 @@ func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *
 	for i, l := range layers {
 		gains[i] = textGain[l.level]
 	}
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		br, lr, gate := bg.clone(), local.row(), make([]int32, r.W)
 		var ar *areaRow
 		wts, lo, hi := make([][]int32, len(layers)), make([]int, len(layers)), make([]int, len(layers))
@@ -316,7 +317,7 @@ func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *
 	return nil
 }
 
-// textLocal 是文字行附近的局部纸面亮度（M21-3，文件开头第 2 条）：图分成 textLocalMM 的格子，有文字行的格子行（和上下各一行）
+// textLocal 是文字行附近的局部纸面亮度（文件开头第 2 条）：图分成 textLocalMM 的格子，有文字行的格子行（和上下各一行）
 // 每格取亮度的中位数，再取 3×3 格里最大的（一个字、一笔里总有一格露着纸）。自己和上下左右四格都只有纸（90% 分位比中位数亮得
 // 不多，平的阴影里也是）、又不太暗（textOwnMin：粗的黑笔画里面也是平的）时用自己的（取最大的在阴影最深的一条上偏亮，那一条会被
 // 当成淡字压深）；比 7×7 格里最亮的暗到 textInkRatio/256 以下的是粗的笔画、不是阴影（阴影是逐渐暗下去的），用最亮的。没算的格子
@@ -328,7 +329,7 @@ type textLocal struct {
 	yi, yw       []int32
 }
 
-func newTextLocal(r *Raster, spans [][][2]int, mm float64) *textLocal {
+func newTextLocal(r *raster.Raster, spans [][][2]int, mm float64) *textLocal {
 	cell := max(2, int(math.Round(textLocalMM*mm)))
 	gx, gy := (r.W+cell-1)/cell, (r.H+cell-1)/cell
 	need := make([]bool, gy)
@@ -339,7 +340,7 @@ func newTextLocal(r *Raster, spans [][][2]int, mm float64) *textLocal {
 		}
 	}
 	med, iqr, flat := make([]int32, gx*gy), make([]int32, gx*gy), make([]bool, gx*gy)
-	parallelFor(gy, 4, func(j0, j1 int) {
+	parallel.For(gy, 4, func(j0, j1 int) {
 		var hist [256]int32
 		for j := j0; j < j1; j++ {
 			for i := 0; i < gx; i++ {
@@ -381,7 +382,7 @@ func newTextLocal(r *Raster, spans [][][2]int, mm float64) *textLocal {
 	}
 	dark := int32(256)
 	if len(lv) > 0 {
-		dark = quantile(lv, 0.9) * textOwnMin >> 8
+		dark = raster.Quantile(lv, 0.9) * textOwnMin >> 8
 	}
 	// wide：(2·textWide + 1)² 格里中位数最大的（可分离的最大值滤波）。
 	wide, tmp := make([]int32, gx*gy), make([]int32, gx*gy)
@@ -505,7 +506,7 @@ func textModelScale(scale float64, info imagehdr.Info) float64 {
 }
 
 // TextEnhanceAvailable 是这个 Env 能不能做文字增强（要文字检测模型；等模型加载完）：不能时 reason 是给人看的原因，和生成时报的
-// model_unavailable 的话一样。调用方要在生成之前先知道时用（服务端的处理接口把这一步记 unavailable、照常出图，M19-5）。
+// model_unavailable 的话一样。调用方要在生成之前先知道时用（服务端的处理接口把这一步记 unavailable、照常出图）。
 func (e *Env) TextEnhanceAvailable() (ok bool, reason string) {
 	if err := e.textModelError(); err != nil {
 		return false, err.Msg
@@ -527,13 +528,13 @@ func (e *Env) textModelError() *Error {
 }
 
 // textLines 是 r 上的文字行（坐标是 r 的像素）：模型用不了、出错时是 model_unavailable。
-func (e *Env) textLines(r *Raster, scale float64, info imagehdr.Info) ([]TextBox, error) {
+func (e *Env) textLines(r *raster.Raster, scale float64, info imagehdr.Info) ([]raster.TextBox, error) {
 	if err := e.textModelError(); err != nil {
 		return nil, err
 	}
 	small := r
 	if f := textModelScale(scale, info); f < 0.99 {
-		small = downscale(r, max(1, int(math.Round(float64(r.W)*f))), max(1, int(math.Round(float64(r.H)*f))))
+		small = raster.Downscale(r, max(1, int(math.Round(float64(r.W)*f))), max(1, int(math.Round(float64(r.H)*f))))
 	}
 	if min(small.W, small.H) < textMinSide {
 		return nil, nil
@@ -543,7 +544,7 @@ func (e *Env) textLines(r *Raster, scale float64, info imagehdr.Info) ([]TextBox
 		return nil, errorf(CodeModelUnavailable, "文字检测模型没有跑出结果，不能做文字增强")
 	}
 	sx, sy := float64(r.W)/float64(small.W), float64(r.H)/float64(small.H)
-	out := make([]TextBox, len(boxes))
+	out := make([]raster.TextBox, len(boxes))
 	for i, b := range boxes {
 		out[i] = b.Scale(sx, sy)
 	}
@@ -560,11 +561,11 @@ type textBoxCache struct {
 
 type textBoxEntry struct {
 	key   uint64
-	boxes []TextBox
+	boxes []raster.TextBox
 }
 
 // boxes 同 m.TextBoxes(img)，同一张图直接用上次的结果。
-func (c *textBoxCache) boxes(m Models, img *Raster) ([]TextBox, bool) {
+func (c *textBoxCache) boxes(m Models, img *raster.Raster) ([]raster.TextBox, bool) {
 	var h maphash.Hash
 	h.SetSeed(c.seed)
 	h.Write([]byte{byte(img.Ch), byte(img.W), byte(img.W >> 8), byte(img.W >> 16), byte(img.H), byte(img.H >> 8), byte(img.H >> 16)})
@@ -594,7 +595,7 @@ func (c *textBoxCache) boxes(m Models, img *Raster) ([]TextBox, bool) {
 
 // textSpans 把文字行（w×h 的图上的旋转矩形）换成每一行像素里落在文字行内的区间 [x0, x1)（几个文字行重叠的合并，按 x 排）。
 // 矩形长、宽各往外放宽短边的 textPad/256；像素中心 (x + ½, y + ½) 落在矩形里（含边上）的算。坐标换成 1/16 像素的整数再算。
-func textSpans(boxes []TextBox, w, h int) [][][2]int {
+func textSpans(boxes []raster.TextBox, w, h int) [][][2]int {
 	spans := make([][][2]int, h)
 	for _, b := range boxes {
 		var q [4][2]int64
@@ -639,7 +640,7 @@ func textSpans(boxes []TextBox, w, h int) [][][2]int {
 // padBox 把旋转矩形 b 的长、宽各往外放宽短边的 textPad/256，四个角换成 1/16 像素的整数写进 q。差不多是正方形的（长边不到短边的
 // textSquare/256：一两个字、几个数字）方向不可靠（模型可能给出斜 45° 的框，切掉字的四个角），换成它的外接矩形再放宽。退化的
 // （边长为 0、不是数）不要。
-func padBox(b TextBox, q *[4][2]int64) bool {
+func padBox(b raster.TextBox, q *[4][2]int64) bool {
 	ux, uy := b.Pts[1][0]-b.Pts[0][0], b.Pts[1][1]-b.Pts[0][1]
 	vx, vy := b.Pts[3][0]-b.Pts[0][0], b.Pts[3][1]-b.Pts[0][1]
 	lu, lv := math.Hypot(ux, uy), math.Hypot(vx, vy)

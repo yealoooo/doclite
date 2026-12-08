@@ -2,84 +2,24 @@ package imageedit
 
 import (
 	"bytes"
-	"encoding/json"
 	"errors"
 	"runtime"
-	"strings"
 	"testing"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
-// 局部处理的参数（M22-3）：校验（整数、宽高、四种合起来最多 30 个、档、亮度对比度的范围和不能都是 0、不认识的键）和规整（空的组去掉、
-// 全空是 nil、不写）；照片框最多 10 个。
-func TestAreasSettings(t *testing.T) {
-	st, err := ParseSettings(json.RawMessage(`{"areas":{"sharpen":[{"x":1,"y":2,"w":3,"h":4,"level":"small"}],"text_enhance":[],` +
-		`"adjust":[{"x":0,"y":0,"w":9,"h":9,"brightness":-100,"contrast":0}]}}`))
-	if err != nil || st.Areas == nil || len(st.Areas.Sharpen) != 1 || st.Areas.TextEnhance != nil || len(st.Areas.Adjust) != 1 {
-		t.Fatalf("%v %+v", err, st.Areas)
-	}
-	if b, _ := json.Marshal(st); string(b) != `{"rotate":0,"areas":{"sharpen":[{"x":1,"y":2,"w":3,"h":4,"level":"small"}],`+
-		`"adjust":[{"x":0,"y":0,"w":9,"h":9,"brightness":-100,"contrast":0}]}}` {
-		t.Errorf("规整后的写法：%s", b)
-	}
-	for _, raw := range []string{`{"areas":{}}`, `{"areas":null}`, `{"areas":{"despeckle":[],"adjust":[]}}`} {
-		st, err := ParseSettings(json.RawMessage(raw))
-		if b, _ := json.Marshal(st); err != nil || st.Areas != nil || string(b) != `{"rotate":0}` {
-			t.Errorf("%s：全空的 areas 应规整成不写：%v %s", raw, err, b)
-		}
-	}
-	many := `{"areas":{"despeckle":[` + strings.Repeat(`{"x":1,"y":1,"w":1,"h":1,"level":"large"},`, 15) +
-		`{"x":1,"y":1,"w":1,"h":1,"level":"large"}],"adjust":[` + strings.Repeat(`{"x":1,"y":1,"w":1,"h":1,"brightness":1,"contrast":0},`, 14) +
-		`{"x":1,"y":1,"w":1,"h":1,"brightness":1,"contrast":0}]}}` // 16 + 15 = 31 个
-	for _, raw := range []string{
-		many,
-		`{"areas":{"sharpen":[{"x":1,"y":2,"w":0,"h":4,"level":"small"}]}}`,
-		`{"areas":{"sharpen":[{"x":-1,"y":2,"w":3,"h":4,"level":"small"}]}}`,
-		`{"areas":{"sharpen":[{"x":1.5,"y":2,"w":3,"h":4,"level":"small"}]}}`,
-		`{"areas":{"sharpen":[{"x":1,"y":2,"w":3,"h":4}]}}`,
-		`{"areas":{"sharpen":[{"x":1,"y":2,"w":3,"h":4,"level":"huge"}]}}`,
-		`{"areas":{"sharpen":[{"x":1,"y":2,"w":3,"h":4,"level":"small","z":1}]}}`,
-		`{"areas":{"whiten":[{"x":1,"y":2,"w":3,"h":4,"level":"small"}]}}`,
-		`{"areas":{"adjust":[{"x":1,"y":2,"w":3,"h":4,"brightness":0,"contrast":0}]}}`,
-		`{"areas":{"adjust":[{"x":1,"y":2,"w":3,"h":4,"brightness":101,"contrast":0}]}}`,
-		`{"areas":{"adjust":[{"x":1,"y":2,"w":3,"h":4,"brightness":1,"contrast":0,"level":"small"}]}}`,
-		`{"photos":[` + strings.Repeat(`{"x":1,"y":1,"w":1,"h":1},`, MaxPhotos) + `{"x":1,"y":1,"w":1,"h":1}]}`,
-	} {
-		var ie *Error
-		if _, err := ParseSettings(json.RawMessage(raw)); !errors.As(err, &ie) || ie.Code != CodeInvalidSettings {
-			t.Errorf("%.60s…：应当是 invalid_settings，得到 %v", raw, err)
-		}
-	}
-	if keys := UnknownSettingsKeys(json.RawMessage(`{"areas":{"sharpen":[{"x":1,"z":2}],"whiten":[]}}`)); strings.Join(keys, ",") !=
-		"areas.sharpen[].z,areas.whiten" {
-		t.Errorf("不认识的键：%v", keys)
-	}
-	if _, err := ParseSettings(json.RawMessage(`{"photos":[` + strings.Repeat(`{"x":1,"y":1,"w":1,"h":1},`, MaxPhotos-1) +
-		`{"x":1,"y":1,"w":1,"h":1}]}`)); err != nil || MaxPhotos != 10 {
-		t.Errorf("照片框 %d 个：%v", MaxPhotos, err)
-	}
-	// 框选的框算在 Same 里（先后也算：亮度对比度后面的盖住前面的）；没有 areas 和全空的一样。
-	a := Settings{Areas: &Areas{Adjust: []AreaAdjust{{X: 1, Y: 1, W: 5, H: 5, Brightness: 10}, {X: 2, Y: 2, W: 5, H: 5, Contrast: 10}}}}
-	b := a.Clone()
-	if !Same(a, b) || Same(a, Settings{}) || !Same(Settings{}, Settings{Areas: &Areas{}}) {
-		t.Error("Same 里的 areas")
-	}
-	b.Areas.Adjust[0], b.Areas.Adjust[1] = b.Areas.Adjust[1], b.Areas.Adjust[0]
-	if Same(a, b) || a.Areas.Adjust[0].Brightness != 10 {
-		t.Error("亮度对比度的框换了先后不一样；Clone 要复制 areas")
-	}
-}
-
 // areaPage 是一张 150 dpi 的灰度"文字页"（锐化有东西可改）。
-func areaPage(w, h int) (*Raster, imagehdr.Info) {
-	r := newRaster(w, h, 1)
-	textPage(r, 0, 0, w, h, 7)
+func areaPage(w, h int) (*raster.Raster, imagehdr.Info) {
+	r := raster.New(w, h, 1)
+	testkit.TextPage(r, 0, 0, w, h, 7)
 	return r, imagehdr.Info{Width: w, Height: h, DPI: 150, ColorMode: imagehdr.ColorGray}
 }
 
 // render 是 env 按 st 在 src 上生成（出错就停）。
-func render(t *testing.T, env *Env, src *Raster, st Settings, info imagehdr.Info) *Raster {
+func render(t *testing.T, env *Env, src *raster.Raster, st Settings, info imagehdr.Info) *raster.Raster {
 	t.Helper()
 	out, _, err := env.Render(src, st, info, false)
 	if err != nil {
@@ -88,19 +28,19 @@ func render(t *testing.T, env *Env, src *Raster, st Settings, info imagehdr.Info
 	return out
 }
 
-// 锐化、亮度对比度的框边（M22-3）：框外逐字节不变（整页开着时同整页的），框边往里 min(2 mm, 短边 / 4) 单调地加到全强度，全强度的地方
+// 锐化、亮度对比度的框边：框外逐字节不变（整页开着时同整页的），框边往里 min(2 mm, 短边 / 4) 单调地加到全强度，全强度的地方
 // 和整页开那一档逐字节一样（档取大的、亮度对比度相加）；叠住的亮度对比度按后面的；只用一个线程算的结果一样。
 func TestAreaRamp(t *testing.T) {
 	const w, h = 320, 260
 	src, info := areaPage(w, h)
-	box := Box{X: 60, Y: 50, W: 160, H: 120}
+	box := raster.Box{X: 60, Y: 50, W: 160, H: 120}
 	ramp := 2 * 150 / 25.4        // 2 mm（150 dpi）约 11.8 像素，短边 / 4 = 30
 	full := func(x, y int) bool { // 离框边超过过渡的宽：全强度
 		return float64(x)+0.5 >= float64(box.X)+ramp && float64(x)+0.5 <= float64(box.X+box.W)-ramp &&
 			float64(y)+0.5 >= float64(box.Y)+ramp && float64(y)+0.5 <= float64(box.Y+box.H)-ramp
 	}
 	inBox := func(x, y int) bool { return x >= box.X && x < box.X+box.W && y >= box.Y && y < box.Y+box.H }
-	check := func(name string, got, outside, inside *Raster) {
+	check := func(name string, got, outside, inside *raster.Raster) {
 		t.Helper()
 		bad := 0
 		for y := 0; y < h; y++ {
@@ -117,7 +57,7 @@ func TestAreaRamp(t *testing.T) {
 			t.Errorf("%s：%d 个像素不对（框外要同框外的、全强度的同框里那一档的、过渡里在两者之间）", name, bad)
 		}
 	}
-	lv := func(name string) *string { return level(name) }
+	lv := func(name string) *string { return testkit.Ptr(name) }
 	sharpBox := &Areas{Sharpen: []AreaLevel{{X: box.X, Y: box.Y, W: box.W, H: box.H, Level: "large"}}}
 	large := render(t, plainEnv, src, Settings{Sharpen: lv("large")}, info)
 	small := render(t, plainEnv, src, Settings{Sharpen: lv("small")}, info)
@@ -128,8 +68,8 @@ func TestAreaRamp(t *testing.T) {
 	}
 
 	// 亮度对比度：平的灰（128）上框边往里单调变亮；整页 +10、框里 +40 → 框里是 +50；后面的框盖住前面的。
-	flat := plain(w, h, 128)
-	adj := func(b, c int) *Raster {
+	flat := testkit.Plain(w, h, 128)
+	adj := func(b, c int) *raster.Raster {
 		return render(t, plainEnv, flat, Settings{Adjust: &Adjust{Brightness: b, Contrast: c}}, info)
 	}
 	boxes := &Areas{Adjust: []AreaAdjust{{X: box.X, Y: box.Y, W: box.W, H: box.H, Brightness: 40},
@@ -156,7 +96,7 @@ func TestAreaRamp(t *testing.T) {
 	}
 
 	// 只用一个线程（多线程只按行分工）：四种都有的结果一样，同一组参数两次也一样。
-	fm := &fakeModels{boxes: []TextBox{lineBox(160, 120, 300, 40, 0)}, boxesOK: true}
+	fm := &fakeModels{boxes: []raster.TextBox{lineBox(160, 120, 300, 40, 0)}, boxesOK: true}
 	env := fakeEnv(fm, nil)
 	all := Settings{Despeckle: lv("small"), Areas: &Areas{TextEnhance: []AreaLevel{{X: 40, Y: 60, W: 200, H: 100, Level: "large"}},
 		Despeckle: []AreaLevel{{X: 10, Y: 10, W: 200, H: 200, Level: "large"}}, Sharpen: sharpBox.Sharpen, Adjust: boxes.Adjust}}
@@ -167,17 +107,17 @@ func TestAreaRamp(t *testing.T) {
 	}
 }
 
-// 去噪点只去整个在框里的点（M22-3）：框里的孤立小点去掉，框外的、跨在框边上的不动，框外一个字节都不变；整页没开去噪点也做。
+// 去噪点只去整个在框里的点：框里的孤立小点去掉，框外的、跨在框边上的不动，框外一个字节都不变；整页没开去噪点也做。
 func TestAreaDespeckle(t *testing.T) {
 	const w, h = 600, 400
-	src := plain(w, h, 225)
+	src := testkit.Plain(w, h, 225)
 	info := imagehdr.Info{Width: w, Height: h, DPI: 300, ColorMode: imagehdr.ColorGray}
-	box := Box{X: 100, Y: 100, W: 200, H: 150}
-	rect(src, 150, 150, 153, 153, 30) // A：框里
-	rect(src, 450, 150, 453, 153, 30) // B：框外
-	rect(src, 299, 200, 302, 203, 30) // C：跨在框的右边上
-	rect(src, 200, 100, 203, 103, 30) // D：框里、贴着上边（去它要改的一圈碰到框外）
-	page := render(t, plainEnv, src, Settings{Despeckle: level("medium")}, info)
+	box := raster.Box{X: 100, Y: 100, W: 200, H: 150}
+	testkit.Rect(src, 150, 150, 153, 153, 30) // A：框里
+	testkit.Rect(src, 450, 150, 453, 153, 30) // B：框外
+	testkit.Rect(src, 299, 200, 302, 203, 30) // C：跨在框的右边上
+	testkit.Rect(src, 200, 100, 203, 103, 30) // D：框里、贴着上边（去它要改的一圈碰到框外）
+	page := render(t, plainEnv, src, Settings{Despeckle: testkit.Ptr("medium")}, info)
 	for _, p := range [][2]int{{151, 151}, {451, 151}, {300, 201}, {201, 101}} {
 		if page.Pix[p[1]*w+p[0]] < 200 {
 			t.Fatalf("整页去噪点应去掉 (%d, %d) 的点", p[0], p[1])
@@ -200,18 +140,18 @@ func TestAreaDespeckle(t *testing.T) {
 	}
 }
 
-// 框换到这一步的图上（M22-3）：转角、纠斜、展平、裁掉、预览的缩小图上，框里（离框边超过 1 个原图像素）的像素都改了、框外的都没改——
-// 和 [Geometry]（M22-2 的换算，浮点）把像素中心换回原图的结果对得上；纠斜过的图上框是斜的（改了的像素比外接框少得多）。
+// 框换到这一步的图上：转角、纠斜、展平、裁掉、预览的缩小图上，框里（离框边超过 1 个原图像素）的像素都改了、框外的都没改——
+// 和 [Geometry]（版本对比的换算，浮点）把像素中心换回原图的结果对得上；纠斜过的图上框是斜的（改了的像素比外接框少得多）。
 func TestAreaGeometry(t *testing.T) {
 	const W, H = 400, 300
-	box := Box{X: 120, Y: 80, W: 140, H: 100}
+	box := raster.Box{X: 120, Y: 80, W: 140, H: 100}
 	info := imagehdr.Info{Width: W, Height: H, DPI: 150, ColorMode: imagehdr.ColorGray}
-	full := plain(W, H, 128)
-	small := downscale(full, 200, 150)
+	full := testkit.Plain(W, H, 128)
+	small := raster.Downscale(full, 200, 150)
 	grid := &Dewarp{Cols: 3, Rows: 3, DY: []int{80, -60, 120, 0, 90, -40, -100, 30, 60}}
 	for _, tc := range []struct {
 		name  string
-		img   *Raster
+		img   *raster.Raster
 		st    Settings
 		slant bool
 	}{
@@ -264,28 +204,28 @@ func TestAreaGeometry(t *testing.T) {
 	}
 }
 
-// 文字增强的框（M22-3，假模型给字行）：只改框里字行的笔画，框外（含框外那段字行）一个字节都不变，全强度的地方和整页开那一档一样；
+// 文字增强的框（假模型给字行）：只改框里字行的笔画，框外（含框外那段字行）一个字节都不变，全强度的地方和整页开那一档一样；
 // 整页开着时框外同整页的；整页没开、只有框也要模型（用不了是 model_unavailable）。
 func TestAreaTextEnhance(t *testing.T) {
 	const w, h = 600, 400
-	src := plain(w, h, 238, 234, 222)
-	rect(src, 60, 90, 72, 110, 40, 40, 42)      // 框外的黑字
-	rect(src, 200, 90, 212, 110, 180, 177, 168) // 框里的淡字
-	rect(src, 262, 90, 276, 110, 180, 177, 168) // 跨在框边上的淡字
+	src := testkit.Plain(w, h, 238, 234, 222)
+	testkit.Rect(src, 60, 90, 72, 110, 40, 40, 42)      // 框外的黑字
+	testkit.Rect(src, 200, 90, 212, 110, 180, 177, 168) // 框里的淡字
+	testkit.Rect(src, 262, 90, 276, 110, 180, 177, 168) // 跨在框边上的淡字
 	info := imagehdr.Info{Width: w, Height: h, DPI: 150, ColorMode: imagehdr.ColorColor}
-	fm := &fakeModels{boxes: []TextBox{lineBox(300, 100, 520, 60, 0)}, boxesOK: true}
+	fm := &fakeModels{boxes: []raster.TextBox{lineBox(300, 100, 520, 60, 0)}, boxesOK: true}
 	env := fakeEnv(fm, nil)
-	box := Box{X: 150, Y: 60, W: 120, H: 90}
+	box := raster.Box{X: 150, Y: 60, W: 120, H: 90}
 	areas := &Areas{TextEnhance: []AreaLevel{{X: box.X, Y: box.Y, W: box.W, H: box.H, Level: "large"}}}
-	large := render(t, env, src, Settings{TextEnhance: level("large")}, info)
-	small := render(t, env, src, Settings{TextEnhance: level("small")}, info)
+	large := render(t, env, src, Settings{TextEnhance: testkit.Ptr("large")}, info)
+	small := render(t, env, src, Settings{TextEnhance: testkit.Ptr("small")}, info)
 	for _, c := range []struct {
 		name    string
 		st      Settings
-		outside *Raster
+		outside *raster.Raster
 	}{
 		{"只有框", Settings{Areas: areas}, src},
-		{"整页小、框里大", Settings{TextEnhance: level("small"), Areas: areas}, small},
+		{"整页小、框里大", Settings{TextEnhance: testkit.Ptr("small"), Areas: areas}, small},
 	} {
 		got := render(t, env, src, c.st, info)
 		for y := 0; y < h; y++ {
@@ -307,7 +247,7 @@ func TestAreaTextEnhance(t *testing.T) {
 		t.Errorf("只有框也要模型：%v", err)
 	}
 	// 1 位黑白的原图不做文字增强、锐化（框的也不做，也不要模型）。
-	bw := plain(w, h, 255)
+	bw := testkit.Plain(w, h, 255)
 	bwInfo := imagehdr.Info{Width: w, Height: h, DPI: 150, ColorMode: imagehdr.ColorBW}
 	st := Settings{Areas: &Areas{TextEnhance: areas.TextEnhance, Sharpen: []AreaLevel{{X: 0, Y: 0, W: w, H: h, Level: "large"}}}}
 	if out, _, err := noModel.Render(bw, st, bwInfo, false); err != nil || !bytes.Equal(out.Pix, bw.Pix) {

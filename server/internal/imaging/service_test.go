@@ -16,6 +16,7 @@ import (
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imageops"
 	"doclite/imaging/layout"
+	"doclite/imaging/raster"
 )
 
 // discardLog 是测试里不要的日志。
@@ -120,12 +121,12 @@ func TestCapabilitiesNoRuntime(t *testing.T) {
 	if s.Env() == nil {
 		t.Fatal("没有 Env")
 	}
-	img := &imageedit.Raster{W: 2, H: 2, Ch: 3, Pix: make([]byte, 12)}
-	if f := (layoutDetector{s}).DetectLayout(img, imageedit.LayoutWant{Seals: true, Photos: true}); f.Seals.OK || f.Photos.OK ||
+	img := &raster.Raster{W: 2, H: 2, Ch: 3, Pix: make([]byte, 12)}
+	if f := (layoutDetector{s}).DetectLayout(img, raster.LayoutWant{Seals: true, Photos: true}); f.Seals.OK || f.Photos.OK ||
 		f.Seals.Reason != ReasonNoRuntimeDir || f.Photos.Reason != ReasonNoRuntimeDir {
 		t.Fatalf("版面检测：%+v", f)
 	}
-	if f := (layoutDetector{s}).DetectLayout(img, imageedit.LayoutWant{Photos: true}); f.Seals.Reason != "" || f.Photos.Reason == "" {
+	if f := (layoutDetector{s}).DetectLayout(img, raster.LayoutWant{Photos: true}); f.Seals.Reason != "" || f.Photos.Reason == "" {
 		t.Fatalf("只问照片：%+v", f)
 	}
 }
@@ -158,18 +159,18 @@ func TestCapabilitiesNoLayoutModel(t *testing.T) {
 
 // countLayout 是假的版面检测器（Options.Layout）：数被调了几次、记下问了什么，印章、照片各给一个框。
 type countLayout struct {
-	calls []imageedit.LayoutWant
+	calls []raster.LayoutWant
 }
 
-func (c *countLayout) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+func (c *countLayout) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	c.calls = append(c.calls, want)
-	box := []imageedit.FoundBox{{X: 1, Y: 1, W: float64(img.W) / 2, H: float64(img.H) / 2, Score: 0.8}}
-	var out imageedit.LayoutFound
+	box := []raster.FoundBox{{X: 1, Y: 1, W: float64(img.W) / 2, H: float64(img.H) / 2, Score: 0.8}}
+	var out raster.LayoutFound
 	if want.Seals {
-		out.Seals = imageedit.FoundSet{OK: true, Boxes: box}
+		out.Seals = raster.FoundSet{OK: true, Boxes: box}
 	}
 	if want.Photos {
-		out.Photos = imageedit.FoundSet{OK: true, Boxes: box}
+		out.Photos = raster.FoundSet{OK: true, Boxes: box}
 	}
 	return out
 }
@@ -197,12 +198,12 @@ func TestDetectOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(fake.calls) != 1 || fake.calls[0] != (imageedit.LayoutWant{Seals: true, Photos: true}) || d.Seals == nil || d.Photos == nil ||
-		len(d.Seals.Items) != 1 || len(d.Photos.Items) != 1 || d.Photos.Items[0].W != 150 {
+	if len(fake.calls) != 1 || fake.calls[0] != (raster.LayoutWant{Seals: true, Photos: true}) || d.Seals == nil || d.Photos == nil ||
+		len(d.Seals.Boxes) != 1 || len(d.Photos.Boxes) != 1 || d.Photos.Boxes[0].W != 150 {
 		t.Fatalf("两样一起：%v %+v", fake.calls, d)
 	}
 	if d, err = s.Detect(context.Background(), path, []string{CapPhotos}); err != nil || d.Seals != nil || d.Photos == nil ||
-		len(fake.calls) != 2 || fake.calls[1] != (imageedit.LayoutWant{Photos: true}) {
+		len(fake.calls) != 2 || fake.calls[1] != (raster.LayoutWant{Photos: true}) {
 		t.Fatalf("只问照片：%v %+v %v", err, d, fake.calls)
 	}
 }
@@ -260,11 +261,11 @@ type blockLayout struct {
 	calls   atomic.Int32
 }
 
-func (b *blockLayout) DetectLayout(_ *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+func (b *blockLayout) DetectLayout(_ *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	b.calls.Add(1)
 	b.started <- struct{}{}
 	<-b.release
-	return imageedit.LayoutFound{Seals: imageedit.FoundSet{OK: want.Seals}, Photos: imageedit.FoundSet{OK: want.Photos}}
+	return raster.LayoutFound{Seals: raster.FoundSet{OK: want.Seals}, Photos: raster.FoundSet{OK: want.Photos}}
 }
 
 // 处理接口要版面检测时（M21-3 审查）：先在缩小图上把检测做完，排队等版面模型时只占着缩小图那么多的预约（另一张整张的图照样排得上）；
@@ -290,7 +291,7 @@ func TestProcessLayoutWaitsSmall(t *testing.T) {
 	if err != nil || !job.NeedsLayout() {
 		t.Fatalf("%v", err)
 	}
-	need := job.Need()
+	need := job.Memory()
 	// 预算是整张要的再加 200 MB：缩小图（2400×1600 灰度）加检测的临时数据约 116 MB，放得下第二张整张的图要的就说明第一张没占着整张的。
 	s := NewService(Options{Layout: fake, Concurrency: 3, MemoryBytes: need + 200<<20}, discardLog)
 	s.Start()

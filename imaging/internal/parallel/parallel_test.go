@@ -1,14 +1,14 @@
-package imageedit
+package parallel
 
 import (
 	"strings"
 	"testing"
 )
 
-func TestParallelForCoversEveryIndexOnce(t *testing.T) {
+func TestForCoversEveryIndexOnce(t *testing.T) {
 	for _, n := range []int{0, 1, 63, 64, 1000, 4097} {
 		hits := make([]int, n)
-		parallelFor(n, minRows, func(i0, i1 int) {
+		For(n, MinRows, func(i0, i1 int) {
 			for i := i0; i < i1; i++ {
 				hits[i]++
 			}
@@ -21,7 +21,7 @@ func TestParallelForCoversEveryIndexOnce(t *testing.T) {
 	}
 }
 
-func TestParallelForPanicReachesCaller(t *testing.T) {
+func TestForPanicReachesCaller(t *testing.T) {
 	defer func() {
 		v := recover()
 		p, ok := v.(*workerPanic)
@@ -29,10 +29,10 @@ func TestParallelForPanicReachesCaller(t *testing.T) {
 			t.Fatalf("recovered %v, want *workerPanic with the original value", v)
 		}
 	}()
-	parallelFor(1000, 1, func(i0, _ int) {
+	For(1000, 1, func(i0, _ int) {
 		if i0 > 0 {
 			panic("boom")
 		}
 	})
-	t.Fatal("parallelFor returned without panicking")
+	t.Fatal("For returned without panicking")
 }

@@ -1,6 +1,6 @@
 package imageedit
 
-// 弯曲矫正（requirements 5.12，M14）：书页靠近书脊弯起来、文字行成了弧线时，按一张位移网格只上下挪像素，把行拉直
+// 弯曲矫正（requirements 5.12）：书页靠近书脊弯起来、文字行成了弧线时，按一张位移网格只上下挪像素，把行拉直
 // （书脊旁被压窄的字不展宽）。画布尺寸不变，挪出图的地方补白（同纠斜补的角）。
 //
 // 网格（settings.dewarp，[Dewarp]）：cols × rows 个点均匀铺满旋转、纠斜之后的图，第一个点在左上角、最后一个在右下角，
@@ -21,7 +21,7 @@ package imageedit
 //  3. 去掉整页的倾斜（[dewarpDetilt]：各行局部斜率最集中的值），每行的目标高度 T 取它各段中心的中位数，位移 = 中心 − T。
 //  4. 拟合网格：网格点的值用最小二乘拟合各行的位移（基函数就是生成时的插值），加上相邻网格点二阶差分（平滑）和一阶差分
 //     （没有字的地方——书脊旁、两页之间——平着延续）的惩罚；有字的范围（最左、最右的段，最上、最下的行）外面的相邻网格点之间
-//     一阶差分的惩罚是 dewarpHoldOut（拉平，页边不外推：M21-2，原来按二阶差分顺着往外延，平扫的页上页边被挪 1～2 mm、
+//     一阶差分的惩罚是 dewarpHoldOut（拉平，页边不外推：原来按二阶差分顺着往外延，平扫的页上页边被挪 1～2 mm、
 //     表格页的角被拉起 2% 图高）；稳健：残差超过 dewarpOutlierK 倍均方根的去掉再拟合，共三遍。
 //     拟合完把不超过 dewarpMaxTilt（0.3°）的倾斜加回去（矫正后的行是水平的）；更歪的不加，网格里随 x 线性变的部分（倾斜估得
 //     不准剩下的）也去掉：只拉弯、不拉斜，不然竖笔画被错切、字成斜体。
@@ -29,22 +29,25 @@ package imageedit
 //     em（竖排的字排整齐了也连成"行"但只隔一个字距；表格、照片的纹路隔得远）；离群的超过 dewarpMaxOutliers%；有邻行的行不到
 //     dewarpMinPaired%；用上下邻行预测的位移误差超过位移的 dewarpMaxNeighbor 倍（相邻行弯得不一样：手写、图案）；残差超过弯曲
 //     幅度的 dewarpMaxResidual 倍；行本来就直：弯曲幅度（拟合值去掉平面 a + b·x + c·y——倾斜、整体挪动和缩放——之后的
-//     dewarpBendPct% 分位）< dewarpMinBend（图高的万分之一），或不到 dewarpMinBendEm 个 em（M21-2：真实的平扫页上行中心有
+//     dewarpBendPct% 分位）< dewarpMinBend（图高的万分之一），或不到 dewarpMinBendEm 个 em（真实的平扫页上行中心有
 //     0.1～0.15 em 的起伏，原来 12 页被当成弯的）。
 //
 // 检测用浮点（最小二乘、Cholesky 分解），arm64 上编译器会把乘加融合成一条指令（FMA），x86 上不会，所以不同 CPU 上临界的页
 // 可能差一点（测得出、测不出，或网格差 1）；保存时按记下的网格生成（整数），是确定的。
 //
-// 参数是在合成的书页扫描件上调的（M14-2a）；M21-2 在用户的真实扫描件（一卷档案 202 页，都是平扫的）上加了页边不外推、
-// dewarpMinBendEm，提高了 dewarpMinEm。弯的书页还没有真实样本（M21-5）。
+// 参数是在合成的书页扫描件上调的；后来在用户的真实扫描件（一卷档案 202 页，都是平扫的）上加了页边不外推、
+// dewarpMinBendEm，提高了 dewarpMinEm。弯的书页还没有真实样本。
 
 import (
 	"cmp"
 	"math"
 	"slices"
+
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
 )
 
-// Dewarp 是弯曲矫正的位移网格（settings.dewarp，M14）：Cols × Rows 个点，DY 按行排（Rows × Cols 个），单位是图高的万分之一。
+// Dewarp 是弯曲矫正的位移网格（settings.dewarp）：Cols × Rows 个点，DY 按行排（Rows × Cols 个），单位是图高的万分之一。
 type Dewarp struct {
 	Cols int   `json:"cols"`
 	Rows int   `json:"rows"`
@@ -53,10 +56,10 @@ type Dewarp struct {
 
 // 网格的限制（BRIDGE.md）。
 const (
-	MinDewarpGrid   = 2
-	MaxDewarpGrid   = 25
-	MaxDewarpPoints = 200
-	MaxDewarpDY     = 1000
+	minDewarpGrid   = 2
+	maxDewarpGrid   = 25
+	maxDewarpPoints = 200
+	maxDewarpDY     = 1000
 )
 
 // 检测时网格的大小：横着密（书脊旁弯得急），竖着疏（行的弯法沿书脊方向变得慢）。
@@ -70,7 +73,7 @@ const (
 	// 取字（1）
 	dewarpEmQ      = 0.80 // 字高 em 是字块高度的这个分位
 	dewarpEmMinPix = 6    // 算字高的块至少这么多像素
-	// dewarpMinEm：em 至少这么多像素（字太小测不出：行中心差 1 像素就是 0.15 em，量不准）。M21-2 从 5 提高：超长折页缩到长边
+	// dewarpMinEm：em 至少这么多像素（字太小测不出：行中心差 1 像素就是 0.15 em，量不准）。从 5 提高：超长折页缩到长边
 	// 2400 后字高 7 像素，误测成弯的。
 	dewarpMinEm    = 8
 	dewarpMinBlobs = 50  // 字块至少这么多个
@@ -104,7 +107,7 @@ const (
 	dewarpSmoothX      = 0.005  // 横向二阶差分的惩罚（相对每个网格点平均的观测数）
 	dewarpSmoothY      = 0.05   // 竖向二阶差分的惩罚
 	dewarpHold         = 0.0005 // 一阶差分的惩罚（没有字的地方往外延续）
-	dewarpHoldOut      = 0.3    // 有字的范围外（页边、行的两头外面、第一行上面、最后一行下面）一阶差分的惩罚：拉平，不外推（M21-2）
+	dewarpHoldOut      = 0.3    // 有字的范围外（页边、行的两头外面、第一行上面、最后一行下面）一阶差分的惩罚：拉平，不外推
 	dewarpFitPasses    = 3      // 稳健拟合的遍数
 	dewarpOutlierK     = 3      // 残差超过这么多倍均方根的算离群
 	dewarpOutlierFloor = 0.15   // 离群的残差至少这么多个 em
@@ -122,7 +125,7 @@ const (
 	dewarpMaxResidual  = 0.35 // 残差的均方根最多是弯曲幅度的这么多倍
 	dewarpBendPct      = 99   // 弯曲幅度取偏离的这个百分位
 	dewarpMinBend      = 12   // 弯曲幅度（去掉倾斜、整体挪动之后的最大偏离）至少这么多（图高的万分之一）
-	dewarpMinBendEm    = 0.25 // 弯曲幅度还要至少是字高的这么多倍（M21-2：平扫的页行中心的起伏有 0.1～0.15 em，不算弯）
+	dewarpMinBendEm    = 0.25 // 弯曲幅度还要至少是字高的这么多倍（平扫的页行中心的起伏有 0.1～0.15 em，不算弯）
 	// dewarpMaxTilt：测出的整页倾斜不超过这么多度才加回网格（纠斜之后剩下的、批量里不到 0.3° 不纠的）。
 	dewarpMaxTilt = DeskewMin
 )
@@ -145,17 +148,17 @@ const (
 
 // validate 核对网格的形状和取值（BRIDGE.md）。
 func (d *Dewarp) validate() error {
-	if d.Cols < MinDewarpGrid || d.Cols > MaxDewarpGrid || d.Rows < MinDewarpGrid || d.Rows > MaxDewarpGrid {
+	if d.Cols < minDewarpGrid || d.Cols > maxDewarpGrid || d.Rows < minDewarpGrid || d.Rows > maxDewarpGrid {
 		return invalid("弯曲矫正的网格要是 2–25 列、2–25 行，不能是 %d×%d", d.Cols, d.Rows)
 	}
-	if d.Cols*d.Rows > MaxDewarpPoints {
-		return invalid("弯曲矫正的网格最多 %d 个点，现在是 %d×%d", MaxDewarpPoints, d.Cols, d.Rows)
+	if d.Cols*d.Rows > maxDewarpPoints {
+		return invalid("弯曲矫正的网格最多 %d 个点，现在是 %d×%d", maxDewarpPoints, d.Cols, d.Rows)
 	}
 	if len(d.DY) != d.Cols*d.Rows {
 		return invalid("弯曲矫正的网格要有 %d×%d = %d 个位移，现在是 %d 个", d.Cols, d.Rows, d.Cols*d.Rows, len(d.DY))
 	}
 	for _, v := range d.DY {
-		if v < -MaxDewarpDY || v > MaxDewarpDY {
+		if v < -maxDewarpDY || v > maxDewarpDY {
 			return invalid("弯曲矫正的位移要在 −1000 到 1000 之间（图高的万分之一）")
 		}
 	}
@@ -242,16 +245,16 @@ func dewarpTaps(n, nodes int) []dewarpTap {
 // node 是 base+j 限制在网格内的下标（权重为 0 的槽可能越界）。
 func (t *dewarpTap) node(j, nodes int) int { return min(t.base+j, nodes-1) }
 
-// dewarpBuffers 是 w×h 的图按 cols 列的网格弯曲矫正（[dewarp]）时除了输出的图以外的缓冲一共的字节，内存估算用（M19-5 审查：
+// dewarpBuffers 是 w×h 的图按 cols 列的网格弯曲矫正（[dewarp]）时除了输出的图以外的缓冲一共的字节，内存估算用（
 // 极宽、极高的图上它比图本身大得多）：每列一个插值记录（40 字节）和展平的网格点、权重（16 + 32 字节），每行一个插值记录（40 字节），
 // 每段（最多 8 段同时）一行源图位置（每列 8 字节）和各列的位移（每列网格 8 字节）。
 func dewarpBuffers(w, h, cols int) int64 {
-	workers := int64(min(8, (h+63)/64))
+	workers := parallel.MaxSegments(h)
 	return 88*int64(w) + 40*int64(h) + workers*(8*int64(w)+8*int64(cols))
 }
 
 // dewarp 按网格 d 上下挪像素（见文件开头），画布尺寸不变，挪出图的地方补白。返回新的一张，不改 r。
-func dewarp(r *Raster, d *Dewarp) *Raster {
+func dewarp(r *raster.Raster, d *Dewarp) *raster.Raster {
 	w, h, ch := r.W, r.H, r.Ch
 	xt, yt := dewarpTaps(w, d.Cols), dewarpTaps(h, d.Rows)
 	// 横向的插值每行都一样：每列的 4 个网格点（限制在网格内，权重为 0 的也照乘）和权重展平成 [x·4 + j]。
@@ -262,9 +265,9 @@ func dewarp(r *Raster, d *Dewarp) *Raster {
 			xn[4*x+j], xw[4*x+j] = int32(xt[x].node(j, d.Cols)), xt[x].w[j]
 		}
 	}
-	out := newRaster(w, h, ch)
+	out := raster.New(w, h, ch)
 	stride := w * ch
-	parallelFor(h, minRows, func(y0, y1 int) {
+	parallel.For(h, parallel.MinRows, func(y0, y1 int) {
 		col := make([]int64, d.Cols)
 		sy := make([]int64, w)
 		for y := y0; y < y1; y++ {
@@ -336,13 +339,13 @@ type dewarpLine struct {
 }
 
 // detectDewarp 测 r（转过、纠斜之后的缩小图）上文字行的弯曲，返回网格；测不出、行本来就直时为 nil。
-func detectDewarp(r *Raster) *Dewarp {
+func detectDewarp(r *raster.Raster) *Dewarp {
 	d, _ := dewarpDetail(r)
 	return d
 }
 
 // dewarpDetail 同 detectDewarp，另给出测不出的原因（文件开头的 5，测出时为空）。
-func dewarpDetail(r *Raster) (*Dewarp, string) {
+func dewarpDetail(r *raster.Raster) (*Dewarp, string) {
 	lines, em, why := dewarpLines(r)
 	if why != "" {
 		return nil, why
@@ -360,7 +363,7 @@ type dewarpPiece struct {
 }
 
 // dewarpLines 取字、连成行（见文件开头的 1、2）。第二个返回值是 em（字高），第三个是测不出的原因。
-func dewarpLines(r *Raster) ([]dewarpLine, float64, string) {
+func dewarpLines(r *raster.Raster) ([]dewarpLine, float64, string) {
 	w, h := r.W, r.H
 	if w < 64 || h < 64 {
 		return nil, 0, dewarpNoText
@@ -373,9 +376,9 @@ func dewarpLines(r *Raster) ([]dewarpLine, float64, string) {
 	var heights []int64
 	n := 0
 	for _, c := range blobs {
-		n += c.n
-		if c.n >= dewarpEmMinPix {
-			heights = append(heights, int64(c.y1-c.y0+1))
+		n += c.N
+		if c.N >= dewarpEmMinPix {
+			heights = append(heights, int64(c.Y1-c.Y0+1))
 		}
 	}
 	if len(heights) < dewarpMinBlobs {
@@ -384,15 +387,15 @@ func dewarpLines(r *Raster) ([]dewarpLine, float64, string) {
 	if n*100 > w*h*dewarpMaxInk {
 		return nil, 0, dewarpTooMuchInk
 	}
-	em := float64(quantile(heights, dewarpEmQ))
+	em := float64(raster.Quantile(heights, dewarpEmQ))
 	if em < dewarpMinEm {
 		return nil, 0, dewarpTinyText
 	}
 	// 很小的块（噪点、阴影里的斑）不连行。
 	glyph := make([]bool, w*h)
 	for _, c := range blobs {
-		if float64(max(c.x1-c.x0, c.y1-c.y0)+1) >= dewarpMinBlob*em {
-			for _, i := range c.pix {
+		if float64(max(c.X1-c.X0, c.Y1-c.Y0)+1) >= dewarpMinBlob*em {
+			for _, i := range c.Pix {
 				glyph[i] = true
 			}
 		}
@@ -423,16 +426,18 @@ func dewarpLines(r *Raster) ([]dewarpLine, float64, string) {
 	for i := range top {
 		top[i], bot[i] = h, -1
 	}
-	eachBlob(band, w, h, func(x, y int) {
+	raster.EachBlob(band, w, h, func(i int) {
+		x, y := i%w, i/w
 		top[x], bot[x] = min(top[x], y), max(bot[x], y)
-	}, func(c blob) {
-		ct, cb := top[c.x0:c.x1+1], bot[c.x0:c.x1+1]
+	}, func(c raster.Blob) bool {
+		ct, cb := top[c.X0:c.X1+1], bot[c.X0:c.X1+1]
 		if pc, ok := dewarpBandPiece(c, ct, cb, bw, em); ok {
 			pieces = append(pieces, pc)
 		}
 		for i := range ct {
 			ct[i], cb[i] = h, -1
 		}
+		return true
 	})
 	// 同一行被隔开的几段连起来：按左端排序，接在右端相隔不到 dewarpLink 个 em、接口处中心差不多的那一段后面。
 	slices.SortFunc(pieces, func(a, b dewarpPiece) int { return a.x0 - b.x0 })
@@ -470,7 +475,7 @@ func dewarpLines(r *Raster) ([]dewarpLine, float64, string) {
 			continue
 		}
 		ys = dewarpSmooth(xs, ys, em)
-		lines = append(lines, dewarpLine{xs: xs, ys: ys, t: median(ys)})
+		lines = append(lines, dewarpLine{xs: xs, ys: ys, t: raster.Median(ys)})
 	}
 	// 只用长的行（至少是最长的那行的 dewarpMinFrac）：表格里一格一格的字、标题、段末的短行不用。
 	long := 0.0
@@ -489,9 +494,9 @@ func dewarpLines(r *Raster) ([]dewarpLine, float64, string) {
 // dewarpBandPiece 把抹过的一块（外接框 c，每列的上沿 top、下沿 bot，没有墨的列 bot 是 −1）按 bw（1 个 em）一段切开，
 // 取每段各列上沿、下沿的中位数，中点是这一段的行中心。太宽太高（图、表格）、太厚（几行连在一起、竖排）的块、不到两段的
 // 不要。
-func dewarpBandPiece(c blob, top, bot []int, bw int, em float64) (dewarpPiece, bool) {
-	cw := c.x1 - c.x0 + 1
-	if cw < 2*bw || c.y1-c.y0+1 > dewarpMaxBandEm*int(em)+8 {
+func dewarpBandPiece(c raster.Blob, top, bot []int, bw int, em float64) (dewarpPiece, bool) {
+	cw := c.X1 - c.X0 + 1
+	if cw < 2*bw || c.Y1-c.Y0+1 > dewarpMaxBandEm*int(em)+8 {
 		return dewarpPiece{}, false
 	}
 	var thick []int64
@@ -500,10 +505,10 @@ func dewarpBandPiece(c blob, top, bot []int, bw int, em float64) (dewarpPiece, b
 			thick = append(thick, int64(bot[i]-top[i]+1))
 		}
 	}
-	if float64(median(thick)) > dewarpMaxThick*em {
+	if float64(raster.Median(thick)) > dewarpMaxThick*em {
 		return dewarpPiece{}, false
 	}
-	pc := dewarpPiece{x0: c.x0, x1: c.x1}
+	pc := dewarpPiece{x0: c.X0, x1: c.X1}
 	var ts, bs []int64
 	for b0 := 0; b0+bw/2 < cw; b0 += bw {
 		ts, bs = ts[:0], bs[:0]
@@ -516,8 +521,8 @@ func dewarpBandPiece(c blob, top, bot []int, bw int, em float64) (dewarpPiece, b
 		if len(ts)*dewarpMinColCover < bw {
 			continue
 		}
-		pc.xs = append(pc.xs, float64(c.x0+b0)+float64(min(bw, cw-b0))/2)
-		pc.ys = append(pc.ys, float64(median(ts)+median(bs)+1)/2)
+		pc.xs = append(pc.xs, float64(c.X0+b0)+float64(min(bw, cw-b0))/2)
+		pc.ys = append(pc.ys, float64(raster.Median(ts)+raster.Median(bs)+1)/2)
 	}
 	return pc, len(pc.xs) >= 2
 }
@@ -714,7 +719,7 @@ func dewarpGrid(lines []dewarpLine, em float64, w, h int) (*Dewarp, string) {
 	}
 	d := &Dewarp{Cols: dewarpCols, Rows: dewarpRows, DY: make([]int, len(g))}
 	for i, v := range g {
-		d.DY[i] = max(-MaxDewarpDY, min(MaxDewarpDY, int(math.Round(v))))
+		d.DY[i] = max(-maxDewarpDY, min(maxDewarpDY, int(math.Round(v))))
 	}
 	if d.zero() {
 		return nil, dewarpStraight
@@ -744,7 +749,7 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 	if len(pitches) == 0 {
 		return nil, st, dewarpBadPitch
 	}
-	st.pitch = median(pitches)
+	st.pitch = raster.Median(pitches)
 	st.pairs, st.nbErr, st.nbSig = dewarpNeighbors(byT, em*st.pitch, h)
 	var data []dewarpObs
 	for _, l := range lines {
@@ -876,7 +881,7 @@ func dewarpDetilt(lines []dewarpLine, w int) ([]dewarpLine, float64) {
 		for k := range ys {
 			ys[k] = l.ys[k] - s*(l.xs[k]-xc)
 		}
-		out[i] = dewarpLine{xs: l.xs, ys: ys, t: median(ys)}
+		out[i] = dewarpLine{xs: l.xs, ys: ys, t: raster.Median(ys)}
 	}
 	return out, s
 }

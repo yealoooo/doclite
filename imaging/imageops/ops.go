@@ -1,7 +1,7 @@
-// Package imageops 是图像处理的"操作列表"（requirements 5.12"编辑器""图像处理页 /image"，M17；约定见 client/BRIDGE.md 的
+// Package imageops 是图像处理的"操作列表"（requirements 5.12"编辑器""图像处理页 /image"；约定见 client/BRIDGE.md 的
 // "图像处理的操作（能力 imageops）"）：界面给一串操作（用户在一张图上依次点的动作），这里把它们叠到一页当前的参数上
 // （[Compose]），自动的由检测器测，结果是一组普通的 imageedit.Settings。单页预览、单页保存、批量都用这一份。纯函数，不依赖
-// 调用方（M19-1 起在共用模块 imaging；按来源缓存检测结果的在客户端 client/internal/detectcache）。
+// 调用方（在共用模块 imaging；按来源缓存检测结果的在客户端 client/internal/detectcache）。
 package imageops
 
 import (
@@ -13,6 +13,7 @@ import (
 	"slices"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
 // MaxOps 是一次最多几个操作。
@@ -42,25 +43,18 @@ const (
 	TypeErase       = "erase"
 	TypeDespeckle   = "despeckle"
 	TypeWhiten      = "whiten"
-	TypeSeal        = "seal"         // 印章增强（M18-4a）
-	TypeTextEnhance = "text_enhance" // 文字增强（M18-4b）
+	TypeSeal        = "seal"         // 印章增强
+	TypeTextEnhance = "text_enhance" // 文字增强
 	TypeSharpen     = "sharpen"
 	TypeGrayscale   = "grayscale"
 	TypeBinarize    = "binarize"
 	TypeAdjust      = "adjust"
-	TypePhotoBoxes  = "photo_boxes" // 手画、删照片框（M22-3）
-	TypeSealBoxes   = "seal_boxes"  // 手画、删章框（M22-3）
+	TypePhotoBoxes  = "photo_boxes" // 手画、删照片框
+	TypeSealBoxes   = "seal_boxes"  // 手画、删章框
 )
 
-// Box 是一个框（做这个操作时用户看到的那张图上的整数像素）。
-type Box struct {
-	X int `json:"x"`
-	Y int `json:"y"`
-	W int `json:"w"`
-	H int `json:"h"`
-}
-
-// Op 是一个操作（BRIDGE.md 的 Op）。各种操作用到的字段不一样，用不到的是 nil / 空（JSON 里不写）。
+// Op 是一个操作（BRIDGE.md 的 Op）。各种操作用到的字段不一样，用不到的是 nil / 空（JSON 里不写）。框（raster.Box）都是做这个
+// 操作时用户看到的那张图上的整数像素。
 type Op struct {
 	Type string `json:"type"`
 	// By：rotate 的角度（90 右转、270 左转）。
@@ -74,11 +68,11 @@ type Op struct {
 	Y *int `json:"y,omitempty"`
 	W *int `json:"w,omitempty"`
 	H *int `json:"h,omitempty"`
-	// Boxes：erase 的框；despeckle、text_enhance、sharpen、adjust 带它时是框选（M22-3，只处理框里的）。
-	Boxes []Box `json:"boxes,omitempty"`
+	// Boxes：erase 的框；despeckle、text_enhance、sharpen、adjust 带它时是框选（只处理框里的）。
+	Boxes []raster.Box `json:"boxes,omitempty"`
 	// Add、Remove：photo_boxes、seal_boxes 这次画的框（看到的图上的像素）、要删的框（原图坐标，预览结果 boxes 里的 box 原样给）。
-	Add    []Box `json:"add,omitempty"`
-	Remove []Box `json:"remove,omitempty"`
+	Add    []raster.Box `json:"add,omitempty"`
+	Remove []raster.Box `json:"remove,omitempty"`
 	// Level：despeckle、whiten、seal、text_enhance、sharpen 的档（small、medium、large）。
 	Level string `json:"level,omitempty"`
 	// Threshold：binarize 的阈值（0 = 自动）。
@@ -88,17 +82,17 @@ type Op struct {
 	Contrast   *int `json:"contrast,omitempty"`
 }
 
-// Manual：带【手动】的操作（手拖的角度、手画的裁剪框和擦除框；M22-3 起还有框选的四种、手画和删照片框、章框），批量里只对 current
+// Manual：带【手动】的操作（手拖的角度、手画的裁剪框和擦除框；还有框选的四种、手画和删照片框、章框），批量里只对 current
 // 那一页生效。
 func (o Op) Manual() bool {
-	return o.Type == TypeDeskewBy || o.Type == TypeCrop || o.Type == TypeErase || o.Boxed() ||
+	return o.Type == TypeDeskewBy || o.Type == TypeCrop || o.Type == TypeErase || o.boxed() ||
 		o.Type == TypePhotoBoxes || o.Type == TypeSealBoxes
 }
 
-// Boxed：带 boxes 的去噪点、文字增强、锐化、亮度对比度（框选，M22-3）。
-func (o Op) Boxed() bool { return areaTypes[o.Type] && o.Boxes != nil }
+// boxed：带 boxes 的去噪点、文字增强、锐化、亮度对比度（框选）。
+func (o Op) boxed() bool { return areaTypes[o.Type] && o.Boxes != nil }
 
-// areaTypes 是可以框选的几种（M22-3）。
+// areaTypes 是可以框选的几种。
 var areaTypes = map[string]bool{TypeDespeckle: true, TypeTextEnhance: true, TypeSharpen: true, TypeAdjust: true}
 
 // fields 是各种操作要有的字段（不多不少）。
@@ -153,7 +147,7 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 	if !ok {
 		return op, invalid("不认识的操作 %q", op.Type)
 	}
-	// 可选的键（M22-3）：框选的 boxes，photo_boxes、seal_boxes 的 add、remove。写了就不能是 null。
+	// 可选的键：框选的 boxes，photo_boxes、seal_boxes 的 add、remove。写了就不能是 null。
 	var optional []string
 	switch {
 	case areaTypes[op.Type]:
@@ -179,8 +173,8 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 		}
 	}
 	badBox := func(x, y, w, h int) bool { return x < 0 || y < 0 || w <= 0 || h <= 0 }
-	badBoxes := func(list []Box) bool {
-		return slices.ContainsFunc(list, func(b Box) bool { return badBox(b.X, b.Y, b.W, b.H) })
+	badBoxes := func(list []raster.Box) bool {
+		return slices.ContainsFunc(list, func(b raster.Box) bool { return badBox(b.X, b.Y, b.W, b.H) })
 	}
 	if _, ok := keys["boxes"]; ok && op.Type != TypeErase {
 		if len(op.Boxes) < 1 || len(op.Boxes) > imageedit.MaxAreas {
@@ -251,4 +245,10 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 		}
 	}
 	return op, nil
+}
+
+// KnownType：t 是认识的操作（Op.Type 的取值）。
+func KnownType(t string) bool {
+	_, ok := fields[t]
+	return ok
 }

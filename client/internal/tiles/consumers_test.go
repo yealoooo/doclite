@@ -20,9 +20,11 @@ import (
 	"doclite/client/internal/tiles"
 	"doclite/client/internal/upload"
 	"doclite/imaging/cover"
-	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/imgdecode"
+	"doclite/imaging/imgencode"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
 // imgdecode（imaging）的几个用户：封面（upload）、切块（tiles）。夹具 testdata/tiff-jpeg-rgb.tif、tiff-jpeg-rgb-ids.tif 是
@@ -158,14 +160,14 @@ func readFile(t *testing.T, path string) []byte {
 
 // 修图（imaging/imageedit）存出来的 1 位 TIFF G4 能切块：1 位黑白（最高一级是 1 位 PNG）。
 func TestTilesEditedG4(t *testing.T) {
-	r := &imageedit.Raster{W: 301, H: 207, Ch: 1, Pix: bytes.Repeat([]byte{255}, 301*207)}
+	r := &raster.Raster{W: 301, H: 207, Ch: 1, Pix: bytes.Repeat([]byte{255}, 301*207)}
 	for y := 20; y < 180; y += 12 {
 		for x := 10; x < 290; x++ {
 			r.Pix[y*r.W+x] = 0
 		}
 	}
-	data, err := imageedit.Encode(r, imageedit.Output{Format: imagehdr.TIFF, Gray: true, Bilevel: true}, 300,
-		imageedit.Meta{})
+	data, err := imgencode.Encode(r, imgencode.Output{Format: imagehdr.TIFF, Gray: true, Bilevel: true}, 300,
+		imgdecode.Meta{})
 	if err != nil {
 		t.Fatal(err)
 	}

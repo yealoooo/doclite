@@ -3,6 +3,8 @@ package imagehdr
 import (
 	"encoding/binary"
 	"fmt"
+
+	"doclite/imaging/internal/tifftag"
 )
 
 // 上传时拒绝导出不了的罕见编码（requirements 第 11 节，总控建议、用户未反对 2026-10-16）：极少数写法导出 PDF 时既不能
@@ -29,7 +31,7 @@ import (
 //   - 无压缩、LZW、Deflate、PackBits：预测器不是 1、2（浮点预测 3）；1、2、4 位的样本用了水平差分预测器，或者分平面存、
 //     带额外通道（要转换，但转换只支持 8、16 位）；分块的一行不是整字节。
 //
-// BMP、GIF、WebP（M11-7）导出时都要整张解码再转换（golang.org/x/image/bmp、image/gif、golang.org/x/image/webp），
+// BMP、GIF、WebP导出时都要整张解码再转换（golang.org/x/image/bmp、image/gif、golang.org/x/image/webp），
 // 这里拒绝的是这几个解码器解不了的写法，读文件头时顺便判断（header.reject，规则见 bmp.go、gif.go、webp.go）。
 
 // encodingErr 是给扫描员看的提示（server 原样放进 400 invalid_image 的 message，网页显示"图片不合规：…"）。
@@ -149,11 +151,11 @@ func (t *tiffBlock) tiffValues(d ifd, tag uint16, maxCount int) (v []uint32, ok 
 	}
 	var size int64
 	switch e.typ {
-	case typeByte:
+	case tifftag.TypeByte:
 		size = 1
-	case typeShort:
+	case tifftag.TypeShort:
 		size = 2
-	case typeLong:
+	case tifftag.TypeLong:
 		size = 4
 	default:
 		return nil, true, invalidf("标签 %d 的类型是 %d，不是整数", tag, e.typ)
@@ -238,7 +240,7 @@ func checkTIFF(h *header) error {
 func tiffEncoding(h *header) (string, error) {
 	t := h.tiff
 	r := &tiffReader{t: t, d: h.ifd0}
-	spp := r.first(tagSamplesPerPix, 1)
+	spp := r.first(tifftag.SamplesPerPixel, 1)
 	comp := r.first(tagCompression, compNone)
 	defPhoto := uint32(1)
 	switch {
@@ -247,12 +249,12 @@ func tiffEncoding(h *header) (string, error) {
 	case spp >= 3:
 		defPhoto = 2
 	}
-	photo := r.first(tagPhotometric, defPhoto)
+	photo := r.first(tifftag.Photometric, defPhoto)
 	planar := r.first(tagPlanarConfig, 1)
 	predictor := r.first(tagPredictor, 1)
 	t4, t6 := r.first(tagT4Options, 0), r.first(tagT6Options, 0)
 	inkSet := r.first(tagInkSet, 1)
-	bitsList := r.all(tagBitsPerSample)
+	bitsList := r.all(tifftag.BitsPerSample)
 	formats := r.all(tagSampleFormat)
 	if r.err != nil || r.bad || spp == 0 {
 		return "", r.err
@@ -463,7 +465,7 @@ func (t *tiffBlock) jpegTIFFStrip(d ifd, firstBlock func() (int64, int64, bool, 
 	}
 	// JPEGTables（BYTE 或 UNDEFINED）：SOI + DQT、DHT…… + EOI。SOF 一般在条带里，表里有时也照样认。
 	if e, found := d.get(tagJPEGTables); found {
-		if (e.typ != typeByte && e.typ != 7) || e.count < 4 || e.count > maxJPEGTables {
+		if (e.typ != tifftag.TypeByte && e.typ != 7) || e.count < 4 || e.count > maxJPEGTables {
 			return "", nil
 		}
 		tOff := int64(t.bo.Uint32(e.value))

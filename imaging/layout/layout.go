@@ -1,6 +1,6 @@
-// Package layout 是服务端的版面模型（requirements 5.14，M19-2；docs/design-models-ocr.md 3.3、5.2）：从调用方给的路径读模型文件
-// （核对大小和 SHA-256，不嵌进可执行文件）、用调用方给的推理库建会话、做前后处理，找出页面上的版面元素（[Detector.Detect]）；
-// 用来找印章、照片（[Detector.DetectLayout]，实现 imageedit.LayoutDetector；照片 M21-3）。只有服务端引用（客户端不引用，可执行文件不变大）；
+// Package layout 是服务端的版面模型（requirements 5.14；docs/design-models-ocr.md 3.3、5.2）：从调用方给的路径读模型文件
+// （核对大小和 SHA-256，不嵌进可执行文件）、用调用方给的推理库建会话、做前后处理，找出页面上的版面元素（[Model.detect]）；
+// 用来找印章、照片（[Model.DetectLayout]，实现 imageedit.LayoutDetector）。只有服务端引用（客户端不引用，可执行文件不变大）；
 // 不读配置、环境变量，没有全局状态。
 package layout
 
@@ -15,8 +15,8 @@ import (
 	"os"
 	"slices"
 
-	"doclite/imaging/imageedit"
 	"doclite/imaging/infer"
+	"doclite/imaging/raster"
 )
 
 // Error 是 [Open] 的错误：Code 是原因的代码（[CodeMissing] 等；调用方按它换成给人看的话），Err 是详情（可能带路径，只写日志）。
@@ -56,19 +56,19 @@ type Options struct {
 // TextFinder 找图上的文字行（imageedit.Models 的 TextBoxes，服务端是 imaging/docmodel 的文字检测模型）：每行一个旋转矩形；用不了、
 // 出错时 ok 为 false。可以并发调用。
 type TextFinder interface {
-	TextBoxes(img *imageedit.Raster) ([]imageedit.TextBox, bool)
+	TextBoxes(img *raster.Raster) ([]raster.TextBox, bool)
 }
 
-// Detector 是加载好的版面模型。可以并发用（每跑一次另占约 0.5 GB，调用方自己限制同时跑几个）。
-type Detector struct {
+// Model 是加载好的版面模型。可以并发用（每跑一次另占约 0.5 GB，调用方自己限制同时跑几个）。
+type Model struct {
 	sess *infer.Session
 	log  *slog.Logger
 	text TextFinder
 }
 
-// Open 读 path 的模型文件，核对大小和 SHA-256（[ModelSize]、[ModelSHA256]），用 rt（可为 nil：报 [CodeNoRuntime]）建会话
+// Open 读 path 的模型文件，核对大小和 SHA-256（[modelSize]、[modelSHA256]），用 rt（可为 nil：报 [CodeNoRuntime]）建会话
 // （省内存的选项：infer.SessionOptions.LowMemory）。出错时是 [*Error]；文件不对时不用推理库，rt 为 nil 也照样核对。
-func Open(rt *infer.Runtime, path string, opt Options) (*Detector, error) {
+func Open(rt *infer.Runtime, path string, opt Options) (*Model, error) {
 	st, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, &Error{Code: CodeMissing, Err: err}
@@ -76,15 +76,15 @@ func Open(rt *infer.Runtime, path string, opt Options) (*Detector, error) {
 	if err != nil {
 		return nil, &Error{Code: CodeLoad, Err: err}
 	}
-	if st.Size() != ModelSize {
-		return nil, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 是 %d 字节，%s 应为 %d 字节", path, st.Size(), ModelName, ModelSize)}
+	if st.Size() != modelSize {
+		return nil, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 是 %d 字节，%s 应为 %d 字节", path, st.Size(), ModelName, modelSize)}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, &Error{Code: CodeLoad, Err: err}
 	}
-	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != ModelSHA256 {
-		return nil, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 的 SHA-256 是 %x，%s 应为 %s", path, sum, ModelName, ModelSHA256)}
+	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != modelSHA256 {
+		return nil, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 的 SHA-256 是 %x，%s 应为 %s", path, sum, ModelName, modelSHA256)}
 	}
 	if rt == nil {
 		return nil, &Error{Code: CodeNoRuntime}
@@ -101,7 +101,7 @@ func Open(rt *infer.Runtime, path string, opt Options) (*Detector, error) {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Detector{sess: sess, log: log, text: opt.Text}, nil
+	return &Model{sess: sess, log: log, text: opt.Text}, nil
 }
 
 // checkIO 核对模型的输入输出和记录的一样（model.go；防止对接层出错）。
@@ -126,11 +126,11 @@ func checkIO(s *infer.Session) error {
 }
 
 // Close 释放会话（测试里用；服务端的跟进程一样长）。
-func (d *Detector) Close() { d.sess.Close() }
+func (d *Model) Close() { d.sess.Close() }
 
-// Region 是找到的一块版面元素：类别（inference.yml 的 label_list，比如 seal、text、doc_title）、分数（0～1）、框（输入图的像素，
+// region 是找到的一块版面元素：类别（inference.yml 的 label_list，比如 seal、text、doc_title）、分数（0～1）、框（输入图的像素，
 // 可以带小数）。
-type Region struct {
+type region struct {
 	Label          string
 	Score          float64
 	X0, Y0, X1, Y1 float64
@@ -138,7 +138,7 @@ type Region struct {
 
 // Detect 找 img（1 或 3 通道，至少 2×2）上分数不低于 minScore 的版面元素（同一类重叠的只留分数高的），框是 img 的像素，按分数
 // 从高到低。
-func (d *Detector) Detect(img *imageedit.Raster, minScore float64) ([]Region, error) {
+func (d *Model) detect(img *raster.Raster, minScore float64) ([]region, error) {
 	if img == nil || img.W < 2 || img.H < 2 || (img.Ch != 1 && img.Ch != 3) || len(img.Pix) != img.W*img.H*img.Ch {
 		return nil, errors.New("图不对")
 	}
@@ -158,36 +158,36 @@ const nmsIoU = 0.5
 
 // regions 是 fetch_name_0（每行：类别、分数、x0、y0、x1、y1……，已经是输入图的像素）里分数够的框：夹到图里，去掉不到 1 像素宽高
 // 的、类别不认识的，同一类里和分数更高的框重叠（交并比 > nmsIoU）的不要。按分数从高到低（一样的按原来的先后）。
-func regions(out infer.Tensor, w, h int, minScore float64) []Region {
+func regions(out infer.Tensor, w, h int, minScore float64) []region {
 	if len(out.Shape) != 2 || out.Shape[1] < boxCols {
 		return nil
 	}
 	cols := int(out.Shape[1])
 	clamp := func(v float32, hi int) float64 { return min(max(float64(v), 0), float64(hi)) }
-	var all []Region
+	var all []region
 	for i := 0; i+cols <= len(out.Float32); i += cols {
 		r := out.Float32[i : i+cols]
 		cls, score := int(r[0]), float64(r[1])
 		if !(score >= minScore) || cls < 0 || cls >= len(labels) || float32(cls) != r[0] {
 			continue
 		}
-		reg := Region{Label: labels[cls], Score: score, X0: clamp(r[2], w), Y0: clamp(r[3], h), X1: clamp(r[4], w), Y1: clamp(r[5], h)}
+		reg := region{Label: labels[cls], Score: score, X0: clamp(r[2], w), Y0: clamp(r[3], h), X1: clamp(r[4], w), Y1: clamp(r[5], h)}
 		if reg.X1-reg.X0 < 1 || reg.Y1-reg.Y0 < 1 {
 			continue
 		}
 		all = append(all, reg)
 	}
-	slices.SortStableFunc(all, func(a, b Region) int { return cmp.Compare(b.Score, a.Score) })
-	var kept []Region
+	slices.SortStableFunc(all, func(a, b region) int { return cmp.Compare(b.Score, a.Score) })
+	var kept []region
 	for _, r := range all {
-		if !slices.ContainsFunc(kept, func(k Region) bool { return k.Label == r.Label && iou(k, r) > nmsIoU }) {
+		if !slices.ContainsFunc(kept, func(k region) bool { return k.Label == r.Label && iou(k, r) > nmsIoU }) {
 			kept = append(kept, r)
 		}
 	}
 	return kept
 }
 
-func iou(a, b Region) float64 {
+func iou(a, b region) float64 {
 	ix := min(a.X1, b.X1) - max(a.X0, b.X0)
 	iy := min(a.Y1, b.Y1) - max(a.Y0, b.Y0)
 	if ix <= 0 || iy <= 0 {

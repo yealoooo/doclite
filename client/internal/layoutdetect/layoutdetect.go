@@ -34,7 +34,7 @@ import (
 	"time"
 
 	"doclite/client/internal/proxy"
-	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
 const (
@@ -269,9 +269,9 @@ const (
 
 // DetectLayout 实现 imageedit.LayoutDetector：把 img 编码成 JPEG，带会话交给服务端的检测接口找 want 里服务端能找的几样（一个请求）。
 // 框是 img 的像素。
-func (d *Detector) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+func (d *Detector) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	if !want.Seals && !want.Photos {
-		return imageedit.LayoutFound{}
+		return raster.LayoutFound{}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), d.timeout)
 	defer cancel()
@@ -281,7 +281,7 @@ func (d *Detector) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant
 	for _, k := range []struct {
 		name  string
 		asked bool
-		f     imageedit.FoundSet
+		f     raster.FoundSet
 	}{{"印章", want.Seals, out.Seals}, {"照片", want.Photos, out.Photos}} {
 		switch {
 		case !k.asked:
@@ -295,7 +295,7 @@ func (d *Detector) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant
 }
 
 // detect 是 DetectLayout 的过程：问了的每样各一个结果（测不了时 Reason 不为空）；status 是服务端的 HTTP 状态（没发出去为 0）。
-func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want imageedit.LayoutWant) (out imageedit.LayoutFound, status int) {
+func (d *Detector) detect(ctx context.Context, img *raster.Raster, want raster.LayoutWant) (out raster.LayoutFound, status int) {
 	var ask []string // 要问服务端的几样
 	if want.Seals {
 		ask = append(ask, kindSeals)
@@ -304,9 +304,9 @@ func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want image
 		ask = append(ask, kindPhotos)
 	}
 	// fail：ask 里的几样都测不了、原因是 w（各说各的；已经定了的不动）。
-	fail := func(w why) imageedit.LayoutFound {
+	fail := func(w why) raster.LayoutFound {
 		for _, k := range ask {
-			*pick(&out, k) = imageedit.FoundSet{Reason: w.of(kindName(k))}
+			*pick(&out, k) = raster.FoundSet{Reason: w.of(kindName(k))}
 		}
 		return out
 	}
@@ -334,7 +334,7 @@ func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want image
 			a = caps.photos
 		}
 		if !a.ok {
-			*pick(&out, k) = imageedit.FoundSet{Reason: a.reason}
+			*pick(&out, k) = raster.FoundSet{Reason: a.reason}
 		}
 		return !a.ok
 	})
@@ -343,7 +343,7 @@ func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want image
 	}
 	if img == nil || img.W < 1 || img.H < 1 {
 		for _, k := range ask {
-			*pick(&out, k) = imageedit.FoundSet{OK: true}
+			*pick(&out, k) = raster.FoundSet{OK: true}
 		}
 		return out, 0
 	}
@@ -407,13 +407,13 @@ func (d *Detector) detect(ctx context.Context, img *imageedit.Raster, want image
 		f := pick(&out, k)
 		switch {
 		case r == nil:
-			*f = imageedit.FoundSet{Reason: whyBadReply.of(kindName(k))}
+			*f = raster.FoundSet{Reason: whyBadReply.of(kindName(k))}
 		case r.Status != "ok":
-			*f = imageedit.FoundSet{Reason: serverSide(kindName(k), r.Reason)}
+			*f = raster.FoundSet{Reason: serverSide(kindName(k), r.Reason)}
 		default:
-			*f = imageedit.FoundSet{OK: true, Boxes: make([]imageedit.FoundBox, 0, len(r.Items))}
+			*f = raster.FoundSet{OK: true, Boxes: make([]raster.FoundBox, 0, len(r.Items))}
 			for _, it := range r.Items {
-				f.Boxes = append(f.Boxes, imageedit.FoundBox{X: it.X * fx, Y: it.Y * fy, W: it.W * fx, H: it.H * fy, Score: it.Score})
+				f.Boxes = append(f.Boxes, raster.FoundBox{X: it.X * fx, Y: it.Y * fy, W: it.W * fx, H: it.H * fy, Score: it.Score})
 			}
 		}
 	}
@@ -429,7 +429,7 @@ func kindName(kind string) string {
 }
 
 // pick 是 out 里 kind（seals、photos）那一样的结果。
-func pick(out *imageedit.LayoutFound, kind string) *imageedit.FoundSet {
+func pick(out *raster.LayoutFound, kind string) *raster.FoundSet {
 	if kind == kindPhotos {
 		return &out.Photos
 	}
@@ -522,7 +522,7 @@ func apiMessage(body []byte) string {
 }
 
 // encodeRequest 组检测请求：multipart 依次 what（seals、photos，逗号隔开）、image（img 编成 JPEG，文件名 seals.jpg）。
-func encodeRequest(img *imageedit.Raster, what string) ([]byte, string, error) {
+func encodeRequest(img *raster.Raster, what string) ([]byte, string, error) {
 	var pic bytes.Buffer
 	if err := jpeg.Encode(&pic, img.Image(), &jpeg.Options{Quality: JPEGQuality}); err != nil {
 		return nil, "", err

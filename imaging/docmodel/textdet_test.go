@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
 // detFixedInput 是文字检测模型的一个固定输入（1×3×64×96，已经归一化）：白底上两行"字"（每个字 8×10，几道横竖）。
@@ -30,7 +30,7 @@ func detFixedInput() []float32 {
 	return in
 }
 
-// 推理库和文字检测模型的对接（M18-2）：固定输入的输出和记录的一致；DB 后处理给出两行。
+// 推理库和文字检测模型的对接：固定输入的输出和记录的一致；DB 后处理给出两行。
 func TestTextDetFixedInput(t *testing.T) {
 	m := models(t)
 	out, dims, err := m.det.Run(detFixedInput(), []int64{1, 3, 64, 96})
@@ -48,9 +48,13 @@ func TestTextDetFixedInput(t *testing.T) {
 			n++
 		}
 	}
-	// 2026-11-23 用推理库 1.32.0（macOS arm64）跑出来的：概率的和、> 0.2 的像素数，两行中间、两行之间的概率。
-	if math.Abs(sum-894.777) > 0.05 || n < 909 || n > 915 || math.Abs(float64(out[21*96+48])-0.99997884) > 1e-4 ||
-		math.Abs(float64(out[43*96+48])-0.99987787) > 1e-4 || out[30*96+48] > 1e-3 {
+	// 两行中间是字、两行之间不是（各平台都该这样）。
+	if out[21*96+48] < 0.99 || out[43*96+48] < 0.99 || out[30*96+48] > 1e-2 {
+		t.Fatalf("两行中间、两行之间的概率 %v %v %v", out[21*96+48], out[43*96+48], out[30*96+48])
+	}
+	// 2026-11-23 用推理库 1.32.0（macOS arm64）跑出来的：概率的和、> 0.2 的像素数，两行中间、两行之间的概率。别的平台只比上面的。
+	if recordedPlatform() && (math.Abs(sum-894.777) > 0.05 || n < 909 || n > 915 || math.Abs(float64(out[21*96+48])-0.99997884) > 1e-4 ||
+		math.Abs(float64(out[43*96+48])-0.99987787) > 1e-4 || out[30*96+48] > 1e-3) {
 		t.Fatalf("输出和记录的不一样：和 %.3f，> 0.2 的 %d 个，%v %v %v", sum, n, out[21*96+48], out[43*96+48], out[30*96+48])
 	}
 	boxes := dbBoxes(out, 96, 64)
@@ -65,7 +69,7 @@ func TestTextDetFixedInput(t *testing.T) {
 	}
 }
 
-// DB 后处理（M18-2）：合成的概率图上，横的、斜的字块各一个框（往外扩过、角按左上右上右下左下排、方向对）；太小的、平均
+// DB 后处理：合成的概率图上，横的、斜的字块各一个框（往外扩过、角按左上右上右下左下排、方向对）；太小的、平均
 // 概率不够的不算。
 func TestDBBoxes(t *testing.T) {
 	const w, h = 200, 120
@@ -112,11 +116,11 @@ func TestDBBoxes(t *testing.T) {
 	}
 }
 
-// 合成扫描件（M18-2）：正的页上找到的行数大致对（19 行字和页码），行是横的；转 90° 后行是竖的；空白页没有框。
+// 合成扫描件：正的页上找到的行数大致对（19 行字和页码），行是横的；转 90° 后行是竖的；空白页没有框。
 func TestTextBoxesScan(t *testing.T) {
 	m := models(t)
 	page := loadRaster(t, "scan-stamp.jpg")
-	count := func(r *imageedit.Raster, vertical bool) (int, int) {
+	count := func(r *raster.Raster, vertical bool) (int, int) {
 		boxes, ok := m.TextBoxes(r)
 		if !ok {
 			t.Fatal("文字检测没有结果")
@@ -139,7 +143,7 @@ func TestTextBoxesScan(t *testing.T) {
 	if n, lines := count(rotateCW(page, 90), true); n < 17 || n > 23 || lines < 15 {
 		t.Errorf("转 90° 的页：%d 个框，其中竖的长行 %d", n, lines)
 	}
-	blank := &imageedit.Raster{W: 600, H: 850, Ch: 1, Pix: make([]byte, 600*850)}
+	blank := &raster.Raster{W: 600, H: 850, Ch: 1, Pix: make([]byte, 600*850)}
 	for i := range blank.Pix {
 		blank.Pix[i] = 240
 	}

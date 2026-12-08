@@ -27,6 +27,7 @@ import (
 	"doclite/imaging/infer"
 	"doclite/imaging/layout"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
 // Options 是图像接口的配置（config.Imaging 和 MAX_IMAGE_PIXELS；测试里直接给）。零值：不加载推理库和模型（各项能力都不可用），
@@ -135,7 +136,7 @@ type Service struct {
 
 	start  sync.Once
 	loaded chan struct{} // 后台加载结束（成功或失败）时关闭；关闭之前不读下面几项
-	layout *layout.Detector
+	layout *layout.Model
 	// editReason、layoutReason：修图模型、版面模型（印章、照片检测）不可用的原因（空的是能用）。
 	editReason, layoutReason string
 	// layoutMu：版面模型一次只跑一个（跑一次另占约 0.5 GB，推理库内部多线程）。
@@ -254,7 +255,7 @@ func (s *Service) Capabilities(ctx context.Context) []Capability {
 // 和原因，合成时印章增强记 unavailable、背景白化照常做）、内存预算、像素上限。用它之前先 [Service.Acquire]。
 func (s *Service) Env() *imageedit.Env { return s.env }
 
-// Acquire 不等待地占一个处理名额和 need 字节的内存预算（need 用引擎的估算，比如 imageedit.Source.Estimate、PreviewEstimate）：
+// Acquire 不等待地占一个处理名额和 need 字节的内存预算（need 用引擎的估算，比如 imageedit.Source.GenerateMemory、PreviewMemory）：
 // 名额满了或预算现在不够是 [ErrBusy]，need 超过整个预算是 [*TooLargeError]。成功时用完调 [Lease.Release]；大图解码完、只剩小图
 // 要处理时可以先 [Lease.Shrink] 还掉用不着的内存（名额留着），别的请求就不用为它 503。
 func (s *Service) Acquire(need int64) (*Lease, error) {
@@ -360,7 +361,7 @@ type Detection struct {
 	// Seals、Photos 是印章、照片检测的结果（问了 CapSeals、CapPhotos 才有）：框是这张图转正后的全尺寸像素、带分数，分数高的在前，
 	// 印章最多 imageedit.MaxSeals 个、照片最多 imageedit.MaxPhotos 个；版面模型用不了时 Status 是 imageedit.FindUnavailable、Reason
 	// 是原因。两样都问时版面模型只跑一次。
-	Seals, Photos *imageedit.BoxDetection
+	Seals, Photos *imageedit.FindResult
 }
 
 // Detect 在 path 这张图上做 what 里的检测（名字见 [Detectors]，不认识的不做）：读文件头（像素上限）→ 按读预览的内存估算不等待地
@@ -372,7 +373,7 @@ func (s *Service) Detect(ctx context.Context, path string, what []string) (*Dete
 	if err != nil {
 		return nil, err
 	}
-	lease, err := s.Acquire(src.PreviewEstimate())
+	lease, err := s.Acquire(src.PreviewMemory())
 	if err != nil {
 		return nil, err
 	}
@@ -383,9 +384,16 @@ func (s *Service) Detect(ctx context.Context, path string, what []string) (*Dete
 	}
 	// 解码、缩小完了：只留预览图那么多的内存预约，名额留到检测完（版面模型一次跑一个，排队时不占着大图的预约）。
 	lease.Shrink(int64(len(pv.Img.Pix)))
-	want := imageedit.LayoutWant{Seals: slices.Contains(what, CapSeals), Photos: slices.Contains(what, CapPhotos)}
+	want := raster.LayoutWant{Seals: slices.Contains(what, CapSeals), Photos: slices.Contains(what, CapPhotos)}
 	r := pv.DetectLayout(want)
-	return &Detection{Width: pv.Info.Width, Height: pv.Info.Height, Seals: r.Seals, Photos: r.Photos}, nil
+	d := &Detection{Width: pv.Info.Width, Height: pv.Info.Height}
+	if want.Seals {
+		d.Seals = &r.Seals
+	}
+	if want.Photos {
+		d.Photos = &r.Photos
+	}
+	return d, nil
 }
 
 // DefaultProcessTimeout 是处理一张图（[Service.Process]）的默认时限（[Options.ProcessTimeout]），同客户端批量处理的 generateTimeout。
@@ -401,7 +409,7 @@ var ErrTimeout = errors.New("处理超时")
 // （名额留着）→ deliver（写响应；它返回之后才还名额，所以 deliver 不能无限期地等客户端）。
 //
 // 合成时要版面检测（找印章、照片，imageops.Job.NeedsLayout）的（M21-3 审查）：版面模型一次跑一个，排队时不该占着整张的预约。所以
-// 先只按读缩小图加检测要的内存不等待地占名额和预约（[Job.PreviewNeed]）→ 读缩小图（和生成时合成用的一样）→ 预约减到缩小图加检测的临时
+// 先只按读缩小图加检测要的内存不等待地占名额和预约（[Job.PreviewMemory]）→ 读缩小图（和生成时合成用的一样）→ 预约减到缩小图加检测的临时
 // 数据（imageedit.PreviewWorkExtra）→ 在缩小图上把合成里的检测做完（这时排队等版面模型）→ 再不等待地把预约加到整张生成要的
 // （[Lease.Grow]，预算不够是 [ErrBusy]）→ 生成（用记下的检测结果，不再等模型；结果和不先检测的逐字节一样）。整张要的超过整个预算
 // 时一开始就是 [*TooLargeError]。
@@ -420,7 +428,7 @@ func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settin
 	if opt.Cover {
 		job.WithCover()
 	}
-	need := job.Need()
+	need := job.Memory()
 	if need > s.budget.Limit() {
 		return &TooLargeError{Need: need, Limit: s.budget.Limit()}
 	}
@@ -446,7 +454,7 @@ func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settin
 	switch {
 	case lease != nil: // 已经等到了
 	case job.NeedsLayout():
-		if lease, err = s.Acquire(job.PreviewNeed()); err != nil {
+		if lease, err = s.Acquire(job.PreviewMemory()); err != nil {
 			return err
 		}
 		defer lease.Release()
@@ -484,10 +492,10 @@ var _ imageedit.LayoutDetector = layoutDetector{}
 // layoutWait 是版面检测最多等后台加载多久（启动后马上来的请求）。
 const layoutWait = 30 * time.Second
 
-func (d layoutDetector) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+func (d layoutDetector) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	s := d.s
-	down := func(reason string) imageedit.LayoutFound {
-		var out imageedit.LayoutFound
+	down := func(reason string) raster.LayoutFound {
+		var out raster.LayoutFound
 		if want.Seals {
 			out.Seals.Reason = reason
 		}

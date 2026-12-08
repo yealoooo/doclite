@@ -1,6 +1,10 @@
 package imagehdr
 
-import "encoding/binary"
+import (
+	"encoding/binary"
+
+	"doclite/imaging/internal/tifftag"
+)
 
 // TIFF 的 IFD：整个 TIFF 文件（readTIFF），以及 JPEG 里的 EXIF（readEXIF，EXIF 就是一段 TIFF 结构）。
 //
@@ -11,29 +15,6 @@ import "encoding/binary"
 const (
 	maxIFDEntries = 1024 // 一个 IFD 最多多少个条目（扫描件一般二三十个）
 	maxIFDs       = 64   // IFD 链最多走多少个 IFD（含第一个）
-)
-
-// 标签。
-const (
-	tagNewSubfileType = 254
-	tagSubfileType    = 255
-	tagImageWidth     = 256
-	tagImageLength    = 257
-	tagBitsPerSample  = 258
-	tagPhotometric    = 262
-	tagOrientation    = 274
-	tagSamplesPerPix  = 277
-	tagXResolution    = 282
-	tagResolutionUnit = 296
-	tagExtraSamples   = 338
-)
-
-// 值的类型。
-const (
-	typeByte     = 1
-	typeShort    = 3
-	typeLong     = 4
-	typeRational = 5
 )
 
 type ifdEntry struct {
@@ -130,11 +111,11 @@ func (t *tiffBlock) readIFD(off uint32) (ifd, error) {
 func (t *tiffBlock) uintValue(e ifdEntry) (uint32, error) {
 	var size int
 	switch e.typ {
-	case typeByte:
+	case tifftag.TypeByte:
 		size = 1
-	case typeShort:
+	case tifftag.TypeShort:
 		size = 2
-	case typeLong:
+	case tifftag.TypeLong:
 		size = 4
 	default:
 		return 0, invalidf("标签 %d 的类型是 %d，不是整数", e.tag, e.typ)
@@ -188,7 +169,7 @@ func (t *tiffBlock) optUint(d ifd, tag uint16) (v uint32, ok bool, err error) {
 
 // orientation：Orientation 标签的值；没写、读不出来为 0。
 func (t *tiffBlock) orientation(d ifd) (int, error) {
-	v, ok, err := t.optUint(d, tagOrientation)
+	v, ok, err := t.optUint(d, tifftag.Orientation)
 	if err != nil || !ok || v > 8 {
 		return 0, err
 	}
@@ -198,12 +179,12 @@ func (t *tiffBlock) orientation(d ifd) (int, error) {
 // dpi：XResolution 和 ResolutionUnit（没写单位按英寸；单位是"无"或不认识时未知）。XResolution 一般是 RATIONAL，
 // 有的软件写成 SHORT、LONG，按"值 / 1"。读不出来当作没写。
 func (t *tiffBlock) dpi(d ifd) (int, error) {
-	e, ok := d.get(tagXResolution)
+	e, ok := d.get(tifftag.XResolution)
 	if !ok || e.count == 0 {
 		return 0, nil
 	}
 	var x float64
-	if e.typ == typeRational {
+	if e.typ == tifftag.TypeRational {
 		b, err := t.bytes(int64(t.bo.Uint32(e.value)), 8)
 		if err != nil {
 			if isHeaderErr(err) {
@@ -217,13 +198,13 @@ func (t *tiffBlock) dpi(d ifd) (int, error) {
 		}
 		x = float64(num) / float64(den)
 	} else {
-		v, ok, err := t.optUint(d, tagXResolution)
+		v, ok, err := t.optUint(d, tifftag.XResolution)
 		if err != nil || !ok {
 			return 0, err
 		}
 		x = float64(v)
 	}
-	unit, ok, err := t.optUint(d, tagResolutionUnit)
+	unit, ok, err := t.optUint(d, tifftag.ResolutionUnit)
 	if err != nil {
 		return 0, err
 	}
@@ -242,11 +223,11 @@ func (t *tiffBlock) dpi(d ifd) (int, error) {
 
 // isThumbnail：NewSubfileType 的第 0 位（reduced-resolution）为 1，或旧的 SubfileType 为 2。
 func (t *tiffBlock) isThumbnail(d ifd) (bool, error) {
-	n, okN, err := t.optUint(d, tagNewSubfileType)
+	n, okN, err := t.optUint(d, tifftag.NewSubfileType)
 	if err != nil {
 		return false, err
 	}
-	o, okO, err := t.optUint(d, tagSubfileType)
+	o, okO, err := t.optUint(d, tifftag.SubfileType)
 	if err != nil {
 		return false, err
 	}
@@ -295,29 +276,29 @@ func readTIFF(s *source) (header, error) {
 		return header{}, err
 	}
 	var h header
-	w, ok, err := t.reqUint(d, tagImageWidth, 0)
+	w, ok, err := t.reqUint(d, tifftag.ImageWidth, 0)
 	if err == nil && !ok {
 		err = invalidf("第一个 IFD 里没有宽（ImageWidth）")
 	}
 	if err != nil {
 		return header{}, err
 	}
-	ht, ok, err := t.reqUint(d, tagImageLength, 0)
+	ht, ok, err := t.reqUint(d, tifftag.ImageLength, 0)
 	if err == nil && !ok {
 		err = invalidf("第一个 IFD 里没有高（ImageLength）")
 	}
 	if err != nil {
 		return header{}, err
 	}
-	bits, _, err := t.reqUint(d, tagBitsPerSample, 1)
+	bits, _, err := t.reqUint(d, tifftag.BitsPerSample, 1)
 	if err != nil {
 		return header{}, err
 	}
-	samples, _, err := t.reqUint(d, tagSamplesPerPix, 1)
+	samples, _, err := t.reqUint(d, tifftag.SamplesPerPixel, 1)
 	if err != nil {
 		return header{}, err
 	}
-	photometric, hasPhotometric, err := t.reqUint(d, tagPhotometric, 0)
+	photometric, hasPhotometric, err := t.reqUint(d, tifftag.Photometric, 0)
 	if err != nil {
 		return header{}, err
 	}
@@ -329,7 +310,7 @@ func readTIFF(s *source) (header, error) {
 	} else {
 		// 其余按 SamplesPerPixel 减去 ExtraSamples（alpha 之类）的个数，至少 1。
 		var extra uint32
-		if e, ok := d.get(tagExtraSamples); ok {
+		if e, ok := d.get(tifftag.ExtraSamples); ok {
 			extra = e.count
 		}
 		h.channels = 1

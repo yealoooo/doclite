@@ -5,80 +5,29 @@ import (
 	"math/rand"
 	"slices"
 	"testing"
+
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
-
-// textPage 画一页"文字"：w×h 的纸（亮度 245）上一行行小黑块（像字，大小、笔画随机），左上角在 (ox, oy)，画在 canvas 上。
-func textPage(canvas *Raster, ox, oy, w, h int, seed int64) {
-	rng := rand.New(rand.NewSource(seed))
-	set := func(x, y int, v byte) {
-		x, y = ox+x, oy+y
-		if x >= 0 && y >= 0 && x < canvas.W && y < canvas.H {
-			for c := 0; c < canvas.Ch; c++ {
-				canvas.Pix[(y*canvas.W+x)*canvas.Ch+c] = v
-			}
-		}
-	}
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			set(x, y, 245)
-		}
-	}
-	const glyph, pitch, lineH = 18, 22, 44
-	margin := w / 8
-	for y := h / 10; y+glyph < h*85/100; y += lineH {
-		end := w - margin - rng.Intn(w/5)
-		for x := margin; x+glyph < end; x += pitch {
-			for k := 0; k < 3+rng.Intn(3); k++ { // 几笔横竖
-				if rng.Intn(2) == 0 {
-					yy, x0, x1 := rng.Intn(glyph), rng.Intn(glyph/2), glyph/2+rng.Intn(glyph/2)
-					for xx := x0; xx < x1; xx++ {
-						set(x+xx, y+yy, 25)
-						set(x+xx, y+yy+1, 25)
-					}
-				} else {
-					xx, y0, y1 := rng.Intn(glyph), rng.Intn(glyph/2), glyph/2+rng.Intn(glyph/2)
-					for yy := y0; yy < y1; yy++ {
-						set(x+xx, y+yy, 25)
-						set(x+xx+1, y+yy, 25)
-					}
-				}
-			}
-		}
-	}
-	// 贴近纸边的页码
-	for yy := h - 30; yy < h-18; yy++ {
-		for xx := w/2 - 20; xx < w/2+20; xx++ {
-			set(xx, yy, 30)
-		}
-	}
-}
-
-func fillRaster(w, h, ch int, v byte) *Raster {
-	r := newRaster(w, h, ch)
-	for i := range r.Pix {
-		r.Pix[i] = v
-	}
-	return r
-}
 
 // 自动纠斜：画好的"文字"页转几个角度，测出的要在 0.15° 以内；空白页、照片样的图、太少的字测不出。
 func TestDetectSkew(t *testing.T) {
 	for _, a := range []float64{0, 0.4, 3.7, -6.2, 12} {
-		page := fillRaster(900, 1250, 3, 245)
-		textPage(page, 0, 0, 900, 1250, 7)
+		page := testkit.Plain(900, 1250, 245, 245, 245)
+		testkit.TextPage(page, 0, 0, 900, 1250, 7)
 		skewed := deskew(page, -a) // 逆时针转 a 度：要顺时针转 a 度才正
 		got, ok := detectSkew(skewed)
 		if !ok || math.Abs(got-a) > 0.15 {
 			t.Errorf("歪 %.1f°：测出 %.1f°（%v）", a, got, ok)
 		}
 	}
-	// 歪得超出 ±15°：峰顶在范围的边上，不当成 15°（M21-2）。
-	far := fillRaster(900, 1250, 3, 245)
-	textPage(far, 0, 0, 900, 1250, 7)
+	// 歪得超出 ±15°：峰顶在范围的边上，不当成 15°。
+	far := testkit.Plain(900, 1250, 245, 245, 245)
+	testkit.TextPage(far, 0, 0, 900, 1250, 7)
 	if a, ok := detectSkew(deskew(far, -19)); ok {
 		t.Errorf("歪 19°（超出范围）不该测出：%.1f°", a)
 	}
-	blank := fillRaster(900, 1250, 1, 240)
+	blank := testkit.Plain(900, 1250, 240)
 	rng := rand.New(rand.NewSource(3))
 	for i := range blank.Pix {
 		blank.Pix[i] -= byte(rng.Intn(12))
@@ -92,7 +41,7 @@ func TestDetectSkew(t *testing.T) {
 	if a, ok := detectSkew(blank); ok {
 		t.Errorf("空白页不该测出：%.1f°", a)
 	}
-	photo := fillRaster(900, 1250, 3, 200)
+	photo := testkit.Plain(900, 1250, 200, 200, 200)
 	for i := 0; i < 40; i++ { // 大小不一的深浅圆块
 		cx, cy, rad, v := rng.Intn(900), rng.Intn(1250), 40+rng.Intn(200), byte(rng.Intn(200))
 		for y := max(0, cy-rad); y < min(1250, cy+rad); y++ {
@@ -111,8 +60,8 @@ func TestDetectSkew(t *testing.T) {
 
 // 自动去黑边：纸在黑底上（左、上有黑边）给框，框住纸面、不切到页码；纸歪着放在黑底板上、纠斜之后也能框住；没有黑边为 nil。
 func TestDetectCrop(t *testing.T) {
-	canvas := fillRaster(960, 1290, 3, 20)
-	textPage(canvas, 60, 40, 900, 1250, 11)
+	canvas := testkit.Plain(960, 1290, 20, 20, 20)
+	testkit.TextPage(canvas, 60, 40, 900, 1250, 11)
 	x0, y0, x1, y1, ok := detectCrop(canvas, nil)
 	if !ok || x0 < 60 || x0 > 60+12 || y0 < 40 || y0 > 40+12 || x1 != 960 || y1 != 1290 {
 		t.Fatalf("左、上黑边：框 (%d,%d)-(%d,%d) %v", x0, y0, x1, y1, ok)
@@ -120,17 +69,17 @@ func TestDetectCrop(t *testing.T) {
 	if y1 < 40+1250-18 { // 页码在纸的最下面 18–30 像素
 		t.Fatalf("切到了页码：y1 = %d", y1)
 	}
-	plain := fillRaster(900, 1250, 1, 245)
-	textPage(plain, 0, 0, 900, 1250, 11)
+	plain := testkit.Plain(900, 1250, 245)
+	testkit.TextPage(plain, 0, 0, 900, 1250, 11)
 	if _, _, _, _, ok := detectCrop(plain, nil); ok {
 		t.Fatal("没有黑边不该给框")
 	}
 
 	// 纸逆时针转 4° 放在黑底板上：Preview 上先测角度，再按这个角度纠斜后找纸面（全尺寸就是这张图）。
-	board := fillRaster(1100, 1450, 3, 25)
-	paper := fillRaster(900, 1250, 3, 245)
-	textPage(paper, 0, 0, 900, 1250, 5)
-	rot := deskew(withBorder(paper, 100, 25), -4) // 先放在底板中间（边上 100 像素），整张转 4°，补白的角再涂黑
+	board := testkit.Plain(1100, 1450, 25, 25, 25)
+	paper := testkit.Plain(900, 1250, 245, 245, 245)
+	testkit.TextPage(paper, 0, 0, 900, 1250, 5)
+	rot := deskew(testkit.WithBorder(paper, 100, 25), -4) // 先放在底板中间（边上 100 像素），整张转 4°，补白的角再涂黑
 	for i := range rot.Pix {
 		board.Pix[i] = rot.Pix[i]
 	}
@@ -157,17 +106,17 @@ func TestDetectCrop(t *testing.T) {
 	}
 }
 
-// 黑边和图边之间隔着一圈白框（扫描软件补的，M21-2）：照样找得到，框住纸面；黑条上压着页码（伸进纸面）时那条边不裁；
+// 黑边和图边之间隔着一圈白框（扫描软件补的）：照样找得到，框住纸面；黑条上压着页码（伸进纸面）时那条边不裁；
 // 只有白框、没有黑条的不裁。
 func TestDetectCropFrame(t *testing.T) {
 	const w, h = 960, 1290
-	page := func(glyph bool) *Raster {
-		r := fillRaster(w, h, 3, 252)
-		textPage(r, 26, 0, w-26, h-24, 11)
-		rect(r, 12, 0, 26, h, 20, 20, 20)     // 左边：12 像素白框、14 像素黑条
-		rect(r, 0, h-24, w, h-10, 20, 20, 20) // 下边：10 像素白框、14 像素黑条
+	page := func(glyph bool) *raster.Raster {
+		r := testkit.Plain(w, h, 252, 252, 252)
+		testkit.TextPage(r, 26, 0, w-26, h-24, 11)
+		testkit.Rect(r, 12, 0, 26, h, 20, 20, 20)     // 左边：12 像素白框、14 像素黑条
+		testkit.Rect(r, 0, h-24, w, h-10, 20, 20, 20) // 下边：10 像素白框、14 像素黑条
 		if glyph {
-			rect(r, 470, h-60, 486, h-18, 20, 20, 20) // 页码压在下边的黑条上
+			testkit.Rect(r, 470, h-60, 486, h-18, 20, 20, 20) // 页码压在下边的黑条上
 		}
 		return r
 	}
@@ -179,20 +128,11 @@ func TestDetectCropFrame(t *testing.T) {
 	if !ok || x0 < 26 || x0 > 26+12 || y1 != h {
 		t.Fatalf("黑条上压着页码：框 (%d,%d)-(%d,%d) %v，下边应不裁", x0, y0, x1, y1, ok)
 	}
-	plain := fillRaster(w, h, 3, 252)
-	textPage(plain, 12, 10, w-24, h-20, 11)
+	plain := testkit.Plain(w, h, 252, 252, 252)
+	testkit.TextPage(plain, 12, 10, w-24, h-20, 11)
 	if _, _, _, _, ok := detectCrop(plain, nil); ok {
 		t.Fatal("只有白框不该给框")
 	}
-}
-
-// withBorder 在 r 四周加 n 像素、亮度 v 的边。
-func withBorder(r *Raster, n int, v byte) *Raster {
-	out := fillRaster(r.W+2*n, r.H+2*n, r.Ch, v)
-	for y := 0; y < r.H; y++ {
-		copy(out.Pix[((y+n)*out.W+n)*r.Ch:], r.Pix[y*r.W*r.Ch:(y+1)*r.W*r.Ch])
-	}
-	return out
 }
 
 // fakeDetector 是合并用的假检测：记下调用时的参数。
@@ -208,11 +148,11 @@ type fakeDetector struct {
 	holes     []EraseBox
 	holesDeg  int
 	holesTilt float64
-	grid      *Dewarp // DetectDewarp 的结果（M14）
+	grid      *Dewarp // DetectDewarp 的结果
 	dewarpDeg int
 	gridSeen  *Dewarp    // DetectCrop、DetectHoles 收到的网格
-	noSpine   bool       // DetectSpine 找不到（M21-3）
-	photos    FindResult // DetectLayout 的照片（M21-3；Status 为空：没有检测器）
+	noSpine   bool       // DetectSpine 找不到
+	photos    FindResult // DetectLayout 的照片（Status 为空：没有检测器）
 }
 
 func (f *fakeDetector) DetectDewarp(deg int, angle float64) *Dewarp {
@@ -226,7 +166,7 @@ func (f *fakeDetector) DetectOrient() (int, bool) {
 	return f.orient, f.orientOK
 }
 
-func (f *fakeDetector) DetectLayout(_ int, want LayoutWant) LayoutResult {
+func (f *fakeDetector) DetectLayout(_ int, want raster.LayoutWant) LayoutResult {
 	f.calls = append(f.calls, "layout")
 	var out LayoutResult
 	if want.Seals {
@@ -241,7 +181,7 @@ func (f *fakeDetector) DetectLayout(_ int, want LayoutWant) LayoutResult {
 	return out
 }
 
-// DetectSpine：noSpine 时找不到书脊阴影（M21-3），否则找得到。
+// DetectSpine：noSpine 时找不到书脊阴影，否则找得到。
 func (f *fakeDetector) DetectSpine(Settings) bool {
 	f.calls = append(f.calls, "spine")
 	return !f.noSpine
@@ -270,49 +210,12 @@ func (f *fakeDetector) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
 	return &c
 }
 
-// 再转：框跟着转（同 web 的 rotateCrop），转四次回到原样、不改原来的；比较时不看 auto、0° 和不纠斜一样。
-func TestRotateSettingsAndSame(t *testing.T) {
-	// 原图 1000×600（转正后）。原来转了 90°（1000 宽变 600 宽）：W×H = 600×1000，框 (10, 20, 100, 200)。
-	cur := Settings{Rotate: 90, Deskew: &Deskew{Angle: 2}, Crop: &Crop{X: 10, Y: 20, W: 100, H: 200, Mode: CropFill}}
-	for _, tc := range []struct {
-		delta int
-		want  Crop
-		rot   int
-	}{
-		{90, Crop{X: 1000 - 220, Y: 10, W: 200, H: 100, Mode: CropFill}, 180},
-		{180, Crop{X: 600 - 110, Y: 1000 - 220, W: 100, H: 200, Mode: CropFill}, 270},
-		{270, Crop{X: 20, Y: 600 - 110, W: 200, H: 100, Mode: CropFill}, 0},
-	} {
-		got := RotateSettings(cur, tc.delta, 1000, 600)
-		if got.Rotate != tc.rot || *got.Crop != tc.want || got.Deskew.Angle != 2 {
-			t.Errorf("再转 %d°：%+v %+v", tc.delta, got, *got.Crop)
-		}
-		if err := got.Check(1000, 600); err != nil {
-			t.Errorf("再转 %d° 后框出界：%v", tc.delta, err)
-		}
-	}
-	back := cur
-	for i := 0; i < 4; i++ {
-		back = RotateSettings(back, 90, 1000, 600)
-	}
-	if !Same(back, cur) || cur.Crop.X != 10 {
-		t.Fatalf("转四次 90° 应回到原样（且不改原来的）：%+v", back)
-	}
-
-	// 比较不看 auto；0° 和不纠斜一样。
-	a := Settings{Deskew: &Deskew{Angle: 0}, Crop: &Crop{X: 1, Y: 2, W: 3, H: 4, Mode: CropCut, Auto: true}}
-	b := Settings{Crop: &Crop{X: 1, Y: 2, W: 3, H: 4, Mode: CropCut}}
-	if !Same(a, b) || Same(a, Settings{}) || Same(b, Settings{Rotate: 90, Crop: b.Crop}) {
-		t.Fatal("Same 不对")
-	}
-}
-
-// 去黑边、找装订孔带弯曲矫正的网格（M14）：在矫正之后的图上找；矫正挪出图补的白（图外掩码）和图边一样算纸外的起点——
+// 去黑边、找装订孔带弯曲矫正的网格：在矫正之后的图上找；矫正挪出图补的白（图外掩码）和图边一样算纸外的起点——
 // 纸整个往下挪了，上边先是补的白、再是黑边，黑边照样找得到（不算补的白就找不到）；装订孔跟着挪。
 func TestDetectWithGrid(t *testing.T) {
 	down := &Dewarp{Cols: 2, Rows: 2, DY: []int{-300, -300, -300, -300}} // 内容往下挪图高的 3%
-	canvas := fillRaster(900, 1310, 3, 25)
-	textPage(canvas, 0, 60, 900, 1250, 11) // 只有上边有黑边
+	canvas := testkit.Plain(900, 1310, 25, 25, 25)
+	testkit.TextPage(canvas, 0, 60, 900, 1250, 11) // 只有上边有黑边
 	pv := &Preview{env: plainEnv, Img: canvas}
 	pv.Info.Width, pv.Info.Height = canvas.W, canvas.H
 	det := pv.Detector()
@@ -333,14 +236,14 @@ func TestDetectWithGrid(t *testing.T) {
 
 	// 装订孔（同 TestHoles 的页），矫正后跟着往下挪。
 	const dpi = 150
-	mm := pxPerMM(dpi, 1)
-	page := plain(1300, 1800, 25)
-	rect(page, 50, 50, 1290, 1790, 240)
-	textPage(page, 260, 250, 900, 1300, 5)
-	rect(page, 50, 50, 1290, 250, 240)
+	mm := PxPerMM(dpi, 1)
+	page := testkit.Plain(1300, 1800, 25)
+	testkit.Rect(page, 50, 50, 1290, 1790, 240)
+	testkit.TextPage(page, 260, 250, 900, 1300, 5)
+	testkit.Rect(page, 50, 50, 1290, 250, 240)
 	cx, cys := 50+10*mm, []float64{50 + 1740/2 - 40*mm, 50 + 1740/2 + 40*mm}
 	for _, cy := range cys {
-		disk(page, cx, cy, 6*mm, 25)
+		testkit.Disk(page, cx, cy, 6*mm, 25)
 	}
 	pv = &Preview{env: plainEnv, Img: page}
 	pv.Info.Width, pv.Info.Height, pv.Info.DPI = page.W, page.H, dpi

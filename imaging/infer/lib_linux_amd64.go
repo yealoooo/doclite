@@ -2,7 +2,7 @@ package infer
 
 import _ "embed"
 
-// Linux x64 的推理库（M19-2，服务端：NuGet Microsoft.ML.OnnxRuntime 的 runtimes/linux-x64/native/libonnxruntime.so，见
+// Linux x64 的推理库（服务端：NuGet Microsoft.ML.OnnxRuntime 的 runtimes/linux-x64/native/libonnxruntime.so，见
 // lib/README.md）。要 glibc 2.28 以上和 libstdc++（GCC 7 以上）；alpine 这类 musl 的系统、静态的镜像加载不了，退回规则法、
 // 版面模型不可用。
 //

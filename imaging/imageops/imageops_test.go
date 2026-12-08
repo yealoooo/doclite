@@ -9,6 +9,8 @@ import (
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
 // fakeDetector 是假的检测器：记下被问了几次，结果按测之前的几何参数给。
@@ -21,10 +23,10 @@ type fakeDetector struct {
 	gridAt   func(deg int) *imageedit.Dewarp // 不为 nil 时网格按方向给
 	crop     func(deg int, angle float64) *imageedit.Crop
 	holes    []imageedit.EraseBox
-	seals    *imageedit.FindResult // nil：没有版面检测器（M19-3）
-	photos   *imageedit.FindResult // nil：没有版面检测器（M21-3）
+	seals    *imageedit.FindResult // nil：没有版面检测器
+	photos   *imageedit.FindResult // nil：没有版面检测器
 	sealDeg  int                   // DetectLayout 收到的方向
-	noSpine  bool                  // DetectSpine 找不到书脊阴影（M21-3）
+	noSpine  bool                  // DetectSpine 找不到书脊阴影
 	spineSt  *imageedit.Settings   // DetectSpine 收到的参数
 	calls    map[string]int
 }
@@ -59,7 +61,7 @@ func (f *fakeDetector) DetectHoles(int, float64, *imageedit.Dewarp) []imageedit.
 	f.count("holes")
 	return f.holes
 }
-func (f *fakeDetector) DetectLayout(deg int, want imageedit.LayoutWant) imageedit.LayoutResult {
+func (f *fakeDetector) DetectLayout(deg int, want raster.LayoutWant) imageedit.LayoutResult {
 	f.count("layout")
 	f.sealDeg = deg
 	var out imageedit.LayoutResult
@@ -97,7 +99,7 @@ func parse(t *testing.T, s string) []Op {
 }
 
 func compose(t *testing.T, cur imageedit.Settings, ops string, manual bool, mode imagehdr.ColorMode,
-	d imageedit.Detector) (imageedit.Settings, []Result) {
+	d imageedit.AutoDetector) (imageedit.Settings, []Result) {
 	t.Helper()
 	st, res, err := Compose(cur, parse(t, ops), manual, w, h, mode, d)
 	if err != nil {
@@ -105,8 +107,6 @@ func compose(t *testing.T, cur imageedit.Settings, ops string, manual bool, mode
 	}
 	return st, res
 }
-
-func str(s string) *string { return &s }
 
 func TestParse(t *testing.T) {
 	good := `[{"type":"rotate","by":90},{"type":"orient"},{"type":"deskew"},{"type":"deskew_by","angle":-1.5},
@@ -314,7 +314,7 @@ func TestComposeDewarpAfterRotate(t *testing.T) {
 }
 
 func TestComposeTone(t *testing.T) {
-	cur := imageedit.Settings{Whiten: str("medium"), Despeckle: str("large"), Adjust: &imageedit.Adjust{Brightness: 80, Contrast: -90}}
+	cur := imageedit.Settings{Whiten: testkit.Ptr("medium"), Despeckle: testkit.Ptr("large"), Adjust: &imageedit.Adjust{Brightness: 80, Contrast: -90}}
 	ops := `[{"type":"whiten","level":"small"},{"type":"despeckle","level":"small"},{"type":"sharpen","level":"small"},
 		{"type":"sharpen","level":"large"},{"type":"sharpen","level":"medium"},{"type":"adjust","brightness":50,"contrast":-50},
 		{"type":"binarize","threshold":0},{"type":"binarize","threshold":140},{"type":"grayscale"},{"type":"spine"}]`
@@ -336,13 +336,13 @@ func TestComposeTone(t *testing.T) {
 		imagehdr.ColorGray, &fakeDetector{}); st.Grayscale || st.Whiten == nil {
 		t.Fatalf("灰度的原图：%+v", st)
 	}
-	// 印章增强（M18-4a）：原来的档和这次的取大的；只对彩色的原图，灰度、1 位黑白的是 not_applicable、不写；Prelim 按彩色写上。
+	// 印章增强：原来的档和这次的取大的；只对彩色的原图，灰度、1 位黑白的是 not_applicable、不写；Prelim 按彩色写上。
 	seal := `[{"type":"seal","level":"small"},{"type":"seal","level":"large"}]`
-	if st, res = compose(t, imageedit.Settings{Seal: str("medium")}, `[{"type":"seal","level":"small"}]`, true,
+	if st, res = compose(t, imageedit.Settings{Seal: testkit.Ptr("medium")}, `[{"type":"seal","level":"small"}]`, true,
 		imagehdr.ColorColor, &fakeDetector{}); *st.Seal != "medium" || res[0].Status != StatusApplied {
 		t.Fatalf("印章增强取大的：%+v %+v", st, res)
 	}
-	if st, _ = compose(t, imageedit.Settings{Seal: str("medium")}, seal, true, imagehdr.ColorColor, &fakeDetector{}); *st.Seal != "large" {
+	if st, _ = compose(t, imageedit.Settings{Seal: testkit.Ptr("medium")}, seal, true, imagehdr.ColorColor, &fakeDetector{}); *st.Seal != "large" {
 		t.Fatalf("印章增强取大的：%v", *st.Seal)
 	}
 	for _, mode := range []imagehdr.ColorMode{imagehdr.ColorGray, imagehdr.ColorBW} {
@@ -354,15 +354,15 @@ func TestComposeTone(t *testing.T) {
 	if p := Prelim(imageedit.Settings{}, parse(t, seal)); p.Seal == nil || *p.Seal != "large" {
 		t.Fatalf("Prelim：%+v", p)
 	}
-	// 文字增强（M18-4b）：取大的；彩色、灰度的原图写，1 位黑白的是 not_applicable、不写（模型用不了也照样写，生成时才报错）。
+	// 文字增强：取大的；彩色、灰度的原图写，1 位黑白的是 not_applicable、不写（模型用不了也照样写，生成时才报错）。
 	text := `[{"type":"text_enhance","level":"small"}]`
 	for _, mode := range []imagehdr.ColorMode{imagehdr.ColorColor, imagehdr.ColorGray} {
-		if st, res = compose(t, imageedit.Settings{TextEnhance: str("medium")}, text, true, mode, &fakeDetector{}); st.TextEnhance == nil ||
+		if st, res = compose(t, imageedit.Settings{TextEnhance: testkit.Ptr("medium")}, text, true, mode, &fakeDetector{}); st.TextEnhance == nil ||
 			*st.TextEnhance != "medium" || res[0].Status != StatusApplied {
 			t.Fatalf("%s 的原图文字增强取大的：%+v %+v", mode, st, res)
 		}
 	}
-	if st, _ = compose(t, imageedit.Settings{TextEnhance: str("small")}, `[{"type":"text_enhance","level":"large"}]`, true,
+	if st, _ = compose(t, imageedit.Settings{TextEnhance: testkit.Ptr("small")}, `[{"type":"text_enhance","level":"large"}]`, true,
 		imagehdr.ColorGray, &fakeDetector{}); *st.TextEnhance != "large" {
 		t.Fatalf("文字增强取大的：%v", *st.TextEnhance)
 	}
@@ -415,4 +415,13 @@ func TestComposeManualAndErase(t *testing.T) {
 		true, w, h, imagehdr.ColorColor, &fakeDetector{}); !errors.As(err, &oe) {
 		t.Fatalf("擦除框超过 30 个应当是 invalid_ops：%v", err)
 	}
+}
+
+// scored 是检测器找到的框（分数都是 0）。结果不是 nil（没有框时是空的）。
+func scored(boxes ...raster.Box) []imageedit.ScoredBox {
+	out := make([]imageedit.ScoredBox, len(boxes))
+	for i, b := range boxes {
+		out[i] = imageedit.ScoredBox{Box: b}
+	}
+	return out
 }

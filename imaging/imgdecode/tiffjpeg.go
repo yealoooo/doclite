@@ -8,6 +8,8 @@ import (
 	"image/color"
 	"image/jpeg"
 	"io"
+
+	"doclite/imaging/internal/tifftag"
 )
 
 // JPEG 压缩的 TIFF（TIFF 技术说明 2）。认的范围和 server 导出（server/internal/export/bundle/tiffjpeg.go）一致，
@@ -63,22 +65,22 @@ func (d *ifd) jpegLayout(comp int) (*jpegLayout, error) {
 		return int(min(v, 1<<30))
 	}
 	l := &jpegLayout{size: d.size}
-	l.width, l.height = get(tagImageWidth, 0), get(tagImageLength, 0)
-	spp := get(tagSamplesPerPixel, 1)
+	l.width, l.height = get(tifftag.ImageWidth, 0), get(tifftag.ImageLength, 0)
+	spp := get(tifftag.SamplesPerPixel, 1)
 	defPhoto := uint32(1)
 	if spp >= 3 {
 		defPhoto = 2
 	}
-	l.photometric = get(tagPhotometric, defPhoto)
-	planar := get(tagPlanarConfig, 1)
-	inkSet := get(tagInkSet, 1)
+	l.photometric = get(tifftag.Photometric, defPhoto)
+	planar := get(tifftag.PlanarConfig, 1)
+	inkSet := get(tifftag.InkSet, 1)
 	if err != nil {
 		return nil, err
 	}
 	if l.width == 0 || l.height == 0 {
 		return nil, corruptf("TIFF 的宽高是 0")
 	}
-	bits, ok, err := d.uints(tagBitsPerSample, 64)
+	bits, ok, err := d.uints(tifftag.BitsPerSample, 64)
 	if err != nil {
 		return nil, err
 	}
@@ -110,15 +112,15 @@ func (d *ifd) jpegLayout(comp int) (*jpegLayout, error) {
 	}
 	l.planes = 1
 	if planar == 2 && l.colors > 1 {
-		if l.photometric == 6 || comp == compOJPEG {
+		if l.photometric == 6 || comp == tifftag.CompressionOJPEG {
 			return nil, unsupportedf("不支持分平面存的 YCbCr 或旧式 JPEG 压缩 TIFF")
 		}
 		l.planes = l.colors
 	}
 
-	if comp == compOJPEG {
-		off, err1 := d.uint(tagJPEGIF, 0)
-		n, err2 := d.uint(tagJPEGIFLength, 0)
+	if comp == tifftag.CompressionOJPEG {
+		off, err1 := d.uint(tifftag.JPEGIF, 0)
+		n, err2 := d.uint(tifftag.JPEGIFLength, 0)
 		if err1 != nil || err2 != nil || off == 0 || n < 4 || int64(off)+int64(n) > d.size {
 			return nil, unsupportedf("不支持这种旧式 JPEG 压缩的 TIFF（没有指向完整 JPEG 的 JPEGInterchangeFormat）")
 		}
@@ -128,14 +130,14 @@ func (d *ifd) jpegLayout(comp int) (*jpegLayout, error) {
 		return l, nil
 	}
 
-	offTag, cntTag := uint16(tagStripOffsets), uint16(tagStripByteCounts)
-	if _, tiled := d.entries[tagTileWidth]; tiled {
+	offTag, cntTag := uint16(tifftag.StripOffsets), uint16(tifftag.StripByteCounts)
+	if _, tiled := d.entries[tifftag.TileWidth]; tiled {
 		l.tiled = true
-		l.blockW, l.blockH = get(tagTileWidth, 0), get(tagTileLength, 0)
-		offTag, cntTag = tagTileOffsets, tagTileByteCounts
+		l.blockW, l.blockH = get(tifftag.TileWidth, 0), get(tifftag.TileLength, 0)
+		offTag, cntTag = tifftag.TileOffsets, tifftag.TileByteCounts
 	} else {
 		l.blockW = l.width
-		l.blockH = get(tagRowsPerStrip, uint32(l.height))
+		l.blockH = get(tifftag.RowsPerStrip, uint32(l.height))
 		if l.blockH > l.height {
 			l.blockH = l.height
 		}
@@ -172,7 +174,7 @@ func (d *ifd) jpegLayout(comp int) (*jpegLayout, error) {
 	}
 	l.offsets, l.counts = offsets[:n], counts[:n]
 
-	tables, err := d.bytes(tagJPEGTables, maxTables, false)
+	tables, err := d.bytes(tifftag.JPEGTables, maxTables, false)
 	if err != nil {
 		return nil, err
 	}

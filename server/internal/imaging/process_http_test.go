@@ -27,6 +27,7 @@ import (
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/imageops"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
 // 处理接口 POST imaging/process（requirements 5.14、第 8 节；M19-5）：settings（可选）、ops、image → multipart/mixed 两段（JSON、图）。
@@ -198,8 +199,8 @@ func checkSame(t *testing.T, c *Client, env *imageedit.Env, name string, data []
 // 再生成同一张图；自动的按样本上已知的结果测出来；测不出的记 nothing；格式、ICC、EXIF 同客户端保存；临时文件都删了。
 func TestImagingProcess(t *testing.T) {
 	t.Parallel()
-	fake := &fakeLayout{found: []imageedit.FoundBox{{X: 700, Y: 1200, W: 320, H: 300, Score: 0.9}},
-		photos: []imageedit.FoundBox{{X: 100, Y: 150, W: 200, H: 260, Score: 0.8}}}
+	fake := &fakeLayout{found: []raster.FoundBox{{X: 700, Y: 1200, W: 320, H: 300, Score: 0.9}},
+		photos: []raster.FoundBox{{X: 100, Y: 150, W: 200, H: 260, Score: 0.8}}}
 	env, tmp := newImagingEnv(t, "", func(o *envOptions) {
 		o.Imaging = Options{RuntimeDir: t.TempDir(), Layout: fake}
 	})
@@ -289,7 +290,7 @@ func TestImagingProcess(t *testing.T) {
 		// 印章增强、背景白化都有的这一页：每次合成只问一次版面模型、两样一起（接口一次，测试里直接生成一次；按返回的参数再处理
 		// 时已经有框，不再问）。
 		if runs := fake.runs(); tc.sample == "scans/scan-stamp.jpg" &&
-			(len(runs) != 2 || runs[0] != (imageedit.LayoutWant{Seals: true, Photos: true}) || runs[1] != runs[0]) {
+			(len(runs) != 2 || runs[0] != (raster.LayoutWant{Seals: true, Photos: true}) || runs[1] != runs[0]) {
 			t.Errorf("%s：问版面模型 %v", tc.name, runs)
 		}
 		if tc.sample == "scans/scan-blur.jpg" && (!bytes.Contains(got.Image, []byte("ICC_PROFILE")) ||
@@ -475,7 +476,7 @@ func processNeed(t *testing.T, data []byte, ops string) int64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return job.Need()
+	return job.Memory()
 }
 
 // TestImagingProcessSeals（要版面模型）：盖章页的印章增强、文字增强找到一个章、框在章上，写进 seals，结果和直接用 imaging 生成的

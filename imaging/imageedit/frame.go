@@ -1,6 +1,6 @@
 package imageedit
 
-// 两版对齐（M22-2，requirements 5.12"处理记录和版本对比""对齐"；client/BRIDGE.md"版本对比"）：一版的图 = 原图（转正后的全尺寸
+// 一版的几何（版本对比的对齐、预览结果里框的位置用；requirements 5.12"处理记录和版本对比""对齐"）：一版的图 = 原图（转正后的全尺寸
 // w×h）→ 旋转 → 纠斜（绕画布中心）→ 展平（只上下挪）→ 裁掉（cut 减去框的左上角；fill 不变尺寸），和 [Env.Render] 的几何一样。
 // 同一张原图修出来的两版，图上的点都能按各自的参数换回原图、再换到另一版上，不用图像配准。
 //
@@ -35,7 +35,7 @@ type Geometry struct {
 
 // NewGeometry 是按 st 从 w×h 的原图（转正后）生成的那一版的几何。
 func NewGeometry(st Settings, w, h int) *Geometry {
-	g := &Geometry{w: w, h: h, rotate: st.Rotate, angle: deskewAngle(st.Deskew), dewarp: st.Dewarp.clone()}
+	g := &Geometry{w: w, h: h, rotate: st.Rotate, angle: st.Deskew.Degrees(), dewarp: st.Dewarp.clone()}
 	if c := st.Crop; c != nil {
 		cc := *c
 		g.crop = &cc
@@ -79,8 +79,8 @@ func (g *Geometry) SettingsToOutput(v Point) Point {
 	return Point{v.X - ox, v.Y - oy}
 }
 
-// OutputToSettings 是 [Geometry.SettingsToOutput] 的逆。
-func (g *Geometry) OutputToSettings(o Point) Point {
+// outputToSettings 是 [Geometry.SettingsToOutput] 的逆。
+func (g *Geometry) outputToSettings(o Point) Point {
 	ox, oy := g.cutOffset()
 	return Point{o.X + ox, o.Y + oy}
 }
@@ -113,9 +113,9 @@ func (g *Geometry) SettingsToOriginal(v Point) (Point, bool) {
 	return g.unturn(q), ok
 }
 
-// OriginalToSettings 是 [Geometry.SettingsToOriginal] 的逆：旋转 → 纠斜 → 展平（按列反解）。ok：原图上的这个点在这一版的
+// originalToSettings 是 [Geometry.SettingsToOriginal] 的逆：旋转 → 纠斜 → 展平（按列反解）。ok：原图上的这个点在这一版的
 // settings 坐标系里还在（没有转出画布、没有挪出图）。
-func (g *Geometry) OriginalToSettings(p Point) (Point, bool) {
+func (g *Geometry) originalToSettings(p Point) (Point, bool) {
 	ok := inside(p, g.w, g.h)
 	d := g.skew(g.turn(p))
 	ok = ok && inside(d, g.gw, g.gh)
@@ -128,14 +128,14 @@ func (g *Geometry) OriginalToSettings(p Point) (Point, bool) {
 
 // ToOriginal 把这一版的图上的点换回原图。ok：这个点上是原图的内容（在图里、没涂白、不是纠斜和展平补的白）。
 func (g *Geometry) ToOriginal(o Point) (Point, bool) {
-	v := g.OutputToSettings(o)
+	v := g.outputToSettings(o)
 	p, ok := g.SettingsToOriginal(v)
 	return p, ok && g.kept(v)
 }
 
 // FromOriginal 把原图上的点换到这一版的图上。ok：这个点在这一版里还在（没裁掉、没涂白、没转出去、没挪出去）。
 func (g *Geometry) FromOriginal(p Point) (Point, bool) {
-	v, ok := g.OriginalToSettings(p)
+	v, ok := g.originalToSettings(p)
 	return g.SettingsToOutput(v), ok && g.kept(v)
 }
 
@@ -254,44 +254,7 @@ func catmullTaps(s float64, nodes int) (idx [4]int, w, dw [4]float64) {
 	return idx, w, dw
 }
 
-// Affine 是一个仿射变换：x' = A·x + C·y + E，y' = B·x + D·y + F（同 CSS 的 matrix(a, b, c, d, e, f)）。
-type Affine struct {
-	A float64 `json:"a"`
-	B float64 `json:"b"`
-	C float64 `json:"c"`
-	D float64 `json:"d"`
-	E float64 `json:"e"`
-	F float64 `json:"f"`
-}
+// RigidToOriginal、RigidFromOriginal 同 [Geometry.ToOriginal]、[Geometry.FromOriginal]，但不算展平（两版对齐用）。
+func (g *Geometry) RigidToOriginal(o Point) Point { return g.unturn(g.unskew(g.outputToSettings(o))) }
 
-// Apply 是 p 经过这个变换的位置。
-func (t Affine) Apply(p Point) Point {
-	return Point{t.A*p.X + t.C*p.Y + t.E, t.B*p.X + t.D*p.Y + t.F}
-}
-
-// Rotation 是变换的转角（度，顺时针为正，同 CSS 的 rotate；−180～180；按 10⁻⁶ 度取整）。
-func (t Affine) Rotation() float64 {
-	return roundTo(math.Atan2(t.B, t.A)*180/math.Pi, 1e-6)
-}
-
-// Align 是从 from 那一版的图到 to 那一版的图的换算（两版是同一张原图修出来的）：只有转角和平移（修图不缩放），不算展平的位移。
-func Align(from, to *Geometry) Affine {
-	at := func(x, y float64) Point { return to.rigidFromOriginal(from.rigidToOriginal(Point{x, y})) }
-	o, ex, ey := at(0, 0), at(1, 0), at(0, 1)
-	r := func(v float64) float64 { return roundTo(v, 1e-9) }
-	return Affine{A: r(ex.X - o.X), B: r(ex.Y - o.Y), C: r(ey.X - o.X), D: r(ey.Y - o.Y), E: r(o.X), F: r(o.Y)}
-}
-
-// rigidToOriginal、rigidFromOriginal 同 [Geometry.ToOriginal]、[Geometry.FromOriginal]，但不算展平。
-func (g *Geometry) rigidToOriginal(o Point) Point { return g.unturn(g.unskew(g.OutputToSettings(o))) }
-
-func (g *Geometry) rigidFromOriginal(p Point) Point { return g.SettingsToOutput(g.skew(g.turn(p))) }
-
-// roundTo 把 v 按 step 四舍五入（去掉浮点运算留下的 1e-17 之类的零头）。
-func roundTo(v, step float64) float64 {
-	r := math.Round(v/step) * step
-	if r == 0 {
-		return 0 // 不要 −0
-	}
-	return r
-}
+func (g *Geometry) RigidFromOriginal(p Point) Point { return g.SettingsToOutput(g.skew(g.turn(p))) }

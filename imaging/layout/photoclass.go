@@ -4,10 +4,10 @@ import (
 	"math"
 	"slices"
 
-	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
-// 照片框（M21-3b）：版面模型标成 image 的框里，按像素挑出真照片（连续调：证件照、照片、航拍照片），给背景白化用（框里的纸色
+// 照片框：版面模型标成 image 的框里，按像素挑出真照片（连续调：证件照、照片、航拍照片），给背景白化用（框里的纸色
 // 改用框外四周的纸色，照片不被拉白）。模型把图纸、地图、图表、流程图、手写也标成 image，认错了图纸上的折缝阴影就跟不上，所以
 // 宁可漏掉、不能认错：每个条件都要过，拿不准的都不算。
 //
@@ -16,7 +16,7 @@ import (
 // 手写、页码）。下面的数都是在这 104 个框上量的。
 //
 //   - 类别、分数：19 张照片都是 image（0.91～0.96），图纸也有 0.97 的，分数分不开，靠像素；chart 不会是照片，header_image、
-//     footer_image 在样本里都是页角上的页码。所以只看 image；分数门槛和印章（[SealMinScore]）一样，一次 Detect 两样都够用。
+//     footer_image 在样本里都是页角上的页码。所以只看 image；分数门槛和印章（[sealMinScore]）一样，一次 Detect 两样都够用。
 //   - 格子：约 1 mm（长边 / 300，8 像素）一格，记各通道的和、2×2 平均后亮度的最小和最大（2×2 平均把证件照灰底的细网点
 //     平掉，1～2 像素的线还在）。纸色取框外一圈（窗口：每边往外框长边的 15%）格子亮度的第 85 百分位。
 //   - "实"的格子：格子里最亮的也比纸暗 6% 以上，或者有颜色（蓝底）。照片矩形从模型的框开始收、放（边上一行实的过半）。
@@ -46,15 +46,15 @@ import (
 // 模型一个线程；只有像素判定过了的框才跑，没有照片的页不多花时间）。文字检测模型用不了（服务端没装修图模型）时不查，只按像素判断，
 // 那时复印成灰的地图会当成照片。
 
-// PhotoMinScore 是候选框的最低分数（Detect 的 minScore 用它）。
-const PhotoMinScore = 0.3
+// photoMinScore 是候选框的最低分数（Detect 的 minScore 用它）。
+const photoMinScore = 0.3
 
 // photoMaxTextLines：照片框里的文字行有这么多行以上就不算照片（依据见文件开头）。
 const photoMaxTextLines = 5
 
 // tooMuchText：img 上的照片框 [x0, x1)×[y0, y1) 里文字检测模型找到 photoMaxTextLines 行以上的字（地图、图纸上的地名、标注），不算
 // 照片。text 为 nil、模型用不了、出错时不查（返回 false，只按像素判断）。
-func tooMuchText(img *imageedit.Raster, x0, y0, x1, y1 float64, text TextFinder) bool {
+func tooMuchText(img *raster.Raster, x0, y0, x1, y1 float64, text TextFinder) bool {
 	if text == nil {
 		return false
 	}
@@ -64,7 +64,7 @@ func tooMuchText(img *imageedit.Raster, x0, y0, x1, y1 float64, text TextFinder)
 		return false
 	}
 	ch := img.Ch
-	c := &imageedit.Raster{W: ix1 - ix0, H: iy1 - iy0, Ch: ch, Pix: make([]byte, (ix1-ix0)*(iy1-iy0)*ch)}
+	c := &raster.Raster{W: ix1 - ix0, H: iy1 - iy0, Ch: ch, Pix: make([]byte, (ix1-ix0)*(iy1-iy0)*ch)}
 	for y := iy0; y < iy1; y++ {
 		copy(c.Pix[(y-iy0)*c.W*ch:], img.Pix[(y*img.W+ix0)*ch:(y*img.W+ix1)*ch])
 	}
@@ -72,14 +72,14 @@ func tooMuchText(img *imageedit.Raster, x0, y0, x1, y1 float64, text TextFinder)
 	return ok && len(lines) >= photoMaxTextLines
 }
 
-// photoBox：r 是版面模型在 img 上找到的一块（Detect 的结果，分数 ≥ PhotoMinScore，任何类别都可能传进来）。是照片时返回
+// photoBox：r 是版面模型在 img 上找到的一块（Detect 的结果，分数 ≥ photoMinScore，任何类别都可能传进来）。是照片时返回
 // 照片框（img 的像素，可以带小数，在图内）和 true，否则 ok 为 false。
-func photoBox(img *imageedit.Raster, r Region) (x0, y0, x1, y1 float64, ok bool) {
+func photoBox(img *raster.Raster, r region) (x0, y0, x1, y1 float64, ok bool) {
 	if img == nil || (img.Ch != 1 && img.Ch != 3) || len(img.Pix) != img.W*img.H*img.Ch {
 		return 0, 0, 0, 0, false
 	}
 	// 坐标里有 NaN、无穷大时和也是。
-	if s := r.X0 + r.Y0 + r.X1 + r.Y1; r.Label != "image" || !(r.Score >= PhotoMinScore) || math.IsNaN(s) || math.IsInf(s, 0) {
+	if s := r.X0 + r.Y0 + r.X1 + r.Y1; r.Label != "image" || !(r.Score >= photoMinScore) || math.IsNaN(s) || math.IsInf(s, 0) {
 		return 0, 0, 0, 0, false
 	}
 	g := newPhotoGrid(img, r)
@@ -143,7 +143,7 @@ func (f photoFeat) isPhoto() bool {
 }
 
 // newPhotoGrid 建格子、估纸色。框太小、框外没有地方估纸色时是 nil。
-func newPhotoGrid(img *imageedit.Raster, r Region) *photoGrid {
+func newPhotoGrid(img *raster.Raster, r region) *photoGrid {
 	u := 2 * max(1, int(math.Round(float64(max(img.W, img.H))/(2*photoCellDiv))))
 	bx0, by0 := max(int(math.Floor(r.X0)), 0), max(int(math.Floor(r.Y0)), 0)
 	bx1, by1 := min(int(math.Ceil(r.X1)), img.W), min(int(math.Ceil(r.Y1)), img.H)
@@ -184,7 +184,7 @@ func newPhotoGrid(img *imageedit.Raster, r Region) *photoGrid {
 }
 
 // scan 把窗口里的像素记进格子：和按原像素，最小、最大按 2×2 平均后的亮度（照片、底纹的网点平掉，1～2 像素的线还在）。
-func (g *photoGrid) scan(img *imageedit.Raster, w, h int) {
+func (g *photoGrid) scan(img *raster.Raster, w, h int) {
 	ch, u := img.Ch, g.u
 	for y := 0; y < h; y += 2 {
 		row := g.cells[(y/u)*g.gw:]
@@ -259,6 +259,7 @@ func (g *photoGrid) lum(c *photoCell) float64 {
 	if g.gray {
 		return float64(c.sum[0]) / float64(c.n)
 	}
+	// 格子的平均亮度：按通道的和算、不取整（和 raster.Luma 的逐像素取整不同，门槛按它调过）。
 	return (0.299*float64(c.sum[0]) + 0.587*float64(c.sum[1]) + 0.114*float64(c.sum[2])) / float64(c.n)
 }
 
@@ -294,7 +295,7 @@ func (g *photoGrid) solidFrac(i0, j0, i1, j1 int) float64 {
 
 // measure 找照片矩形、算特征。照片矩形从模型的框开始，边上一行（列）实的不过半就往里收，外面一行（列）实的过半就往外放，
 // 直到不变。
-func (g *photoGrid) measure(img *imageedit.Raster) photoFeat {
+func (g *photoGrid) measure(img *raster.Raster) photoFeat {
 	i0, j0, i1, j1 := g.bi0, g.bj0, g.bi1, g.bj1
 	for range 8 {
 		n := 0
@@ -389,13 +390,13 @@ func (g *photoGrid) measure(img *imageedit.Raster) photoFeat {
 }
 
 // pixels 是格子范围对应的像素范围（夹到图里）。
-func (g *photoGrid) pixels(img *imageedit.Raster, i0, j0, i1, j1 int) (x0, y0, x1, y1 int) {
+func (g *photoGrid) pixels(img *raster.Raster, i0, j0, i1, j1 int) (x0, y0, x1, y1 int) {
 	return max(g.wx+i0*g.u, 0), max(g.wy+j0*g.u, 0), min(g.wx+i1*g.u, img.W), min(g.wy+j1*g.u, img.H)
 }
 
 // outBox 是给出去的照片框：模型的框和照片矩形合起来，外面一圈还有实的格子（照片的边、斜放的照片的角）就再往外放，
 // 最后每边再放一格，夹到图里。
-func (g *photoGrid) outBox(img *imageedit.Raster) (x0, y0, x1, y1 float64, ok bool) {
+func (g *photoGrid) outBox(img *raster.Raster) (x0, y0, x1, y1 float64, ok bool) {
 	i0, j0 := min(g.bi0, g.ri0), min(g.bj0, g.rj0)
 	i1, j1 := max(g.bi1, g.ri1), max(g.bj1, g.rj1)
 	gx := max(1, int(photoGrowMax*float64(i1-i0)))

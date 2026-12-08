@@ -1,4 +1,4 @@
-package imageops
+package versions
 
 import (
 	"encoding/json"
@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
 )
 
 // historyPage 是一页的几版（原图 1000×1400）：
@@ -202,14 +203,14 @@ func TestCompare(t *testing.T) {
 	if l := erase.Marks.Left[0]; l.Shape != ShapePolygon || len(l.Points) != 4 {
 		t.Fatalf("擦除框画在 v1 上（转过、纠斜过，是斜的）：%+v", l)
 	}
-	// 斜的框按两版的换算：v2 上的角换到 v1 上 = Align(v2 → v1)。
+	// 斜的框按两版的换算：v2 上的角换到 v1 上 = align(v2 → v1)。
 	lg, rg := c.Geometries()
-	back := imageedit.Align(rg, lg).Apply(imageedit.Point{X: 100, Y: 200})
+	back := align(rg, lg).Apply(imageedit.Point{X: 100, Y: 200})
 	if p := c.Versions[0].Steps[3].Marks.Left[0].Points[0]; math.Abs(p[0]-back.X) > 0.01 || math.Abs(p[1]-back.Y) > 0.01 {
 		t.Fatalf("斜的框的角：%v，换算给 %+v", p, back)
 	}
 	for _, s := range c.Versions[0].Steps {
-		if s.Type != TypeErase && s.Type != TypeHoles && (len(s.Marks.Left) > 0 || len(s.Marks.Right) > 0) {
+		if s.Type != imageops.TypeErase && s.Type != imageops.TypeHoles && (len(s.Marks.Left) > 0 || len(s.Marks.Right) > 0) {
 			t.Fatalf("%s 不应有位置：%+v", s.Type, s.Marks)
 		}
 	}
@@ -268,19 +269,19 @@ func TestExplain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := imageedit.DiffResult{Regions: []imageedit.DiffRegion{
-		{X: 120, Y: 210, W: 20, H: 10, Kind: imageedit.DiffLess},
-		{X: 600, Y: 600, W: 30, H: 30, Kind: imageedit.DiffLess, Faint: true},
-		{X: 700, Y: 600, W: 30, H: 30, Kind: imageedit.DiffMore},
+	found := Changes{Regions: []Change{
+		{X: 120, Y: 210, W: 20, H: 10, Kind: DiffLess},
+		{X: 600, Y: 600, W: 30, H: 30, Kind: DiffLess, Faint: true},
+		{X: 700, Y: 600, W: 30, H: 30, Kind: DiffMore},
 	}}
 	d := Explain(c, found)
 	if d.More != 1 || d.Less != 2 || d.Truncated || len(d.Regions) != 3 {
 		t.Fatalf("%+v", d)
 	}
-	if r := d.Regions[0]; r.Cause == nil || *r.Cause != (StepRef{2, TypeErase}) || r.CausePage {
+	if r := d.Regions[0]; r.Cause == nil || *r.Cause != (StepRef{2, imageops.TypeErase}) || r.CausePage {
 		t.Fatalf("擦除框里的：%+v", r)
 	}
-	if r := d.Regions[1]; r.Cause == nil || *r.Cause != (StepRef{2, TypeWhiten}) || !r.CausePage || !r.Faint {
+	if r := d.Regions[1]; r.Cause == nil || *r.Cause != (StepRef{2, imageops.TypeWhiten}) || !r.CausePage || !r.Faint {
 		t.Fatalf("没有位置重叠的：%+v", r)
 	}
 	quiet, _ := json.Marshal(d.Quiet)
@@ -291,5 +292,75 @@ func TestExplain(t *testing.T) {
 	c, _ = Compare([]Version{page[0], page[6]}, "s1", "s7")
 	if d = Explain(c, found); d.Regions[0].Cause != nil || d.Regions[0].CausePage {
 		t.Fatalf("没有记录的改动：%+v", d.Regions[0])
+	}
+}
+
+// 处理记录、位置、差异的原因：areas 那一组的变化（只改了它的 page 为 false、加的和去掉的框数、位置是这些框）；整页那一项变了
+// page 为 true、没有位置；改照片框记在 photo_boxes 上（加的、去掉的），背景白化只看自己的键（照片框删了不补 extra）；差异按框重叠找到
+// 这一步。
+func TestHistoryAreas(t *testing.T) {
+	a := map[string]any{"x": 100, "y": 200, "w": 300, "h": 100, "level": "large"}
+	p := map[string]any{"x": 500, "y": 600, "w": 100, "h": 100}
+	edit := func(id, parent string, no int64, settings map[string]any, steps ...string) Version {
+		var list []any
+		for _, s := range steps {
+			list = append(list, map[string]any{"type": s, "status": "applied"})
+		}
+		return Version{SnapshotID: id, VersionNo: no, Type: SnapshotEdit, Base: "s1", Parent: parent, Width: 1000, Height: 1400,
+			EditOps: mustJSON(map[string]any{"engine": imageedit.Engine, "settings": settings, "steps": list})}
+	}
+	versions := []Version{
+		{SnapshotID: "s1", VersionNo: 1, Type: SnapshotOriginal, Width: 1000, Height: 1400},
+		edit("s2", "s1", 2, map[string]any{"areas": map[string]any{"sharpen": []any{a}}}, "sharpen"),
+		edit("s3", "s2", 3, map[string]any{"sharpen": "small", "areas": map[string]any{"sharpen": []any{a}}}, "sharpen"),
+		edit("s4", "s3", 4, map[string]any{"sharpen": "small", "areas": map[string]any{"sharpen": []any{a}}, "whiten": "medium",
+			"photos": []any{p}}, "whiten", "photo_boxes"),
+		edit("s5", "s4", 5, map[string]any{"sharpen": "small", "areas": map[string]any{"sharpen": []any{a}}, "whiten": "medium",
+			"photos": []any{}}, "photo_boxes"),
+	}
+	hist, err := History(versions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := [][]string{{}, {"sharpen/applied/added"}, {"sharpen/applied/changed*"}, {"whiten/applied/added*", "photo_boxes/applied/added"},
+		{"photo_boxes/applied/removed"}}
+	for i, v := range hist.Versions {
+		if got := stepLines(v.Steps); !sameLines(got, want[i]) {
+			t.Errorf("v%d：%v，应是 %v", v.VersionNo, got, want[i])
+		}
+	}
+	if d := hist.Versions[1].Steps[0].Detail; d.Added == nil || *d.Added != 1 || *d.Removed != 0 || d.Level != nil {
+		t.Errorf("v2 的 detail：%+v", d)
+	}
+	if d := hist.Versions[2].Steps[0].Detail; d.Added != nil || *d.Level != "small" {
+		t.Errorf("v3 的 detail：%+v", d)
+	}
+	if d := hist.Versions[4].Steps[0].Detail; *d.Added != 0 || *d.Removed != 1 {
+		t.Errorf("v5 的 detail：%+v", d)
+	}
+	c, err := Compare(versions, "s1", "s5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	marks := map[string]int{}
+	for _, v := range c.Versions {
+		for _, s := range v.Steps {
+			marks[s.Type+"@"+string(rune('0'+v.VersionNo))] = len(s.Marks.Right)
+		}
+	}
+	if marks["sharpen@2"] != 1 || marks["sharpen@3"] != 0 || marks["photo_boxes@4"] != 1 || marks["photo_boxes@5"] != 1 {
+		t.Errorf("位置：%v", marks)
+	}
+	if m := c.Versions[0].Steps[0].Marks.Right[0]; m.Shape != ShapeBox || m.Points[0] != [2]float64{100, 200} ||
+		m.Points[1] != [2]float64{400, 300} || m.Removed {
+		t.Errorf("框选的框：%+v", m)
+	}
+	d := Explain(c, Changes{Regions: []Change{{X: 150, Y: 250, W: 10, H: 10, Kind: DiffMore},
+		{X: 550, Y: 650, W: 10, H: 10, Kind: DiffLess}}})
+	if r := d.Regions[0]; r.Cause == nil || *r.Cause != (StepRef{2, imageops.TypeSharpen}) || r.CausePage {
+		t.Errorf("框选的框里的差异：%+v", r)
+	}
+	if r := d.Regions[1]; r.Cause == nil || *r.Cause != (StepRef{5, imageops.TypePhotoBoxes}) {
+		t.Errorf("删掉的照片框里的差异：%+v", r)
 	}
 }

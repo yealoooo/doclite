@@ -14,18 +14,20 @@ import (
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
-// 合成和章框（M19-3，假检测器）：没有印章检测器照旧（不写 seals）；找到框写进 seals；测不了时印章增强记 unavailable（带原因）、
+// 合成和章框（假检测器）：没有印章检测器照旧（不写 seals）；找到框写进 seals；测不了时印章增强记 unavailable（带原因）、
 // 不写进参数，文字增强照旧；没有章时印章增强记 nothing、不写，只有记下了文字增强才写 `seals: []`；参数里已有 seals 不再找；
 // 灰度图、没有这两个操作时不找；找的时候用最后的方向。
 func TestComposeSeals(t *testing.T) {
-	boxes := []imageedit.Box{{X: 348, Y: 528, W: 144, H: 144}}
-	found := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: boxes}
-	none := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.Box{}}
+	boxes := []raster.Box{{X: 348, Y: 528, W: 144, H: 144}}
+	found := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: scored(boxes...)}
+	none := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: scored()}
 	down := &imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: "服务端没有版面模型"}
-	medium, small := str("medium"), str("small")
+	medium, small := testkit.Ptr("medium"), testkit.Ptr("small")
 	for _, tc := range []struct {
 		name    string
 		cur     imageedit.Settings
@@ -33,7 +35,7 @@ func TestComposeSeals(t *testing.T) {
 		mode    imagehdr.ColorMode
 		seals   *imageedit.FindResult
 		calls   int
-		want    []imageedit.Box // nil：不写
+		want    []raster.Box // nil：不写
 		seal    *string
 		results []string
 	}{
@@ -48,11 +50,11 @@ func TestComposeSeals(t *testing.T) {
 		{"没有章、只开印章增强", imageedit.Settings{}, `[{"type":"seal","level":"medium"}]`,
 			imagehdr.ColorColor, none, 1, nil, nil, []string{"nothing"}},
 		{"没有章、两个都开", imageedit.Settings{}, `[{"type":"seal","level":"medium"},{"type":"text_enhance","level":"small"}]`,
-			imagehdr.ColorColor, none, 1, []imageedit.Box{}, nil, []string{"nothing", "applied"}},
+			imagehdr.ColorColor, none, 1, []raster.Box{}, nil, []string{"nothing", "applied"}},
 		{"已经有框", imageedit.Settings{Seals: boxes}, `[{"type":"seal","level":"medium"}]`,
 			imagehdr.ColorColor, down, 0, boxes, medium, []string{"applied"}},
-		{"已经测过、没有章", imageedit.Settings{Seals: []imageedit.Box{}}, `[{"type":"seal","level":"medium"}]`,
-			imagehdr.ColorColor, found, 0, []imageedit.Box{}, nil, []string{"nothing"}},
+		{"已经测过、没有章", imageedit.Settings{Seals: []raster.Box{}}, `[{"type":"seal","level":"medium"}]`,
+			imagehdr.ColorColor, found, 0, []raster.Box{}, nil, []string{"nothing"}},
 		{"灰度图", imageedit.Settings{}, `[{"type":"seal","level":"medium"},{"type":"text_enhance","level":"small"}]`,
 			imagehdr.ColorGray, found, 0, nil, nil, []string{"not_applicable", "applied"}},
 		{"没有这两个操作", imageedit.Settings{}, `[{"type":"whiten","level":"small"}]`,
@@ -96,31 +98,7 @@ func TestComposeSeals(t *testing.T) {
 	}
 }
 
-// sealSource 是假的印章检测器：在给它的图上找明显偏红的像素，外接框当一个章（分数 0.9），另给 25 个分数低的小框。
-type sealSource struct{ got [2]int }
-
-func (s *sealSource) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
-	s.got = [2]int{img.W, img.H}
-	if !want.Seals {
-		return imageedit.LayoutFound{Photos: imageedit.FoundSet{OK: want.Photos}}
-	}
-	x0, y0, x1, y1 := img.W, img.H, -1, -1
-	for y := 0; y < img.H; y++ {
-		for x := 0; x < img.W; x++ {
-			if p := img.Pix[(y*img.W+x)*3:]; int(p[0])-int(p[1]) > 60 {
-				x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-			}
-		}
-	}
-	var out []imageedit.FoundBox
-	for i := range 25 {
-		out = append(out, imageedit.FoundBox{X: float64(i), Y: 1, W: 2, H: 2, Score: 0.01 * float64(i)})
-	}
-	out = append(out, imageedit.FoundBox{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: float64(y1 - y0 + 1), Score: 0.9})
-	return imageedit.LayoutFound{Seals: imageedit.FoundSet{OK: true, Boxes: out}}
-}
-
-// 从真的预览上找（M19-3）：转过 90° 的缩小图给检测器，框换回原图转正后的全尺寸坐标、按分数留 20 个；Env 没给检测器时结果和
+// 从真的预览上找：转过 90° 的缩小图给检测器，框换回原图转正后的全尺寸坐标、按分数留 20 个；Env 没给检测器时结果和
 // 以前一样（不写 seals）。
 func TestComposeSealsFromPreview(t *testing.T) {
 	const W, H = 600, 800
@@ -144,7 +122,7 @@ func TestComposeSealsFromPreview(t *testing.T) {
 	}
 	f.Close()
 	ops := parse(t, `[{"type":"rotate","by":90},{"type":"seal","level":"medium"}]`)
-	src := &sealSource{}
+	src := &testkit.RedSeals{}
 	for _, sd := range []imageedit.LayoutDetector{nil, src} {
 		env := imageedit.NewEnv(imageedit.EnvConfig{Layout: sd, Memory: membudget.New(1 << 30)})
 		pv, err := env.LoadPreview(context.Background(), path, 300) // 225×300，全尺寸是它的 8/3 倍
@@ -161,8 +139,8 @@ func TestComposeSealsFromPreview(t *testing.T) {
 			}
 			continue
 		}
-		if src.got != [2]int{300, 225} {
-			t.Errorf("给检测器的应是转过 90° 的缩小图（300×225），得到 %v", src.got)
+		if src.Got != [2]int{300, 225} {
+			t.Errorf("给检测器的应是转过 90° 的缩小图（300×225），得到 %v", src.Got)
 		}
 		if len(st.Seals) != imageedit.MaxSeals {
 			t.Fatalf("应留 20 个框，得到 %d", len(st.Seals))

@@ -3,7 +3,7 @@ package shell
 // M22-2：版本对比的三个命令（能力 imageops）（约定见 client/BRIDGE.md"版本对比"）：
 //   - imageops_history、imageops_compare：每次现读 GET snapshots（带会话，读到的记进来源记录），按参数比（imaging/imageops），不取图；
 //   - imageops_diff：同 imageops_compare，再取两版的图（本机缓存，没有就下载；整张解码超过内存预算的用切块里合适的一层），缩到约
-//     400 万像素按 imaging/imageedit 比，每处配上可能是哪一步（imageops.Explain）。算过的两版记最近 keepDiffs 对，换服务器、退出登录、
+//     400 万像素按 imaging/versions 比，每处配上可能是哪一步（versions.Explain）。算过的两版记最近 keepDiffs 对，换服务器、退出登录、
 //     换了用户时清掉。和预览、保存共用内存预算（按预算排队），不占"同时只做一个"（busy）。
 
 import (
@@ -20,7 +20,8 @@ import (
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
 	"doclite/imaging/imageedit"
-	"doclite/imaging/imageops"
+	"doclite/imaging/raster"
+	"doclite/imaging/versions"
 )
 
 // keepDiffs：记住最近几对算过的差异。
@@ -34,7 +35,7 @@ func (s *Shell) registerVersionCommands() {
 		if err != nil {
 			return nil, err
 		}
-		h, err := imageops.History(vs.list)
+		h, err := versions.History(vs.list)
 		if err != nil {
 			return nil, versionsError(err)
 		}
@@ -58,7 +59,7 @@ func (s *Shell) registerVersionCommands() {
 		if !info.Aligned {
 			return nil, editErr(proxy.KindInvalidRequest, "not_aligned", "两版不是同一张原图修出来的（重扫、复制来的），对不齐，不能算差异")
 		}
-		res, cached, err := s.ops.diffs.do(ctx, info.Left.SnapshotID+"/"+info.Right.SnapshotID, func() (*imageops.CompareDiff, error) {
+		res, cached, err := s.ops.diffs.do(ctx, info.Left.SnapshotID+"/"+info.Right.SnapshotID, func() (*versions.CompareDiff, error) {
 			return s.computeDiff(vs.fileID, info, vs.dpi[info.Right.SnapshotID])
 		})
 		if err != nil {
@@ -84,7 +85,7 @@ type versionPair struct {
 // pageVersions 是现读的一页的全部版本。
 type pageVersions struct {
 	fileID string
-	list   []imageops.Version
+	list   []versions.Version
 	dpi    map[string]int // 快照 id → DPI（没有为 0）
 }
 
@@ -120,7 +121,7 @@ func (s *Shell) readVersions(ctx context.Context, fileID string) (*pageVersions,
 	out := &pageVersions{fileID: fid, dpi: map[string]int{}}
 	for _, sn := range snaps.Snapshots {
 		id := strings.ToLower(sn.SnapshotID)
-		out.list = append(out.list, imageops.Version{SnapshotID: id, VersionNo: sn.VersionNo, Type: sn.SnapshotType,
+		out.list = append(out.list, versions.Version{SnapshotID: id, VersionNo: sn.VersionNo, Type: sn.SnapshotType,
 			Base: deref(sn.BaseSnapshotID), Parent: deref(sn.ParentSnapshotID), Width: num(sn.WidthPx), Height: num(sn.HeightPx),
 			EditOps: sn.EditOps})
 		out.dpi[id] = num(sn.DPI)
@@ -129,7 +130,7 @@ func (s *Shell) readVersions(ctx context.Context, fileID string) (*pageVersions,
 }
 
 // compareVersions 是 imageops_compare：现读版本、比参数。
-func (s *Shell) compareVersions(ctx context.Context, a versionPair) (*pageVersions, *imageops.CompareInfo, error) {
+func (s *Shell) compareVersions(ctx context.Context, a versionPair) (*pageVersions, *versions.CompareInfo, error) {
 	left, right := strings.ToLower(a.Left), strings.ToLower(a.Right)
 	if _, err := uuid.Parse(left); err != nil {
 		return nil, nil, proxy.InvalidRequest("left 不对（要是快照 id）")
@@ -141,7 +142,7 @@ func (s *Shell) compareVersions(ctx context.Context, a versionPair) (*pageVersio
 	if err != nil {
 		return nil, nil, err
 	}
-	info, err := imageops.Compare(vs.list, left, right)
+	info, err := versions.Compare(vs.list, left, right)
 	if err != nil {
 		return nil, nil, versionsError(err)
 	}
@@ -152,7 +153,7 @@ func (s *Shell) compareVersions(ctx context.Context, a versionPair) (*pageVersio
 func versionsError(err error) error {
 	var ie *imageedit.Error
 	switch {
-	case errors.Is(err, imageops.ErrVersionNotFound):
+	case errors.Is(err, versions.ErrVersionNotFound):
 		return editErr(proxy.KindInvalidRequest, "not_found", "left、right 要是这一页的版本")
 	case errors.As(err, &ie):
 		return editErr(proxy.KindInvalidRequest, ie.Code, ie.Msg)
@@ -161,7 +162,7 @@ func versionsError(err error) error {
 }
 
 // computeDiff 取两版的图、比、配上可能是哪一步（不跟页面的调用一起取消：算完记下，再问直接给）。dpi 是右边那版的 DPI。
-func (s *Shell) computeDiff(fid string, info *imageops.CompareInfo, dpi int) (res *imageops.CompareDiff, err error) {
+func (s *Shell) computeDiff(fid string, info *versions.CompareInfo, dpi int) (res *versions.CompareDiff, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("比差异时出错", "file_id", fid, "panic", r)
@@ -169,15 +170,15 @@ func (s *Shell) computeDiff(fid string, info *imageops.CompareInfo, dpi int) (re
 		}
 	}()
 	if info.Left.SnapshotID == info.Right.SnapshotID {
-		return imageops.Explain(info, imageedit.DiffResult{}), nil // 同一版：没有差异
+		return versions.Explain(info, versions.Changes{}), nil // 同一版：没有差异
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
 	defer cancel()
 	lg, rg := info.Geometries()
 	lw, lh := lg.Size()
 	rw, rh := rg.Size()
-	scale := imageedit.DiffScale(lw, lh, rw, rh)
-	var sides [2]imageedit.DiffSide
+	scale := versions.DiffScale(lw, lh, rw, rh)
+	var sides [2]versions.DiffSide
 	var errs [2]error
 	var wg sync.WaitGroup
 	for i, side := range []struct {
@@ -197,58 +198,58 @@ func (s *Shell) computeDiff(fid string, info *imageops.CompareInfo, dpi int) (re
 		}
 	}
 	r := sides[1].Img
-	need := imageedit.DiffEstimate(r.W, r.H)
+	need := versions.DiffMemory(r.W, r.H)
 	if need > s.memory.Limit() {
 		return nil, editErr(proxy.KindInvalidRequest, imageedit.CodeTooLarge, "这两版太大，不能在本机比差异")
 	}
 	if err := s.memory.Acquire(ctx, need); err != nil {
 		return nil, editErr(proxy.KindInvalidRequest, "canceled", "已取消或超时")
 	}
-	found := imageedit.Diff(sides[0], sides[1], dpi)
+	found := versions.Diff(sides[0], sides[1], dpi)
 	s.memory.Release(need)
-	return imageops.Explain(info, found), nil
+	return versions.Explain(info, found), nil
 }
 
 // loadDiffSide 取一版的图、按 scale 缩成灰度。整张解码超过内存预算时用切块里合适的一层（imagecache.WithTileLevel）。
-func (s *Shell) loadDiffSide(ctx context.Context, fid, sid string, g *imageedit.Geometry, scale float64) (imageedit.DiffSide, error) {
+func (s *Shell) loadDiffSide(ctx context.Context, fid, sid string, g *imageedit.Geometry, scale float64) (versions.DiffSide, error) {
 	ow, oh := g.Size()
-	tw, th := imageedit.DiffSize(ow, oh, scale)
+	tw, th := versions.DiffSize(ow, oh, scale)
 	orig, ok, err := s.images.FetchOriginal(ctx, fid, sid)
 	if !ok {
-		return imageedit.DiffSide{}, editErr(proxy.KindInvalidRequest, "source_unavailable",
+		return versions.DiffSide{}, editErr(proxy.KindInvalidRequest, "source_unavailable",
 			"这一版的图取不到（存储停用、地址生成不了，或不在客户端的来源记录里）")
 	}
 	if err != nil {
-		return imageedit.DiffSide{}, diffSourceError(err)
+		return versions.DiffSide{}, diffSourceError(err)
 	}
 	defer orig.Release()
 	src, err := s.engine.Open(orig.Path)
 	if err != nil {
-		return imageedit.DiffSide{}, editError(err)
+		return versions.DiffSide{}, editError(err)
 	}
 	if src.Info.Width != ow || src.Info.Height != oh {
 		s.log.Warn("版本对比：图的尺寸和参数算出的不一样", "snapshot_id", sid, "image", fmt.Sprintf("%d×%d", src.Info.Width,
 			src.Info.Height), "geometry", fmt.Sprintf("%d×%d", ow, oh))
 	}
-	if src.ScaledEstimate(tw, th) <= s.engine.MemoryLimit() {
-		img, err := src.LoadScaled(ctx, tw, th)
+	if src.ScaledMemory(tw, th) <= s.engine.MemoryLimit() {
+		img, err := versions.LoadScaled(ctx, src, tw, th)
 		if err != nil {
-			return imageedit.DiffSide{}, editError(err)
+			return versions.DiffSide{}, editError(err)
 		}
-		return imageedit.DiffSide{DiffImage: img, Geo: g}, nil
+		return versions.DiffSide{DiffImage: img, Geo: g}, nil
 	}
-	var img imageedit.DiffImage
+	var img versions.DiffImage
 	ok, err = s.images.WithTileLevel(ctx, fid, sid, tw, th, func(w, h int, pix []byte) {
-		img = imageedit.ScaleForDiff(&imageedit.Raster{W: w, H: h, Ch: 1, Pix: pix}, tw, th)
+		img = versions.ScaleForDiff(&raster.Raster{W: w, H: h, Ch: 1, Pix: pix}, tw, th)
 	})
 	switch {
 	case !ok:
-		return imageedit.DiffSide{}, editErr(proxy.KindInvalidRequest, "source_unavailable", "这一版的图取不到（不在客户端的来源记录里）")
+		return versions.DiffSide{}, editErr(proxy.KindInvalidRequest, "source_unavailable", "这一版的图取不到（不在客户端的来源记录里）")
 	case err != nil:
-		return imageedit.DiffSide{}, diffSourceError(err)
+		return versions.DiffSide{}, diffSourceError(err)
 	}
 	s.log.Info("版本对比：大图用切块的一层", "snapshot_id", sid, "size", fmt.Sprintf("%d×%d", img.Img.W, img.Img.H))
-	return imageedit.DiffSide{DiffImage: img, Geo: g}, nil
+	return versions.DiffSide{DiffImage: img, Geo: g}, nil
 }
 
 // diffSourceError：取图的错误。取不到（存储连不上、地址过期、内容对不上）是 source_unavailable，太大是 too_large，其余同修图。
@@ -270,12 +271,12 @@ type diffCache struct {
 
 type diffEntry struct {
 	key string
-	res *imageops.CompareDiff
+	res *versions.CompareDiff
 }
 
 type diffFlight struct {
 	done chan struct{}
-	res  *imageops.CompareDiff
+	res  *versions.CompareDiff
 	err  error
 }
 
@@ -288,8 +289,8 @@ func (c *diffCache) clear() {
 }
 
 // do 是记下的那一对（cached 为 true），没有就算（同一对正在算时等它）。ctx 先取消时返回 canceled，算的照样算完、记下。
-func (c *diffCache) do(ctx context.Context, key string, compute func() (*imageops.CompareDiff, error)) (
-	res *imageops.CompareDiff, cached bool, err error) {
+func (c *diffCache) do(ctx context.Context, key string, compute func() (*versions.CompareDiff, error)) (
+	res *versions.CompareDiff, cached bool, err error) {
 	c.mu.Lock()
 	for i, e := range c.entries {
 		if e.key == key {

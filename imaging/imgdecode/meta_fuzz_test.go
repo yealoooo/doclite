@@ -1,4 +1,4 @@
-package imageedit
+package imgdecode
 
 import (
 	"bytes"
@@ -9,7 +9,7 @@ import (
 	"doclite/imaging/imagehdr"
 )
 
-// FuzzReadMeta：任意字节都不能让读 ICC、EXIF panic。种子是 JPEG、TIFF 样本；`go test -fuzz FuzzReadMeta ./imageedit/`
+// FuzzReadMeta：任意字节都不能让读 ICC、EXIF panic。种子是 JPEG、TIFF 样本；`go test -fuzz FuzzReadMeta ./imgdecode/`
 // 跑随机输入，平时只跑种子。
 func FuzzReadMeta(f *testing.F) {
 	for _, pat := range []string{"../testdata/samples/*.jpg", "../testdata/samples/*.tif"} {

@@ -93,7 +93,7 @@ func writeTIFF(t *testing.T, path string, w, h, bits int) {
 }
 
 // 内存估算按 TIFF 的位深：16 位 RGB 解码出来是 RGBA64（每像素 8 字节）、条带缓冲每像素 6 字节，是 8 位的两倍。
-func TestDecodeEstimateBitDepth(t *testing.T) {
+func TestDecodeMemoryBitDepth(t *testing.T) {
 	dir := t.TempDir()
 	for _, c := range []struct{ bits, perPixel int }{{8, 4 + 3}, {16, 8 + 6}} {
 		path := filepath.Join(dir, "rgb.tif")
@@ -105,13 +105,13 @@ func TestDecodeEstimateBitDepth(t *testing.T) {
 		if _, err := src.Decode(context.Background()); err != nil {
 			t.Fatalf("%d 位的样本解不了：%v", c.bits, err)
 		}
-		if decoded, raw := src.DecodeBytes(); decoded+raw != int64(100*50*c.perPixel) {
+		if decoded, raw := src.DecodeSizes(); decoded+raw != int64(100*50*c.perPixel) {
 			t.Errorf("%d 位 RGB 估算 %d + %d 字节，应为每像素 %d 字节", c.bits, decoded, raw, c.perPixel)
 		}
 	}
 }
 
-// RGB（M21：修图引擎交给封面的图）按行读出来和同样像素的不透明 RGBA 一样（三通道、灰度，左上角不在原点）。
+// RGB（修图引擎交给封面的图）按行读出来和同样像素的不透明 RGBA 一样（三通道、灰度，左上角不在原点）。
 func TestRowReaderRGB(t *testing.T) {
 	rect := image.Rect(3, 5, 3+37, 5+11)
 	rgba := image.NewRGBA(rect)

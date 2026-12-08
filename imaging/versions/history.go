@@ -1,8 +1,11 @@
-package imageops
+// Package versions 是同一页各版之间的比较（requirements 5.12"处理记录和版本对比"，只有客户端用）：每版做了哪几步（[History]）、
+// 两版的对齐和几步的位置（[Compare]）、按像素比出的差异（[Diff]）和差异可能是哪一步（[Explain]）、预览结果里框的位置（[BoxesOn]）。
+// 每一版的几何（点和原图的双向换算）在 imageedit.Geometry。
+package versions
 
-// 处理记录（M22-2，requirements 5.12"处理记录和版本对比"；约定见 client/BRIDGE.md"版本对比"的 VersionSteps、StepInfo）：一页的每一版
+// 处理记录（requirements 5.12"处理记录和版本对比"；约定见 client/BRIDGE.md"版本对比"的 VersionSteps、StepInfo）：一页的每一版
 // 做了哪几步。位置不另存，从这一版和它的上一版（parent_snapshot_id）的 settings 比出来：
-//   - edit 有 steps（M22-1 起存的）：按记下的先后，每步的 change、detail 从同一种参数比出来（同一种参数有两步——rotate 和 orient、
+//   - edit 有 steps（后来存的）：按记下的先后，每步的 change、detail 从同一种参数比出来（同一种参数有两步——rotate 和 orient、
 //     deskew 和 deskew_by、crop 和 crop_auto——时变化算在最后那一步上）；记下的没有、参数里却变了的补一步（extra）；
 //   - edit 没有 steps（以前存的）：按固定的生效顺序把变了的几种参数列成几步（inferred，status 为 null）；
 //   - restore：被恢复那一版的几步（它和它的上一版比）；original、rescan、copy：没有。
@@ -16,6 +19,8 @@ import (
 	"slices"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
+	"doclite/imaging/raster"
 )
 
 // 快照的类型（Version.Type）。
@@ -75,7 +80,7 @@ type StepInfo struct {
 	Page   bool       `json:"page"`
 	Detail StepDetail `json:"detail"`
 	Extra  bool       `json:"extra"`
-	// Undetected：记下的这一步测不出（自动摆正、自动纠斜 nothing，M22-5）；其余不写。
+	// Undetected：记下的这一步测不出（自动摆正、自动纠斜 nothing）；其余不写。
 	Undetected bool       `json:"undetected,omitempty"`
 	Marks      *StepMarks `json:"marks,omitempty"`
 }
@@ -100,24 +105,24 @@ const (
 	groupCrop   = "crop"   // crop、crop_auto
 )
 
-var groupOrder = []string{groupRotate, groupDeskew, TypeDewarp, TypeHoles, TypeErase, groupCrop, TypeSpine, TypeDespeckle,
-	TypeWhiten, TypeSeal, TypeTextEnhance, TypeAdjust, TypeGrayscale, TypeSharpen, TypeBinarize}
+var groupOrder = []string{groupRotate, groupDeskew, imageops.TypeDewarp, imageops.TypeHoles, imageops.TypeErase, groupCrop, imageops.TypeSpine, imageops.TypeDespeckle,
+	imageops.TypeWhiten, imageops.TypeSeal, imageops.TypeTextEnhance, imageops.TypeAdjust, imageops.TypeGrayscale, imageops.TypeSharpen, imageops.TypeBinarize}
 
 func groupOf(typ string) string {
 	switch typ {
-	case TypeOrient:
+	case imageops.TypeOrient:
 		return groupRotate
-	case TypeDeskewBy:
+	case imageops.TypeDeskewBy:
 		return groupDeskew
-	case TypeCropAuto:
+	case imageops.TypeCropAuto:
 		return groupCrop
 	}
 	return typ
 }
 
 // pageTypes 是改整页的几种（StepInfo.Page）。
-var pageTypes = map[string]bool{TypeWhiten: true, TypeBinarize: true, TypeTextEnhance: true, TypeDespeckle: true,
-	TypeSharpen: true, TypeAdjust: true, TypeGrayscale: true, TypeSpine: true}
+var pageTypes = map[string]bool{imageops.TypeWhiten: true, imageops.TypeBinarize: true, imageops.TypeTextEnhance: true, imageops.TypeDespeckle: true,
+	imageops.TypeSharpen: true, imageops.TypeAdjust: true, imageops.TypeGrayscale: true, imageops.TypeSpine: true}
 
 // History 是这一页每一版做了哪几步（imageops_history），按版本号从小到大。参数读不了（这个客户端不认识的写法）时返回
 // *imageedit.Error（invalid_settings）。
@@ -262,11 +267,11 @@ func (pv *pageVersions) stepsOf(v *verInfo, depth int) (inferred bool, steps []s
 	if v.geo != nil {
 		prev.geo = imageedit.NewGeometry(prev.st, v.w, v.h)
 	}
-	// 记下的几步里有改照片框、章框的（M22-3）：photos、seals 的变化算在它们上面。
+	// 记下的几步里有改照片框、章框的：photos、seals 的变化算在它们上面。
 	var own boxOwners
 	for _, s := range v.steps {
-		own.photos = own.photos || s.Type == TypePhotoBoxes
-		own.seals = own.seals || s.Type == TypeSealBoxes
+		own.photos = own.photos || s.Type == imageops.TypePhotoBoxes
+		own.seals = own.seals || s.Type == imageops.TypeSealBoxes
 	}
 	diffs := map[string]groupResult{}
 	diffOf := func(g string) groupResult {
@@ -293,7 +298,7 @@ func (pv *pageVersions) stepsOf(v *verInfo, depth int) (inferred bool, steps []s
 		status := s.Status
 		g := groupOf(s.Type)
 		var sc stepCalc
-		if _, known := fields[s.Type]; !known || last[g] != i {
+		if !imageops.KnownType(s.Type) || last[g] != i {
 			sc = stepCalc{StepInfo: StepInfo{Type: s.Type, Status: &status, Change: ChangeNone, Page: pageTypes[s.Type]}}
 		} else {
 			sc = diffOf(g).step(s.Type, &status, false)
@@ -320,18 +325,18 @@ func typeFor(g string, prev, cur imageedit.Settings) string {
 			d = prev.Deskew
 		}
 		if d != nil && !d.Auto {
-			return TypeDeskewBy
+			return imageops.TypeDeskewBy
 		}
-		return TypeDeskew
+		return imageops.TypeDeskew
 	case groupCrop:
 		c := cur.Crop
 		if c == nil {
 			c = prev.Crop
 		}
 		if c != nil && c.Auto {
-			return TypeCropAuto
+			return imageops.TypeCropAuto
 		}
-		return TypeCrop
+		return imageops.TypeCrop
 	}
 	return g
 }
@@ -343,7 +348,7 @@ type frame struct {
 	w, h int
 }
 
-// groupResult 是一种参数和上一版比的结果。notPage：只改了 areas 那一组、整页那一项没变（M22-3，StepInfo.Page 为 false）。
+// groupResult 是一种参数和上一版比的结果。notPage：只改了 areas 那一组、整页那一项没变（StepInfo.Page 为 false）。
 type groupResult struct {
 	change  string
 	detail  StepDetail
@@ -357,7 +362,7 @@ func (r groupResult) step(typ string, status *string, extra bool) stepCalc {
 }
 
 // boxOwners：记下的几步里有 photo_boxes（photos）、seal_boxes（seals）——照片框、章框的变化算在它们上面，背景白化、二值化、印章增强
-// 只看各自的键（M22-3，BRIDGE.md"同一种操作的参数怎么比"）。
+// 只看各自的键（BRIDGE.md"同一种操作的参数怎么比"）。
 type boxOwners struct{ photos, seals bool }
 
 // changeOf：had、has 是上一版、这一版开着这一种，differ 是参数不一样。
@@ -385,7 +390,7 @@ func compareGroup(g string, prev, cur frame, own boxOwners) groupResult {
 		a, b := angle(p.Deskew), angle(c.Deskew)
 		r.change = changeOf(a != 0, b != 0, a != b)
 		r.detail.Angle = ptrTo(b)
-	case TypeDewarp:
+	case imageops.TypeDewarp:
 		r.change = changeOf(p.Dewarp != nil, c.Dewarp != nil, !p.Dewarp.Equal(c.Dewarp))
 		if r.change != ChangeNone {
 			if c.Dewarp != nil {
@@ -408,8 +413,8 @@ func compareGroup(g string, prev, cur frame, own boxOwners) groupResult {
 				r.marks = append(r.marks, keepMark(prev, p.Crop, true))
 			}
 		}
-	case TypeHoles, TypeErase:
-		auto := g == TypeHoles
+	case imageops.TypeHoles, imageops.TypeErase:
+		auto := g == imageops.TypeHoles
 		added, removed := eraseDiff(prev, cur, auto)
 		had := slices.ContainsFunc(p.Erase, func(e imageedit.EraseBox) bool { return e.Auto == auto })
 		has := slices.ContainsFunc(c.Erase, func(e imageedit.EraseBox) bool { return e.Auto == auto })
@@ -423,26 +428,26 @@ func compareGroup(g string, prev, cur frame, own boxOwners) groupResult {
 		for _, e := range removed {
 			r.marks = append(r.marks, settingsBox(prev, e, true))
 		}
-	case TypeSpine:
+	case imageops.TypeSpine:
 		r.change = changeOf(p.Spine, c.Spine, p.Spine != c.Spine)
-	case TypeGrayscale:
+	case imageops.TypeGrayscale:
 		r.change = changeOf(p.Grayscale, c.Grayscale, p.Grayscale != c.Grayscale)
-	case TypeDespeckle, TypeTextEnhance, TypeSharpen:
+	case imageops.TypeDespeckle, imageops.TypeTextEnhance, imageops.TypeSharpen:
 		a, b := levelOf(p, g), levelOf(c, g)
 		r = compareAreas(g, p, c, a != nil, b != nil, strOf(a) != strOf(b))
 		r.detail.Level = b
-	case TypeWhiten, TypeBinarize:
+	case imageops.TypeWhiten, imageops.TypeBinarize:
 		r = compareBoxed(g, prev, cur, own.photos)
-	case TypeSeal:
+	case imageops.TypeSeal:
 		r = compareBoxed(g, prev, cur, own.seals)
-	case TypeAdjust:
+	case imageops.TypeAdjust:
 		r = compareAreas(g, p, c, p.Adjust != nil, c.Adjust != nil, adjustOf(p) != adjustOf(c))
 		if a := c.Adjust; a != nil {
 			r.detail.Brightness, r.detail.Contrast = ptrTo(a.Brightness), ptrTo(a.Contrast)
 		}
-	case TypePhotoBoxes:
+	case imageops.TypePhotoBoxes:
 		r = compareEdited(p.Photos, c.Photos)
-	case TypeSealBoxes:
+	case imageops.TypeSealBoxes:
 		r = compareEdited(p.Seals, c.Seals)
 	default:
 		r.change = ChangeNone
@@ -450,7 +455,7 @@ func compareGroup(g string, prev, cur frame, own boxOwners) groupResult {
 	return r
 }
 
-// compareAreas 比去噪点、文字增强、锐化、亮度对比度（M22-3）：整页那一项（had、has：上一版、这一版开着；pageDiff：不一样）加上
+// compareAreas 比去噪点、文字增强、锐化、亮度对比度：整页那一项（had、has：上一版、这一版开着；pageDiff：不一样）加上
 // areas 里同名的那一组（逐项比：框和档或亮度、对比度，不看先后）。areas 那一组变了时 detail 的 added、removed 是加的、去掉的框数，
 // 位置是这些框（原图坐标）；只改了那一组（整页那一项没变）的 notPage。
 func compareAreas(g string, p, c imageedit.Settings, had, has, pageDiff bool) groupResult {
@@ -473,7 +478,7 @@ func compareAreas(g string, p, c imageedit.Settings, had, has, pageDiff bool) gr
 
 // areaItem 是 areas 里的一项：框，和档或亮度、对比度（比的时候一起比）。
 type areaItem struct {
-	box        imageedit.Box
+	box        raster.Box
 	level      string
 	brightness int
 	contrast   int
@@ -488,13 +493,13 @@ func areaItems(st imageedit.Settings, g string) []areaItem {
 	var out []areaItem
 	var list []imageedit.AreaLevel
 	switch g {
-	case TypeTextEnhance:
+	case imageops.TypeTextEnhance:
 		list = a.TextEnhance
-	case TypeDespeckle:
+	case imageops.TypeDespeckle:
 		list = a.Despeckle
-	case TypeSharpen:
+	case imageops.TypeSharpen:
 		list = a.Sharpen
-	case TypeAdjust:
+	case imageops.TypeAdjust:
 		for _, b := range a.Adjust {
 			out = append(out, areaItem{box: b.Box(), brightness: b.Brightness, contrast: b.Contrast})
 		}
@@ -527,8 +532,8 @@ func itemDiff(prev, cur []areaItem) (added, removed []areaItem) {
 	return added, removed
 }
 
-// compareEdited 比改照片框、章框的一步（photo_boxes、seal_boxes，M22-3）：加的、去掉的框（不看先后）；位置是这些框。
-func compareEdited(pb, cb []imageedit.Box) groupResult {
+// compareEdited 比改照片框、章框的一步（photo_boxes、seal_boxes）：加的、去掉的框（不看先后）；位置是这些框。
+func compareEdited(pb, cb []raster.Box) groupResult {
 	added, removed := boxDiff(pb, cb)
 	var r groupResult
 	r.change = changeOf(len(pb) > 0, len(cb) > 0, len(added)+len(removed) > 0)
@@ -547,27 +552,27 @@ func compareEdited(pb, cb []imageedit.Box) groupResult {
 
 // compareBoxed 比带框的几种：印章增强和章框（seals：没有和 [] 不一样），背景白化、二值化和照片框（photos：没有和 [] 一样）。
 // 框变了只在这一种开着（上一版或这一版）时才算它变了；位置是这一版的框（开着时）和去掉的框。boxesOwned：框的变化算在改框的那一步上
-// （M22-3，[boxOwners]），这里只看自己的键，位置不画去掉的框。
+// （[boxOwners]），这里只看自己的键，位置不画去掉的框。
 func compareBoxed(g string, prev, cur frame, boxesOwned bool) groupResult {
 	p, c := prev.st, cur.st
 	var had, has bool
 	var differ bool
-	var pb, cb []imageedit.Box
+	var pb, cb []raster.Box
 	sameBoxes := func() bool {
-		if g == TypeSeal && (pb == nil) != (cb == nil) {
+		if g == imageops.TypeSeal && (pb == nil) != (cb == nil) {
 			return false
 		}
 		added, removed := boxDiff(pb, cb)
 		return len(added)+len(removed) == 0
 	}
 	switch g {
-	case TypeSeal:
+	case imageops.TypeSeal:
 		had, has, pb, cb = p.Seal != nil, c.Seal != nil, p.Seals, c.Seals
 		differ = strOf(p.Seal) != strOf(c.Seal)
-	case TypeWhiten:
+	case imageops.TypeWhiten:
 		had, has, pb, cb = p.Whiten != nil, c.Whiten != nil, p.Photos, c.Photos
 		differ = strOf(p.Whiten) != strOf(c.Whiten)
-	case TypeBinarize:
+	case imageops.TypeBinarize:
 		had, has, pb, cb = p.Binarize != nil, c.Binarize != nil, p.Photos, c.Photos
 		differ = (p.Binarize == nil) != (c.Binarize == nil) || (had && p.Binarize.Threshold != c.Binarize.Threshold)
 	}
@@ -575,11 +580,11 @@ func compareBoxed(g string, prev, cur frame, boxesOwned bool) groupResult {
 	var r groupResult
 	r.change = changeOf(had, has, differ)
 	switch g {
-	case TypeSeal:
+	case imageops.TypeSeal:
 		r.detail.Level = c.Seal
-	case TypeWhiten:
+	case imageops.TypeWhiten:
 		r.detail.Level = c.Whiten
-	case TypeBinarize:
+	case imageops.TypeBinarize:
 		if c.Binarize != nil {
 			r.detail.Threshold = ptrTo(c.Binarize.Threshold)
 		}
@@ -657,8 +662,8 @@ func eraseDiff(prev, cur frame, auto bool) (added, removed []imageedit.EraseBox)
 }
 
 // boxDiff 是原图坐标的两组框（章框、照片框）里 cur 加的、去掉的（不看先后）。
-func boxDiff(prev, cur []imageedit.Box) (added, removed []imageedit.Box) {
-	count := map[imageedit.Box]int{}
+func boxDiff(prev, cur []raster.Box) (added, removed []raster.Box) {
+	count := map[raster.Box]int{}
 	for _, b := range prev {
 		count[b]++
 	}
@@ -674,7 +679,7 @@ func boxDiff(prev, cur []imageedit.Box) (added, removed []imageedit.Box) {
 			removed = append(removed, b)
 		}
 	}
-	slices.SortFunc(removed, func(a, b imageedit.Box) int {
+	slices.SortFunc(removed, func(a, b raster.Box) int {
 		return cmp.Or(cmp.Compare(a.Y, b.Y), cmp.Compare(a.X, b.X), cmp.Compare(a.W, b.W), cmp.Compare(a.H, b.H))
 	})
 	return added, removed
@@ -682,11 +687,11 @@ func boxDiff(prev, cur []imageedit.Box) (added, removed []imageedit.Box) {
 
 func levelOf(st imageedit.Settings, g string) *string {
 	switch g {
-	case TypeDespeckle:
+	case imageops.TypeDespeckle:
 		return st.Despeckle
-	case TypeTextEnhance:
+	case imageops.TypeTextEnhance:
 		return st.TextEnhance
-	case TypeSharpen:
+	case imageops.TypeSharpen:
 		return st.Sharpen
 	}
 	return nil

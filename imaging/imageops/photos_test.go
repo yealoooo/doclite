@@ -13,19 +13,21 @@ import (
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
-// 合成和照片框（M21-3，假检测器）：记下了背景白化或二值化（M21-4）、参数里还没有 photos、原图不是 1 位黑白时找一次；找到了写进 photos，没有照片写
+// 合成和照片框（假检测器）：记下了背景白化或二值化、参数里还没有 photos、原图不是 1 位黑白时找一次；找到了写进 photos，没有照片写
 // `[]`，测不了、没有检测器不写（背景白化照常 applied、不带原因）；起点已经有 photos 不再找；同时要找章时只问一次；找的时候用最后的
 // 方向。
 func TestComposePhotos(t *testing.T) {
 	boxes := []imageedit.PhotoBox{{X: 120, Y: 200, W: 300, H: 380}}
-	found := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: boxes}
-	none := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.PhotoBox{}}
+	found := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: scored(boxes...)}
+	none := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: scored()}
 	down := &imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: "服务器正忙"}
-	sealBox := []imageedit.Box{{X: 600, Y: 900, W: 100, H: 100}}
-	seals := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: sealBox}
+	sealBox := []raster.Box{{X: 600, Y: 900, W: 100, H: 100}}
+	seals := &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: scored(sealBox...)}
 	for _, tc := range []struct {
 		name    string
 		cur     imageedit.Settings
@@ -53,7 +55,7 @@ func TestComposePhotos(t *testing.T) {
 			boxes, []string{"applied"}},
 		{"起点测过没有", imageedit.Settings{Photos: []imageedit.PhotoBox{}}, `[{"type":"whiten","level":"large"}]`,
 			imagehdr.ColorColor, found, 0, 0, []imageedit.PhotoBox{}, []string{"applied"}},
-		{"起点开着白化、这次没点", imageedit.Settings{Whiten: str("medium")}, `[{"type":"despeckle","level":"small"}]`,
+		{"起点开着白化、这次没点", imageedit.Settings{Whiten: testkit.Ptr("medium")}, `[{"type":"despeckle","level":"small"}]`,
 			imagehdr.ColorColor, found, 0, 0, nil, []string{"applied"}},
 		{"章和照片一起找", imageedit.Settings{}, `[{"type":"seal","level":"medium"},{"type":"whiten","level":"medium"}]`,
 			imagehdr.ColorColor, found, 1, 1, boxes, []string{"applied", "applied"}},
@@ -90,7 +92,7 @@ func TestComposePhotos(t *testing.T) {
 	}
 }
 
-// 书脊阴影的"没找到"（M21-3）：按最后的参数（这里是之后的旋转、去黑边）找；找不到记 nothing、不写进参数（保持起点的：起点开着的照旧
+// 书脊阴影的"没找到"：按最后的参数（这里是之后的旋转、去黑边）找；找不到记 nothing、不写进参数（保持起点的：起点开着的照旧
 // 开着）；找得到照旧 applied；起点开着、这次又点的同样找；1 位黑白照旧 not_applicable、不找。
 func TestComposeSpine(t *testing.T) {
 	crop := func(int, float64) *imageedit.Crop { return &imageedit.Crop{X: 10, Y: 10, W: 500, H: 600} }
@@ -129,13 +131,13 @@ func TestComposeSpine(t *testing.T) {
 // photoSource 是假的版面检测器：在给它的图上找明显偏绿的像素，外接框当一张照片（分数 0.9），另给 6 个分数低的小框；记下被问了什么。
 type photoSource struct {
 	got  [2]int
-	want []imageedit.LayoutWant
+	want []raster.LayoutWant
 }
 
-func (s *photoSource) DetectLayout(img *imageedit.Raster, want imageedit.LayoutWant) imageedit.LayoutFound {
+func (s *photoSource) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	s.got = [2]int{img.W, img.H}
 	s.want = append(s.want, want)
-	out := imageedit.LayoutFound{Seals: imageedit.FoundSet{OK: want.Seals}}
+	out := raster.LayoutFound{Seals: raster.FoundSet{OK: want.Seals}}
 	if !want.Photos {
 		return out
 	}
@@ -147,16 +149,16 @@ func (s *photoSource) DetectLayout(img *imageedit.Raster, want imageedit.LayoutW
 			}
 		}
 	}
-	var boxes []imageedit.FoundBox
+	var boxes []raster.FoundBox
 	for i := range imageedit.MaxPhotos + 2 { // 比上限多：按分数留前 MaxPhotos 个
-		boxes = append(boxes, imageedit.FoundBox{X: float64(i * 3), Y: 1, W: 2, H: 2, Score: 0.01 * float64(i)})
+		boxes = append(boxes, raster.FoundBox{X: float64(i * 3), Y: 1, W: 2, H: 2, Score: 0.01 * float64(i)})
 	}
-	boxes = append(boxes, imageedit.FoundBox{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: float64(y1 - y0 + 1), Score: 0.9})
-	out.Photos = imageedit.FoundSet{OK: true, Boxes: boxes}
+	boxes = append(boxes, raster.FoundBox{X: float64(x0), Y: float64(y0), W: float64(x1 - x0 + 1), H: float64(y1 - y0 + 1), Score: 0.9})
+	out.Photos = raster.FoundSet{OK: true, Boxes: boxes}
 	return out
 }
 
-// 从真的预览上找照片（M21-3）：同章框——转过 90° 的缩小图给检测器，框换回原图转正后的全尺寸坐标、按分数留 MaxPhotos 个；
+// 从真的预览上找照片：同章框——转过 90° 的缩小图给检测器，框换回原图转正后的全尺寸坐标、按分数留 MaxPhotos 个；
 // 同时开了印章增强只问一次（两样一起）；生成的图里照片没被拉白。
 func TestComposePhotosFromPreview(t *testing.T) {
 	const W, H = 600, 800
@@ -182,7 +184,7 @@ func TestComposePhotosFromPreview(t *testing.T) {
 	if err != nil || res[2].Status != StatusApplied {
 		t.Fatalf("%v %v", err, res)
 	}
-	if src.got != [2]int{300, 225} || len(src.want) != 1 || src.want[0] != (imageedit.LayoutWant{Seals: true, Photos: true}) {
+	if src.got != [2]int{300, 225} || len(src.want) != 1 || src.want[0] != (raster.LayoutWant{Seals: true, Photos: true}) {
 		t.Errorf("应当问一次、两样一起，给转过 90° 的缩小图：%v %v", src.got, src.want)
 	}
 	if len(st.Photos) != imageedit.MaxPhotos {

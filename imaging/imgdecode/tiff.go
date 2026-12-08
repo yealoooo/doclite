@@ -9,47 +9,17 @@ import (
 	"os"
 
 	"golang.org/x/image/tiff"
+
+	"doclite/imaging/internal/tifftag"
 )
 
 // TIFF：先读第一个 IFD 看压缩方式，JPEG 压缩（7、旧式 6）自己解，其余交给 x/image/tiff。
 // 只读 JPEG 压缩要用的几个标签（imaging/imagehdr 的 IFD 读取没有导出；server 的 export/bundle 有一份更全的，
 // 共用模块不能用 server 的 internal 包）。文件头里的个数、偏移都不可信：读之前检查范围，数组有上限。
-// 同一套 IFD 读取也给 imageedit 读原图的 ICC、EXIF（[ReadTIFFDir]：TIFF 文件，或嵌在 JPEG、PNG、WebP 里的 EXIF）。
+// 同一套 IFD 读取也给读原图的 ICC、EXIF（meta.go，[readTIFFDir]：TIFF 文件，或嵌在 JPEG、PNG、WebP 里的 EXIF）。
 
+// 压缩方式只认 G3、G4、旧式 JPEG、JPEG（tifftag）；MH（2，CCITT 一维）x/image/tiff 不支持（解码报不支持），这里也不管它。
 const (
-	tagImageWidth      = 256
-	tagImageLength     = 257
-	tagBitsPerSample   = 258
-	tagCompression     = 259
-	tagPhotometric     = 262
-	tagStripOffsets    = 273
-	tagSamplesPerPixel = 277
-	tagRowsPerStrip    = 278
-	tagStripByteCounts = 279
-	tagPlanarConfig    = 284
-	tagTileWidth       = 322
-	tagTileLength      = 323
-	tagTileOffsets     = 324
-	tagTileByteCounts  = 325
-	tagInkSet          = 332
-	tagJPEGTables      = 347
-	tagJPEGIF          = 513 // 旧式 JPEG：JPEGInterchangeFormat
-	tagJPEGIFLength    = 514
-
-	// 压缩方式。MH（2，CCITT 一维）x/image/tiff 不支持（解码报不支持），这里也不管它。
-	compG3    = 3
-	compG4    = 4
-	compOJPEG = 6
-	compJPEG  = 7
-
-	// 条目的类型。
-	typeByte      = 1
-	typeASCII     = 2
-	typeShort     = 3
-	typeLong      = 4
-	typeUndefined = 7
-	typeIFD       = 13
-
 	maxIFDEntries = 4096
 	maxBlocks     = 1 << 18 // 条带、分块最多这么多个
 	maxTables     = 1 << 20 // JPEGTables 最多 1 MiB
@@ -151,11 +121,11 @@ func (d *ifd) uints(tag uint16, maxCount int) (v []uint32, ok bool, err error) {
 	}
 	var size int64
 	switch e.typ {
-	case typeByte:
+	case tifftag.TypeByte:
 		size = 1
-	case typeShort:
+	case tifftag.TypeShort:
 		size = 2
-	case typeLong:
+	case tifftag.TypeLong:
 		size = 4
 	default:
 		return nil, true, corruptf("TIFF 标签 %d 的类型 %d 不是整数", tag, e.typ)
@@ -199,9 +169,9 @@ func (d *ifd) bytes(tag uint16, maxCount int, ascii bool) ([]byte, error) {
 	if !ok {
 		return nil, nil
 	}
-	typeOK := e.typ == typeByte || e.typ == typeUndefined
+	typeOK := e.typ == tifftag.TypeByte || e.typ == tifftag.TypeUndefined
 	if ascii {
-		typeOK = e.typ == typeASCII
+		typeOK = e.typ == tifftag.TypeASCII
 	}
 	if !typeOK || e.count == 0 || int64(e.count) > int64(maxCount) {
 		return nil, corruptf("TIFF 标签 %d 的类型或长度不对", tag)
@@ -212,45 +182,47 @@ func (d *ifd) bytes(tag uint16, maxCount int, ascii bool) ([]byte, error) {
 	return d.read(int64(d.bo.Uint32(e.val[:])), int64(e.count))
 }
 
-// TIFFDir 是一段 TIFF 结构里的一个 IFD，给 imageedit 读原图的 ICC、EXIF 用（读法、防坏数据同解码：偏移、长度不超出
+// tiffDir 是一段 TIFF 结构里的一个 IFD，给读原图的 ICC、EXIF 用（meta.go；读法、防坏数据同解码：偏移、长度不超出
 // 这一段，条目个数、值的长度有上限）。读不出的都返回错误，调用方当没有。
-type TIFFDir struct{ d *ifd }
+type tiffDir struct{ d *ifd }
 
-// ReadTIFFDir 读 ra 里从 base 起、长 size 字节的 TIFF 结构的第一个 IFD（偏移都相对 base：TIFF 文件是 0 和文件大小，
+// readTIFFDir 读 ra 里从 base 起、长 size 字节的 TIFF 结构的第一个 IFD（偏移都相对 base：TIFF 文件是 0 和文件大小，
 // JPEG 的 EXIF 是 APP1 里 `Exif\0\0` 之后的那段）。
-func ReadTIFFDir(ra io.ReaderAt, base, size int64) (*TIFFDir, error) {
+func readTIFFDir(ra io.ReaderAt, base, size int64) (*tiffDir, error) {
 	d, err := readTIFFAt(ra, base, size)
 	if err != nil {
 		return nil, err
 	}
-	return &TIFFDir{d}, nil
+	return &tiffDir{d}, nil
 }
 
-// SubDir 读标签 tag（LONG 或 IFD 类型、一个值）指向的 IFD，例如 34665 的 Exif 子 IFD；没有这个标签时为 nil。
-func (t *TIFFDir) SubDir(tag uint16) (*TIFFDir, error) {
+// subDir 读标签 tag（LONG 或 IFD 类型、一个值）指向的 IFD，例如 34665 的 Exif 子 IFD；没有这个标签时为 nil。
+func (t *tiffDir) subDir(tag uint16) (*tiffDir, error) {
 	e, ok := t.d.entries[tag]
 	if !ok {
 		return nil, nil
 	}
-	if (e.typ != typeLong && e.typ != typeIFD) || e.count != 1 {
+	if (e.typ != tifftag.TypeLong && e.typ != tifftag.TypeIFD) || e.count != 1 {
 		return nil, corruptf("TIFF 标签 %d 不是指向 IFD 的偏移", tag)
 	}
 	d, err := t.d.ifdAt(int64(t.d.bo.Uint32(e.val[:])))
 	if err != nil {
 		return nil, err
 	}
-	return &TIFFDir{d}, nil
+	return &tiffDir{d}, nil
 }
 
-// Bytes 读 BYTE、UNDEFINED 类型的标签（1–maxLen 个）；没有这个标签时为 nil。
-func (t *TIFFDir) Bytes(tag uint16, maxLen int) ([]byte, error) { return t.d.bytes(tag, maxLen, false) }
+// bytesTag 读 BYTE、UNDEFINED 类型的标签（1–maxLen 个）；没有这个标签时为 nil。
+func (t *tiffDir) bytesTag(tag uint16, maxLen int) ([]byte, error) {
+	return t.d.bytes(tag, maxLen, false)
+}
 
-// ASCII 读 ASCII 类型的标签（原样，带结尾的 NUL；1–maxLen 个）；没有这个标签时为 nil。
-func (t *TIFFDir) ASCII(tag uint16, maxLen int) ([]byte, error) { return t.d.bytes(tag, maxLen, true) }
+// ascii 读 ASCII 类型的标签（原样，带结尾的 NUL；1–maxLen 个）；没有这个标签时为 nil。
+func (t *tiffDir) ascii(tag uint16, maxLen int) ([]byte, error) { return t.d.bytes(tag, maxLen, true) }
 
-// TIFFSamples 读 TIFF 第一个 IFD 的每个样本的位数（BitsPerSample 的第一个值，没写按 1）和每像素的样本数
-// （SamplesPerPixel，没写按 1），估算整张解码要多少内存用（[Source.DecodeBytes]）。读不出来时 ok 为 false。
-func (s *Source) TIFFSamples() (bits, samples int, ok bool) {
+// tiffSamples 读 TIFF 第一个 IFD 的每个样本的位数（BitsPerSample 的第一个值，没写按 1）和每像素的样本数
+// （SamplesPerPixel，没写按 1），估算整张解码要多少内存用（[Source.DecodeSizes]）。读不出来时 ok 为 false。
+func (s *Source) tiffSamples() (bits, samples int, ok bool) {
 	f, err := os.Open(s.Path)
 	if err != nil {
 		return 0, 0, false
@@ -260,8 +232,8 @@ func (s *Source) TIFFSamples() (bits, samples int, ok bool) {
 	if err != nil {
 		return 0, 0, false
 	}
-	b, err1 := d.uint(tagBitsPerSample, 1)
-	n, err2 := d.uint(tagSamplesPerPixel, 1)
+	b, err1 := d.uint(tifftag.BitsPerSample, 1)
+	n, err2 := d.uint(tifftag.SamplesPerPixel, 1)
 	if err1 != nil || err2 != nil {
 		return 0, 0, false
 	}
@@ -279,16 +251,16 @@ func decodeTIFF(ctx context.Context, r *ctxFile, size int64) (image.Image, error
 	ccittBlackIsZero := false
 	if err == nil {
 		var comp uint32
-		comp, err = d.uint(tagCompression, 1)
-		if err == nil && (comp == compJPEG || comp == compOJPEG) {
+		comp, err = d.uint(tifftag.Compression, 1)
+		if err == nil && (comp == tifftag.CompressionJPEG || comp == tifftag.CompressionOJPEG) {
 			l, err := d.jpegLayout(int(comp))
 			if err != nil {
 				return nil, err
 			}
 			return l.decode(ctx, r)
 		}
-		if err == nil && (comp == compG3 || comp == compG4) {
-			pi, err := d.uint(tagPhotometric, 0)
+		if err == nil && (comp == tifftag.CompressionG3 || comp == tifftag.CompressionG4) {
+			pi, err := d.uint(tifftag.Photometric, 0)
 			ccittBlackIsZero = err == nil && pi == 1
 		}
 		if err == nil {

@@ -1,17 +1,16 @@
 // Package imagehdr 读 JPEG、PNG、TIFF、BMP、GIF、WebP 的文件头，不解码像素（requirements 5.6"文件头"，硬性规则 11）。
 //
-// 只有这一份（requirements 1.3）：在共用模块 imaging 里（M19-1 从 client/internal/imagehdr 挪来；M19-2 起 server 也用它，
-// server 原来的副本 server/internal/platform/imagehdr 删掉了），server、client 都引用。上传是否拒收由 server 的回答为准（客户端
+// 只有这一份（requirements 1.3）：在共用模块 imaging 里，server、client 都引用。上传是否拒收由 server 的回答为准（客户端
 // 上传前用同一份代码提前拦下，两边版本不同时以 server 为准）。只用标准库，不依赖别的包。
 //
 // server 上传时用它读格式、宽高、DPI、颜色模式、方向，并拒绝多页 TIFF 和超过像素上限的图；桌面客户端生成封面、看图前
 // 用它读方向，两边对同一个文件得出的方向一致。上传（server 和客户端上传前的检查）用
-// [ParseUpload]，另外拒绝导出 PDF 做不了的罕见编码（M7-3，encoding.go）和 Go 解码不了的 BMP、GIF、WebP 写法
-// （M11-7，bmp.go、gif.go、webp.go）。
+// [ParseUpload]，另外拒绝导出 PDF 做不了的罕见编码（encoding.go）和 Go 解码不了的 BMP、GIF、WebP 写法
+// （bmp.go、gif.go、webp.go）。
 //
 // 规则：
 //   - 格式按文件开头的魔数识别（不看扩展名）：JPEG `FF D8 FF`，PNG 8 字节签名，经典 TIFF `II*\0` / `MM\0*`，
-//     BMP `BM`，GIF `GIF87a` / `GIF89a`，WebP `RIFF????WEBP`（M11-7，用户 2026-10-26）。其他格式（包括 BigTIFF、
+//     BMP `BM`，GIF `GIF87a` / `GIF89a`，WebP `RIFF????WEBP`（用户 2026-10-26）。其他格式（包括 BigTIFF、
 //     HEIC、PDF）是 [ErrUnsupported]；空文件、比魔数还短但开头对得上的是 [ErrInvalid]（截断）。
 //   - JPEG：读到第一个 SOF 为止，取 SOF 的宽高、精度、分量数；APP0 的 JFIF 密度；APP1 的 EXIF（只读 IFD0 的
 //     Orientation、XResolution、ResolutionUnit）。取第一个以 `Exif\0\0` 开头、结构读得下去的 APP1，读不下去的跳过；
@@ -212,7 +211,7 @@ func ParseUpload(r io.ReaderAt, size int64, maxPixels int64) (Info, error) {
 	return info, nil
 }
 
-// Coding 是文件头里和整张解码要多少内存有关、[Info] 里没有的几项（imaging/imgdecode 估算内存用，M19-4）。
+// Coding 是文件头里和整张解码要多少内存有关、[Info] 里没有的几项（imaging/imgdecode 估算内存用）。
 type Coding struct {
 	// Progressive：JPEG 的第一个 SOF 是渐进式（SOF2；Go 的解码器把整张的系数按每个样本 4 字节留到最后）。
 	Progressive bool

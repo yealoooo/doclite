@@ -1,6 +1,6 @@
 package imageedit
 
-// 自动转正（requirements 5.12，M13）：在预览的缩小图上（只按文件里的方向转正，不按 settings 转、不纠斜）测这一页应该转多少
+// 自动转正（requirements 5.12）：在预览的缩小图上（只按文件里的方向转正，不按 settings 转、不纠斜）测这一页应该转多少
 // （settings.rotate）。宁可测不出，不能转错：
 //
 //  1. 取字：和自动纠斜同一套（阈值、去掉贴边的深色和红色），只留宽、高都不超过长边 1/25 的连通块（照片、表格框线、长横线
@@ -21,11 +21,15 @@ package imageedit
 //     否则测不出。字少（标点少）、以表格为主、照片、空白页、竖排（字正着的方向上没有行距，另一个方向上都是 C）、标点居中的
 //     字体（苹果的黑体）、很小很浅的字（笔画比分不清）都测不出。
 //
-// 参数是在合成的公文扫描件上调的（M13-2a），拿到真实扫描件后重调这些常量。
+// 参数是在合成的公文扫描件上调的，拿到真实扫描件后重调这些常量。
 //
-// M18-1 起自动摆正先用方向模型（models.go 的 [detectOrientAuto]）：模型可用且把握够就用模型的，这里的规则法是兜底。
+// 自动摆正先用方向模型（models.go 的 [detectOrientAuto]）：模型可用且把握够就用模型的，这里的规则法是兜底。
 
-import "math"
+import (
+	"math"
+
+	"doclite/imaging/raster"
+)
 
 const (
 	// orientDirRatio：横、竖两个方向投影的最高分要差这么多倍才算分得清。
@@ -47,7 +51,7 @@ const (
 	// 以表格为主的页标点很少（真实扫描件 0068.jpg：4 票对 0）。
 	orientCleanVotes = 3
 	// orientStroke：字是正的（或倒的）那个方向上，横向的笔画宽至少是竖向的这么多倍（另一个方向上反过来）。仿宋的横竖笔画
-	// 差不多粗（正着时约 1.00～1.09），M14-2c 从 1.05 降到 1.02（转错仍靠行距和标点的票挡住，竖排的仿宋、楷体仍测不出）。
+	// 差不多粗（正着时约 1.00～1.09），从 1.05 降到 1.02（转错仍靠行距和标点的票挡住，竖排的仿宋、楷体仍测不出）。
 	orientStroke = 1.02
 	// orientLineGap：行是横的：相邻两行的空隙的中位数至少是行高的这么多倍。
 	orientLineGap = 0.3
@@ -57,13 +61,13 @@ const (
 type orientVotes struct{ A, B, C int }
 
 // detectOrient 测 r（只按文件里的方向转正的缩小图）应该顺时针转多少度才正（0、90、180、270）；测不出时 ok 为 false。
-func detectOrient(r *Raster) (int, bool) {
+func detectOrient(r *raster.Raster) (int, bool) {
 	rot, _, ok := orientDetail(r)
 	return rot, ok
 }
 
 // orientDetail 同 detectOrient，另给出定方向用的那个方向上的票（测试用）。
-func orientDetail(r *Raster) (int, orientVotes, bool) {
+func orientDetail(r *raster.Raster) (int, orientVotes, bool) {
 	frames, ok := orientFrames(r)
 	if !ok {
 		return 0, orientVotes{}, false
@@ -72,7 +76,7 @@ func orientDetail(r *Raster) (int, orientVotes, bool) {
 }
 
 // orientFrames 取字，按不转、转 90° 两个方向各数一遍（见文件开头的 1、2）。字太少、太多时 ok 为 false。
-func orientFrames(r *Raster) ([2]orientFrame, bool) {
+func orientFrames(r *raster.Raster) ([2]orientFrame, bool) {
 	var frames [2]orientFrame
 	w, h := r.W, r.H
 	if w < 64 || h < 64 {
@@ -104,7 +108,7 @@ func orientFrames(r *Raster) ([2]orientFrame, bool) {
 	}
 	nb := int(math.Hypot(float64(w), float64(h))) + 4
 	score := func(deg float64) int64 { return projectionScore(xs, ys, deg, nb) }
-	mask := newRaster(w, h, 1)
+	mask := raster.New(w, h, 1)
 	for i, d := range glyph {
 		if !d {
 			mask.Pix[i] = 255
@@ -119,7 +123,7 @@ func orientFrames(r *Raster) ([2]orientFrame, bool) {
 		as := angles(center-skewRange, center+skewRange, skewCoarse)
 		ss := scores(as, score)
 		bi := argmax(ss)
-		med := median(ss)
+		med := raster.Median(ss)
 		if med <= 0 || float64(ss[bi]) < skewMinPeak*float64(med) {
 			continue
 		}
@@ -233,11 +237,11 @@ func strokeRatio(ink []bool, w, h int, lineH float64) float64 {
 
 // glyphBlobs 是 dark 里外接框的宽、高都不超过 maxSide 的 8 连通块（带像素；字大小的块：照片、大片深色、表格框线、长横线
 // 都去掉），按第一个像素的扫描顺序。
-func glyphBlobs(dark []bool, w, h, maxSide int) []blob {
-	all := labelBoxes(dark, w, h, true)
+func glyphBlobs(dark []bool, w, h, maxSide int) []raster.Blob {
+	all := raster.Blobs(dark, w, h, true)
 	out := all[:0]
 	for _, c := range all {
-		if c.x1-c.x0+1 <= maxSide && c.y1-c.y0+1 <= maxSide {
+		if c.X1-c.X0+1 <= maxSide && c.Y1-c.Y0+1 <= maxSide {
 			out = append(out, c)
 		}
 	}
@@ -245,75 +249,14 @@ func glyphBlobs(dark []bool, w, h, maxSide int) []blob {
 }
 
 // blobMask 是 blobs 的像素的掩码（n 个像素）。
-func blobMask(blobs []blob, n int) []bool {
+func blobMask(blobs []raster.Blob, n int) []bool {
 	out := make([]bool, n)
 	for _, c := range blobs {
-		for _, i := range c.pix {
+		for _, i := range c.Pix {
 			out[i] = true
 		}
 	}
 	return out
-}
-
-// blob 是一个 8 连通块：外接框 [x0, x1]×[y0, y1]（含）、像素数；pix 是各像素的下标（只在要的时候给）。
-type blob struct {
-	x0, y0, x1, y1 int
-	n              int
-	pix            []int32
-}
-
-// labelBoxes 给 mask 里的 8 连通块算外接框和像素数（按第一个像素的扫描顺序）。withPix 时带上各像素的下标（按走到的顺序）。
-func labelBoxes(mask []bool, w, h int, withPix bool) []blob {
-	var out []blob
-	var pix []int32
-	var visit func(x, y int)
-	if withPix {
-		visit = func(x, y int) { pix = append(pix, int32(y*w+x)) }
-	}
-	eachBlob(mask, w, h, visit, func(b blob) {
-		b.pix, pix = pix, nil
-		out = append(out, b)
-	})
-	return out
-}
-
-// eachBlob 逐个走 mask 里的 8 连通块（按第一个像素的扫描顺序，块里深度优先）：走到每个像素时调 visit（可为 nil），一块
-// 走完时调 done（外接框、像素数，不带 pix）。
-func eachBlob(mask []bool, w, h int, visit func(x, y int), done func(b blob)) {
-	seen := make([]bool, len(mask))
-	var stack []int32
-	for start, d := range mask {
-		if !d || seen[start] {
-			continue
-		}
-		b := blob{x0: start % w, y0: start / w, x1: start % w, y1: start / w}
-		stack = append(stack[:0], int32(start))
-		seen[start] = true
-		for len(stack) > 0 {
-			i := int(stack[len(stack)-1])
-			stack = stack[:len(stack)-1]
-			b.n++
-			x, y := i%w, i/w
-			if visit != nil {
-				visit(x, y)
-			}
-			b.x0, b.x1 = min(b.x0, x), max(b.x1, x)
-			b.y0, b.y1 = min(b.y0, y), max(b.y1, y)
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					nx, ny := x+dx, y+dy
-					if nx < 0 || ny < 0 || nx >= w || ny >= h {
-						continue
-					}
-					if j := ny*w + nx; mask[j] && !seen[j] {
-						seen[j] = true
-						stack = append(stack, int32(j))
-					}
-				}
-			}
-		}
-		done(b)
-	}
 }
 
 // punctVotes 在转正后（行是横的）的字的掩码上数标点的票（见文件开头）。
@@ -337,7 +280,7 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 	if len(nz) == 0 {
 		return v, 0, 0
 	}
-	t := max(1, int(quantile(nz, 0.95))/50)
+	t := max(1, int(raster.Quantile(nz, 0.95))/50)
 	type band struct{ y0, y1 int } // [y0, y1)
 	var bands []band
 	for y := 0; y < h; {
@@ -364,11 +307,11 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 	if len(heights) == 0 {
 		return v, 0, 0
 	}
-	medH := float64(median(heights))
+	medH := float64(raster.Median(heights))
 	// 块按中心所在的行分开。
-	lines := make([][]blob, len(bands))
-	for _, c := range labelBoxes(ink, w, h, false) {
-		cy := (c.y0 + c.y1) / 2
+	lines := make([][]raster.Blob, len(bands))
+	for _, c := range raster.Blobs(ink, w, h, false) {
+		cy := (c.Y0 + c.Y1) / 2
 		lo, hi := 0, len(bands)
 		for lo < hi {
 			mid := (lo + hi) / 2
@@ -389,8 +332,8 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 		}
 		cs := lines[li]
 		for i, s := range cs {
-			sw, sh := s.x1-s.x0+1, s.y1-s.y0+1
-			if float64(max(sw, sh)) > orientSmall*bh || float64(max(sw, sh)) < max(2, orientMinSize*bh) || s.n < 3 {
+			sw, sh := s.X1-s.X0+1, s.Y1-s.Y0+1
+			if float64(max(sw, sh)) > orientSmall*bh || float64(max(sw, sh)) < max(2, orientMinSize*bh) || s.N < 3 {
 				continue
 			}
 			// 横向上和别的块重叠的不算（字的一部分）；同时找左右最近的块。
@@ -401,15 +344,15 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 				if j == i {
 					continue
 				}
-				if o.x1 >= s.x0-1 && o.x0 <= s.x1+1 {
+				if o.X1 >= s.X0-1 && o.X0 <= s.X1+1 {
 					alone = false
 					break
 				}
-				if o.x1 < s.x0 {
-					if d := float64(s.x0 - o.x1 - 1); d <= reach {
+				if o.X1 < s.X0 {
+					if d := float64(s.X0 - o.X1 - 1); d <= reach {
 						gapL = min(gapL, d)
 					}
-				} else if d := float64(o.x0 - s.x1 - 1); d <= reach {
+				} else if d := float64(o.X0 - s.X1 - 1); d <= reach {
 					gapR = min(gapR, d)
 				}
 			}
@@ -417,23 +360,23 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 				continue
 			}
 			// 行的上下沿：左右 4 个行高以内大块的上沿、下沿的中位数。
-			scx := float64(s.x0+s.x1) / 2
+			scx := float64(s.X0+s.X1) / 2
 			var tops, bots []int64
 			for j, o := range cs {
-				if j == i || float64(o.y1-o.y0+1) < 0.5*bh || math.Abs(float64(o.x0+o.x1)/2-scx) > 4*bh {
+				if j == i || float64(o.Y1-o.Y0+1) < 0.5*bh || math.Abs(float64(o.X0+o.X1)/2-scx) > 4*bh {
 					continue
 				}
-				tops = append(tops, int64(o.y0))
-				bots = append(bots, int64(o.y1+1))
+				tops = append(tops, int64(o.Y0))
+				bots = append(bots, int64(o.Y1+1))
 			}
 			if len(tops) < 3 {
 				continue
 			}
-			top, bot := float64(median(tops)), float64(median(bots))
+			top, bot := float64(raster.Median(tops)), float64(raster.Median(bots))
 			if bot-top < 0.5*bh {
 				continue
 			}
-			frac := (float64(s.y0+s.y1+1)/2 - top) / (bot - top)
+			frac := (float64(s.Y0+s.Y1+1)/2 - top) / (bot - top)
 			near, far := orientNear*bh, orientFar*bh
 			left := gapL <= near && gapR >= far
 			right := gapR <= near && gapL >= far
@@ -454,7 +397,7 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 	}
 	gap := 0.0
 	if len(gaps) > 0 {
-		gap = float64(median(gaps))
+		gap = float64(raster.Median(gaps))
 	}
 	return v, medH, gap
 }

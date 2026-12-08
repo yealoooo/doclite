@@ -1,6 +1,6 @@
 package imageedit
 
-// 局部处理（M22-3，requirements 5.12"局部处理"，client/BRIDGE.md"局部处理"）：settings.areas 记着框选的框，文字增强、去噪点、锐化、
+// 局部处理（requirements 5.12"局部处理"，client/BRIDGE.md"局部处理"）：settings.areas 记着框选的框，文字增强、去噪点、锐化、
 // 亮度对比度只处理框里的。框是原图按文件里的方向转正后的全尺寸整数像素（同章框，不受旋转、纠斜、展平、裁剪影响），四种合起来最多
 // MaxAreas 个。各自在固定生效顺序里整页那一步的同一个位置做（不多一步）：
 //   - 效果：框里是整页的加上框的——档取两个里大的，亮度、对比度两个相加（限制在 −100～100）；整页没开就只有框里。同一种的框叠住的
@@ -21,6 +21,8 @@ import (
 	"slices"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
 )
 
 // MaxAreas 是局部处理的框（四种合起来）的个数上限。
@@ -32,7 +34,7 @@ const (
 	textRampMM10 = 10
 )
 
-// Areas 是 settings.areas（M22-3）：按操作分组的框选的框。规整后空的组是 nil（不写），全空的 Areas 是 nil。
+// Areas 是 settings.areas：按操作分组的框选的框。规整后空的组是 nil（不写），全空的 Areas 是 nil。
 type Areas struct {
 	TextEnhance []AreaLevel  `json:"text_enhance,omitempty"`
 	Despeckle   []AreaLevel  `json:"despeckle,omitempty"`
@@ -40,7 +42,7 @@ type Areas struct {
 	Adjust      []AreaAdjust `json:"adjust,omitempty"`
 }
 
-// AreaLevel 是文字增强、去噪点、锐化的一个框：框（写法同 [Box]）和框里的档（small、medium、large；和整页的取大的）。
+// AreaLevel 是文字增强、去噪点、锐化的一个框：框（写法同 [raster.Box]）和框里的档（small、medium、large；和整页的取大的）。
 type AreaLevel struct {
 	X     int    `json:"x"`
 	Y     int    `json:"y"`
@@ -49,7 +51,7 @@ type AreaLevel struct {
 	Level string `json:"level"`
 }
 
-// AreaAdjust 是亮度对比度的一个框：框（写法同 [Box]）和框里的亮度、对比度（各 −100～100，不能都是 0；和整页的相加）。
+// AreaAdjust 是亮度对比度的一个框：框（写法同 [raster.Box]）和框里的亮度、对比度（各 −100～100，不能都是 0；和整页的相加）。
 type AreaAdjust struct {
 	X          int `json:"x"`
 	Y          int `json:"y"`
@@ -60,10 +62,10 @@ type AreaAdjust struct {
 }
 
 // Box 是这个框。
-func (a AreaLevel) Box() Box { return Box{X: a.X, Y: a.Y, W: a.W, H: a.H} }
+func (a AreaLevel) Box() raster.Box { return raster.Box{X: a.X, Y: a.Y, W: a.W, H: a.H} }
 
 // Box 是这个框。
-func (a AreaAdjust) Box() Box { return Box{X: a.X, Y: a.Y, W: a.W, H: a.H} }
+func (a AreaAdjust) Box() raster.Box { return raster.Box{X: a.X, Y: a.Y, W: a.W, H: a.H} }
 
 // Count 是四种合起来的框数（a 为 nil 时是 0）。
 func (a *Areas) Count() int {
@@ -202,7 +204,7 @@ func (st Settings) areaMapAt(info imagehdr.Info, pw, ph int) *areaMap {
 		x0, y0, x1, y1 := scaleRect(c, gw, gh, fgw, fgh)
 		m.ox, m.oy, m.zw, m.zh = x0, y0, x1-x0, y1-y0
 	}
-	if a := deskewAngle(st.Deskew); a != 0 {
+	if a := st.Deskew.Degrees(); a != 0 {
 		rad := a * math.Pi / 180
 		m.skew = true
 		m.cos = int64(math.Round(math.Cos(rad) * (1 << deskewFrac)))
@@ -225,7 +227,7 @@ func (st Settings) areaMapAt(info imagehdr.Info, pw, ph int) *areaMap {
 }
 
 // bound 是原图上的框 b 在这一步的图上的外接范围 [x0, y0, x1, y1)（见文件开头；整个在图外时 ok 为 false）。
-func (m *areaMap) bound(b Box) (r [4]int, ok bool) {
+func (m *areaMap) bound(b raster.Box) (r [4]int, ok bool) {
 	plain := m.st
 	plain.Dewarp = nil
 	fx0, fy0, fx1, fy1, ok := plain.boxGeometry(b, m.fw, m.fh)
@@ -241,7 +243,7 @@ func (m *areaMap) bound(b Box) (r [4]int, ok bool) {
 		pad := 3*((mx*fgh+9999)/10000) + 2
 		fy0, fy1 = max(0, fy0-pad), min(fgh, fy1+pad)
 	}
-	x0, y0, x1, y1 := scaleBox(fx0, fy0, fx1-fx0, fy1-fy0, m.gw, m.gh, fgw, fgh)
+	x0, y0, x1, y1 := scaleBox(raster.Box{X: fx0, Y: fy0, W: fx1 - fx0, H: fy1 - fy0}, m.gw, m.gh, fgw, fgh)
 	r = [4]int{max(x0-m.ox-2, 0), max(y0-m.oy-2, 0), min(x1-m.ox+2, m.zw), min(y1-m.oy+2, m.zh)}
 	return r, r[0] < r[2] && r[1] < r[3]
 }
@@ -254,7 +256,7 @@ type areaBox struct {
 }
 
 // box 是原图上的框 b 的 [areaBox]，过渡宽 rampMM10（十分之一毫米，0 不过渡）。框整个在图外时 ok 为 false。
-func (m *areaMap) box(b Box, rampMM10 int64) (areaBox, bool) {
+func (m *areaMap) box(b raster.Box, rampMM10 int64) (areaBox, bool) {
 	x0, y0, x1, y1 := max(b.X, 0), max(b.Y, 0), min(b.X+b.W, m.fw), min(b.Y+b.H, m.fh)
 	if x0 >= x1 || y0 >= y1 {
 		return areaBox{}, false
@@ -444,7 +446,7 @@ func mix(a, b, w int32) int32 { return (a*(256-w) + b*w + 128) >> 8 }
 
 // adjustAreas 是有框时的亮度对比度（文件开头）：整页按 page（可为 nil）查表，框里按 areas.adjust 的先后一个个混：每个框的表是整页的
 // 和框的相加（限制在 −100～100），从这一步的输入查，按权重混进去（后面的盖住前面的）。r 已经可以就地改。
-func adjustAreas(r *Raster, page *Adjust, list []AreaAdjust, m *areaMap) {
+func adjustAreas(r *raster.Raster, page *Adjust, list []AreaAdjust, m *areaMap) {
 	var pb, pc int
 	var plut *[256]byte
 	if page != nil {
@@ -467,7 +469,7 @@ func adjustAreas(r *Raster, page *Adjust, list []AreaAdjust, m *areaMap) {
 		return
 	}
 	roi, ch := layersBound(layers), r.Ch
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		ar, wt := m.row(), make([]int32, r.W)
 		in := make([]byte, (roi[2]-roi[0])*ch) // 这一行框里那段的输入
 		for y := y0; y < y1; y++ {
@@ -505,7 +507,8 @@ func adjustAreas(r *Raster, page *Adjust, list []AreaAdjust, m *areaMap) {
 
 // sharpenAreas 是有框时的锐化（文件开头）：整页按 page（可为 nil：不锐化）锐化；框里每一档（从小到大）在框的外接范围（加上模糊的
 // 半径）裁出来的输入上锐化一份，按权重混进结果。返回结果（同 [sharpen]：owned 为 false 时不改 r）。
-func sharpenAreas(r *Raster, owned bool, page *string, list []AreaLevel, dpi int, scale float64, m *areaMap) *Raster {
+func sharpenAreas(r *raster.Raster, owned bool, page *string, list []AreaLevel, sg *stage) *raster.Raster {
+	dpi, scale, m := sg.info.DPI, sg.scale, sg.areas
 	layers := levelLayers(page, list, m, areaRampMM10)
 	if len(layers) == 0 {
 		if page != nil {
@@ -523,14 +526,14 @@ func sharpenAreas(r *Raster, owned bool, page *string, list []AreaLevel, dpi int
 	c := [4]int{max(0, roi[0]-rad-2), max(0, roi[1]-rad-2), min(r.W, roi[2]+rad+2), min(r.H, roi[3]+rad+2)}
 	in := cut(r, c[0], c[1], c[2], c[3]) // 整页锐化可能就地改 r，先留一份框里的输入
 	if in == r {
-		in = r.clone()
+		in = r.Clone()
 	}
 	out := r
 	if page != nil {
 		out = sharpen(r, owned, *page, dpi, scale)
 	}
 	if out == r && !owned {
-		out = r.clone()
+		out = r.Clone()
 	}
 	ch := r.Ch
 	for _, l := range layers {
@@ -538,7 +541,7 @@ func sharpenAreas(r *Raster, owned bool, page *string, list []AreaLevel, dpi int
 		if s == in {
 			continue // 图太小、σ 太小：这一档不锐化
 		}
-		parallelFor(l.b[3]-l.b[1], minRows, func(a0, a1 int) {
+		parallel.For(l.b[3]-l.b[1], parallel.MinRows, func(a0, a1 int) {
 			ar, wt := m.row(), make([]int32, r.W)
 			for y := l.b[1] + a0; y < l.b[1]+a1; y++ {
 				ar.at(y, l.b[0], l.b[2])
@@ -562,9 +565,9 @@ func sharpenAreas(r *Raster, owned bool, page *string, list []AreaLevel, dpi int
 
 // despeckleAreas 是框里的去噪点（文件开头）：整页那一档（page，可为 nil）已经去过；框里的档（和整页的取大的）从小到大，每一档在
 // 框的外接范围（加上判断孤立、成串、斑要看的余量，按纸色格子对齐）裁出来的一块上按这一档再去一遍，只去要改的像素（点和外面一圈、
-// 斑和它带上的一圈）整个落在这一档及更大的档的框里的。bg 是整张的纸色（[estimatePaper]），mm 是每毫米的像素数，photos 是照片框。
-func (e *Env) despeckleAreas(r *Raster, bg *background, page *string, list []AreaLevel, mm float64, photos *photoZones,
-	m *areaMap) {
+// 斑和它带上的一圈）整个落在这一档及更大的档的框里的。bg 是整张的纸色（[estimatePaper]）。
+func (e *Env) despeckleAreas(r *raster.Raster, bg *background, page *string, list []AreaLevel, sg *stage) {
+	mm, photos, m := sg.mm, sg.photos, sg.areas
 	layers := levelLayers(page, list, m, 0)
 	for i, l := range layers {
 		var boxes []areaBox // 这一档及更大的档的框
@@ -582,12 +585,12 @@ func (e *Env) despeckleAreas(r *Raster, bg *background, page *string, list []Are
 		x1, y1 := min(r.W, (roi[2]+margin+cell-1)/cell*cell), min(r.H, (roi[3]+margin+cell-1)/cell*cell)
 		sub := cut(r, x0, y0, x1, y1)
 		if sub == r {
-			sub = r.clone()
+			sub = r.Clone()
 		}
 		sbg := bg.sub(x0/cell, y0/cell, (x1+cell-1)/cell, (y1+cell-1)/cell)
 		// in：裁出来的这一块上哪些像素在框里。
 		in := make([]bool, sub.W*sub.H)
-		parallelFor(roi[3]-roi[1], minRows, func(a0, a1 int) {
+		parallel.For(roi[3]-roi[1], parallel.MinRows, func(a0, a1 int) {
 			ar := m.row()
 			for y := roi[1] + a0; y < roi[1]+a1; y++ {
 				ar.at(y, roi[0], roi[2])
@@ -655,7 +658,7 @@ func (z *photoZones) shifted(dx, dy int) *photoZones {
 
 // areaPixels 是这几个框（原图坐标）换到旋转、纠斜、展平之后的全尺寸图上的外接范围的并，各边加 margin 像素、截到图内的像素数
 // （内存估算用：框选裁出来的一块不大于它）。没有框时是 0。
-func (st Settings) areaPixels(list []Box, info imagehdr.Info, margin int) int64 {
+func (st Settings) areaPixels(list []raster.Box, info imagehdr.Info, margin int) int64 {
 	gw, gh := GeometrySize(info.Width, info.Height, st.Rotate)
 	var r [4]int
 	n := 0
@@ -687,16 +690,16 @@ func (st Settings) areaPixels(list []Box, info imagehdr.Info, margin int) int64 
 	return w * h
 }
 
-// areaBuffers 是局部处理另要的内存（字节，全尺寸；[Source.Estimate]）：去噪点裁出来的一块（像素、每像素 4 字节的块号、1 字节的
+// areaBuffers 是局部处理另要的内存（字节，全尺寸；[Source.GenerateMemory]）：去噪点裁出来的一块（像素、每像素 4 字节的块号、1 字节的
 // 掩码），锐化裁出来的输入和一档的结果（各一份像素，彩色另有一份亮度）。ch 是处理时的通道数。
 func (st Settings) areaBuffers(info imagehdr.Info, ch int) int64 {
 	a := st.Areas
 	if a == nil {
 		return 0
 	}
-	mm := pxPerMM(info.DPI, 1)
-	boxes := func(list []AreaLevel) ([]Box, string) {
-		var out []Box
+	mm := PxPerMM(info.DPI, 1)
+	boxes := func(list []AreaLevel) ([]raster.Box, string) {
+		var out []raster.Box
 		top := ""
 		for _, b := range list {
 			out = append(out, b.Box())

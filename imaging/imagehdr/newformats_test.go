@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// BMP、GIF、WebP（M11-7）：拼几种文件头核对宽高、DPI、颜色、多帧和上传时拒绝的写法。真实文件在样本目录里。
+// BMP、GIF、WebP：拼几种文件头核对宽高、DPI、颜色、多帧和上传时拒绝的写法。真实文件在样本目录里。
 
 // bmpSpec 是 buildBMP 的参数：DIB 头长度（0 当 40；12 是 BITMAPCOREHEADER）、宽高（高为负表示从上往下存）、
 // 每像素位数、压缩方式、像素/米、调色板（R、G、B）、V4 起的颜色掩码。

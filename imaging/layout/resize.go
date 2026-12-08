@@ -3,7 +3,7 @@ package layout
 import (
 	"math"
 
-	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
 // 预处理（模型自带的 inference.yml）：整张缩到 inputSize×inputSize（不保持比例，interp 2 = OpenCV 的 INTER_CUBIC）→ 每个像素
@@ -38,7 +38,7 @@ func cubicTaps(src, dst int) ([][4]int, [][4]float32) {
 }
 
 // inputTensor 把 img（1 或 3 通道）缩到 size×size，返回模型的输入（[3, size, size]，0～1）。
-func inputTensor(img *imageedit.Raster, size int) []float32 {
+func inputTensor(img *raster.Raster, size int) []float32 {
 	xi, xw := cubicTaps(img.W, size)
 	yi, yw := cubicTaps(img.H, size)
 	ch := img.Ch

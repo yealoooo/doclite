@@ -22,8 +22,8 @@ import (
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
 	"doclite/imaging/imageedit"
-	"doclite/imaging/imageops"
 	"doclite/imaging/membudget"
+	"doclite/imaging/versions"
 )
 
 // textPagePNG 是合成的一页（灰度 PNG，w×h）：浅灰的纸上一行行像字的笔画。
@@ -154,7 +154,7 @@ func TestVersionCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if h := res.(*imageops.VersionHistory); len(h.Versions) != 3 || len(h.Versions[1].Steps) != 3 || h.Versions[1].Inferred ||
+	if h := res.(*versions.VersionHistory); len(h.Versions) != 3 || len(h.Versions[1].Steps) != 3 || h.Versions[1].Inferred ||
 		h.Versions[1].Steps[1].Type != "erase" || h.Versions[1].Steps[1].Change != "added" {
 		t.Fatalf("历史：%+v", h)
 	}
@@ -162,19 +162,19 @@ func TestVersionCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c := res.(*imageops.CompareInfo); !c.Aligned || *c.Rotation != 90 || c.Right.Width != h || len(c.Versions) != 1 {
+	if c := res.(*versions.CompareInfo); !c.Aligned || *c.Rotation != 90 || c.Right.Width != h || len(c.Versions) != 1 {
 		t.Fatalf("对比：%+v", c)
 	}
 
 	// 差异：擦掉的那块是"少了"，可能是 v2 的擦除；再问直接给。
 	e := st.Erase[0]
-	check := func(name string, d *imageops.CompareDiff) {
+	check := func(name string, d *versions.CompareDiff) {
 		t.Helper()
 		if len(d.Regions) == 0 || d.More != 0 || d.Less != len(d.Regions) {
 			t.Fatalf("%s：%+v", name, d)
 		}
 		for _, r := range d.Regions {
-			if r.Kind != "less" || r.Cause == nil || *r.Cause != (imageops.StepRef{VersionNo: 2, Type: "erase"}) || r.CausePage ||
+			if r.Kind != "less" || r.Cause == nil || *r.Cause != (versions.StepRef{VersionNo: 2, Type: "erase"}) || r.CausePage ||
 				r.X < e.X-3 || r.Y < e.Y-3 || r.X+r.W > e.X+e.W+3 || r.Y+r.H > e.Y+e.H+3 {
 				t.Fatalf("%s：%+v 应在擦除框 %+v 里、可能是擦除", name, r, e)
 			}
@@ -187,20 +187,20 @@ func TestVersionCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	d := res.(*imageops.CompareDiff)
+	d := res.(*versions.CompareDiff)
 	check("差异", d)
 	if d.Cached {
 		t.Fatal("第一次不应 cached")
 	}
 	calls := snapshotsCalls
-	if res, err = invoke("imageops_diff", pair(v1, v2)); err != nil || !res.(*imageops.CompareDiff).Cached || snapshotsCalls != calls+1 {
+	if res, err = invoke("imageops_diff", pair(v1, v2)); err != nil || !res.(*versions.CompareDiff).Cached || snapshotsCalls != calls+1 {
 		t.Fatalf("再问应 cached（照样现读 snapshots）：%+v %v", res, err)
 	}
-	if res, err = invoke("imageops_diff", pair(v2, v2)); err != nil || len(res.(*imageops.CompareDiff).Regions) != 0 {
+	if res, err = invoke("imageops_diff", pair(v2, v2)); err != nil || len(res.(*versions.CompareDiff).Regions) != 0 {
 		t.Fatalf("同一版：%+v %v", res, err)
 	}
 	s.endImageOpsSession() // 退出登录：清掉
-	if res, err = invoke("imageops_diff", pair(v1, v2)); err != nil || res.(*imageops.CompareDiff).Cached {
+	if res, err = invoke("imageops_diff", pair(v1, v2)); err != nil || res.(*versions.CompareDiff).Cached {
 		t.Fatalf("退出登录后不应 cached：%+v %v", res, err)
 	}
 
@@ -211,7 +211,7 @@ func TestVersionCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check("用切块", res.(*imageops.CompareDiff))
+	check("用切块", res.(*versions.CompareDiff))
 	if n := s.images.Stats().Counters.Tilings; n != 2 {
 		t.Fatalf("应当切了两版的块：%d", n)
 	}

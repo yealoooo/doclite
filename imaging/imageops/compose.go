@@ -6,6 +6,7 @@ import (
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/raster"
 )
 
 // 一个操作的结果（OpsPreview.results）。
@@ -13,12 +14,12 @@ const (
 	StatusApplied       = "applied"
 	StatusNothing       = "nothing"        // 自动的没测出东西
 	StatusNotApplicable = "not_applicable" // 对这张图没有意义，或这一页跳过了的【手动】操作
-	// StatusUnavailable：要的检测这张图测不了（M19-3：印章检测器测不了时的印章增强），这一步跳过、不写进参数，Reason 写原因。
+	// StatusUnavailable：要的检测这张图测不了（印章检测器测不了时的印章增强），这一步跳过、不写进参数，Reason 写原因。
 	StatusUnavailable = "unavailable"
 )
 
 // Result 是一个操作的结果：Value 是测出的角度（orient、deskew）、阈值（binarize，由画预览的一方填；自动时是整页一个阈值的等价值，
-// 实际按局部定，M21-4），其余 nil；
+// 实际按局部定），其余 nil；
 // Reason 只有 unavailable 才有（给人看的原因）。
 type Result struct {
 	Status string   `json:"status"`
@@ -32,52 +33,45 @@ func valued(status string, v float64) Result {
 	return Result{Status: status, Value: &v}
 }
 
-func angleOf(d *imageedit.Deskew) float64 {
-	if d == nil {
-		return 0
-	}
-	return d.Angle
-}
-
 // view 是用户现在看到的图（全尺寸输出）在 settings 坐标系（旋转、纠斜、弯曲矫正之后的全尺寸）里的位置：有 cut 的裁剪框时
 // 就是那个框，否则是整张。
-func view(st imageedit.Settings, w, h int) Box {
+func view(st imageedit.Settings, w, h int) raster.Box {
 	if c := st.Crop; c != nil && c.Mode == imageedit.CropCut {
-		return Box{c.X, c.Y, c.W, c.H}
+		return raster.Box{X: c.X, Y: c.Y, W: c.W, H: c.H}
 	}
 	gw, gh := imageedit.GeometrySize(w, h, st.Rotate)
-	return Box{0, 0, gw, gh}
+	return raster.Box{X: 0, Y: 0, W: gw, H: gh}
 }
 
 // toSettings 把看到的图上的框换算到 settings 的坐标系；框出了看到的图时 ok 为 false。
-func toSettings(b Box, v Box) (Box, bool) {
+func toSettings(b raster.Box, v raster.Box) (raster.Box, bool) {
 	if b.W > v.W || b.H > v.H || b.X > v.W-b.W || b.Y > v.H-b.H {
-		return Box{}, false
+		return raster.Box{}, false
 	}
-	return Box{b.X + v.X, b.Y + v.Y, b.W, b.H}, true
+	return raster.Box{X: b.X + v.X, Y: b.Y + v.Y, W: b.W, H: b.H}, true
 }
 
 // intersect 是两个框的交集；为空时 ok 为 false。
-func intersect(a, b Box) (Box, bool) {
+func intersect(a, b raster.Box) (raster.Box, bool) {
 	x0, y0 := max(a.X, b.X), max(a.Y, b.Y)
 	x1, y1 := min(a.X+a.W, b.X+b.W), min(a.Y+a.H, b.Y+b.H)
 	if x1 <= x0 || y1 <= y0 {
-		return Box{}, false
+		return raster.Box{}, false
 	}
-	return Box{x0, y0, x1 - x0, y1 - y0}, true
+	return raster.Box{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}, true
 }
 
 // Prelim 是生成之前就能定的那部分（imageedit.Generate 的初始参数：输出格式、内存预算按它定）：cur 加上不用看图的几项
 // （去噪点、背景白化、印章增强、文字增强、锐化、灰度、二值化、亮度对比度、书脊阴影），这时还不知道原图的颜色，都按彩色写上。[Compose] 的结果里
-// 这几项和它一样或者少写（对原图没有效果的不写）。框选的操作（M22-3）还换不了坐标：框原样（看到的图上的）占位加进 areas 那一组（内存
+// 这几项和它一样或者少写（对原图没有效果的不写）。框选的操作还换不了坐标：框原样（看到的图上的）占位加进 areas 那一组（内存
 // 按框的大小估，[Compose] 的结果里 areas 的组和它一样或者少）。不改 cur。
 func Prelim(cur imageedit.Settings, ops []Op) imageedit.Settings {
 	st := cur.Clone()
 	for _, op := range ops {
-		if op.Boxed() {
-			var boxes []imageedit.Box
+		if op.boxed() {
+			var boxes []raster.Box
 			for _, b := range op.Boxes {
-				boxes = append(boxes, imageedit.Box{X: b.X, Y: b.Y, W: b.W, H: b.H})
+				boxes = append(boxes, raster.Box{X: b.X, Y: b.Y, W: b.W, H: b.H})
 			}
 			st.Areas = addAreas(st.Areas, op, boxes)
 			continue
@@ -152,25 +146,25 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 }
 
 // Compose 把一串操作依次叠到一页当前的参数 cur 上（BRIDGE.md"合成"）。w×h 是转正后原图的全尺寸，mode 是原图的颜色，
-// d 是这张图的检测器（自动的由它测，印章、照片也由它找（[imageedit.Detector.DetectLayout]，用的是建它的 Env 里的版面检测器）；
+// d 是这张图的检测器（自动的由它测，印章、照片也由它找（[imageedit.AutoDetector.DetectLayout]，用的是建它的 Env 里的版面检测器）；
 // 要结果稳定由调用方包一层缓存）。manual 为 false 时跳过带【手动】的操作（批量里不是 current 的页）。返回合成后的参数（规整的写法，
 // 过了 Check）和每个操作的结果（和 ops 一一对应）；框出了图、手画的框交集为空、手画的擦除框太多是 [*Error]（自动的不报错：记
 // nothing 或丢掉多出的）。不改 cur。书脊阴影的"没找到"见 [withSpine]，印章增强、文字增强和章框（settings.seals）、背景白化、二值化
-// 和照片框（settings.photos）的规则见 [withLayout]；框选的操作和改照片框、章框（M22-3）见 areas.go（[area]、[editBoxes]、[applyEdits]）。
+// 和照片框（settings.photos）的规则见 [withLayout]；框选的操作和改照片框、章框见 areas.go（[area]、[editBoxes]、[applyEdits]）。
 func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode imagehdr.ColorMode,
-	d imageedit.Detector) (imageedit.Settings, []Result, error) {
+	d imageedit.AutoDetector) (imageedit.Settings, []Result, error) {
 	return composeSkip(cur, ops, w, h, mode, d, func(op Op) (Result, bool) {
 		return Result{Status: StatusNotApplicable}, op.Manual() && !manual
 	})
 }
 
 // composeSkip 同 [Compose]；skip 说哪些操作这次不做（当作没有这一步，结果记它给的）：Compose 跳过的是批量里不是 current 的页上
-// 带【手动】的操作，[Job] 另跳过模型用不了时的文字增强（M19-5）。
-func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.ColorMode, d imageedit.Detector,
+// 带【手动】的操作，[Job] 另跳过模型用不了时的文字增强。
+func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.ColorMode, d imageedit.AutoDetector,
 	skip func(Op) (Result, bool)) (imageedit.Settings, []Result, error) {
 	st := cur.Clone()
 	results := make([]Result, len(ops))
-	var edits []boxEdit // 手画、删照片框和章框（M22-3）：坐标按做这一步时的参数换好，叠完、找完之后再按先后做
+	var edits []boxEdit // 手画、删照片框和章框：坐标按做这一步时的参数换好，叠完、找完之后再按先后做
 	for i, op := range ops {
 		if res, ok := skip(op); ok {
 			results[i] = res
@@ -178,7 +172,7 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 		}
 		var err *Error
 		switch {
-		case op.Boxed():
+		case op.boxed():
 			st, results[i], err = area(st, op, w, h, mode)
 		case op.Type == TypePhotoBoxes || op.Type == TypeSealBoxes:
 			var e *boxEdit
@@ -196,11 +190,11 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 			return imageedit.Settings{}, nil, invalid("第 %d 个操作（%s）：%s", i+1, op.Type, err.Msg)
 		}
 	}
-	// 有展平书页时网格按最后的方向、角度再测一次（M17-7）：中间转到测不出的方向网格被清掉，再转回来要找得回来；
+	// 有展平书页时网格按最后的方向、角度再测一次：中间转到测不出的方向网格被清掉，再转回来要找得回来；
 	// 最后测不出，这个操作就是 nothing。
 	if slices.ContainsFunc(ops, func(op Op) bool { return op.Type == TypeDewarp }) {
 		next := st.Clone()
-		next.Dewarp = d.DetectDewarp(st.Rotate, angleOf(st.Deskew))
+		next.Dewarp = d.DetectDewarp(st.Rotate, st.Deskew.Degrees())
 		res := applied()
 		if next.Dewarp == nil {
 			res = nothing()
@@ -226,11 +220,11 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 	return st, results, nil
 }
 
-// withSpine 收尾书脊阴影（M21-3；BRIDGE.md"合成"）：记下了（applied）书脊阴影时，在预览上按最后的参数生成到书脊阴影这一步的
-// 输入（旋转、纠斜、弯曲矫正、擦除、裁剪之后）找一次（[imageedit.Detector.DetectSpine]）；找不到 → 这些操作记 nothing、不写进参数
+// withSpine 收尾书脊阴影（BRIDGE.md"合成"）：记下了（applied）书脊阴影时，在预览上按最后的参数生成到书脊阴影这一步的
+// 输入（旋转、纠斜、弯曲矫正、擦除、裁剪之后）找一次（[imageedit.AutoDetector.DetectSpine]）；找不到 → 这些操作记 nothing、不写进参数
 // （spine 回到 cur 的：起点开着的照旧开着，没开的不开）。起点已经开着、这次又点了的同样找，找不到同样记 nothing。st 是调用方自己的
 // 副本，results 就地改。
-func withSpine(cur, st imageedit.Settings, ops []Op, results []Result, d imageedit.Detector) imageedit.Settings {
+func withSpine(cur, st imageedit.Settings, ops []Op, results []Result, d imageedit.AutoDetector) imageedit.Settings {
 	var idx []int
 	for i, op := range ops {
 		if op.Type == TypeSpine && results[i].Status == StatusApplied {
@@ -247,10 +241,10 @@ func withSpine(cur, st imageedit.Settings, ops []Op, results []Result, d imageed
 	return st
 }
 
-// withLayout 按版面检测收尾印章增强、文字增强（章框，M19-3）和背景白化、二值化（照片框，M21-3、M21-4；BRIDGE.md"合成"），再按先后做
-// 手画、删照片框和章框（edits，M22-3，[applyEdits]）。st 是叠完操作之后的参数（调用方自己的副本），results 是各操作的结果（就地改）。
-// 要找的一次找完（[imageedit.Detector.DetectLayout]，在按最后的旋转转正的图上）：
-//   - 章框：记下了印章增强或文字增强（文字增强的框选也算，M22-3）、有改章框的、参数里还没有 seals、原图是彩色时找，结果的规则见
+// withLayout 按版面检测收尾印章增强、文字增强（章框）和背景白化、二值化（照片框；BRIDGE.md"合成"），再按先后做
+// 手画、删照片框和章框（edits，[applyEdits]）。st 是叠完操作之后的参数（调用方自己的副本），results 是各操作的结果（就地改）。
+// 要找的一次找完（[imageedit.AutoDetector.DetectLayout]，在按最后的旋转转正的图上）：
+//   - 章框：记下了印章增强或文字增强（文字增强的框选也算）、有改章框的、参数里还没有 seals、原图是彩色时找，结果的规则见
 //     [withSeals]；
 //   - 照片框：记下了背景白化或二值化、有改照片框的、参数里还没有 photos、原图不是 1 位黑白时找。找到了写进 photos；没有照片写
 //     `photos: []`；没有检测器、测不了时不写（背景白化、二值化照常做、照常 applied，不带原因、不报错）。参数里已经有 photos（cur
@@ -259,7 +253,7 @@ func withSpine(cur, st imageedit.Settings, ops []Op, results []Result, d imageed
 // 有改章框的（seal_boxes）时印章增强不在 [withSeals] 里判，改完章框之后按最后的 seals 判（有框 applied，[] 是 nothing）。改的照片框
 // 超过 MaxPhotos 个、章框超过 MaxSeals 个是 [*Error]。
 func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, edits []boxEdit, mode imagehdr.ColorMode,
-	d imageedit.Detector) (imageedit.Settings, *Error) {
+	d imageedit.AutoDetector) (imageedit.Settings, *Error) {
 	recorded := func(typ string) bool {
 		for i, op := range ops {
 			if op.Type == typ && results[i].Status == StatusApplied {
@@ -271,7 +265,7 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, edits []
 	seal, text := recorded(TypeSeal), recorded(TypeTextEnhance)
 	editPhotos := slices.ContainsFunc(edits, func(e boxEdit) bool { return !e.seals })
 	editSeals := slices.ContainsFunc(edits, func(e boxEdit) bool { return e.seals })
-	want := imageedit.LayoutWant{
+	want := raster.LayoutWant{
 		Seals:  (seal || text || editSeals) && st.Seals == nil && mode == imagehdr.ColorColor,
 		Photos: (recorded(TypeWhiten) || recorded(TypeBinarize) || editPhotos) && st.Photos == nil && mode != imagehdr.ColorBW,
 	}
@@ -280,13 +274,13 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, edits []
 		found = d.DetectLayout(st.Rotate, want)
 	}
 	if want.Photos && found.Photos.Status == imageedit.FindDetected {
-		st.Photos = append([]imageedit.PhotoBox{}, found.Photos.Boxes...) // 没有照片时是空的（不是 nil）
+		st.Photos = found.Photos.PlainBoxes() // 没有照片时是空的（不是 nil）
 	}
 	if !editSeals {
 		st = withSeals(cur, st, ops, results, seal, text, want.Seals, found.Seals)
 		return applyEdits(st, edits, want.Seals, found.Seals)
 	}
-	// 有改章框的（M22-3）：先改完章框，印章增强再按最后的 seals 判——有框照常 applied（找章测不了但画了框的也是，不带原因），
+	// 有改章框的：先改完章框，印章增强再按最后的 seals 判——有框照常 applied（找章测不了但画了框的也是，不带原因），
 	// 是 [] 记 nothing、不写进参数。文字增强照旧（seals 由改章框写）。
 	st, err := applyEdits(st, edits, want.Seals, found.Seals)
 	if err == nil && seal && len(st.Seals) == 0 {
@@ -309,10 +303,10 @@ func dropSeal(cur imageedit.Settings, st *imageedit.Settings, ops []Op, results 
 	}
 }
 
-// withSeals 按章框收尾印章增强、文字增强（M19-3；BRIDGE.md"合成"）。seal、text 是记下了（applied）印章增强、文字增强；searched
+// withSeals 按章框收尾印章增强、文字增强（BRIDGE.md"合成"）。seal、text 是记下了（applied）印章增强、文字增强；searched
 // 是这次找了章（记下了其中一个、参数里还没有 seals、原图是彩色），found 是找的结果：
-//   - 没有版面检测器 → 照 M18（不写 seals，印章增强按颜色）；
-//   - 测不了 → 印章增强记 unavailable（带原因）、不写进参数（seal 回到 cur 的），文字增强照 M18 做、不写 seals；
+//   - 没有版面检测器 → 不写 seals（印章增强按颜色）；
+//   - 测不了 → 印章增强记 unavailable（带原因）、不写进参数（seal 回到 cur 的），文字增强照常做、不写 seals；
 //   - 找到了框 → 写进 seals；
 //   - 测了、没有章 → 印章增强记 nothing、不写进参数；记下了文字增强时写 `seals: []`（红字当普通的字加深），否则不写。
 //
@@ -332,7 +326,7 @@ func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, tex
 			return st
 		case imageedit.FindDetected:
 			if len(found.Boxes) > 0 || text {
-				st.Seals = append([]imageedit.Box{}, found.Boxes...) // 没有章时是空的（不是 nil）
+				st.Seals = found.PlainBoxes() // 没有章时是空的（不是 nil）
 			}
 			if len(found.Boxes) == 0 && seal {
 				drop(nothing())
@@ -347,7 +341,7 @@ func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, tex
 }
 
 // geometry 做要看图、改几何的操作。st 是调用方自己的副本，可以改。
-func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.Detector) (imageedit.Settings, Result, *Error) {
+func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.AutoDetector) (imageedit.Settings, Result, *Error) {
 	// turn：转 delta 度（框跟着转），原来的网格对不上了重测，网格变了原来自动的框重测。
 	turn := func(delta int) imageedit.Settings {
 		return imageedit.Resettle(st, imageedit.RotateSettings(st, delta, w, h), d)
@@ -387,35 +381,35 @@ func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.Detector) (ima
 		}
 		return skew(a, true), valued(StatusApplied, a), nil
 	case TypeDeskewBy:
-		a := angleOf(st.Deskew) + *op.Angle
+		a := st.Deskew.Degrees() + *op.Angle
 		a = math.Round(max(-imageedit.MaxDeskew, min(imageedit.MaxDeskew, a))*10) / 10
 		return skew(a, false), applied(), nil
 	case TypeDewarp:
 		next := st.Clone()
-		next.Dewarp = d.DetectDewarp(st.Rotate, angleOf(st.Deskew))
+		next.Dewarp = d.DetectDewarp(st.Rotate, st.Deskew.Degrees())
 		res := applied()
 		if next.Dewarp == nil {
 			res = nothing()
 		}
 		return imageedit.Resettle(st, next, d), res, nil
 	case TypeCropAuto, TypeCrop:
-		var box Box
+		var box raster.Box
 		auto := op.Type == TypeCropAuto
 		if auto {
-			found := d.DetectCrop(st.Rotate, angleOf(st.Deskew), st.Dewarp)
+			found := d.DetectCrop(st.Rotate, st.Deskew.Degrees(), st.Dewarp)
 			if found == nil {
 				return st, nothing(), nil
 			}
-			box = Box{found.X, found.Y, found.W, found.H}
+			box = raster.Box{X: found.X, Y: found.Y, W: found.W, H: found.H}
 		} else {
 			var ok bool
-			if box, ok = toSettings(Box{*op.X, *op.Y, *op.W, *op.H}, view(st, w, h)); !ok {
+			if box, ok = toSettings(raster.Box{X: *op.X, Y: *op.Y, W: *op.W, H: *op.H}, view(st, w, h)); !ok {
 				return st, Result{}, invalid("裁剪框超出了现在的图")
 			}
 		}
 		if c := st.Crop; c != nil {
 			var ok bool
-			if box, ok = intersect(box, Box{c.X, c.Y, c.W, c.H}); !ok {
+			if box, ok = intersect(box, raster.Box{X: c.X, Y: c.Y, W: c.W, H: c.H}); !ok {
 				if op.Type == TypeCropAuto { // 自动的不让整页失败：当作没测出，裁剪不变
 					return st, nothing(), nil
 				}
@@ -439,7 +433,7 @@ func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.Detector) (ima
 		}
 		return st, applied(), nil
 	case TypeHoles:
-		found := d.DetectHoles(st.Rotate, angleOf(st.Deskew), st.Dewarp)
+		found := d.DetectHoles(st.Rotate, st.Deskew.Degrees(), st.Dewarp)
 		if len(found) == 0 {
 			return st, nothing(), nil
 		}

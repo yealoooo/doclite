@@ -1,6 +1,8 @@
-package imageedit
+package imgencode
 
-// CCITT G4（ITU-T T.6，二维 MMR）编码（M14）：黑白结果存成 1 位 TIFF，Compression 4。
+import "doclite/imaging/raster"
+
+// CCITT G4（ITU-T T.6，二维 MMR）编码：黑白结果存成 1 位 TIFF，Compression 4。
 //
 //   - 每行记下"变化点"（颜色和左边不一样的像素的位置，行首左边算白），按 T.6 4.2 的流程和上一行（参考行，第一行的参考行
 //     是假想的全白行）比：b2 在 a1 左边是通过模式（0001）；|a1 − b1| ≤ 3 是垂直模式；其余是水平模式（001 + 两段游程的
@@ -139,7 +141,7 @@ func g4Changes(row []byte, out []int) []int {
 }
 
 // encodeG4 把 r（灰度，< 128 算黑）编成 G4 数据。
-func encodeG4(r *Raster) []byte {
+func encodeG4(r *raster.Raster) []byte {
 	w := r.W
 	b := &g4Writer{out: make([]byte, 0, r.W*r.H/64+64)}
 	ref := []int{w, w, w}

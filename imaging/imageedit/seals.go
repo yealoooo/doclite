@@ -1,12 +1,12 @@
 package imageedit
 
-// 章框（requirements 5.12、5.14，M19-3；docs/design-models-ocr.md 5.3）：settings.seals 记着印章在哪，印章增强、文字增强按它
+// 章框（requirements 5.12、5.14；docs/design-models-ocr.md 5.3）：settings.seals 记着印章在哪，印章增强、文字增强按它
 // 分哪里是印章（只靠颜色分不开印章和红头、红笔字）。
 //
-// 框由调用方给的版面检测器（[LayoutDetector]，在 [Env] 里；M21-3 起同一个检测器也找照片，见 photos.go）找：合成操作列表时
+// 框由调用方给的版面检测器（[LayoutDetector]，在 [Env] 里；同一个检测器也找照片，见 photos.go）找：合成操作列表时
 // （imaging/imageops）有印章增强或文字增强、参数里还没有 seals 时，在预览的缩小图按这一页的旋转转正（没纠斜）之后的图上找
-// （[Detector.DetectLayout]），框换回原图转正后的全尺寸坐标、按分数取前 MaxSeals 个，记进参数。所以改角度、裁剪、撤销都不用重测，
-// 重新生成也不再找。没给检测器时不找、不写 seals（照 M18）。
+// （[AutoDetector.DetectLayout]），框换回原图转正后的全尺寸坐标、按分数取前 MaxSeals 个，记进参数。所以改角度、裁剪、撤销都不用重测，
+// 重新生成也不再找。没给检测器时不找、不写 seals（印章增强按颜色）。
 //
 // 生成时（[Env.Render]）框从原图坐标换到印章增强这一步的图上（[Settings.sealZonesAt]）：旋转精确换；纠斜取转过的矩形的外接框
 // （按引擎自己的纠斜：绕画布中心、画布尺寸不变，定点数；插值往外带半个像素，四边多 1 像素）；弯曲矫正按网格里最大的上下位移上下
@@ -23,12 +23,13 @@ import (
 	"slices"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/raster"
 )
 
-// SealBox 是一个章框（settings.seals 的一项）：写法见 [Box]。
-type SealBox = Box
+// SealBox 是一个章框（settings.seals 的一项）：写法见 [raster.Box]。
+type SealBox = raster.Box
 
-// MaxSeals 是章框的个数上限（M19-3 按 edit_ops ≤ 4 KiB 定的；M22-1 起上限是 32 KiB）。
+// MaxSeals 是章框的个数上限（当初按 edit_ops ≤ 4 KiB 定的；现在 edit_ops 的上限是 32 KiB）。
 const MaxSeals = 20
 
 // validSeals 校验 settings.seals：最多 MaxSeals 个，x、y 不是负数，宽高大于 0（超出图的生成时不算，这里不查）。
@@ -47,7 +48,7 @@ func validSeals(seals []SealBox) error {
 // ---- 生成：章框换到印章增强这一步的图上 ----
 
 // sealZones 是章框在某一步的图上的位置：图的 h 行按框的上下边分成几段，同一段里各行落在框里的区间一样；spans[i] 是从第 ys[i] 行
-// 到下一段之前各行的区间 [x0, x1)（按 x 排、不重叠，ys 升序、ys[0] = 0）。不按行存（M19-5 审查：极高的图上每行一个切片、相同的
+// 到下一段之前各行的区间 [x0, x1)（按 x 排、不重叠，ys 升序、ys[0] = 0）。不按行存（极高的图上每行一个切片、相同的
 // 20 个框每行 append 20 次，比图本身还大）：段数最多 2·MaxSeals + 1。nil 表示参数里没有 seals（按颜色、整张都算）。
 type sealZones struct {
 	h     int

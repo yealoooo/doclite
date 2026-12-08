@@ -5,7 +5,7 @@ import (
 	"math/rand/v2"
 	"testing"
 
-	"doclite/imaging/imageedit"
+	"doclite/imaging/raster"
 )
 
 // 合成的页（长边 2400，同服务端的预览）：白纸上的连续调照片、带网点的灰底证件照、整张图纸（白边里的黄纸上画细线）、斜线
@@ -13,21 +13,21 @@ import (
 
 type synRGB [3]byte
 
-func synPage(w, h int, c synRGB) *imageedit.Raster {
-	r := &imageedit.Raster{W: w, H: h, Ch: 3, Pix: make([]byte, w*h*3)}
+func synPage(w, h int, c synRGB) *raster.Raster {
+	r := &raster.Raster{W: w, H: h, Ch: 3, Pix: make([]byte, w*h*3)}
 	for i := 0; i < len(r.Pix); i += 3 {
 		copy(r.Pix[i:i+3], c[:])
 	}
 	return r
 }
 
-func synSet(r *imageedit.Raster, x, y int, c synRGB) {
+func synSet(r *raster.Raster, x, y int, c synRGB) {
 	if x >= 0 && y >= 0 && x < r.W && y < r.H {
 		copy(r.Pix[(y*r.W+x)*3:], c[:])
 	}
 }
 
-func synFill(r *imageedit.Raster, x0, y0, x1, y1 int, c func(x, y int) synRGB) {
+func synFill(r *raster.Raster, x0, y0, x1, y1 int, c func(x, y int) synRGB) {
 	for y := y0; y < y1; y++ {
 		for x := x0; x < x1; x++ {
 			synSet(r, x, y, c(x, y))
@@ -52,7 +52,7 @@ func synInEllipse(x, y, cx, cy, rx, ry int) bool {
 }
 
 // synLine 画一条 w 像素粗的直线。
-func synLine(r *imageedit.Raster, x0, y0, x1, y1, w int, c synRGB) {
+func synLine(r *raster.Raster, x0, y0, x1, y1, w int, c synRGB) {
 	n := max(synAbs(x1-x0), synAbs(y1-y0))
 	for k := 0; k <= n; k++ {
 		x, y := x0+(x1-x0)*k/max(n, 1), y0+(y1-y0)*k/max(n, 1)
@@ -63,7 +63,7 @@ func synLine(r *imageedit.Raster, x0, y0, x1, y1, w int, c synRGB) {
 func synAbs(v int) int { return max(v, -v) }
 
 // synText 在框的上下画几行"字"（短的深色横竖笔画），像成绩单上照片四周的字和表格线。
-func synText(r *imageedit.Raster, x0, y0, x1, y1 int) {
+func synText(r *raster.Raster, x0, y0, x1, y1 int) {
 	ink := synRGB{40, 40, 40}
 	for _, y := range []int{y0 - 60, y0 - 30, y1 + 30, y1 + 60} {
 		for x := x0 - 200; x < x1+100; x += 24 {
@@ -75,7 +75,7 @@ func synText(r *imageedit.Raster, x0, y0, x1, y1 int) {
 }
 
 // synPhotoPage：白纸上一张 300×400 的彩色照片（天空到地面的渐变、几个深浅不一的圆、噪点）。
-func synPhotoPage() (*imageedit.Raster, [4]int) {
+func synPhotoPage() (*raster.Raster, [4]int) {
 	r := synPage(1700, 2400, synRGB{250, 249, 245})
 	rnd := rand.New(rand.NewPCG(1, 2))
 	px0, py0, px1, py1 := 1150, 300, 1450, 700
@@ -101,7 +101,7 @@ func synPhotoPage() (*imageedit.Raster, [4]int) {
 
 // synIDPhotoPage：成绩单式的白纸上一张 240×320 的灰底证件照：网点（隔一个像素深浅交替）印的灰底（上浅下深）、深色头发、
 // 中间亮四周暗的脸、深色衣服。
-func synIDPhotoPage() (*imageedit.Raster, [4]int) {
+func synIDPhotoPage() (*raster.Raster, [4]int) {
 	r := synPage(1700, 2400, synRGB{253, 253, 253})
 	px0, py0, px1, py1 := 1250, 250, 1490, 570
 	synFill(r, px0, py0, px1, py1, func(x, y int) synRGB {
@@ -128,7 +128,7 @@ func synIDPhotoPage() (*imageedit.Raster, [4]int) {
 }
 
 // synDrawingPage：扫描仪的白底上一整张发黄的图纸（A3 横放），上面是 1 像素的网格线、斜线、圆和图框。
-func synDrawingPage() (*imageedit.Raster, [4]int) {
+func synDrawingPage() (*raster.Raster, [4]int) {
 	r := synPage(2400, 1700, synRGB{254, 254, 254})
 	sx0, sy0, sx1, sy1 := 50, 60, 2340, 1640
 	ink := synRGB{70, 65, 60}
@@ -147,7 +147,7 @@ func synDrawingPage() (*imageedit.Raster, [4]int) {
 }
 
 // synHatchPage：白纸上一个粗黑边框、里面 45° 斜线填充的方块（图纸里的材料图例）。
-func synHatchPage() (*imageedit.Raster, [4]int) {
+func synHatchPage() (*raster.Raster, [4]int) {
 	r := synPage(2400, 1700, synRGB{221, 212, 186})
 	bx0, by0, bx1, by1 := 1000, 500, 1300, 800
 	ink := synRGB{50, 45, 40}
@@ -161,7 +161,7 @@ func synHatchPage() (*imageedit.Raster, [4]int) {
 }
 
 // synBarChartPage：白纸上带网点的柱状图：坐标轴、刻度字、两根网点填充（4 像素一格的方点，深 60%）的高柱子。
-func synBarChartPage() (*imageedit.Raster, [4]int) {
+func synBarChartPage() (*raster.Raster, [4]int) {
 	r := synPage(1700, 2400, synRGB{252, 252, 252})
 	cx0, cy0, cx1, cy1 := 600, 900, 900, 1300
 	ink := synRGB{45, 45, 45}
@@ -185,7 +185,7 @@ func synBarChartPage() (*imageedit.Raster, [4]int) {
 }
 
 // synPlotPage：白纸上一个复印成灰的作图区（平的灰底）里一条折线、四周坐标字（真实件上复印成灰的折线图一类）。
-func synPlotPage() (*imageedit.Raster, [4]int) {
+func synPlotPage() (*raster.Raster, [4]int) {
 	r := synPage(2400, 1700, synRGB{250, 250, 250})
 	px0, py0, px1, py1 := 400, 300, 1900, 1200
 	rnd := rand.New(rand.NewPCG(3, 4))
@@ -202,8 +202,8 @@ func synPlotPage() (*imageedit.Raster, [4]int) {
 	return r, [4]int{px0 - 60, py0 - 40, px1 + 40, py1 + 50}
 }
 
-func synGray(r *imageedit.Raster) *imageedit.Raster {
-	g := &imageedit.Raster{W: r.W, H: r.H, Ch: 1, Pix: make([]byte, r.W*r.H)}
+func synGray(r *raster.Raster) *raster.Raster {
+	g := &raster.Raster{W: r.W, H: r.H, Ch: 1, Pix: make([]byte, r.W*r.H)}
 	for i := range g.Pix {
 		p := r.Pix[3*i:]
 		g.Pix[i] = byte((299*int(p[0]) + 587*int(p[1]) + 114*int(p[2]) + 500) / 1000)
@@ -211,8 +211,8 @@ func synGray(r *imageedit.Raster) *imageedit.Raster {
 	return g
 }
 
-func synRegion(b [4]int, dx0, dy0, dx1, dy1 int) Region {
-	return Region{Label: "image", Score: 0.9, X0: float64(b[0] + dx0), Y0: float64(b[1] + dy0), X1: float64(b[2] + dx1), Y1: float64(b[3] + dy1)}
+func synRegion(b [4]int, dx0, dy0, dx1, dy1 int) region {
+	return region{Label: "image", Score: 0.9, X0: float64(b[0] + dx0), Y0: float64(b[1] + dy0), X1: float64(b[2] + dx1), Y1: float64(b[3] + dy1)}
 }
 
 func TestPhotoBox(t *testing.T) {
@@ -224,8 +224,8 @@ func TestPhotoBox(t *testing.T) {
 	plot, plb := synPlotPage()
 	cases := []struct {
 		name  string
-		img   *imageedit.Raster
-		r     Region
+		img   *raster.Raster
+		r     region
 		photo [4]int // 是照片时照片的范围（框要盖住它）；不是照片时为空
 	}{
 		// 模型的框左边、上边少框了一截，照片框要放出去。
@@ -274,15 +274,15 @@ func TestPhotoBoxEdges(t *testing.T) {
 		}
 	}
 	low := r
-	low.Score = PhotoMinScore / 2
+	low.Score = photoMinScore / 2
 	if _, _, _, _, ok := photoBox(photo, low); ok {
 		t.Error("分数不够的当成了照片")
 	}
-	small := Region{Label: "image", Score: 0.9, X0: 1200, Y0: 400, X1: 1250, Y1: 450}
+	small := region{Label: "image", Score: 0.9, X0: 1200, Y0: 400, X1: 1250, Y1: 450}
 	if _, _, _, _, ok := photoBox(photo, small); ok {
 		t.Error("太小的框当成了照片")
 	}
-	for _, img := range []*imageedit.Raster{nil, {W: 2, H: 2, Ch: 3, Pix: make([]byte, 12)}, {W: 4, H: 4, Ch: 2, Pix: make([]byte, 32)}} {
+	for _, img := range []*raster.Raster{nil, {W: 2, H: 2, Ch: 3, Pix: make([]byte, 12)}, {W: 4, H: 4, Ch: 2, Pix: make([]byte, 32)}} {
 		if _, _, _, _, ok := photoBox(img, r); ok {
 			t.Error("空图、不对的图当成了照片")
 		}
@@ -294,11 +294,11 @@ func TestPhotoBoxEdges(t *testing.T) {
 	})
 	synFill(full, 300, 400, 700, 900, synSolid(synRGB{220, 220, 200}))
 	synFill(full, 100, 1000, 400, 1300, synSolid(synRGB{20, 20, 20}))
-	x0, y0, x1, y1, ok := photoBox(full, Region{Label: "image", Score: 0.9, X0: -5, Y0: 10, X1: 1005, Y1: 1390})
+	x0, y0, x1, y1, ok := photoBox(full, region{Label: "image", Score: 0.9, X0: -5, Y0: 10, X1: 1005, Y1: 1390})
 	if !ok || x0 > 20 || y0 > 20 || x1 < 980 || y1 < 1380 || x0 < 0 || y0 < 0 || x1 > 1000 || y1 > 1400 {
 		t.Errorf("整页照片：%v，框 (%g,%g)-(%g,%g)", ok, x0, y0, x1, y1)
 	}
-	a0, b0, a1, b1, ok2 := photoBox(full, Region{Label: "image", Score: 0.9, X0: -5, Y0: 10, X1: 1005, Y1: 1390})
+	a0, b0, a1, b1, ok2 := photoBox(full, region{Label: "image", Score: 0.9, X0: -5, Y0: 10, X1: 1005, Y1: 1390})
 	if ok2 != ok || a0 != x0 || b0 != y0 || a1 != x1 || b1 != y1 {
 		t.Error("同样的输入结果不一样")
 	}

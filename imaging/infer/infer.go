@@ -1,10 +1,10 @@
-// Package infer 是模型的推理层（requirements 5.14，M18-1；M19-2 扩展）：找到并加载推理库（ONNX Runtime）、从内存加载模型、
+// Package infer 是模型的推理层（requirements 5.14）：找到并加载推理库（ONNX Runtime）、从内存加载模型、
 // 跑一次（session.go：简单的 [Session.Run] 是一个 float32 输入、第一个输出；[Session.RunNamed] 按名字给全部输入、取全部输出，
 // 元素可以是 float32、int32、int64；每个会话自己定推理用几个线程）。不知道是什么模型；模型的前后处理在 imaging/docmodel（修图
 // 用的）、imaging/layout（服务端的版面模型）。
 //
 // 推理库用 purego 调它的 C 接口（不用 cgo，见 capi.go）。库文件按平台嵌进可执行文件（lib/，gzip 压缩；macOS arm64、
-// Windows x64、Linux x64（M19-2，服务端）有，别的平台没有），第一次用时解到调用方给的目录（客户端是数据目录下的 runtime/，
+// Windows x64、Linux x64（服务端）有，别的平台没有），第一次用时解到调用方给的目录（客户端是数据目录下的 runtime/，
 // 服务端是 RUNTIME_DIR）下的 onnxruntime-<版本>/，每次加载前核对 SHA-256，对不上就重新解。一个进程只加载一次。加载失败
 // （这个平台没有库、文件写不了、系统太旧、Windows 缺 VC++ 运行库、Linux 不是 glibc……）时 [Open] 返回错误，上层退回规则法。
 package infer
@@ -45,7 +45,7 @@ var loaded struct {
 	err  error
 }
 
-// Error 是 [Open] 的错误：Reason 是给人看的原因（中文、不带路径，界面显示用：M18-4b 的 imageops_models），Err 是详情（可能带
+// Error 是 [Open] 的错误：Reason 是给人看的原因（中文、不带路径，界面显示用：imageops_models），Err 是详情（可能带
 // 本机路径，只写日志）。
 type Error struct {
 	Reason string

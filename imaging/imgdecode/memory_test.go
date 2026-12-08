@@ -16,9 +16,11 @@ import (
 	"testing"
 
 	"golang.org/x/image/tiff"
+
+	"doclite/imaging/internal/testkit"
 )
 
-// M19-4 审查：TIFF 解压炸弹、几类图的内存估算偏小。
+// TIFF 解压炸弹、几类图的内存估算偏小。
 
 // stripTIFF 写一张单通道（每个样本 bits 位）的 TIFF：w×h、每个条带 rps 行、压缩方式 comp，条带的数据原样用 strips。
 func stripTIFF(t *testing.T, path string, w, h, bits, rps, comp int, strips [][]byte) {
@@ -206,11 +208,11 @@ func decodeAlloc(t *testing.T, path string) (*Source, image.Image, int64) {
 // decodeOverhead 是解码时和图的大小无关的零碎分配（读文件的 256 KiB 缓冲、哈夫曼表、zlib 的窗口……）的上限。
 const decodeOverhead = 1 << 20
 
-// 渐进式 JPEG（M19-4 审查：4:4:4 实测是估算的 1.34 倍）：Go 的解码器把整张的系数（每个样本一个 int32）留到最后，估算的
+// 渐进式 JPEG（4:4:4 实测是估算的 1.34 倍）：Go 的解码器把整张的系数（每个样本一个 int32）留到最后，估算的
 // decoded + raw 要盖住解码实际分配的。
 func TestEstimateProgressiveJPEG(t *testing.T) {
-	src, _, got := decodeAlloc(t, filepath.Join(samplesDir, "jpeg-progressive.jpg"))
-	decoded, raw := src.DecodeBytes()
+	src, _, got := decodeAlloc(t, filepath.Join(testkit.SamplesDir, "jpeg-progressive.jpg"))
+	decoded, raw := src.DecodeSizes()
 	if ppx := int64(608 * 864); decoded != ppx+2*(ppx/4) || raw != 4*decoded { // 宽高按 32 补齐
 		t.Errorf("渐进式彩色（4:2:0）：decoded %d、raw %d，应为每像素 1.5、6 字节", decoded, raw)
 	}
@@ -231,7 +233,7 @@ func TestEstimateProgressiveJPEG(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if decoded, raw := cmyk.DecodeBytes(); decoded+raw < 24*6000*4000 {
+	if decoded, raw := cmyk.DecodeSizes(); decoded+raw < 24*6000*4000 {
 		t.Errorf("渐进式 CMYK：decoded + raw = %d，应至少每像素 24 字节", decoded+raw)
 	}
 }
@@ -262,7 +264,7 @@ func pngFile(w, h, depth, colorType int, trns []byte, row []byte) []byte {
 	return chunk(b, "IEND", nil)
 }
 
-// 带 tRNS 的灰度 PNG（M19-4 审查：16 位实测是估算的 2.14 倍）Go 解成 NRGBA、16 位的 NRGBA64；不带的照旧。估算的 decoded 要
+// 带 tRNS 的灰度 PNG（16 位实测是估算的 2.14 倍）Go 解成 NRGBA、16 位的 NRGBA64；不带的照旧。估算的 decoded 要
 // 盖住解出来的图，decoded + 两行（lines）要盖住解码实际分配的。
 func TestEstimatePNGTransparency(t *testing.T) {
 	dir := t.TempDir()
@@ -314,7 +316,7 @@ func pixBytes(img image.Image) int64 {
 	return -1
 }
 
-// 极宽的 PNG（M19-4 审查：3000 万×1 的灰度实测是估算的 2.46 倍）：解码的两行缓冲和宽度成正比，超过固定余量的另加。
+// 极宽的 PNG（3000 万×1 的灰度实测是估算的 2.46 倍）：解码的两行缓冲和宽度成正比，超过固定余量的另加。
 // 200 万×2 的灰度：两行约 4 MB（还在余量里，估算不变），按比例放大到 3000 万宽时超出余量的部分另加。
 func TestEstimateWidePNG(t *testing.T) {
 	const w, h = 2_000_000, 2
@@ -330,17 +332,17 @@ func TestEstimateWidePNG(t *testing.T) {
 	if got > decoded+lines+decodeOverhead {
 		t.Errorf("解码分配了 %d 字节，估算的 decoded + lines 只有 %d", got, decoded+lines)
 	}
-	if est := src.DecodeEstimate(); est != 2*decoded+Slack {
+	if est := src.DecodeMemory(); est != 2*decoded+Slack {
 		t.Errorf("两行还在余量里时估算不变：%d", est)
 	}
 	src.Info.Width = 30_000_000 // 同样的写法放大到 3000 万宽（只算估算，不解）
 	decoded, _, lines = src.decodeParts()
-	if est := src.DecodeEstimate(); est != 2*decoded+Slack+2*lines-Slack || est < 2*(decoded+lines) {
+	if est := src.DecodeMemory(); est != 2*decoded+Slack+2*lines-Slack || est < 2*(decoded+lines) {
 		t.Errorf("3000 万宽：估算 %d，应盖住 2×（图 %d + 两行 %d）", est, decoded, lines)
 	}
 }
 
-// 彩色 JPEG 按色度抽样估（M21：大扫描件多是 4:2:0，原来按每像素 3 字节估多了一倍）：Go 的编码器写的是 4:2:0，decoded 是每像素
+// 彩色 JPEG 按色度抽样估（大扫描件多是 4:2:0，原来按每像素 3 字节估多了一倍）：Go 的编码器写的是 4:2:0，decoded 是每像素
 // 1.5 字节，要盖住解码实际分配的；把分量编号改成 R、G、B，解码器另转一份 RGBA，decoded 加每像素 4 字节，也要盖住。
 func TestEstimateJPEGSubsampling(t *testing.T) {
 	const w, h = 1000, 700
@@ -372,7 +374,7 @@ func TestEstimateJPEGSubsampling(t *testing.T) {
 			t.Fatal(err)
 		}
 		src, img, got := decodeAlloc(t, path)
-		decoded, raw := src.DecodeBytes()
+		decoded, raw := src.DecodeSizes()
 		if decoded != c.want || raw != 0 {
 			t.Errorf("%s：decoded %d、raw %d，应为 %d、0", c.name, decoded, raw, c.want)
 		}
@@ -385,10 +387,10 @@ func TestEstimateJPEGSubsampling(t *testing.T) {
 	}
 }
 
-// 基线的 CMYK JPEG（M21 审查：原来按每像素 3 字节估，实际约 8）：YCbCr 加 K、拼出来的 CMYK 都算上，盖住解码实际分配的。
+// 基线的 CMYK JPEG（原来按每像素 3 字节估，实际约 8）：YCbCr 加 K、拼出来的 CMYK 都算上，盖住解码实际分配的。
 func TestEstimateBaselineCMYK(t *testing.T) {
-	src, _, got := decodeAlloc(t, filepath.Join(samplesDir, "jpeg-cmyk.jpg"))
-	decoded, raw := src.DecodeBytes()
+	src, _, got := decodeAlloc(t, filepath.Join(testkit.SamplesDir, "jpeg-cmyk.jpg"))
+	decoded, raw := src.DecodeSizes()
 	if got > decoded+raw+decodeOverhead {
 		t.Errorf("解码分配了 %d 字节，估算的 decoded + raw 只有 %d", got, decoded+raw)
 	}

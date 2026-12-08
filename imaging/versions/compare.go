@@ -1,24 +1,26 @@
-package imageops
+package versions
 
-// 版本对比（M22-2，requirements 5.12"处理记录和版本对比"；约定见 client/BRIDGE.md"版本对比"的 CompareInfo、CompareDiff）：两版怎么
+// 版本对比（requirements 5.12"处理记录和版本对比"；约定见 client/BRIDGE.md"版本对比"的 CompareInfo、CompareDiff）：两版怎么
 // 对齐、中间每一版的几步画在两边的哪里（[Compare]），差异每处可能是哪一步（[Explain]）。几何在 imageedit（[imageedit.Geometry]），
-// 按像素比在 [imageedit.Diff]。
+// 按像素比在 [versions.Diff]。
 
 import (
 	"math"
 
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
+	"doclite/imaging/raster"
 )
 
 // CompareInfo 是 imageops_compare 的结果。
 type CompareInfo struct {
-	Left        CompareSide       `json:"left"`
-	Right       CompareSide       `json:"right"`
-	Aligned     bool              `json:"aligned"`
-	Transform   *imageedit.Affine `json:"transform"`
-	Rotation    *float64          `json:"rotation"`
-	Approximate bool              `json:"approximate"`
-	Versions    []VersionSteps    `json:"versions"`
+	Left        CompareSide    `json:"left"`
+	Right       CompareSide    `json:"right"`
+	Aligned     bool           `json:"aligned"`
+	Transform   *Affine        `json:"transform"`
+	Rotation    *float64       `json:"rotation"`
+	Approximate bool           `json:"approximate"`
+	Versions    []VersionSteps `json:"versions"`
 
 	left, right *verInfo
 }
@@ -68,7 +70,7 @@ func Compare(versions []Version, left, right string) (*CompareInfo, error) {
 	out := &CompareInfo{Left: compareSide(l), Right: compareSide(r), Versions: []VersionSteps{}, left: l, right: r}
 	if l.base == r.base && l.geo != nil && r.geo != nil {
 		out.Aligned = true
-		t := imageedit.Align(l.geo, r.geo)
+		t := align(l.geo, r.geo)
 		rot := t.Rotation()
 		out.Transform, out.Rotation = &t, &rot
 		out.Approximate = l.geo.Dewarped() || r.geo.Dewarped()
@@ -122,7 +124,7 @@ func gridMark(f frame, removed bool) markSource {
 	return markSource{shape: ShapeGrid, removed: removed, geo: f.geo, grid: f.st.Dewarp, gw: gw, gh: gh}
 }
 
-func originalBox(b imageedit.Box, removed bool) markSource {
+func originalBox(b raster.Box, removed bool) markSource {
 	return markSource{shape: ShapeBox, removed: removed, original: true,
 		box: [4]float64{float64(b.X), float64(b.Y), float64(b.X + b.W), float64(b.Y + b.H)}}
 }
@@ -299,13 +301,13 @@ type StepRef struct {
 }
 
 // quietTypes 是不在图上标的几步（摆正、裁边的）；整页的（pageTypes）也不标。
-var quietTypes = map[string]bool{TypeRotate: true, TypeOrient: true, TypeDeskew: true, TypeDeskewBy: true, TypeCrop: true,
-	TypeCropAuto: true, TypeDewarp: true}
+var quietTypes = map[string]bool{imageops.TypeRotate: true, imageops.TypeOrient: true, imageops.TypeDeskew: true, imageops.TypeDeskewBy: true, imageops.TypeCrop: true,
+	imageops.TypeCropAuto: true, imageops.TypeDewarp: true}
 
-// Explain 给 [imageedit.Diff] 找到的每处差异配上可能是哪一步（BRIDGE.md）：右边那版上位置（框、斜的框）和这一处重叠的那一步（几步
+// Explain 给 [versions.Diff] 找到的每处差异配上可能是哪一步（BRIDGE.md）：右边那版上位置（框、斜的框）和这一处重叠的那一步（几步
 // 都重叠时取最后一版的最后一步）；没有就取整页的那一步（最后一版的最后一个）；都没有为 null。只看参数变了的几步。另列出不在图上标的
 // 几步（quiet）。
-func Explain(info *CompareInfo, found imageedit.DiffResult) *CompareDiff {
+func Explain(info *CompareInfo, found Changes) *CompareDiff {
 	out := &CompareDiff{Regions: []DiffRegion{}, Quiet: []StepRef{}, Truncated: found.Truncated}
 	var page *StepRef
 	for _, v := range info.Versions {
@@ -342,7 +344,7 @@ func Explain(info *CompareInfo, found imageedit.DiffResult) *CompareDiff {
 			ref := *page
 			d.Cause, d.CausePage = &ref, true
 		}
-		if d.Kind == imageedit.DiffMore {
+		if d.Kind == DiffMore {
 			out.More++
 		} else {
 			out.Less++

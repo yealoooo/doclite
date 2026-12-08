@@ -6,10 +6,12 @@ import (
 	"testing"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
 // stampRing 在 r（RGB）上按正片叠底盖一个圆环（中心 cx, cy，半径 r0～r1），墨色 ink、浓度 d（0～1）。
-func stampRing(r *Raster, cx, cy, r0, r1 float64, ink [3]float64, d float64) {
+func stampRing(r *raster.Raster, cx, cy, r0, r1 float64, ink [3]float64, d float64) {
 	for y := 0; y < r.H; y++ {
 		for x := 0; x < r.W; x++ {
 			if q := math.Hypot(float64(x)-cx, float64(y)-cy); q < r0 || q > r1 {
@@ -23,20 +25,20 @@ func stampRing(r *Raster, cx, cy, r0, r1 float64, ink [3]float64, d float64) {
 	}
 }
 
-func lumaAt(r *Raster, x, y int) int { return pixLuma(r, y*r.W+x) }
+func lumaAt(r *raster.Raster, x, y int) int { return pixLuma(r, y*r.W+x) }
 
 // 印章增强（150 dpi，发黄的纸）：红章、很淡的粉章更饱和、更暗，档越重变得越多；黑字、深灰、纸面、章压在字上的地方一个
 // 字节都不变；同样的输入两次结果一样；灰度图不变。
 func TestSeal(t *testing.T) {
 	const w, h = 420, 320
-	src := plain(w, h, 236, 226, 196)
-	rect(src, 20, 40, 400, 48, 28, 28, 30)                          // 黑字的横笔画（穿过红章）
-	rect(src, 20, 280, 200, 288, 90, 90, 92)                        // 深灰
+	src := testkit.Plain(w, h, 236, 226, 196)
+	testkit.Rect(src, 20, 40, 400, 48, 28, 28, 30)                  // 黑字的横笔画（穿过红章）
+	testkit.Rect(src, 20, 280, 200, 288, 90, 90, 92)                // 深灰
 	stampRing(src, 200, 150, 64, 72, [3]float64{205, 30, 40}, 0.95) // 红章，上边压在黑字上
 	stampRing(src, 330, 230, 36, 42, [3]float64{205, 30, 40}, 0.25) // 很淡的粉章
 	orig := bytes.Clone(src.Pix)
 	info := imagehdr.Info{Width: w, Height: h, DPI: 150, ColorMode: imagehdr.ColorColor}
-	same := func(out *Raster, x0, y0, x1, y1 int) bool {
+	same := func(out *raster.Raster, x0, y0, x1, y1 int) bool {
 		for y := y0; y < y1; y++ {
 			if !bytes.Equal(out.Pix[(y*w+x0)*3:(y*w+x1)*3], orig[(y*w+x0)*3:(y*w+x1)*3]) {
 				return false
@@ -49,7 +51,7 @@ func TestSeal(t *testing.T) {
 	_, sp0 := hueSat(src, pale[0], pale[1])
 	prevPale := lumaAt(src, pale[0], pale[1])
 	for _, lv := range []string{"small", "medium", "large"} {
-		out, _, _ := plainEnv.Render(src, Settings{Seal: level(lv)}, info, false)
+		out, _, _ := plainEnv.Render(src, Settings{Seal: testkit.Ptr(lv)}, info, false)
 		if !bytes.Equal(src.Pix, orig) {
 			t.Fatal("输入不能改")
 		}
@@ -79,8 +81,8 @@ func TestSeal(t *testing.T) {
 		prevPale = l
 	}
 	// 同样的输入两次结果一样（按行多线程）
-	a, _, _ := plainEnv.Render(src, Settings{Seal: level("medium"), Whiten: level("medium")}, info, false)
-	b, _, _ := plainEnv.Render(src, Settings{Seal: level("medium"), Whiten: level("medium")}, info, false)
+	a, _, _ := plainEnv.Render(src, Settings{Seal: testkit.Ptr("medium"), Whiten: testkit.Ptr("medium")}, info, false)
+	b, _, _ := plainEnv.Render(src, Settings{Seal: testkit.Ptr("medium"), Whiten: testkit.Ptr("medium")}, info, false)
 	if !bytes.Equal(a.Pix, b.Pix) {
 		t.Fatal("两次结果不一样")
 	}
@@ -89,9 +91,9 @@ func TestSeal(t *testing.T) {
 		t.Errorf("去底色 + 印章增强：淡章的饱和度 %.2f，被拉白了", s)
 	}
 	// 灰度图：不变
-	g := plain(200, 100, 200)
-	rect(g, 20, 20, 180, 26, 30)
-	out, _, _ := plainEnv.Render(g, Settings{Seal: level("large")}, imagehdr.Info{Width: 200, Height: 100, ColorMode: imagehdr.ColorGray}, false)
+	g := testkit.Plain(200, 100, 200)
+	testkit.Rect(g, 20, 20, 180, 26, 30)
+	out, _, _ := plainEnv.Render(g, Settings{Seal: testkit.Ptr("large")}, imagehdr.Info{Width: 200, Height: 100, ColorMode: imagehdr.ColorGray}, false)
 	if !bytes.Equal(out.Pix, g.Pix) {
 		t.Error("灰度图不应变")
 	}

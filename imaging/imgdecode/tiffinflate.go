@@ -7,13 +7,15 @@ import (
 	"math"
 
 	"golang.org/x/image/tiff/lzw"
+
+	"doclite/imaging/internal/tifftag"
 )
 
-// 压缩条带的解压上限（M19-4 审查：TIFF 解压炸弹）。
+// 压缩条带的解压上限（TIFF 解压炸弹）。
 //
 // x/image/tiff 把每个条带（分块）解压进一个按需变大的缓冲，上限是"这块的像素数 × 8 字节"（按 RGBA64 算），不看这张图每像素
 // 实际几位：1 位黑白图的一个 Deflate 条带能解出应有大小的 64 倍（280 KB 的文件、6000×6000：估算 177 MiB，堆峰值 930 MiB），
-// 内存估算（按应有的字节，[Source.DecodeBytes]）就兜不住了。所以交给它之前，把 LZW、Deflate、PackBits 的每一块先流式解压一遍
+// 内存估算（按应有的字节，[Source.DecodeSizes]）就兜不住了。所以交给它之前，把 LZW、Deflate、PackBits 的每一块先流式解压一遍
 // （丢掉，只数字节），超过应有的字节就按文件坏了拒收（KindCorrupt；server 的图像接口回 400 invalid_image）。
 //
 // 应有的字节按块的完整尺寸算，同 x/image/tiff 的分块：条带是整宽 × RowsPerStrip 行（最后一个条带可以合法地按满行写，超出图高），
@@ -43,14 +45,14 @@ func (d *ifd) checkInflate(r io.ReaderAt, comp uint32) error {
 		bad = bad || err != nil
 		return int64(v)
 	}
-	width, height := val(tagImageWidth, 0), val(tagImageLength, 0)
-	bits, samples := min(val(tagBitsPerSample, 1), 64), min(val(tagSamplesPerPixel, 1), 64)
-	offTag, cntTag := uint16(tagStripOffsets), uint16(tagStripByteCounts)
+	width, height := val(tifftag.ImageWidth, 0), val(tifftag.ImageLength, 0)
+	bits, samples := min(val(tifftag.BitsPerSample, 1), 64), min(val(tifftag.SamplesPerPixel, 1), 64)
+	offTag, cntTag := uint16(tifftag.StripOffsets), uint16(tifftag.StripByteCounts)
 	blockW, blockH := width, height
-	if _, tiled := d.entries[tagTileWidth]; tiled {
-		blockW, blockH = val(tagTileWidth, 0), val(tagTileLength, 0)
-		offTag, cntTag = tagTileOffsets, tagTileByteCounts
-	} else if rps := val(tagRowsPerStrip, 0); rps > 0 && rps < height {
+	if _, tiled := d.entries[tifftag.TileWidth]; tiled {
+		blockW, blockH = val(tifftag.TileWidth, 0), val(tifftag.TileLength, 0)
+		offTag, cntTag = tifftag.TileOffsets, tifftag.TileByteCounts
+	} else if rps := val(tifftag.RowsPerStrip, 0); rps > 0 && rps < height {
 		blockH = rps
 	}
 	if bad || blockW <= 0 || blockH <= 0 || bits <= 0 || samples <= 0 {

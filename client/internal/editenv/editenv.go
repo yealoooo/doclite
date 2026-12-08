@@ -5,6 +5,7 @@
 package editenv
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -55,7 +56,7 @@ func Available(m *docmodel.Models) (bool, string) {
 		return false, "这个客户端没有装修图用的模型"
 	}
 	ok, reason := m.Available()
-	if reason == docmodel.ReasonLoadFailed {
+	if !ok && errors.Is(m.Warm(), docmodel.ErrLoadFailed) {
 		reason = "修图用的模型加载不了（详情见客户端日志）"
 	}
 	return ok, reason

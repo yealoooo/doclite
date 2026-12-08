@@ -1,6 +1,11 @@
 package imageedit
 
-// 亮度、对比度（requirements 5.12，M13）：在背景白化之后，整张统一查一张表（彩色的三个通道用同一张表），之后才转灰度、
+import (
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
+)
+
+// 亮度、对比度（requirements 5.12）：在背景白化之后，整张统一查一张表（彩色的三个通道用同一张表），之后才转灰度、
 // 二值化。表只取决于两个整数，全是整数运算：
 //
 //	对比度 c（−100～100）：以 128 为中心拉开或压缩，系数 k = (100 + 2c)/100（c ≥ 0，最大 3 倍）或 (100 + 0.8c)/100
@@ -34,8 +39,8 @@ func roundDiv(a, d int64) int64 {
 }
 
 // applyLUT 就地按表改每个字节（彩色的三个通道同一张表）。
-func applyLUT(r *Raster, lut *[256]byte) {
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+func applyLUT(r *raster.Raster, lut *[256]byte) {
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		row := r.Pix[y0*r.W*r.Ch : y1*r.W*r.Ch]
 		for i, v := range row {
 			row[i] = lut[v]

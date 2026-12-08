@@ -1,11 +1,11 @@
 package imageedit
 
-// 清理（requirements 5.12，M12-5）：裁剪之后按 去噪点 → 背景白化 →（印章增强，M18-4a，见 seal.go）→（文字增强，M18-4b，见
-// textenhance.go）→（亮度对比度 → 灰度，M13，见 adjust.go）→（锐化，M14）→ 二值化的顺序做。预览（缩小图）和保存（全尺寸）
+// 清理（requirements 5.12）：裁剪之后按 去噪点 → 背景白化 →（印章增强，见 seal.go）→（文字增强，见
+// textenhance.go）→（亮度对比度 → 灰度，见 adjust.go）→（锐化）→ 二值化的顺序做。预览（缩小图）和保存（全尺寸）
 // 同一套算法，尺寸按毫米定、按原图 DPI（没有按 300）和缩小的比例换算成像素。逐像素的运算全是整数（查表、定点数），同一组参数
-// 在不同电脑上结果一样。参数是在合成的公文扫描件上调的（M12-5、M18-4a），拿到真实扫描件后重调下面的常量（M21-3 加了去斑）。
+// 在不同电脑上结果一样。参数是在合成的公文扫描件上调的，拿到真实扫描件后重调下面的常量（后来加了去斑）。
 //
-// 纸色（[estimateBackground]，去噪点、背景白化共用；M18-4a 改成能跟上阴影，引擎版本 doclite-client/2）：图分成约 3 mm 的
+// 纸色（[estimateBackground]，去噪点、背景白化共用；改成能跟上阴影时引擎版本换成 doclite-client/2）：图分成约 3 mm 的
 // 格子，每格取亮度 90% 分位以上的像素的平均颜色。差不多全白（≥ 253）的像素过半的格子：这种格子占全图一半以上时纸本来就是白的
 // （过曝、1 位黑白），算 255；否则是纠斜补的角、涂白的框外，不算。然后（[bgGrid]）：
 //  1. 压在粗笔画上的格子取 3×3 里最亮的；但纸色是平的或直线渐变的、颜色像整页的纸的格子用自己的（阴影里取最亮的会抬高一格的
@@ -26,24 +26,24 @@ package imageedit
 //   - 不成对：外接框相距 2.5 倍长边以内、合起来超过这一档尺寸的另一个候选没有——"；"的点和逗号、"："的两个点留下；
 //   - 不成串：同一行（或列）上、中心相距 10 倍长边以内、大小相差不到 2 倍的候选不到 2 个——省略号、点线、虚线留下。
 // 去掉的块连同外面一圈像素填成它周围（外接框外第 3 圈、不是墨的像素）的平均颜色，就是纸色，发黄的纸上不留白点。
-// 彩色图另去黄褐色的斑（M21-3，[despeckleStains]，在去小墨点之前做，引擎换成 doclite-client/3）：真实件上约 1 mm 的霉斑、锈斑颜色浅，大部分比纸色暗
+// 彩色图另去黄褐色的斑（[speckle.stains]，在去小墨点之前做，引擎换成 doclite-client/3）：真实件上约 1 mm 的霉斑、锈斑颜色浅，大部分比纸色暗
 // 不到 20%，算墨的只有中间几个像素、还碎成几块，上面三条看到的是挨在一起的碎点（不孤立、成对），去不掉（0002/0168、0001/0006）。
 // 这里按纸色归一后偏黄褐（G − B、R − B 都 ≥ stainYB）、比纸色暗 8% 以上的像素另外分块，外接框长边不超过这一档尺寸的 stainK 倍
 // （中 1.5 mm）、最暗处比纸色暗 15% 以上、四周 max(1 mm, 3 × 长边) 以内没有别的墨（字、线、印章）和大的斑、周围是平的纸（四条边
 // 平均亮度差不到 4%）的整块连同边上淡的一圈填成周围的颜色。黑、灰、蓝、红的字和标点不是黄褐色，靠着字的斑留着；202 页真实件上
 // 去掉约 1500 处斑，没有碰到字和标点（满纸麻点的图纸上，密的一片和图上的网纹分不开，照旧不去）。
 //
-// 有照片框时（M21-3，photos.go）：纸色里和框重叠的格子当作不知道（由框外的纸色补上），去噪点不改框里的像素，背景白化在框里只按
-// 纸色归一（和纸一样亮的照常白化），二值化在框里用误差扩散的点（M21-4，binarize.go）。没有照片框时去噪点、背景白化和原来逐字节一样。
+// 有照片框时（photos.go）：纸色里和框重叠的格子当作不知道（由框外的纸色补上），去噪点不改框里的像素，背景白化在框里只按
+// 纸色归一（和纸一样亮的照常白化），二值化在框里用误差扩散的点（binarize.go）。没有照片框时去噪点、背景白化和原来逐字节一样。
 //
 // 背景白化（[whitenRaster]）：每个像素各通道除以纸色（归一，纸面变成 255），按这一档的曲线把浅色拉到白：归一后 ≥ 白点的
 // 变 255，≤ 拐点的乘一个系数（压暗一点，字更黑），之间用三次 Hermite 曲线平滑接上（小：白点 242、拐点 190、不压暗；
 // 中：230、165、×0.92；大：218、150、×0.84）。有颜色的像素（归一后各通道最大减最小 ≥ 56；24–56 之间按比例混合）
 // 不走曲线：三个通道按纸色的亮度同一个比例拉亮，色相、饱和度不变——红章、红头、蓝色签字不变灰、不变粉、不变黑；
 // 归一后亮度接近、超过白点的（纸上很浅的黄斑）不管有没有颜色都走曲线（所以很淡的章也会被拉白；同时开了印章增强时淡的红、
-// 蓝、紫不拉白，留给印章增强，M18-4a）。灰度图只有曲线；1 位黑白的原图不白化。
+// 蓝、紫不拉白，留给印章增强）。灰度图只有曲线；1 位黑白的原图不白化。
 //
-// 二值化（[binarize]，binarize.go）：在前面几步之后的亮度上，手动是整页一个阈值，亮度 < 阈值的变黑、其余变白；自动（M21-4）按
+// 二值化（[binarize]，binarize.go）：在前面几步之后的亮度上，手动是整页一个阈值，亮度 < 阈值的变黑、其余变白；自动按
 // 纸色归一后用局部的阈值（Sauvola）定，照片框里用误差扩散的点（自动、手动都是）。彩色图先按 0.299/0.587/0.114 转灰度（和解码成灰度
 // 同一个公式），红章会变黑。
 
@@ -52,6 +52,8 @@ import (
 	"slices"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/parallel"
+	"doclite/imaging/raster"
 )
 
 // 档位：去噪点的尺寸（芯的外接框的长边，毫米）、背景白化的曲线（归一后的白点、拐点、拐点以下压暗到 /256）。
@@ -73,9 +75,9 @@ const (
 	bgValidMM    = 24.0
 	bgValidRatio = 192
 	bgSaturated  = 253
-	// bgLinearTol：格子不比任何一对对边两格的平均暗 bgLinearTol/256 以上就用自己的值（纸色平的、直线渐变的地方；M18-4a）。
+	// bgLinearTol：格子不比任何一对对边两格的平均暗 bgLinearTol/256 以上就用自己的值（纸色平的、直线渐变的地方）。
 	bgLinearTol = 2
-	// 阴影接回纸面（[growShadow]，M18-4a）：每一步暗下去的不超过前一步的 bgGrowRatio/2 倍加纸色的 bgGrowSlack/256，
+	// 阴影接回纸面（[growShadow]）：每一步暗下去的不超过前一步的 bgGrowRatio/2 倍加纸色的 bgGrowSlack/256，
 	// 各通道按亮度归一后和前一格相差不到 bgGrowColor/256。
 	bgGrowRatio = 3
 	bgGrowSlack = 10
@@ -97,7 +99,7 @@ const (
 	pairK = 2.5
 	// fillRing：填色取外接框外第几圈像素的平均。
 	fillRing = 3
-	// 黄褐色的斑（M21-3，[despeckleStains]）：尺寸是这一档的 stainK 倍（外接框，含淡的一圈；中 1.5 mm）；按纸色归一后亮度在
+	// 黄褐色的斑（[speckle.stains]）：尺寸是这一档的 stainK 倍（外接框，含淡的一圈；中 1.5 mm）；按纸色归一后亮度在
 	// [stainDark, stainLum) 之间、G − B 和 R − B 都 ≥ stainYB 的像素算斑；最暗处要比纸色暗 stainVisible；四周
 	// max(stainGapMM, stainGapK × 长边) 以内没有别的墨和大的斑。
 	stainK       = 2.5
@@ -109,7 +111,7 @@ const (
 	stainGapK    = 3
 	stainSideTol = 10
 	stainHalo    = 2
-	// 去噪点的上限（M19-5 审查：密密麻麻的小点——网点、底纹、撒盐的噪点——每个点一条记录，检查范围按毫米放大，内存和时间都没有
+	// 去噪点的上限（密密麻麻的小点——网点、底纹、撒盐的噪点——每个点一条记录，检查范围按毫米放大，内存和时间都没有
 	// 上界）。正常的页（字、标点、零星的噪点）离它们很远（见 [despeckle]）：
 	//   - 墨块（分块时的临时块号）超过 像素数 / despeckleBlobArea 个：整页不去噪点；
 	//   - 检查候选（算芯、看孤立、成串、成对）扫过的像素和比较的次数超过 像素数 × despeckleWorkPerPx：停下，剩下的候选不去。
@@ -158,53 +160,47 @@ func curveLUT(c curve) *[256]byte {
 	return &lut
 }
 
-// lumaOf 是 8 位 RGB 的亮度（和 imgdecode 读成灰度、Go 的 color.GrayModel 同一个公式）。
-func lumaOf(r, g, b byte) int {
-	return int((19595*uint32(r) + 38470*uint32(g) + 7471*uint32(b) + 1<<15) >> 16)
-}
-
-// hasCleanup：开了去噪点、背景白化、印章增强（M18-4a）、文字增强（M18-4b）、亮度对比度、灰度、锐化（M14）、二值化中的哪一项
-// （裁剪之后的几步），或有局部处理的框（M22-3）。
+// hasCleanup：开了去噪点、背景白化、印章增强、文字增强、亮度对比度、灰度、锐化、二值化中的哪一项
+// （裁剪之后的几步），或有局部处理的框。
 func (st Settings) hasCleanup() bool {
 	return st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.TextEnhance != nil || st.Binarize != nil ||
 		st.Adjust != nil || st.Grayscale || st.Sharpen != nil || st.Areas != nil
 }
 
-// pxPerMM 是图上每毫米的像素数：原图 DPI（没有按 300，超过 MaxAlgorithmDPI 的按它）× 缩小的比例（全尺寸是 1）。
-func pxPerMM(dpi int, scale float64) float64 {
+// PxPerMM 是图上每毫米的像素数：原图 DPI（没有按 300，超过 maxAlgorithmDPI 的按它）× 缩小的比例（全尺寸是 1）。
+func PxPerMM(dpi int, scale float64) float64 {
 	return float64(algorithmDPI(dpi)) / 25.4 * scale
 }
 
-// MaxAlgorithmDPI 是算法按毫米换算像素时 DPI 的上限（M19-5 审查）：文件里写的 DPI 不可信（PNG 的 pHYs 能写到上亿 dpi），按毫米定的
+// maxAlgorithmDPI 是算法按毫米换算像素时 DPI 的上限：文件里写的 DPI 不可信（PNG 的 pHYs 能写到上亿 dpi），按毫米定的
 // 尺寸（锐化的 σ、去噪点的范围、文字增强的半径、纸色格子……）跟着放大，内存、时间都没有上界。真实的扫描件（档案 300–600 dpi，
 // 平板扫描仪的光学分辨率最高 4800）都不超过它，结果不变；写进输出的 DPI 照抄原图，不受它影响。
-const MaxAlgorithmDPI = 4800
+const maxAlgorithmDPI = 4800
 
-// algorithmDPI 是算法用的 DPI：没写（≤ 0）按 defaultDPI，超过 MaxAlgorithmDPI 的按它。
+// algorithmDPI 是算法用的 DPI：没写（≤ 0）按 defaultDPI，超过 maxAlgorithmDPI 的按它。
 func algorithmDPI(dpi int) int {
 	if dpi <= 0 {
 		return defaultDPI
 	}
-	return min(dpi, MaxAlgorithmDPI)
+	return min(dpi, maxAlgorithmDPI)
 }
 
-// cleanup 按 st 在 r 上依次去噪点、背景白化、印章增强（M18-4a）、文字增强（M18-4b）、亮度对比度（M13）、灰度（M13）、
-// 锐化（M14）、二值化，返回结果和二值化的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的
+// cleanup 按 st 在 r 上依次去噪点、背景白化、印章增强、文字增强、亮度对比度、灰度、
+// 锐化、二值化，返回结果和二值化的阈值（没开为 0）。owned 为 false 时 r 不能改（是调用方的图，例如预览缓存着的
 // 缩小图），要就地改时先复制一份（锐化自己读 r 写新图，不用先复制）。info 是原图的文件头（DPI、是不是 1 位黑白），scale 是缩小的
-// 比例。1 位黑白的原图不白化、不做文字增强、不锐化。开了二值化的彩色图一开始就转灰度（M12-5 的做法，之后几步都在灰度上做，
+// 比例。1 位黑白的原图不白化、不做文字增强、不锐化。开了二值化的彩色图一开始就转灰度（原来的做法，之后几步都在灰度上做，
 // 印章增强因此不做）；只开了灰度的彩色图在亮度对比度之后才转。只有文字增强会出错（模型用不了：model_unavailable）。seals 是
-// 章框在这张图上的位置（M19-3；nil：参数里没有 seals，按颜色），背景白化保住淡章、印章增强、文字增强不加深印章色都只在框里。
-// photos 是照片框在这张图上的位置（M21-3；nil：没有照片框，照旧），纸色、去噪点、背景白化按它保住照片（见文件开头），二值化在框里
-// 用误差扩散的点（M21-4，binarize.go）。areas 是局部处理的框换到这张图上的换算（M22-3，areas.go；nil：参数里没有 areas）：去噪点、
+// 章框在这张图上的位置（nil：参数里没有 seals，按颜色），背景白化保住淡章、印章增强、文字增强不加深印章色都只在框里。
+// photos 是照片框在这张图上的位置（nil：没有照片框，照旧），纸色、去噪点、背景白化按它保住照片（见文件开头），二值化在框里
+// 用误差扩散的点（binarize.go）。areas 是局部处理的框换到这张图上的换算（areas.go；nil：参数里没有 areas）：去噪点、
 // 文字增强、亮度对比度、锐化在各自那一步按框做。返回的阈值：手动是参数里的，自动是整页一个阈值的等价值（切到手动时的起点）。
-func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, scale float64, seals *sealZones,
-	photos *photoZones, areas *areaMap) (*Raster, int, error) {
-	mm, bilevelSrc := pxPerMM(info.DPI, scale), isBilevelSource(info)
+func (e *Env) cleanup(r *raster.Raster, owned bool, st Settings, sg *stage) (*raster.Raster, int, error) {
+	mm, bilevelSrc, photos := sg.mm, isBilevelSource(sg.info), sg.photos
 	if st.Binarize != nil && r.Ch == 3 {
 		r, owned = toGray(r), true
 	}
 	var boxes Areas // 局部处理的框（没有时是空的，下面各步照原来的做）
-	if areas != nil && st.Areas != nil {
+	if sg.areas != nil && st.Areas != nil {
 		boxes = *st.Areas
 	}
 	whiten := st.Whiten != nil && !bilevelSrc
@@ -212,7 +208,7 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 	text := st.textOn() && !bilevelSrc
 	despeck := st.despeckleOn()
 	if !owned && (despeck || whiten || seal || text || st.adjustOn() || st.Binarize != nil) {
-		r, owned = &Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}, true
+		r, owned = &raster.Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}, true
 	}
 	if despeck || whiten {
 		bg := estimatePaper(r, mm, false, photos)
@@ -222,26 +218,26 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 			}
 		}
 		if len(boxes.Despeckle) > 0 {
-			e.despeckleAreas(r, bg, st.Despeckle, boxes.Despeckle, mm, photos, areas)
+			e.despeckleAreas(r, bg, st.Despeckle, boxes.Despeckle, sg)
 		}
 		if whiten {
-			whitenRaster(r, bg, whitenLUT[*st.Whiten], whitenCurve[*st.Whiten].white, seal, seals, photos)
+			whitenRaster(r, bg, *st.Whiten, seal, sg)
 		}
 	}
 	if seal {
-		sealEnhance(r, *st.Seal, mm, seals)
+		sealEnhance(r, *st.Seal, mm, sg.seals)
 	}
 	if text {
 		var layers []*areaLayer
 		if len(boxes.TextEnhance) > 0 {
-			layers = levelLayers(st.TextEnhance, boxes.TextEnhance, areas, textRampMM10)
+			layers = levelLayers(st.TextEnhance, boxes.TextEnhance, sg.areas, textRampMM10)
 		}
-		if err := e.textEnhance(r, st.TextEnhance, layers, areas, mm, scale, info, seals); err != nil {
+		if err := e.textEnhance(r, st.TextEnhance, layers, sg); err != nil {
 			return nil, 0, err
 		}
 	}
 	if len(boxes.Adjust) > 0 {
-		adjustAreas(r, st.Adjust, boxes.Adjust, areas)
+		adjustAreas(r, st.Adjust, boxes.Adjust, sg.areas)
 	} else if a := st.Adjust; a != nil {
 		applyLUT(r, adjustLUT(a.Brightness, a.Contrast))
 	}
@@ -250,9 +246,9 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 	}
 	if !bilevelSrc {
 		if len(boxes.Sharpen) > 0 {
-			r = sharpenAreas(r, owned, st.Sharpen, boxes.Sharpen, info.DPI, scale, areas)
+			r = sharpenAreas(r, owned, st.Sharpen, boxes.Sharpen, sg)
 		} else if st.Sharpen != nil {
-			r = sharpen(r, owned, *st.Sharpen, info.DPI, scale)
+			r = sharpen(r, owned, *st.Sharpen, sg.info.DPI, sg.scale)
 		}
 	}
 	t := 0
@@ -267,12 +263,12 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 }
 
 // toGray 把 RGB 转成灰度（新的一张）。
-func toGray(r *Raster) *Raster {
-	out := newRaster(r.W, r.H, 1)
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+func toGray(r *raster.Raster) *raster.Raster {
+	out := raster.New(r.W, r.H, 1)
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		for i := y0 * r.W; i < y1*r.W; i++ {
 			p := r.Pix[i*3 : i*3+3]
-			out.Pix[i] = byte(lumaOf(p[0], p[1], p[2]))
+			out.Pix[i] = raster.Luma(p[0], p[1], p[2])
 		}
 	})
 	return out
@@ -290,10 +286,10 @@ type background struct {
 // 一半以上时纸本来就是白的（过曝、1 位黑白），算 255；否则是纠斜、弯曲矫正补的白、涂白的框外，不算（−1）。其余格子是不全白的
 // 像素亮度的 90% 分位（字只占格子的一小部分）。each（可为 nil）在算出一格的分位之后调用（各行格子并行；c 是格子的下标，
 // [x0, x1)×[y0, y1) 是它的范围，p 是分位）。
-func paperGrid(r *Raster, cell, gx, gy int, each func(c, x0, y0, x1, y1, p int)) []int {
+func paperGrid(r *raster.Raster, cell, gx, gy int, each func(c, x0, y0, x1, y1, p int)) []int {
 	level := make([]int, gx*gy)
 	saturated := make([]bool, gx*gy)
-	parallelFor(gy, 4, func(j0, j1 int) {
+	parallel.For(gy, 4, func(j0, j1 int) {
 		var hist [256]int32
 		for j := j0; j < j1; j++ {
 			for i := 0; i < gx; i++ {
@@ -353,12 +349,14 @@ func paperGrid(r *Raster, cell, gx, gy int, each func(c, x0, y0, x1, y1, p int))
 }
 
 // estimateBackground 估计每个格子的纸色（算法见文件开头）。
-func estimateBackground(r *Raster, mm float64) *background { return estimatePaper(r, mm, false, nil) }
+func estimateBackground(r *raster.Raster, mm float64) *background {
+	return estimatePaper(r, mm, false, nil)
+}
 
 // estimatePaper 同 [estimateBackground]。strict 时只把像整页的纸的格子（含接上来的阴影）当纸，照片里浅色的部分也用旁边的
 // 纸色补（印章增强用：照片里每处都按周围的纸归一，不会一块按纸、一块按照片自己的颜色，出一块块的斑）。photos 不为 nil 时
-// （M21-3）和照片框重叠的格子当作不知道（同纠斜补的角），由框外的纸色补上。
-func estimatePaper(r *Raster, mm float64, strict bool, photos *photoZones) *background {
+// 和照片框重叠的格子当作不知道（同纠斜补的角），由框外的纸色补上。
+func estimatePaper(r *raster.Raster, mm float64, strict bool, photos *photoZones) *background {
 	cell := max(4, int(math.Round(bgCellMM*mm)))
 	gx, gy := (r.W+cell-1)/cell, (r.H+cell-1)/cell
 	nc := 1
@@ -448,7 +446,7 @@ func (g bgGrid) sameColor(x, y []int32, tol int64) bool {
 // inside：(i, j) 在格子里。
 func (g bgGrid) inside(i, j int) bool { return i >= 0 && j >= 0 && i < g.gx && j < g.gy }
 
-// pagePaper 是整页的纸（M18-4a）：有值的格子亮度的 90% 分位，和亮度不低于它的格子的平均颜色。
+// pagePaper 是整页的纸：有值的格子亮度的 90% 分位，和亮度不低于它的格子的平均颜色。
 func (g bgGrid) pagePaper(v []int32, known []bool) (int32, []int32) {
 	var lums []int32
 	for c, k := range known {
@@ -479,7 +477,7 @@ func (g bgGrid) pagePaper(v []int32, known []bool) (int32, []int32) {
 }
 
 // robust 处理压在粗笔画上的格子：取 3×3 里最亮的格子（带上它的颜色）。和整页的纸同色、纸色平的或直线渐变的格子（自己不比
-// 任何一对对边两格的平均暗 bgLinearTol/256 以上）用自己的（M18-4a）：阴影里取最亮的会抬高一格的落差。角上没有成对的对边
+// 任何一对对边两格的平均暗 bgLinearTol/256 以上）用自己的：阴影里取最亮的会抬高一格的落差。角上没有成对的对边
 // 格子，改用往里两格的直线外推（几个方向里小的）。颜色不像纸的（照片）照旧取最亮的。
 func (g bgGrid) robust(val []int32, known []bool, pageColor []int32) []int32 {
 	gx, gy, nc := g.gx, g.gy, g.nc
@@ -525,7 +523,7 @@ func (g bgGrid) robust(val []int32, known []bool, pageColor []int32) []int32 {
 }
 
 // valid 是算作纸的格子：有值、亮度不比周围 bgValidMM 内最亮的格子、也不比整页的纸 page 暗 25% 以上（照片、大块深色不算；
-// 整页的纸是 M18-4a 加的：大照片的中间离纸面超过 bgValidMM，周围最亮的也是照片）。阴影由 [bgGrid.growShadow] 接回来。
+// 整页的纸是后来加的：大照片的中间离纸面超过 bgValidMM，周围最亮的也是照片）。阴影由 [bgGrid.growShadow] 接回来。
 // 周围最亮的用可分离的最大值滤波（没有值的格子当 0）。
 func (g bgGrid) valid(mx []int32, known []bool, page int32) []bool {
 	gx, gy := g.gx, g.gy
@@ -556,7 +554,7 @@ func (g bgGrid) valid(mx []int32, known []bool, page int32) []bool {
 	return paper
 }
 
-// growShadow 把阴影接回纸面（M18-4a），就地改 paper。书脊、上下边、一边暗的页上阴影深处比周围最亮的暗得多，但是从纸面
+// growShadow 把阴影接回纸面，就地改 paper。书脊、上下边、一边暗的页上阴影深处比周围最亮的暗得多，但是从纸面
 // 逐渐暗下去的；照片、大块深色的边是一下子暗下去的。所以从纸面一圈圈往外接（上下左右）：这一步暗下去的不超过前一步（同一方向
 // 再往外一格到这一格）的 bgGrowRatio/2 倍加上纸色的 bgGrowSlack/256，颜色和前一格同色（[bgGrid.sameColor]，bgGrowColor）。
 // 起点只用像整页的纸的格子（亮度不低于 page 的 bgSourceRatio/256、和整页的纸同色）和接上来的格子：照片里浅色的部分（浅蓝的底、
@@ -605,6 +603,21 @@ func (g bgGrid) growShadow(v []int32, known, paper []bool, page int32, pageColor
 }
 
 // fill：不算的格子用相邻（8 邻）算了的格子的平均一圈圈补上；一个都没有时是白色。ok 是算了的格子（会被改）。
+// knownAround 是格子 (i, j) 周围 3×3 里（含自己）ok 的格子的个数和各通道的和。
+func (g bgGrid) knownAround(mx []int32, ok []bool, i, j int) (sum [4]int64, cnt int64) {
+	for jj := j - 1; jj <= j+1; jj++ {
+		for ii := i - 1; ii <= i+1; ii++ {
+			if cc := jj*g.gx + ii; g.inside(ii, jj) && ok[cc] {
+				cnt++
+				for k, x := range g.at(mx, cc) {
+					sum[k] += int64(x)
+				}
+			}
+		}
+	}
+	return sum, cnt
+}
+
 func (g bgGrid) fill(mx []int32, ok []bool) {
 	gx, gy, nc := g.gx, g.gy, g.nc
 	if !slices.Contains(ok, true) {
@@ -623,19 +636,7 @@ func (g bgGrid) fill(mx []int32, ok []bool) {
 				if ok[c] {
 					continue
 				}
-				var sum [4]int64
-				cnt := int64(0)
-				for jj := j - 1; jj <= j+1; jj++ {
-					for ii := i - 1; ii <= i+1; ii++ {
-						if cc := jj*gx + ii; g.inside(ii, jj) && ok[cc] {
-							cnt++
-							for k, x := range g.at(mx, cc) {
-								sum[k] += int64(x)
-							}
-						}
-					}
-				}
-				if cnt > 0 {
+				if sum, cnt := g.knownAround(mx, ok, i, j); cnt > 0 {
 					for k := 0; k < nc; k++ {
 						mx[c*nc+k] = int32((sum[k] + cnt/2) / cnt)
 					}
@@ -648,42 +649,48 @@ func (g bgGrid) fill(mx []int32, ok []bool) {
 }
 
 // smooth 平滑两遍（3×3 平均；图外的一圈按直线外推：2 × 边上的格子 − 里面一格，渐变到图边不被抬高）。像整页的纸的格子（plain，
-// 含接上来的阴影）再取平滑前后亮度小的那个（M18-4a）：平滑只把纸色往暗里改，书脊最暗的那条这种窄的暗带不被旁边抬高（抬高了
+// 含接上来的阴影）再取平滑前后亮度小的那个：平滑只把纸色往暗里改，书脊最暗的那条这种窄的暗带不被旁边抬高（抬高了
 // 纸面发灰，压低了只是更白）；别的格子（补出来的、照片里浅色的部分）用平滑后的。
+// gridTap 是一个方向上第 i 格（可以在图外一格）由哪几格、按什么权重得到：图内是它自己；图外是 2 × 边上的 − 里面一格（只有一格时
+// 就是边上的）。角外两个方向的权重相乘。
+func gridTap(i, cnt int) (idx [2]int, w [2]int64, m int) {
+	if i >= 0 && i < cnt {
+		return [2]int{i}, [2]int64{1}, 1
+	}
+	a := min(max(i, 0), cnt-1)
+	if b := 2*a - i; b >= 0 && b < cnt {
+		return [2]int{a, b}, [2]int64{2, -1}, 2
+	}
+	return [2]int{a}, [2]int64{1}, 1
+}
+
+// box3 是格子 (i, j) 周围 3×3 各通道的和（图外的格子按 [gridTap] 外推）。
+func (g bgGrid) box3(cur []int32, i, j int) (sum [4]int64) {
+	for jj := j - 1; jj <= j+1; jj++ {
+		ys, wy, my := gridTap(jj, g.gy)
+		for ii := i - 1; ii <= i+1; ii++ {
+			xs, wx, mxn := gridTap(ii, g.gx)
+			for a := 0; a < my; a++ {
+				for b := 0; b < mxn; b++ {
+					wt := wy[a] * wx[b]
+					for k, x := range g.at(cur, ys[a]*g.gx+xs[b]) {
+						sum[k] += wt * int64(x)
+					}
+				}
+			}
+		}
+	}
+	return sum
+}
+
 func (g bgGrid) smooth(mx []int32, plain []bool) {
 	gx, gy, nc := g.gx, g.gy, g.nc
 	raw := slices.Clone(mx)
 	cur, tmp := mx, make([]int32, len(mx))
-	// axis：一个方向上第 i 格（可以在图外一格）由哪几格、按什么权重得到：图内是它自己；图外是 2 × 边上的 − 里面一格（只有一格时
-	// 就是边上的）。角外两个方向的权重相乘。
-	axis := func(i, cnt int) (idx [2]int, w [2]int64, m int) {
-		if i >= 0 && i < cnt {
-			return [2]int{i}, [2]int64{1}, 1
-		}
-		a := min(max(i, 0), cnt-1)
-		if b := 2*a - i; b >= 0 && b < cnt {
-			return [2]int{a, b}, [2]int64{2, -1}, 2
-		}
-		return [2]int{a}, [2]int64{1}, 1
-	}
 	for range 2 {
 		for j := 0; j < gy; j++ {
 			for i := 0; i < gx; i++ {
-				var sum [4]int64
-				for jj := j - 1; jj <= j+1; jj++ {
-					ys, wy, my := axis(jj, gy)
-					for ii := i - 1; ii <= i+1; ii++ {
-						xs, wx, mxn := axis(ii, gx)
-						for a := 0; a < my; a++ {
-							for b := 0; b < mxn; b++ {
-								wt := wy[a] * wx[b]
-								for k, x := range g.at(cur, ys[a]*gx+xs[b]) {
-									sum[k] += wt * int64(x)
-								}
-							}
-						}
-					}
-				}
+				sum := g.box3(cur, i, j)
 				for k := 0; k < nc; k++ {
 					tmp[(j*gx+i)*nc+k] = int32(min(255*16, max(16, (sum[k]+4)/9)))
 				}
@@ -708,12 +715,12 @@ func abs64(v int64) int64 {
 }
 
 // pixLuma 是第 k 个像素的亮度。
-func pixLuma(r *Raster, k int) int {
+func pixLuma(r *raster.Raster, k int) int {
 	if r.Ch == 1 {
 		return int(r.Pix[k])
 	}
 	q := r.Pix[k*3 : k*3+3]
-	return lumaOf(q[0], q[1], q[2])
+	return int(raster.Luma(q[0], q[1], q[2]))
 }
 
 // bgAxis 是一个方向上每个像素在格子中心之间的位置：左（上）边的格子 i0 和右（下）边格子的权重 w（0–256）。
@@ -751,7 +758,7 @@ func (b *background) rows(w, h int) *bgRows {
 	return &bgRows{bg: b, xi: xi, xw: xw, yi: yi, yw: yw}
 }
 
-// bgAxisLinear 同 [bgAxis]，但最外面的格子中心外面（图边上半格）按最外两格的直线外推（M18-4a：阴影一直暗到图边时，
+// bgAxisLinear 同 [bgAxis]，但最外面的格子中心外面（图边上半格）按最外两格的直线外推（阴影一直暗到图边时，
 // 边上不按半格里面的纸色算，不留一条灰边）：低端 i0 = 0、w < 0，高端 i0 = cells − 2、w > 256。只有一格时不外推。
 func bgAxisLinear(n, cell, cells int) (i0 []int32, w []int32) {
 	i0, w = bgAxis(n, cell, cells)
@@ -798,10 +805,10 @@ func (br *bgRows) at(y int) []int32 {
 }
 
 // paperRowBuffers 是 w×h 的图上逐行取纸色（[background.rows]：去噪点、背景白化、印章增强、文字增强、自动二值化用）时和边长成正比的
-// 缓冲一共的字节，内存估算用（M21-4 审查：极宽很矮、极高很窄的图上它比图本身大得多）：每列、每行的插值位置和权重（各 8 字节），每段
+// 缓冲一共的字节，内存估算用（极宽很矮、极高很窄的图上它比图本身大得多）：每列、每行的插值位置和权重（各 8 字节），每段
 // （最多 8 段同时）一行纸色（每列最多 4 个通道 × 4 字节）；二值化（binarize.go）每段另有一行列和、平方和（每列 8 字节）。
 func paperRowBuffers(w, h int, binarize bool) int64 {
-	workers := int64(min(8, (h+63)/64))
+	workers := parallel.MaxSegments(h)
 	per := 16 * int64(w)
 	if binarize {
 		per += 8 * int64(w)
@@ -813,16 +820,17 @@ func (br *bgRows) clone() *bgRows {
 	return &bgRows{bg: br.bg, xi: br.xi, xw: br.xw, yi: br.yi, yw: br.yw}
 }
 
-// whitenRaster 就地白化（算法见文件开头）。white 是这一档的白点（有颜色的像素在它附近逐渐也走曲线）。
-// 有颜色的像素三个通道按同一个比例（纸色的亮度）拉亮：色相、饱和度不变。keepSeal（同时开了印章增强，M18-4a）时淡的红、
+// whitenRaster 就地按 level 这一档白化（算法见文件开头）。这一档的白点（whitenCurve 的 white）附近有颜色的像素逐渐也走曲线。
+// 有颜色的像素三个通道按同一个比例（纸色的亮度）拉亮：色相、饱和度不变。keepSeal（同时开了印章增强）时淡的红、
 // 蓝、紫（色相、色度同印章增强，色度 sealKeepLo 起、再多 sealKeepRamp 算满）不拉白：按纸色各通道归一（去掉纸的黄），留给
-// 印章增强加深；没开印章增强时和原来一样（淡章照旧会被拉白）。参数里有章框时（M19-3）只在框里（zones）保住淡章，nil 时整张。
-// photos 不为 nil 时（M21-3）照片框里只按纸色各通道归一（不走曲线、不按颜色另算），框外 photoFeatherMM 以内按 [photoZones.weights]
+// 印章增强加深；没开印章增强时和原来一样（淡章照旧会被拉白）。参数里有章框时只在框里（sg.seals）保住淡章，nil 时整张。
+// sg.photos 不为 nil 时照片框里只按纸色各通道归一（不走曲线、不按颜色另算），框外 photoFeatherMM 以内按 [photoZones.weights]
 // 和照常白化的结果混合；框里和纸一样亮的像素照常白化（[photoKeep]）。
-func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal bool, zones *sealZones, photos *photoZones) {
+func whitenRaster(r *raster.Raster, bg *background, level string, keepSeal bool, sg *stage) {
+	lut, white, zones, photos := whitenLUT[level], whitenCurve[level].white, sg.seals, sg.photos
 	base := bg.rows(r.W, r.H)
 	nc := bg.nc
-	parallelFor(r.H, minRows, func(y0, y1 int) {
+	parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
 		br := base.clone()
 		var pw []int32 // 这一行保住照片的程度（photoZones.weights）
 		if photos != nil {
@@ -858,7 +866,7 @@ func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal
 					a = (c - chromaLo) * 256 / (chromaHi - chromaLo)
 				}
 				if a > 0 {
-					if l := lumaOf(n0, n1, n2); l >= white {
+					if l := int(raster.Luma(n0, n1, n2)); l >= white {
 						a = 0
 					} else if l > white-lightGate {
 						a = a * (white - l) / lightGate
@@ -873,7 +881,7 @@ func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal
 				}
 				wp := int32(0)
 				if inPhoto && pw[x] > 0 {
-					wp = photoKeep(pw[x], lumaOf(n0, n1, n2))
+					wp = photoKeep(pw[x], int(raster.Luma(n0, n1, n2)))
 				}
 				if a == 0 && keep == 0 && wp == 0 {
 					p[0], p[1], p[2] = lut[n0], lut[n1], lut[n2]
@@ -893,7 +901,7 @@ func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal
 	})
 }
 
-// photoBlend 是照片框里的白化结果（M21-3）：照常白化的 v 和只按纸色归一的 n 按 w（0～256，[photoKeep]）混合。
+// photoBlend 是照片框里的白化结果：照常白化的 v 和只按纸色归一的 n 按 w（0～256，[photoKeep]）混合。
 func photoBlend(v, n byte, w int32) byte {
 	return byte((int32(n)*w + int32(v)*(256-w) + 128) >> 8)
 }
@@ -927,35 +935,46 @@ type component struct {
 
 // despeckle 就地去噪点（算法见文件开头）。maxSize 是这一档的尺寸（像素，芯的外接框的长边不超过它的是候选），
 // mm 是每毫米的像素数。墨块太多、检查的量太大时（despeckleBlobArea、despeckleWorkPerPx）不做或只做了一部分，返回原因（记日志用）。
-// photos 不为 nil 时（M21-3）要填的点、斑碰到照片框（连同填色时带上的一圈）就不填：框里的像素一个都不改。
-func despeckle(r *Raster, bg *background, maxSize, mm float64, photos *photoZones) (skipped string) {
+// photos 不为 nil 时要填的点、斑碰到照片框（连同填色时带上的一圈）就不填：框里的像素一个都不改。
+func despeckle(r *raster.Raster, bg *background, maxSize, mm float64, photos *photoZones) (skipped string) {
 	return despeckleIn(r, bg, maxSize, mm, photos, nil)
 }
 
-// despeckleIn 同 [despeckle]，allow 不为 nil 时（局部处理，M22-3）只去要改的像素（点连同外面一圈、斑连同它带上的一圈的外接框
+// despeckleIn 同 [despeckle]，allow 不为 nil 时（局部处理）只去要改的像素（点连同外面一圈、斑连同它带上的一圈的外接框
 // [x0, x1]×[y0, y1]，含两头）allow 说可以的。
-func despeckleIn(r *Raster, bg *background, maxSize, mm float64, photos *photoZones,
+func despeckleIn(r *raster.Raster, bg *background, maxSize, mm float64, photos *photoZones,
 	allow func(x0, y0, x1, y1 int) bool) (skipped string) {
 	w, h := r.W, r.H
-	labels := make([]int32, w*h)
-	if r.Ch == 3 { // 先去黄褐色的斑（M21-3）：斑中间的几个墨点不留给下面
-		skipped = despeckleStains(r, bg, labels, maxSize*stainK, mm, photos, allow)
-		clear(labels)
+	sp := &speckle{r: r, bg: bg, labels: make([]int32, w*h), mm: mm, photos: photos, allow: allow}
+	if r.Ch == 3 { // 先去黄褐色的斑：斑中间的几个墨点不留给下面
+		skipped = sp.stains(maxSize * stainK)
+		clear(sp.labels)
 	}
-	comps, ok := labelInk(r, bg, labels, max(1<<12, w*h/despeckleBlobArea))
+	comps, ok := labelInk(r, bg, sp.labels, max(1<<12, w*h/despeckleBlobArea))
 	if !ok {
 		return "墨块太多（网点、底纹或满是噪点），这一页不去噪点"
 	}
-	if why := despeckleDots(r, bg, labels, comps, maxSize, mm, photos, allow); why != "" {
+	if why := sp.dots(comps, maxSize); why != "" {
 		skipped = why
 	}
 	return skipped
 }
 
-// despeckleDots 去掉孤立的小墨点（算法见文件开头）。labels、comps 是 [labelInk] 的结果，去掉的点在 labels 里记成不是墨。
+// speckle 是一次去噪点（整页，或局部处理裁出来的一块）的公共数据：图、纸色、块号的缓冲（w × h）、每毫米的像素数、照片框（可为
+// nil）和只许改哪些像素（allow，可为 nil：都可以；[despeckleIn]）。
+type speckle struct {
+	r      *raster.Raster
+	bg     *background
+	labels []int32
+	mm     float64
+	photos *photoZones
+	allow  func(x0, y0, x1, y1 int) bool
+}
+
+// dots 去掉孤立的小墨点（算法见文件开头）。labels、comps 是 [labelInk] 的结果，去掉的点在 labels 里记成不是墨。
 // 碰到照片框的点（[fillComponent] 改的是外接框外扩 1 像素）不去。
-func despeckleDots(r *Raster, bg *background, labels []int32, comps []component, maxSize, mm float64,
-	photos *photoZones, allow func(x0, y0, x1, y1 int) bool) (skipped string) {
+func (sp *speckle) dots(comps []component, maxSize float64) (skipped string) {
+	r, bg, labels, mm, photos, allow := sp.r, sp.bg, sp.labels, sp.mm, sp.photos, sp.allow
 	w, h := r.W, r.H
 	if len(comps) <= 1 {
 		return ""
@@ -1093,7 +1112,7 @@ func abs32(v int32) int32 {
 	return v
 }
 
-// despeckleStains 去掉孤立的黄褐色的斑（M21-3，彩色图；霉斑、锈斑）。真实件上约 1 mm 的霉斑颜色浅，大部分比纸色暗不到 20%，
+// stains 去掉孤立的黄褐色的斑（彩色图；霉斑、锈斑）。真实件上约 1 mm 的霉斑颜色浅，大部分比纸色暗不到 20%，
 // 墨只有斑中间几个像素、还碎成几块（0002/0168：最暗处是纸的 0.60～0.66，按纸色归一后 G − B、R − B 约 20～60），去小墨点的规则
 // 看到的是挨在一起的碎点（不孤立、成对），去不掉。这里另找"斑"：按纸色归一后亮度在 stainDark～stainLum 之间、偏黄褐（G − B、
 // R − B 都 ≥ stainYB，R 不比 G 低）的像素按 8 连通分块；块的外接框长边不超过 maxSize（这一档的尺寸 × stainK）、最暗处比纸色暗
@@ -1101,12 +1120,12 @@ func abs32(v int32) int32 {
 // 周围是平的纸，就连同边上淡的一圈填成周围的颜色（[fillStain]）。黑、灰、蓝、红的字和标点不是黄褐色，碰不到；靠着字的斑留着。
 // 在去小墨点之前做（斑中间的几个墨点先被当成小点填掉的话，剩下的一圈不够明显，斑就去不掉了）。bg 只用来按纸色归一；labels 是
 // 全是 0 的缓冲（用完是乱的）。斑太多、检查的量太大时停下，返回原因。碰到照片框的斑（[fillStain] 改的是外接框外扩 H）不去。
-func despeckleStains(r *Raster, bg *background, labels []int32, maxSize, mm float64, photos *photoZones,
-	allow func(x0, y0, x1, y1 int) bool) (skipped string) {
+func (sp *speckle) stains(maxSize float64) (skipped string) {
+	r, bg, labels, mm, photos, allow := sp.r, sp.bg, sp.labels, sp.mm, sp.photos, sp.allow
 	w, h := r.W, r.H
 	// labels（全是 0 的缓冲）：斑记成 1 + 归一后的亮度，下面再编号；别的墨（比纸色暗 20% 以上）记成 −1。纸色用像素所在格子的
 	// （不插值：这里只分哪儿是斑、哪儿是墨，省时间），比纸色暗不到 8% 的像素（绝大多数）只算一下亮度。
-	parallelFor(h, minRows, func(y0, y1 int) {
+	parallel.For(h, parallel.MinRows, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			j := min(y/bg.cell, bg.gy-1)
 			row := labels[y*w : (y+1)*w]
@@ -1115,7 +1134,7 @@ func despeckleStains(r *Raster, bg *background, labels []int32, maxSize, mm floa
 				p := r.Pix[(y*w+x)*3 : (y*w+x)*3+3]
 				if l, ok := stainPixel(p, b); ok {
 					row[x] = int32(1 + l)
-				} else if l < 255 && int32(lumaOf(p[0], p[1], p[2]))*16*256 < b[3]*inkRatio {
+				} else if l < 255 && int32(raster.Luma(p[0], p[1], p[2]))*16*256 < b[3]*inkRatio {
 					row[x] = -1
 				}
 			}
@@ -1163,9 +1182,9 @@ func despeckleStains(r *Raster, bg *background, labels []int32, maxSize, mm floa
 	return ""
 }
 
-// stainPixel：RGB 像素 p 按纸色 b（R、G、B、亮度，×16）归一后算不算黄褐色的斑（见 [despeckleStains]），l 是归一后的亮度。
+// stainPixel：RGB 像素 p 按纸色 b（R、G、B、亮度，×16）归一后算不算黄褐色的斑（见 [speckle.stains]），l 是归一后的亮度。
 func stainPixel(p []byte, b []int32) (l int, ok bool) {
-	v := int32(lumaOf(p[0], p[1], p[2]))
+	v := int32(raster.Luma(p[0], p[1], p[2]))
 	if bl := max(b[3], 16); v*255*16+bl/2 >= stainLum*bl { // 同 norm(v, bl) ≥ stainLum，省掉除法（纸面上的像素都在这里返回）
 		return 255, false
 	}
@@ -1180,6 +1199,13 @@ func stainPixel(p []byte, b []int32) (l int, ok bool) {
 // labelPositive 给 labels 里的正数像素按 8 连通编号（就地，块号从 1 起；负数、0 不动），返回每块的外接框和 minL（块里像素原来的
 // 值 − 1 的最小值）。临时块号超过 maxBlobs 个时停下，ok 为 false。
 func labelPositive(labels []int32, w, h, maxBlobs int) (comps []component, ok bool) {
+	return labelRuns(labels, w, h, maxBlobs, math.MaxInt32, func(_ int, old int32) int32 { return old - 1 })
+}
+
+// labelRuns 给 labels（w × h）里的正数像素按 8 连通编号：两遍扫描加并查集，就地写成块号（从 1 起，按第一次出现的顺序；负数、0
+// 不动），comps[id] 是块的外接框和 minL（块里各像素 val(下标, 原来的值) 的最小值，起点 minL0；comps[0] 不用）。临时块号超过
+// maxBlobs 个时停下，ok 为 false。
+func labelRuns(labels []int32, w, h, maxBlobs int, minL0 int32, val func(k int, old int32) int32) (comps []component, ok bool) {
 	parent, low := []int32{0}, []int32{0}
 	find := func(a int32) int32 {
 		for parent[a] != a {
@@ -1198,7 +1224,7 @@ func labelPositive(labels []int32, w, h, maxBlobs int) (comps []component, ok bo
 			if row[x] <= 0 {
 				continue
 			}
-			v := row[x] - 1
+			v := val(y*w+x, row[x])
 			var l int32
 			take := func(n int32) {
 				if n <= 0 {
@@ -1237,13 +1263,14 @@ func labelPositive(labels []int32, w, h, maxBlobs int) (comps []component, ok bo
 			row[x] = l
 		}
 	}
+	// 压成连续的块号（并查集的根总是集合里最小的临时块号，所以块号按第一次出现的顺序），统计外接框。
 	remap := make([]int32, len(parent))
 	comps = []component{{}}
 	for i := 1; i < len(parent); i++ {
 		root := find(int32(i))
 		if remap[root] == 0 {
 			remap[root] = int32(len(comps))
-			comps = append(comps, component{x0: math.MaxInt32, y0: math.MaxInt32, x1: -1, y1: -1, minL: math.MaxInt32})
+			comps = append(comps, component{x0: math.MaxInt32, y0: math.MaxInt32, x1: -1, y1: -1, minL: minL0})
 		}
 		remap[i] = remap[root]
 		c := &comps[remap[i]]
@@ -1268,8 +1295,8 @@ func labelPositive(labels []int32, w, h, maxBlobs int) (comps []component, ok bo
 // fillStain 把斑 id 填成周围的颜色：填的是外接框往外放宽 H = max(stainHalo, 长边 / 2) 的椭圆里不是墨、不是别的斑的像素（斑的边上
 // 比纸色暗不到 8%、颜色淡，不算斑，也要一起填掉），颜色是外接框外第 H + fillRing 圈上不是墨、不是斑的像素的平均。周围不是平的纸
 // （那一圈四条边的平均亮度最多差 stainSideTol/256：在页边的灰带、阴影的边上，填一块平均色会成一块浅的斑）、那一圈都是墨和斑时
-// 不填，返回 false。labels 里墨是 −1、斑是正数（[despeckleStains]）。
-func fillStain(r *Raster, labels []int32, id int32, c component) bool {
+// 不填，返回 false。labels 里墨是 −1、斑是正数（[speckle.stains]）。
+func fillStain(r *raster.Raster, labels []int32, id int32, c component) bool {
 	w, h := int32(r.W), int32(r.H)
 	H := stainHaloOf(c)
 	var sum [3]int64
@@ -1286,7 +1313,7 @@ func fillStain(r *Raster, labels []int32, id int32, c component) bool {
 					sum[i] += int64(r.Pix[k+i])
 				}
 				cnt++
-				l += int64(lumaOf(r.Pix[k], r.Pix[k+1], r.Pix[k+2]))
+				l += int64(raster.Luma(r.Pix[k], r.Pix[k+1], r.Pix[k+2]))
 				n++
 			}
 		}
@@ -1334,13 +1361,13 @@ func fillStain(r *Raster, labels []int32, id int32, c component) bool {
 func stainHaloOf(c component) int32 { return max(stainHalo, (max(c.x1-c.x0, c.y1-c.y0)+2)/2) }
 
 // labelInk 给墨（亮度 < 纸色 × inkRatio/256）按 8 连通分块：labels（全是 0 的缓冲，w × h）写成每个像素的块号（0 不是墨），comps[id] 是块的
-// 外接框和像素数（comps[0] 不用）。两遍扫描加并查集，块号按第一次出现的顺序。临时块号超过 maxBlobs 个时停下，ok 为 false。
-func labelInk(r *Raster, bg *background, labels []int32, maxBlobs int) (comps []component, ok bool) {
+// 外接框和 minL（块里最暗的亮度；comps[0] 不用）。块号按第一次出现的顺序（[labelRuns]）。临时块号超过 maxBlobs 个时停下，ok 为 false。
+func labelInk(r *raster.Raster, bg *background, labels []int32, maxBlobs int) (comps []component, ok bool) {
 	w, h := r.W, r.H
 	base := bg.rows(w, h)
 	nc := bg.nc
 	// 先并行标出墨（1），再顺序编号。
-	parallelFor(h, minRows, func(y0, y1 int) {
+	parallel.For(h, parallel.MinRows, func(y0, y1 int) {
 		br := base.clone()
 		for y := y0; y < y1; y++ {
 			b := br.at(y)
@@ -1352,98 +1379,11 @@ func labelInk(r *Raster, bg *background, labels []int32, maxBlobs int) (comps []
 			}
 		}
 	})
-	parent := []int32{0}
-	find := func(a int32) int32 {
-		for parent[a] != a {
-			parent[a] = parent[parent[a]]
-			a = parent[a]
-		}
-		return a
-	}
-	union := func(a, b int32) int32 {
-		a, b = find(a), find(b)
-		if a == b {
-			return a
-		}
-		if a > b {
-			a, b = b, a
-		}
-		parent[b] = a
-		return a
-	}
-	for y := 0; y < h; y++ {
-		row := labels[y*w : (y+1)*w]
-		var up []int32
-		if y > 0 {
-			up = labels[(y-1)*w : y*w]
-		}
-		for x := 0; x < w; x++ {
-			if row[x] == 0 {
-				continue
-			}
-			var l int32
-			take := func(n int32) {
-				if n == 0 {
-					return
-				}
-				if l == 0 {
-					l = n
-				} else if n != l {
-					l = union(l, n)
-				}
-			}
-			if x > 0 {
-				take(row[x-1])
-			}
-			if up != nil {
-				if x > 0 {
-					take(up[x-1])
-				}
-				take(up[x])
-				if x < w-1 {
-					take(up[x+1])
-				}
-			}
-			if l == 0 {
-				if len(parent) > maxBlobs {
-					return nil, false
-				}
-				l = int32(len(parent))
-				parent = append(parent, l)
-			}
-			row[x] = l
-		}
-	}
-	// 压成连续的块号，统计外接框和像素数。
-	remap := make([]int32, len(parent))
-	comps = []component{{}}
-	for i := 1; i < len(parent); i++ {
-		root := find(int32(i))
-		if remap[root] == 0 {
-			remap[root] = int32(len(comps))
-			comps = append(comps, component{x0: math.MaxInt32, y0: math.MaxInt32, x1: -1, y1: -1, minL: 255})
-		}
-		remap[i] = remap[root]
-	}
-	for y := 0; y < h; y++ {
-		row := labels[y*w : (y+1)*w]
-		for x, l := range row {
-			if l == 0 {
-				continue
-			}
-			id := remap[l]
-			row[x] = id
-			c := &comps[id]
-			c.x0, c.x1 = min(c.x0, int32(x)), max(c.x1, int32(x))
-			c.y0, c.y1 = min(c.y0, int32(y)), max(c.y1, int32(y))
-			c.minL = min(c.minL, int32(pixLuma(r, y*w+x)))
-		}
-	}
-	return comps, true
+	return labelRuns(labels, w, h, maxBlobs, 255, func(k int, _ int32) int32 { return int32(pixLuma(r, k)) })
 }
 
 // coreSize 是块 id 的"芯"的外接框的长边：块里亮度 ≤ （纸色 + 最暗的）/ 2 的像素。纸色取块中心所在格子的。
-func coreSize(r *Raster, labels []int32, id int32, c *component, bg *background) int32 {
+func coreSize(r *raster.Raster, labels []int32, id int32, c *component, bg *background) int32 {
 	cx, cy := int((c.x0+c.x1)/2), int((c.y0+c.y1)/2)
 	g := (min(cy/bg.cell, bg.gy-1)*bg.gx + min(cx/bg.cell, bg.gx-1)) * bg.nc
 	paper := (bg.v[g+bg.nc-1] + 8) / 16
@@ -1467,7 +1407,7 @@ func coreSize(r *Raster, labels []int32, id int32, c *component, bg *background)
 
 // fillComponent 把块 id 和它外面一圈（8 邻、不是墨的像素）填成周围的颜色：外接框外第 fillRing 圈上不是墨的像素的
 // 平均；那一圈都是墨（或在图外）时用纸色。填过的像素记成不是墨。
-func fillComponent(r *Raster, labels []int32, id int32, c component, bg *background) {
+func fillComponent(r *raster.Raster, labels []int32, id int32, c component, bg *background) {
 	w, h, ch := int32(r.W), int32(r.H), r.Ch
 	var sum [3]int64
 	cnt := int64(0)

@@ -4,6 +4,8 @@ import (
 	"context"
 	"image"
 	"image/color"
+
+	"doclite/imaging/raster"
 )
 
 // 解码出来的图（文件里存的方向）→ 转正、铺白的像素：修图（imageedit）整张用，客户端的切块、封面也用同一套（[RowReader]、
@@ -38,18 +40,13 @@ func PlaceRows(ctx context.Context, w, h, ch, orientation int, read func(y int, 
 			continue
 		}
 		read(y, row)
-		p, step := RowPlacement(orientation, w, h, ow, y)
+		p, step := rowPlacement(orientation, w, h, ow, y)
 		for x := 0; x < w; x++ {
 			copy(out[p*ch:p*ch+ch], row[x*ch:x*ch+ch])
 			p += step
 		}
 	}
 	return ow, oh, out, nil
-}
-
-// luma 是 8 位 RGB 的亮度（和 Go 的 color.GrayModel 同一个公式）。
-func luma(r, g, b uint32) byte {
-	return byte((19595*r + 38470*g + 7471*b + 1<<15) >> 16)
 }
 
 // RowReader 返回一个按行读像素的函数：把存的第 y 行（从 0 起）写成 ch 个通道（1 灰度、3 RGB），透明合成到白底。
@@ -61,7 +58,7 @@ func RowReader(img image.Image, ch int) func(y int, dst []byte) {
 		if ch == 3 {
 			dst[x*3], dst[x*3+1], dst[x*3+2] = byte(r), byte(g), byte(bl)
 		} else {
-			dst[x] = luma(r, g, bl)
+			dst[x] = raster.Luma(byte(r), byte(g), byte(bl))
 		}
 	}
 	switch m := img.(type) {
@@ -107,7 +104,7 @@ func RowReader(img image.Image, ch int) func(y int, dst []byte) {
 				return
 			}
 			for x := range w {
-				dst[x] = luma(uint32(src[x*3]), uint32(src[x*3+1]), uint32(src[x*3+2]))
+				dst[x] = raster.Luma(src[x*3], src[x*3+1], src[x*3+2])
 			}
 		}
 	case *image.RGBA:

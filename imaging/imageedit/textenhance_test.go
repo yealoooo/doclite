@@ -8,24 +8,26 @@ import (
 	"testing"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
+	"doclite/imaging/raster"
 )
 
-// 文字增强（M18-4b，假模型给框）：框外一个字节都不变、框里的纸不变；框里的字变深，淡字变深得多、档越重越深；蓝色的笔画色相
+// 文字增强（假模型给框）：框外一个字节都不变、框里的纸不变；框里的字变深，淡字变深得多、档越重越深；蓝色的笔画色相
 // 不变、更饱和，灰的仍是灰的；框里的红章（印章色）连同挨着它的一圈不动；同样的输入两次结果一样，不改输入。
 func TestTextEnhance(t *testing.T) {
 	const w, h = 600, 400
-	src := plain(w, h, 238, 234, 222)
-	rect(src, 60, 90, 72, 110, 40, 40, 42)       // 框 A 里的黑字
-	rect(src, 200, 90, 212, 110, 180, 177, 168)  // 框 A 里的淡字
-	rect(src, 400, 90, 412, 110, 205, 70, 75)    // 框 A 里的红章笔画
-	rect(src, 413, 95, 430, 100, 150, 150, 150)  // 挨着红章的灰笔画
-	rect(src, 100, 240, 112, 260, 120, 140, 200) // 框 B 里的蓝字
-	rect(src, 200, 330, 212, 350, 180, 177, 168) // 框外的淡字
+	src := testkit.Plain(w, h, 238, 234, 222)
+	testkit.Rect(src, 60, 90, 72, 110, 40, 40, 42)       // 框 A 里的黑字
+	testkit.Rect(src, 200, 90, 212, 110, 180, 177, 168)  // 框 A 里的淡字
+	testkit.Rect(src, 400, 90, 412, 110, 205, 70, 75)    // 框 A 里的红章笔画
+	testkit.Rect(src, 413, 95, 430, 100, 150, 150, 150)  // 挨着红章的灰笔画
+	testkit.Rect(src, 100, 240, 112, 260, 120, 140, 200) // 框 B 里的蓝字
+	testkit.Rect(src, 200, 330, 212, 350, 180, 177, 168) // 框外的淡字
 	orig := bytes.Clone(src.Pix)
 	info := imagehdr.Info{Width: w, Height: h, DPI: 150, ColorMode: imagehdr.ColorColor}
-	fm := &fakeModels{boxes: []TextBox{lineBox(300, 100, 520, 60, 0), lineBox(300, 250, 520, 60, 0)}, boxesOK: true}
+	fm := &fakeModels{boxes: []raster.TextBox{lineBox(300, 100, 520, 60, 0), lineBox(300, 250, 520, 60, 0)}, boxesOK: true}
 	env := fakeEnv(fm, nil)
-	same := func(out *Raster, x0, y0, x1, y1 int) bool {
+	same := func(out *raster.Raster, x0, y0, x1, y1 int) bool {
 		for y := y0; y < y1; y++ {
 			if !bytes.Equal(out.Pix[(y*w+x0)*3:(y*w+x1)*3], orig[(y*w+x0)*3:(y*w+x1)*3]) {
 				return false
@@ -37,7 +39,7 @@ func TestTextEnhance(t *testing.T) {
 	h0, s0 := hueSat(src, 106, 250)
 	prev := faint0
 	for _, lv := range []string{"small", "medium", "large"} {
-		out, _, err := env.Render(src, Settings{TextEnhance: level(lv)}, info, false)
+		out, _, err := env.Render(src, Settings{TextEnhance: testkit.Ptr(lv)}, info, false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,25 +74,25 @@ func TestTextEnhance(t *testing.T) {
 		if math.Abs(hh-h0) > 2 || ss <= s0 || lumaAt(out, 106, 250) >= lumaAt(src, 106, 250) {
 			t.Errorf("%s：蓝字色相 %.1f → %.1f、饱和度 %.2f → %.2f，应色相不变、更饱和、更深", lv, h0, hh, s0, ss)
 		}
-		again, _, _ := env.Render(src, Settings{TextEnhance: level(lv)}, info, false)
+		again, _, _ := env.Render(src, Settings{TextEnhance: testkit.Ptr(lv)}, info, false)
 		if !bytes.Equal(out.Pix, again.Pix) {
 			t.Errorf("%s：两次结果不一样", lv)
 		}
 	}
 	// 灰度图同样做（一个通道）。
-	g := plain(w, h, 230)
-	rect(g, 200, 90, 212, 110, 175)
-	if out, _, err := env.Render(g, Settings{TextEnhance: level("medium")}, imagehdr.Info{Width: w, Height: h, DPI: 150,
+	g := testkit.Plain(w, h, 230)
+	testkit.Rect(g, 200, 90, 212, 110, 175)
+	if out, _, err := env.Render(g, Settings{TextEnhance: testkit.Ptr("medium")}, imagehdr.Info{Width: w, Height: h, DPI: 150,
 		ColorMode: imagehdr.ColorGray}, false); err != nil || out.Pix[100*w+206] >= 175 || out.Pix[100*w+150] != 230 {
 		t.Fatalf("灰度图：%v", err)
 	}
 }
 
-// 文字增强（M21-3）：文字行压着一条又深又窄的折缝阴影（两边各约 15 mm 逐渐暗下去，最深处纸面只有六成；背景白化的纸色跟不上）时，阴影里的纸面
+// 文字增强：文字行压着一条又深又窄的折缝阴影（两边各约 15 mm 逐渐暗下去，最深处纸面只有六成；背景白化的纸色跟不上）时，阴影里的纸面
 // 不当成墨压暗（原来整个框压暗成深色方块），框里离阴影远的淡字照常加深。
 func TestTextEnhanceShadow(t *testing.T) {
 	const w, h = 600, 400
-	src := plain(w, h, 238, 234, 222)
+	src := testkit.Plain(w, h, 238, 234, 222)
 	fold := func(x int) float64 { return 1 - 0.4*math.Exp(-math.Abs(float64(x)-300)/30) }
 	for y := 0; y < h; y++ {
 		for x := 0; x < w; x++ {
@@ -100,11 +102,11 @@ func TestTextEnhanceShadow(t *testing.T) {
 			}
 		}
 	}
-	rect(src, 100, 90, 112, 110, 180, 177, 168) // 框里离阴影远的淡字
-	rect(src, 292, 92, 296, 108, 60, 60, 60)    // 阴影里的一笔
+	testkit.Rect(src, 100, 90, 112, 110, 180, 177, 168) // 框里离阴影远的淡字
+	testkit.Rect(src, 292, 92, 296, 108, 60, 60, 60)    // 阴影里的一笔
 	info := imagehdr.Info{Width: w, Height: h, DPI: 150, ColorMode: imagehdr.ColorColor}
-	env := fakeEnv(&fakeModels{boxes: []TextBox{lineBox(300, 100, 520, 60, 0)}, boxesOK: true}, nil)
-	out, _, err := env.Render(src, Settings{TextEnhance: level("medium")}, info, false)
+	env := fakeEnv(&fakeModels{boxes: []raster.TextBox{lineBox(300, 100, 520, 60, 0)}, boxesOK: true}, nil)
+	out, _, err := env.Render(src, Settings{TextEnhance: testkit.Ptr("medium")}, info, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,9 +135,9 @@ func TestTextEnhanceShadow(t *testing.T) {
 // 模型用不了（没装、加载失败、出错）时开了文字增强是 model_unavailable（原因写进 message）；1 位黑白的原图不做、不要模型；
 // 没开文字增强不受影响。
 func TestTextEnhanceModelUnavailable(t *testing.T) {
-	src := plain(300, 200, 240, 240, 240)
+	src := testkit.Plain(300, 200, 240, 240, 240)
 	info := imagehdr.Info{Width: 300, Height: 200, ColorMode: imagehdr.ColorColor}
-	st := Settings{TextEnhance: level("medium")}
+	st := Settings{TextEnhance: testkit.Ptr("medium")}
 	for _, tc := range []struct {
 		name  string
 		model *fakeModels
@@ -152,7 +154,7 @@ func TestTextEnhanceModelUnavailable(t *testing.T) {
 			ie.NoModels != (tc.model == nil) {
 			t.Errorf("%s：%v，应是 model_unavailable（含 %q）", tc.name, err, tc.msg)
 		}
-		// TextEnhanceAvailable（M19-5）：生成之前就知道，话和生成时一样（"出错"的那种只有生成时才知道）。
+		// TextEnhanceAvailable：生成之前就知道，话和生成时一样（"出错"的那种只有生成时才知道）。
 		ok, reason := env.TextEnhanceAvailable()
 		if tc.model != nil && tc.model.unavailable == "" {
 			if !ok || reason != "" {
@@ -164,12 +166,12 @@ func TestTextEnhanceModelUnavailable(t *testing.T) {
 		if _, _, err := (&Preview{env: env, Img: src, Info: info}).Render(st, false); !errors.As(err, &ie) || ie.Code != CodeModelUnavailable {
 			t.Errorf("%s（预览）：%v", tc.name, err)
 		}
-		if _, _, err := env.Render(src, Settings{Whiten: level("small")}, info, false); err != nil {
+		if _, _, err := env.Render(src, Settings{Whiten: testkit.Ptr("small")}, info, false); err != nil {
 			t.Errorf("%s：没开文字增强也出错了：%v", tc.name, err)
 		}
 	}
-	bw := plain(300, 200, 255)
-	rect(bw, 50, 50, 60, 60, 0)
+	bw := testkit.Plain(300, 200, 255)
+	testkit.Rect(bw, 50, 50, 60, 60, 0)
 	out, _, err := plainEnv.Render(bw, st, imagehdr.Info{Width: 300, Height: 200, ColorMode: imagehdr.ColorBW}, false)
 	if err != nil || !bytes.Equal(out.Pix, bw.Pix) {
 		t.Fatalf("1 位黑白的原图：%v", err)

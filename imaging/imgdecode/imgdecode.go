@@ -5,11 +5,11 @@
 //   - [Source.Decode] 整张解码：JPEG 用 image/jpeg，PNG 用 image/png；TIFF 先看压缩方式，JPEG 压缩的（7，以及能
 //     定位到完整 JPEG 的旧式 6）由这个包按条带或分块交给 image/jpeg 再拼成整张（tiffjpeg.go），其余交给
 //     golang.org/x/image/tiff；BMP 用 golang.org/x/image/bmp，GIF 用 image/gif（只解第一帧，多帧的读文件头时已经拒绝），
-//     WebP 用 golang.org/x/image/webp（M11-7）；
+//     WebP 用 golang.org/x/image/webp；
 //   - 解出来的是文件里存的方向（没转正），宽高和文件头一致；方向的换算见 orient.go，转正、铺白成按行存的像素见
 //     pixels.go（[Pixels]）。
 //
-// 不缩放；整张解码要多少内存由调用方按文件头估算（[Source.DecodeEstimate]）、决定解不解。
+// 不缩放；整张解码要多少内存由调用方按文件头估算（[Source.DecodeMemory]）、决定解不解。
 package imgdecode
 
 import (

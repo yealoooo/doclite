@@ -1,7 +1,7 @@
-package imageedit
+package imgdecode
 
-// 保留 ICC 和 EXIF（requirements 5.12"输出格式"，M14）：从原图的字节里读 ICC 颜色配置文件和 EXIF 里的设备、时间几项，
-// 写进结果（写法见 encode.go）。
+// 保留 ICC 和 EXIF（requirements 5.12"输出格式"）：从原图的字节里读 ICC 颜色配置文件和 EXIF 里的设备、时间几项，
+// 写进结果（写法见 imgencode）。
 //
 //   - 读：JPEG 的 APP2 `ICC_PROFILE`（可以分段，按序号拼起来，缺段、序号不对就不要）和第一个 APP1 `Exif`；PNG 的 iCCP
 //     （zlib）和 eXIf；TIFF 第一个 IFD 的 34675（ICC）和几个文字标签、Exif 子 IFD 里的两个时间；WebP 的 ICCP、EXIF 块。
@@ -11,7 +11,7 @@ package imageedit
 //   - ICC 要像个配置文件（≥ 132 字节、头里的长度不超过实际、`acsp`、设备类是 mntr / scnr / prtr / spac），颜色空间记下来
 //     （RGB 或 GRAY，其余不要），写的时候只在和结果的颜色一样时写（彩色开了灰度、黑白的结果、CMYK 的原图都不写）。
 //   - 文件里的偏移、长度、个数都不可信：读之前查范围，个数、大小有上限；读不出、写法不认识的就当没有，不报错。TIFF 结构
-//     （TIFF 文件，JPEG、PNG、WebP 里的 EXIF）用 imgdecode 的 IFD 读取（[imgdecode.ReadTIFFDir]，和解码同一套防坏数据的检查）。
+//     （TIFF 文件，JPEG、PNG、WebP 里的 EXIF）用 imgdecode 的 IFD 读取（[readTIFFDir]，和解码同一套防坏数据的检查）。
 
 import (
 	"bytes"
@@ -22,7 +22,7 @@ import (
 	"os"
 
 	"doclite/imaging/imagehdr"
-	"doclite/imaging/imgdecode"
+	"doclite/imaging/internal/tifftag"
 )
 
 const (
@@ -34,27 +34,6 @@ const (
 	maxMetaSegments = 1 << 16
 )
 
-// EXIF 的标签（IFD0 和 Exif 子 IFD）。
-const (
-	tagImageDescription  = 270
-	tagMake              = 271
-	tagModel             = 272
-	tagDateTime          = 306
-	tagArtist            = 315
-	tagCopyright         = 33432
-	tagExifIFD           = 34665
-	tagICC               = 34675
-	tagExifVersion       = 36864
-	tagDateTimeOriginal  = 36867
-	tagDateTimeDigitized = 36868
-)
-
-// exifIFD0Tags、exifSubTags 是要带的几项（按标签号排好）。
-var (
-	exifIFD0Tags = []uint16{tagImageDescription, tagMake, tagModel, tagDateTime, tagArtist, tagCopyright}
-	exifSubTags  = []uint16{tagDateTimeOriginal, tagDateTimeDigitized}
-)
-
 // Meta 是从原图读出、要带到结果里的东西。
 type Meta struct {
 	// ICC 是 ICC 配置文件（原样）；ICCSpace 是它的颜色空间：'RGB ' 或 'GRAY'。没有时都为空。
@@ -62,18 +41,6 @@ type Meta struct {
 	ICCSpace string
 	// Exif 是带的几项文字（不含结尾的 NUL），键是标签号（IFD0 的和 Exif 子 IFD 的两个时间）。
 	Exif map[uint16][]byte
-}
-
-// forOutput 是结果 out 要写的：ICC 只在颜色和结果一样时写（黑白不写）；EXIF 都写。
-func (m Meta) forOutput(out Output) Meta {
-	want := "RGB "
-	if out.Gray {
-		want = "GRAY"
-	}
-	if out.Bilevel || m.ICCSpace != want {
-		m.ICC, m.ICCSpace = nil, ""
-	}
-	return m
 }
 
 // ReadMeta 读 path（格式是 format）里的 ICC 和 EXIF。读不出的部分当没有。
@@ -290,25 +257,25 @@ func (m *metaReader) webp() {
 // tiff 读 ra 里从 base 起、长 size 字节的 TIFF 结构：第一个 IFD 的几个文字标签、Exif 子 IFD 的两个时间，withICC 时还有
 // 34675 的 ICC（TIFF 文件；JPEG 里的 EXIF 不看）。读不出的部分当没有。
 func (m *metaReader) tiff(ra io.ReaderAt, base, size int64, withICC bool) {
-	ifd0, err := imgdecode.ReadTIFFDir(ra, base, size)
+	ifd0, err := readTIFFDir(ra, base, size)
 	if err != nil {
 		return
 	}
-	m.exifText(ifd0, exifIFD0Tags)
-	if sub, err := ifd0.SubDir(tagExifIFD); err == nil && sub != nil {
-		m.exifText(sub, exifSubTags)
+	m.exifText(ifd0, tifftag.ExifIFD0Tags)
+	if sub, err := ifd0.subDir(tifftag.ExifIFD); err == nil && sub != nil {
+		m.exifText(sub, tifftag.ExifSubTags)
 	}
 	if withICC {
-		if icc, err := ifd0.Bytes(tagICC, maxICC); err == nil && icc != nil {
+		if icc, err := ifd0.bytesTag(tifftag.ICC, maxICC); err == nil && icc != nil {
 			m.setICC(icc)
 		}
 	}
 }
 
 // exifText 记下 d 里 tags 这几项文字：ASCII，到第一个 NUL 为止；全是空白、超过 maxExifString 的不要。
-func (m *metaReader) exifText(d *imgdecode.TIFFDir, tags []uint16) {
+func (m *metaReader) exifText(d *tiffDir, tags []uint16) {
 	for _, tag := range tags {
-		v, err := d.ASCII(tag, maxExifString)
+		v, err := d.ascii(tag, maxExifString)
 		if err != nil || v == nil {
 			continue
 		}
@@ -323,40 +290,4 @@ func (m *metaReader) exifText(d *imgdecode.TIFFDir, tags []uint16) {
 		}
 		m.meta.Exif[tag] = v
 	}
-}
-
-// exifTIFF 是要写的 EXIF（一段小端的 TIFF 结构：IFD0 的几项，有拍摄时间时加 Exif 子 IFD），JPEG 的 APP1、PNG 的 eXIf 用。
-// 没有可写的项时为 nil。
-func (m Meta) exifTIFF() []byte {
-	ifd0, sub := m.exifEntries()
-	if len(ifd0) == 0 && len(sub) == 0 {
-		return nil
-	}
-	return append([]byte{'I', 'I', 42, 0, 8, 0, 0, 0}, encodeIFDs(ifd0, sub, 8)...)
-}
-
-// exifEntries 是 IFD0 的几项、Exif 子 IFD 的几项（有子 IFD 时加 ExifVersion 0230：子 IFD 必有的一项）。
-func (m Meta) exifEntries() (ifd0, sub []tiffEntry) {
-	ascii := func(tag uint16) (tiffEntry, bool) {
-		v, ok := m.Exif[tag]
-		if !ok {
-			return tiffEntry{}, false
-		}
-		data := append(bytes.Clone(v), 0)
-		return tiffEntry{tag, tiffASCII, uint32(len(data)), data}, true
-	}
-	for _, tag := range exifIFD0Tags {
-		if e, ok := ascii(tag); ok {
-			ifd0 = append(ifd0, e)
-		}
-	}
-	for _, tag := range exifSubTags {
-		if e, ok := ascii(tag); ok {
-			sub = append(sub, e)
-		}
-	}
-	if len(sub) > 0 {
-		sub = append([]tiffEntry{{tagExifVersion, tiffUndefined, 4, []byte("0230")}}, sub...)
-	}
-	return ifd0, sub
 }

@@ -10,6 +10,7 @@ import (
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/membudget"
+	"doclite/imaging/raster"
 )
 
 // 引擎中性的说明换成客户端一直用的话：超过内存预算的 too_large（带宽高、要的和上限）、没有模型的 model_unavailable；
@@ -28,7 +29,7 @@ func TestMessage(t *testing.T) {
 	}
 
 	level := "medium"
-	page := &imageedit.Raster{W: 64, H: 64, Ch: 1, Pix: make([]byte, 64*64)}
+	page := &raster.Raster{W: 64, H: 64, Ch: 1, Pix: make([]byte, 64*64)}
 	_, _, err = env.Render(page, imageedit.Settings{TextEnhance: &level},
 		imagehdr.Info{Width: 64, Height: 64, ColorMode: imagehdr.ColorGray}, false)
 	if !errors.As(err, &ie) || ie.Code != imageedit.CodeModelUnavailable {

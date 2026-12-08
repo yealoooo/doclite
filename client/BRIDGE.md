@@ -1299,7 +1299,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
     占位进 `areas`（只用来估内存、定生成时能开哪几组）。
 - **合成**（`imaging/imageops/areas.go`）：看到的图上的框四个角按这时的参数（`imageedit.Geometry`，浮点）换回原图，差 10⁻⁶ 以内的当整数，
   再往外取整。`photo_boxes`、`seal_boxes` 先删后加、有 `seal_boxes` 时 `seal` 按改完的章框判，见上面"局部处理"的"合成"。
-- **预览的 `boxes`**：`imageops.BoxesOn`，换算同"版本对比"的 `Mark`（`imageedit.Geometry`）。
+- **预览的 `boxes`**：`versions.BoxesOn`，换算同"版本对比"的 `Mark`（`imageedit.Geometry`）。
 - 实测（Apple M 系列，A4 300 dpi 彩色 2480×3508，整页去噪点、去底色、文字增强、锐化、亮度对比度、纠斜 1.5°，文字行已在缓存里）：不带框
   生成约 120 ms、预览约 58 ms；再加 4 种 7 个框约 175 ms、83 ms；4 种 6 个整页大小的框约 245 ms、118 ms。
 
@@ -1438,9 +1438,9 @@ StepRef = { version_no: number, type: string }
 
 **实现说明**（M22-2a，客户端；不改上面的约定）：
 
-- **代码**：几何（每一版的点 ↔ 原图，`transform`）在 `imaging/imageedit/align.go`（`Geometry`、`Align`），按像素比在
-  `imaging/imageedit/diff.go`（`Diff`），几步、位置、差异的 cause 在 `imaging/imageops/history.go`、`compare.go`（`History`、`Compare`、
-  `Explain`），壳在 `client/internal/shell/versions.go`。生成修图结果的算法没动。
+- **代码**：几何（每一版的点 ↔ 原图）在 `imaging/imageedit/frame.go`（`Geometry`），两版的换算（`transform`）在
+  `imaging/versions/align.go`，按像素比在 `imaging/versions/diff.go`（`Diff`），几步、位置、差异的 cause 在 `imaging/versions/history.go`、
+  `compare.go`（`History`、`Compare`、`Explain`），壳在 `client/internal/shell/versions.go`。生成修图结果的算法没动。
 - **几步**：
   - 每步的 `change`、`detail` 只写在带着这一种参数变化的那一步上（同一种参数有两步时是最后那一步）；前面的那步 `change: none`、
     `detail: {}`。`detail.rotate`、`detail.angle` 在带着变化的 rotate/orient、deskew/deskew_by 上总是写（没变是 0 和现在的角度）；

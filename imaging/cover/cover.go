@@ -22,12 +22,12 @@ import (
 // 封面的规格。
 const (
 	LongEdge = 400
-	Quality  = 75
+	quality  = 75
 	MaxBytes = 256 << 10
 )
 
 // qualities 是依次试的 JPEG 质量：编出来超过 MaxBytes 就降一档。
-var qualities = []int{Quality, 60, 45}
+var qualities = []int{quality, 60, 45}
 
 // Size 是转正后 w×h 的原图对应的封面尺寸：长边 min(400, 原图长边)，短边按比例四舍五入（至少 1）。
 // 和 server 的校验一致（长宽比：短边和 round(原图短边 × 封面长边 ÷ 原图长边) 相差不超过 1）。
