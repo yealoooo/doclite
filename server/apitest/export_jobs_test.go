@@ -98,32 +98,3 @@ func TestExportRecovery(t *testing.T) {
 		t.Errorf("重试后完成：%+v", t3)
 	}
 }
-
-// TestPermsExport：导出的接口都要 export 菜单（内置只有负责人和 admin）；进不了任务所在的项目 403。
-func TestPermsExport(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                                   admin  manager  export  cataloger  reviewer  scanner  none
-	POST   /api/projects/{pid}/export-tasks:precheck     Y       Y        Y        -          -         -       -
-	POST   /api/projects/{pid}/export-tasks              Y       Y        Y        -          -         -       -
-	GET    /api/projects/{pid}/export-tasks              Y       Y        Y        -          -         -       -
-	GET    /api/export-tasks/{id}                        Y       Y        Y        -          -         -       -
-	GET    /api/export-tasks/{id}/files                  Y       Y        Y        -          -         -       -
-	GET    /api/export-tasks/{id}/changes                Y       Y        Y        -          -         -       -
-	GET    /api/export-tasks/{id}/download               Y       Y        Y        -          -         -       -
-	POST   /api/export-tasks/{id}/cancel                 Y       Y        Y        -          -         -       -
-	`)
-	// 有 export 菜单但进不了项目：403；任务不存在 404。
-	p := env.CreateProject("PX")
-	tid := uuid.Must(uuid.NewV7())
-	env.Exec(`INSERT INTO export_tasks (id, project_id, scope_type, scope_ids, export_format, created_by)
-SELECT $1, $2, 'item', '{}', 'pdf', id FROM users WHERE username = 'admin'`, tid, p.ID)
-	mgr := env.As("manager")
-	mgr.Get("/api/export-tasks/"+tid.String()).ExpectError(http.StatusForbidden, "forbidden")
-	mgr.Get("/api/projects/"+p.ID.String()+"/export-tasks").ExpectError(http.StatusForbidden, "forbidden")
-	env.GrantProject(p.ID, env.PersonaID("manager"))
-	mgr.Get("/api/export-tasks/" + tid.String()).Expect(http.StatusOK)
-	mgr.Get("/api/export-tasks/"+uuid.NewString()).ExpectError(http.StatusNotFound, "not_found")
-	mgr.Get("/api/export-tasks/x").ExpectError(http.StatusBadRequest, "invalid_input")
-}

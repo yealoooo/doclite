@@ -105,156 +105,172 @@ func TestStorageMigrate(t *testing.T) {
 	d := e.addStorage("同桶换前缀", "", bucket, pD)
 	b2name, b2, pB := bucket2(t)
 	b := e.addStorage("第二个桶", "", b2name, pB)
+	var m migration
+	var allFiles []uuid.UUID
+	var coverBytes []byte
 
-	// 参数和状态检查。
-	e.admin.Get(storagePath(a, "/migrate")).ExpectError(http.StatusNotFound, "not_found")
-	e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": d}).ExpectError(http.StatusConflict, "storage_is_default")
-	e.setDefault(c)
-	e.admin.Post(storagePath(a, "/migrate"), map[string]any{}).ExpectError(http.StatusBadRequest, "invalid_input")
-	e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": "x"}).ExpectError(http.StatusBadRequest, "invalid_input")
-	e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": a}).ExpectError(http.StatusBadRequest, "invalid_input")
-	e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": uuid.New()}).ExpectError(http.StatusNotFound, "not_found")
-	e.admin.Post(storagePath(uuid.New(), "/migrate"), map[string]any{"target_profile_id": d}).ExpectError(http.StatusNotFound, "not_found")
-	same := e.addStorage("同一个位置", "", bucket, pA)
-	e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": same}).ExpectError(http.StatusBadRequest, "invalid_input")
-	e.admin.Patch(storagePath(b, ""), map[string]any{"status": "readonly"}).Expect(http.StatusOK)
-	e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": b}).ExpectError(http.StatusConflict, "storage_not_active")
-	e.admin.Patch(storagePath(b, ""), map[string]any{"status": "active"}).Expect(http.StatusOK)
-	e.admin.Post(storagePath(d, "/migrate"), map[string]any{"target_profile_id": b}).ExpectError(http.StatusConflict, "invalid_state") // 没有文件
+	e.Step(t, "参数和状态检查", func(t *testing.T) {
+		// 参数和状态检查。
+		e.admin.Get(storagePath(a, "/migrate")).ExpectError(http.StatusNotFound, "not_found")
+		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": d}).ExpectError(http.StatusConflict, "storage_is_default")
+		e.setDefault(c)
+		e.admin.Post(storagePath(a, "/migrate"), map[string]any{}).ExpectError(http.StatusBadRequest, "invalid_input")
+		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": "x"}).ExpectError(http.StatusBadRequest, "invalid_input")
+		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": a}).ExpectError(http.StatusBadRequest, "invalid_input")
+		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": uuid.New()}).ExpectError(http.StatusNotFound, "not_found")
+		e.admin.Post(storagePath(uuid.New(), "/migrate"), map[string]any{"target_profile_id": d}).ExpectError(http.StatusNotFound, "not_found")
+		same := e.addStorage("同一个位置", "", bucket, pA)
+		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": same}).ExpectError(http.StatusBadRequest, "invalid_input")
+		e.admin.Patch(storagePath(b, ""), map[string]any{"status": "readonly"}).Expect(http.StatusOK)
+		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": b}).ExpectError(http.StatusConflict, "storage_not_active")
+		e.admin.Patch(storagePath(b, ""), map[string]any{"status": "active"}).Expect(http.StatusOK)
+		e.admin.Post(storagePath(d, "/migrate"), map[string]any{"target_profile_id": b}).ExpectError(http.StatusConflict, "invalid_state") // 没有文件
+	})
 
-	maxAudit := QueryValue[int64](e.Env, `SELECT max(id) FROM audit_logs`)
-	m := e.startMigration(a, d)
-	if mark := QueryValue[int64](e.Env, `SELECT (payload->'state'->>'audit_mark')::bigint FROM background_jobs WHERE id = $1`, m.ID); mark != maxAudit {
-		t.Errorf("建迁移时的 audit_mark：%d（当时最大的审计 id %d）", mark, maxAudit)
-	}
-	if m.Status != "queued" || m.Total != 9 || m.Migrated != 0 || m.SourceProfileID != a || m.TargetProfileID != d ||
-		m.TargetProfileName != "同桶换前缀" || m.MaxAttempts != 5 || m.CreatedByName == nil || m.Remaining == nil || *m.Remaining != 9 {
-		t.Fatalf("建迁移：%+v", m)
-	}
-	// 进行中（排队）：再建迁移（同一个源、把正在迁入的当源、把正在迁出的当目标——整个系统只有一个迁移）、源设默认、目标改
-	// 只读或停用、删源删目标都 409；源改只读可以。
-	e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": b}).ExpectError(http.StatusConflict, "invalid_state")
-	e.admin.Post(storagePath(d, "/migrate"), map[string]any{"target_profile_id": b}).ExpectError(http.StatusConflict, "invalid_state")
-	e.admin.Post(storagePath(b, "/migrate"), map[string]any{"target_profile_id": a}).ExpectError(http.StatusConflict, "invalid_state")
-	e.admin.Post(storagePath(a, "/set-default"), nil).ExpectError(http.StatusConflict, "invalid_state")
-	e.admin.Patch(storagePath(d, ""), map[string]any{"status": "readonly"}).ExpectError(http.StatusConflict, "invalid_state")
-	e.admin.Delete(storagePath(d, "")).ExpectError(http.StatusConflict, "invalid_state")
-	e.admin.Delete(storagePath(a, "")).ExpectError(http.StatusConflict, "invalid_state")
-	e.admin.Patch(storagePath(a, ""), map[string]any{"status": "readonly"}).Expect(http.StatusOK)
-	var list []profileWithMigration
-	e.admin.Get("/api/system/storage-profiles").Expect(http.StatusOK).JSON(&list)
-	for _, p := range list {
-		switch p.ID {
-		case a:
-			if p.Migration == nil || p.Migration.ID != m.ID || p.IncomingMigration != nil {
-				t.Errorf("列表里源存储的迁移：%+v %+v", p.Migration, p.IncomingMigration)
-			}
-		case d:
-			if p.Migration != nil || p.IncomingMigration == nil || p.IncomingMigration.ID != m.ID {
-				t.Errorf("列表里目标存储的迁移：%+v %+v", p.Migration, p.IncomingMigration)
-			}
+	e.Step(t, "开始迁移（排队）", func(t *testing.T) {
+		maxAudit := QueryValue[int64](e.Env, `SELECT max(id) FROM audit_logs`)
+		m = e.startMigration(a, d)
+		if mark := QueryValue[int64](e.Env, `SELECT (payload->'state'->>'audit_mark')::bigint FROM background_jobs WHERE id = $1`, m.ID); mark != maxAudit {
+			t.Errorf("建迁移时的 audit_mark：%d（当时最大的审计 id %d）", mark, maxAudit)
 		}
-	}
+		if m.Status != "queued" || m.Total != 9 || m.Migrated != 0 || m.SourceProfileID != a || m.TargetProfileID != d ||
+			m.TargetProfileName != "同桶换前缀" || m.MaxAttempts != 5 || m.CreatedByName == nil || m.Remaining == nil || *m.Remaining != 9 {
+			t.Fatalf("建迁移：%+v", m)
+		}
+	})
 
-	e.start()
-	done := e.waitMigrationDone(a)
-	if done.Migrated != 9 || done.Failed != 0 || done.Total != 9 || *done.Remaining != 0 || len(done.Failures) != 0 ||
-		done.FinishedAt == nil {
-		t.Fatalf("A → D 完成：%+v", done)
-	}
-	after := e.snapshots()
-	byID := map[uuid.UUID]snapRow{}
-	for _, s := range before {
-		byID[s.ID] = s
-	}
-	keys, covers := map[string]bool{}, map[string]bool{}
-	for _, s := range after {
-		old := byID[s.ID]
-		if s.Profile != d || s.Key != pD+tail3(old.Key) || !bytes.Equal(s.SHA, old.SHA) {
-			t.Fatalf("快照 %s 迁后：%s %s（原来 %s）", s.ID, s.Profile, s.Key, old.Key)
-		}
-		if (old.Cover == nil) != (s.Cover == nil) || (s.Cover != nil && *s.Cover != pD+tail3(*old.Cover)) {
-			t.Fatalf("快照 %s 的封面：%v → %v", s.ID, str(old.Cover), str(s.Cover))
-		}
-		if got := objectSHA(t, S3Client(t), s.Key); !bytes.Equal(got, s.SHA) {
-			t.Fatalf("目标里的原图 %s 不对", s.Key)
-		}
-		if objectSHA(t, S3Client(t), old.Key) == nil {
-			t.Errorf("源存储里的对象不应删除：%s", old.Key)
-		}
-		keys[s.Key] = true
-		if s.Cover != nil {
-			covers[*s.Cover] = true
-		}
-		if s.FileID == cp.FileID && s.Key != pD+tail3(cpKey) {
-			t.Errorf("复制的快照应和源文件共用对象：%s", s.Key)
-		}
-	}
-	// 9 个快照、8 个对象（复制共用一个）、4 个封面（复制共用一个；重扫件、plain、导出页没有封面）。
-	if objs := listAll(t, S3Client(t), pD); len(objs) != len(keys)+len(covers) || len(keys) != 8 || len(covers) != 4 {
-		t.Errorf("目标里的对象 %d 个（原图 %d、封面 %d）：%v", len(objs), len(keys), len(covers), objs)
-	}
-	if n := e.auditCount("file_snapshot", "storage_migrate"); n != 9 {
-		t.Errorf("storage_migrate 审计 %d 条", n)
-	}
-	detail := QueryValue[map[string]any](e.Env, `SELECT detail FROM audit_logs WHERE target_type = 'file_snapshot' AND target_id = $1`,
-		ups[2].SnapshotID)
-	if detail["job_id"] != m.ID.String() || detail["before"].(map[string]any)["storage_profile_id"] != a.String() ||
-		detail["after"].(map[string]any)["storage_key"] != pD+tail3(byID[ups[2].SnapshotID].Key) {
-		t.Errorf("审计的 detail：%v", detail)
-	}
-	if e.auditCount("storage_profile", "migrate_start") != 1 || e.auditCount("storage_profile", "migrate_end") != 1 {
-		t.Errorf("开始、结束的审计")
-	}
-	coverBytes := coverFor(t, 2480, 3508)
-	allFiles := []uuid.UUID{ups[0].FileID, ups[1].FileID, ups[2].FileID, ups[3].FileID, plain.FileID, cp.FileID, pages[0], pages[1]}
-	e.checkImages(allFiles, coverBytes)
-
-	// D → B：换到第二个桶。
-	m2 := e.startMigration(d, b)
-	done = e.waitMigrationDone(d)
-	if done.ID != m2.ID || done.Migrated != 9 || *done.Remaining != 0 {
-		t.Fatalf("D → B 完成：%+v", done)
-	}
-	for _, s := range e.snapshots() {
-		if s.Profile != b || !strings.HasPrefix(s.Key, pB) || objectSHA(t, b2, s.Key) == nil {
-			t.Fatalf("快照 %s 应在第二个桶：%s %s", s.ID, s.Profile, s.Key)
-		}
-	}
-	if objs := listAll(t, b2, pB); len(objs) != 12 {
-		t.Errorf("第二个桶里的对象：%d 个", len(objs))
-	}
-
-	// 迁空的存储能停用；停用后照常看图、导出（导出物写在默认存储 C）。
-	e.admin.Patch(storagePath(a, ""), map[string]any{"status": "disabled"}).Expect(http.StatusOK)
-	e.admin.Patch(storagePath(d, ""), map[string]any{"status": "disabled"}).Expect(http.StatusOK)
-	e.checkImages(allFiles, coverBytes)
-	task := e.createTask(map[string]any{"scope_type": "item", "scope_ids": []uuid.UUID{item.ID}, "export_format": "images"})
-	e.waitDone(task.ID)
-	dl := Decode[downloadInfo](e.mgr.Get("/api/export-tasks/" + task.ID.String() + "/download").Expect(http.StatusOK))
-	st, _, data := fetch(t, dl.URL)
-	if st != http.StatusOK {
-		t.Fatalf("下载：%d", st)
-	}
-	entries, _ := zipEntries(t, data)
-	want := map[string]bool{}
-	for _, s := range e.snapshots() {
-		if s.FileID == pages[0] || s.FileID == pages[1] {
-			want[hex.EncodeToString(s.SHA)] = true
-		}
-	}
-	got := 0
-	for name, b := range entries {
-		if strings.HasSuffix(name, ".tif") {
-			got++
-			if !want[sha256hex(b)] {
-				t.Errorf("导出的 %s 内容不对", name)
+	e.Step(t, "进行中不能改的", func(t *testing.T) {
+		// 进行中（排队）：再建迁移（同一个源、把正在迁入的当源、把正在迁出的当目标——整个系统只有一个迁移）、源设默认、目标改
+		// 只读或停用、删源删目标都 409；源改只读可以。
+		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": b}).ExpectError(http.StatusConflict, "invalid_state")
+		e.admin.Post(storagePath(d, "/migrate"), map[string]any{"target_profile_id": b}).ExpectError(http.StatusConflict, "invalid_state")
+		e.admin.Post(storagePath(b, "/migrate"), map[string]any{"target_profile_id": a}).ExpectError(http.StatusConflict, "invalid_state")
+		e.admin.Post(storagePath(a, "/set-default"), nil).ExpectError(http.StatusConflict, "invalid_state")
+		e.admin.Patch(storagePath(d, ""), map[string]any{"status": "readonly"}).ExpectError(http.StatusConflict, "invalid_state")
+		e.admin.Delete(storagePath(d, "")).ExpectError(http.StatusConflict, "invalid_state")
+		e.admin.Delete(storagePath(a, "")).ExpectError(http.StatusConflict, "invalid_state")
+		e.admin.Patch(storagePath(a, ""), map[string]any{"status": "readonly"}).Expect(http.StatusOK)
+		var list []profileWithMigration
+		e.admin.Get("/api/system/storage-profiles").Expect(http.StatusOK).JSON(&list)
+		for _, p := range list {
+			switch p.ID {
+			case a:
+				if p.Migration == nil || p.Migration.ID != m.ID || p.IncomingMigration != nil {
+					t.Errorf("列表里源存储的迁移：%+v %+v", p.Migration, p.IncomingMigration)
+				}
+			case d:
+				if p.Migration != nil || p.IncomingMigration == nil || p.IncomingMigration.ID != m.ID {
+					t.Errorf("列表里目标存储的迁移：%+v %+v", p.Migration, p.IncomingMigration)
+				}
 			}
 		}
-	}
-	if got != 2 {
-		t.Errorf("导出了 %d 页", got)
-	}
+	})
+
+	e.Step(t, "A → D 迁完核对", func(t *testing.T) {
+		e.start()
+		done := e.waitMigrationDone(a)
+		if done.Migrated != 9 || done.Failed != 0 || done.Total != 9 || *done.Remaining != 0 || len(done.Failures) != 0 ||
+			done.FinishedAt == nil {
+			t.Fatalf("A → D 完成：%+v", done)
+		}
+		after := e.snapshots()
+		byID := map[uuid.UUID]snapRow{}
+		for _, s := range before {
+			byID[s.ID] = s
+		}
+		keys, covers := map[string]bool{}, map[string]bool{}
+		for _, s := range after {
+			old := byID[s.ID]
+			if s.Profile != d || s.Key != pD+tail3(old.Key) || !bytes.Equal(s.SHA, old.SHA) {
+				t.Fatalf("快照 %s 迁后：%s %s（原来 %s）", s.ID, s.Profile, s.Key, old.Key)
+			}
+			if (old.Cover == nil) != (s.Cover == nil) || (s.Cover != nil && *s.Cover != pD+tail3(*old.Cover)) {
+				t.Fatalf("快照 %s 的封面：%v → %v", s.ID, str(old.Cover), str(s.Cover))
+			}
+			if got := objectSHA(t, S3Client(t), s.Key); !bytes.Equal(got, s.SHA) {
+				t.Fatalf("目标里的原图 %s 不对", s.Key)
+			}
+			if objectSHA(t, S3Client(t), old.Key) == nil {
+				t.Errorf("源存储里的对象不应删除：%s", old.Key)
+			}
+			keys[s.Key] = true
+			if s.Cover != nil {
+				covers[*s.Cover] = true
+			}
+			if s.FileID == cp.FileID && s.Key != pD+tail3(cpKey) {
+				t.Errorf("复制的快照应和源文件共用对象：%s", s.Key)
+			}
+		}
+		// 9 个快照、8 个对象（复制共用一个）、4 个封面（复制共用一个；重扫件、plain、导出页没有封面）。
+		if objs := listAll(t, S3Client(t), pD); len(objs) != len(keys)+len(covers) || len(keys) != 8 || len(covers) != 4 {
+			t.Errorf("目标里的对象 %d 个（原图 %d、封面 %d）：%v", len(objs), len(keys), len(covers), objs)
+		}
+		if n := e.auditCount("file_snapshot", "storage_migrate"); n != 9 {
+			t.Errorf("storage_migrate 审计 %d 条", n)
+		}
+		detail := QueryValue[map[string]any](e.Env, `SELECT detail FROM audit_logs WHERE target_type = 'file_snapshot' AND target_id = $1`,
+			ups[2].SnapshotID)
+		if detail["job_id"] != m.ID.String() || detail["before"].(map[string]any)["storage_profile_id"] != a.String() ||
+			detail["after"].(map[string]any)["storage_key"] != pD+tail3(byID[ups[2].SnapshotID].Key) {
+			t.Errorf("审计的 detail：%v", detail)
+		}
+		if e.auditCount("storage_profile", "migrate_start") != 1 || e.auditCount("storage_profile", "migrate_end") != 1 {
+			t.Errorf("开始、结束的审计")
+		}
+		coverBytes = coverFor(t, 2480, 3508)
+		allFiles = []uuid.UUID{ups[0].FileID, ups[1].FileID, ups[2].FileID, ups[3].FileID, plain.FileID, cp.FileID, pages[0], pages[1]}
+		e.checkImages(allFiles, coverBytes)
+	})
+
+	e.Step(t, "D → B 换桶", func(t *testing.T) {
+		// D → B：换到第二个桶。
+		m2 := e.startMigration(d, b)
+		done := e.waitMigrationDone(d)
+		if done.ID != m2.ID || done.Migrated != 9 || *done.Remaining != 0 {
+			t.Fatalf("D → B 完成：%+v", done)
+		}
+		for _, s := range e.snapshots() {
+			if s.Profile != b || !strings.HasPrefix(s.Key, pB) || objectSHA(t, b2, s.Key) == nil {
+				t.Fatalf("快照 %s 应在第二个桶：%s %s", s.ID, s.Profile, s.Key)
+			}
+		}
+		if objs := listAll(t, b2, pB); len(objs) != 12 {
+			t.Errorf("第二个桶里的对象：%d 个", len(objs))
+		}
+	})
+
+	e.Step(t, "停用后看图、导出", func(t *testing.T) {
+		// 迁空的存储能停用；停用后照常看图、导出（导出物写在默认存储 C）。
+		e.admin.Patch(storagePath(a, ""), map[string]any{"status": "disabled"}).Expect(http.StatusOK)
+		e.admin.Patch(storagePath(d, ""), map[string]any{"status": "disabled"}).Expect(http.StatusOK)
+		e.checkImages(allFiles, coverBytes)
+		task := e.createTask(map[string]any{"scope_type": "item", "scope_ids": []uuid.UUID{item.ID}, "export_format": "images"})
+		e.waitDone(task.ID)
+		dl := Decode[downloadInfo](e.mgr.Get("/api/export-tasks/" + task.ID.String() + "/download").Expect(http.StatusOK))
+		st, _, data := fetch(t, dl.URL)
+		if st != http.StatusOK {
+			t.Fatalf("下载：%d", st)
+		}
+		entries, _ := zipEntries(t, data)
+		want := map[string]bool{}
+		for _, s := range e.snapshots() {
+			if s.FileID == pages[0] || s.FileID == pages[1] {
+				want[hex.EncodeToString(s.SHA)] = true
+			}
+		}
+		got := 0
+		for name, b := range entries {
+			if strings.HasSuffix(name, ".tif") {
+				got++
+				if !want[sha256hex(b)] {
+					t.Errorf("导出的 %s 内容不对", name)
+				}
+			}
+		}
+		if got != 2 {
+			t.Errorf("导出了 %d 页", got)
+		}
+	})
 }
 
 // TestStorageMigrateWhileWorking：迁移执行中照常上传（新文件进默认存储）、查重命中正在迁的对象（别的文件夹 409、断网重试
@@ -532,22 +548,6 @@ WHERE id = $1`, m3.ID)
 	e.admin.Patch(storagePath(a, ""), map[string]any{"status": "disabled"}).Expect(http.StatusOK)
 }
 
-// TestPermsStorageMigrate：迁移的接口要 system.storage（和存储配置一样）。
-func TestPermsStorageMigrate(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                                            admin  system.storage  system.projects  manager  none
-	POST   /api/system/storage-profiles/{id}/migrate              Y          Y              -            -       -
-	GET    /api/system/storage-profiles/{id}/migrate              Y          Y              -            -       -
-	POST   /api/system/storage-profiles/{id}/migrate/cancel       Y          Y              -            -       -
-	`)
-	admin := env.Admin()
-	admin.Get(storagePath(uuid.New(), "/migrate")).ExpectError(http.StatusNotFound, "not_found")
-	admin.Post(storagePath(uuid.New(), "/migrate/cancel"), nil).ExpectError(http.StatusNotFound, "not_found")
-	admin.Get("/api/system/storage-profiles/x/migrate").ExpectError(http.StatusBadRequest, "invalid_input")
-}
-
 // TestStorageMigrateCopyRace：复制和迁移改位置抢同一把内容锁（项目, sha256），两种先后都不漏。测试先拿着这把锁，让迁移的
 // 改位置和复制都排在后面：
 //   - 迁移先排上：迁移改完位置后复制才拿到锁，锁内重读源快照，新快照指向目标存储；
@@ -570,12 +570,8 @@ WHERE locktype = 'advisory' AND classid = 6003 AND NOT granted
 	}
 	waitWaiters := func(n int) {
 		t.Helper()
-		deadline := time.Now().Add(10 * time.Second)
-		for waiters() < n {
-			if time.Now().After(deadline) {
-				t.Fatalf("等内容锁的事务没有到 %d 个", n)
-			}
-			time.Sleep(10 * time.Millisecond)
+		if !eventually(t, 10*time.Second, func() bool { return waiters() >= n }) {
+			t.Fatalf("等内容锁的事务没有到 %d 个", n)
 		}
 	}
 	hold := func(fileID uuid.UUID) pgx.Tx {

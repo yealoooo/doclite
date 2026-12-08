@@ -141,17 +141,6 @@ func TestLicenseDev(t *testing.T) {
 	}
 }
 
-// TestPermsLicense：许可证接口要 system.license。
-func TestPermsLicense(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                          admin  system.license  system.users  manager  none
-	GET  /api/system/license    Y          Y               -          -       -
-	PUT  /api/system/license    Y          Y               -          -       -
-	`)
-}
-
 // TestLicenseImport：没导入时只有 admin 能登录；导入的各种错误；导入后别人能登录；同一份再导入不写库。
 func TestLicenseImport(t *testing.T) {
 	t.Parallel()
@@ -192,7 +181,7 @@ func TestLicenseImport(t *testing.T) {
 	}
 	importLicense(admin, signLicense(env, priv, clock, 5, -time.Minute)).ExpectError(400, "license_file_expired")
 	loginStatus(env, "u1", DefaultPassword).ExpectError(403, "license_missing")
-	if n := QueryValue[int](env, `SELECT count(*) FROM audit_logs WHERE target_type = 'license'`); n != 0 {
+	if n := len(env.audits("license", "")); n != 0 {
 		t.Fatalf("失败的导入写了审计：%d", n)
 	}
 
@@ -216,7 +205,7 @@ AND target_id = $1`, uuid.MustParse(got.License.LicenseID)); n != 1 {
 	}
 	// 同一份再导入：不写库、不审计。
 	importLicense(admin, "\n"+text+"\n\n").Expect(200)
-	if n := QueryValue[int](env, `SELECT count(*) FROM audit_logs WHERE target_type = 'license'`); n != 1 {
+	if n := len(env.audits("license", "")); n != 1 {
 		t.Fatalf("重复导入写了审计：%d", n)
 	}
 	// 重启（重新读库验签）后照样有效。
@@ -361,7 +350,7 @@ AND detail ? 'before' AND detail ? 'after'`); n != 1 {
 	}
 }
 
-// TestLicenseStreamActivity：打开的实时通道算活动——复核会话时会更新 last_seen_at（距上次不到 1 分钟不写）。
+// TestLicenseStreamActivity：打开的实时通道算活动——复核会话时会更新 last_seen_at。
 func TestLicenseStreamActivity(t *testing.T) {
 	t.Parallel()
 	env := NewEnv(t, fastStream)
@@ -371,25 +360,15 @@ func TestLicenseStreamActivity(t *testing.T) {
 	uid := env.PersonaID("scanner")
 	openStream(t, scanner, d.ID)
 	env.Exec(`UPDATE user_sessions SET last_seen_at = now() - interval '40 minutes' WHERE user_id = $1`, uid)
-	deadline := time.Now().Add(3 * time.Second)
-	for {
-		if QueryValue[bool](env, `SELECT bool_and(last_seen_at > now() - interval '1 minute') FROM user_sessions WHERE user_id = $1`, uid) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("实时通道打开期间 last_seen_at 没有更新")
-		}
-		time.Sleep(50 * time.Millisecond)
+	if !eventually(t, 3*time.Second, func() bool {
+		return QueryValue[bool](env, `SELECT bool_and(last_seen_at > now() - interval '1 minute') FROM user_sessions WHERE user_id = $1`, uid)
+	}) {
+		t.Fatal("实时通道打开期间 last_seen_at 没有更新")
 	}
-	// 刚写过：不到 1 分钟不再写。
-	before := QueryValue[time.Time](env, `SELECT last_seen_at FROM user_sessions WHERE user_id = $1`, uid)
-	time.Sleep(400 * time.Millisecond)
-	if after := QueryValue[time.Time](env, `SELECT last_seen_at FROM user_sessions WHERE user_id = $1`, uid); !after.Equal(before) {
-		t.Fatalf("1 分钟内又写了 last_seen_at：%v → %v", before, after)
-	}
+	// 不到 1 分钟不再写：复核和普通请求走同一个 Authenticate，见 TestSessionExpiryAndLastSeen。
 }
 
-// TestLicenseToolFixture：签发工具（../bak/doclite-license）签的 .lic 能导入；改过内容的验签失败。
+// TestLicenseToolFixture：签发工具（../bak/doclite-license）签的 .lic 能经接口导入（解码、验签的细节见 internal/license 的单元测试）。
 func TestLicenseToolFixture(t *testing.T) {
 	t.Parallel()
 	read := func(name string) string {
@@ -415,22 +394,11 @@ func TestLicenseToolFixture(t *testing.T) {
 	admin := env.Admin()
 
 	text := read("fixed-seconds.lic")
-	importLicense(admin, tamper(t, text, "max_users", 500)).ExpectError(400, "invalid_license")
-	importLicense(admin, tamper(t, text, "expires_at", "2099-01-02T03:04:05Z")).ExpectError(400, "invalid_license")
 	var v licenseView
 	importLicense(admin, text).Expect(200).JSON(&v)
 	if v.Status != "valid" || v.License == nil || v.License.Company != "Acme 测试公司" || v.License.MaxUsers != 50 ||
 		v.License.LicenseID != "11111111-2222-3333-4444-555555555555" ||
 		!v.License.ExpiresAt.Equal(time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)) {
 		t.Fatalf("工具签的许可证：%+v", v)
-	}
-	// 命令行 issue 签的（有效期到 2036）、公司名带各种转义字符的：替换。
-	importLicense(admin, read("cli-issue.lic")).Expect(200).JSON(&v)
-	if v.License == nil || v.License.Company != "CLI 签发公司" || v.License.Edition != "standard" || v.License.MaxUsers != 3 {
-		t.Fatalf("cli-issue：%+v", v)
-	}
-	importLicense(admin, read("issue-now.lic")).Expect(200).JSON(&v)
-	if v.License == nil || !strings.Contains(v.License.Company, "\"引号\" \\反斜杠 <a&b> tab[\t]") {
-		t.Fatalf("issue-now：%+v", v)
 	}
 }

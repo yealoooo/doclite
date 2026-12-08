@@ -39,6 +39,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"doclite/server/apitest/stale"
 	"doclite/server/internal/app"
 	"doclite/server/internal/auth"
 	"doclite/server/internal/config"
@@ -184,7 +185,7 @@ func buildTemplate() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	_, err = db.Migrate(ctx, pool, migrations.FS, nil)
+	_, err = db.Migrate(ctx, pool, migrations.FS, testLogger())
 	pool.Close()
 	if err != nil {
 		return "", fmt.Errorf("模板库执行迁移失败：%w", err)
@@ -206,7 +207,7 @@ func cloneDB(t *testing.T) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := newTestDBName(time.Now())
+	name := stale.DBName(time.Now())
 	ctx := context.Background()
 	if _, err := mp.Exec(ctx, "CREATE DATABASE "+name+" TEMPLATE "+tpl); err != nil {
 		t.Fatalf("克隆测试库失败：%v", err)
@@ -244,6 +245,41 @@ type Env struct {
 	mu       sync.Mutex
 	admin    *Client
 	personas map[string]*persona
+	// clients 是这个 Env 建的全部客户端：分步（Step）时它们报错用的 t 一起换成当前这一步的。
+	clientsMu sync.Mutex
+	clients   []*Client
+	// stepFailed：Step 里有一步失败了，后面的步骤不再跑。
+	stepFailed bool
+}
+
+// Step 把长场景的一步放进 t.Run（失败时报的是哪一步）：这一步里 Env 和它建的客户端都向这一步的 t 报错；前面有一步失败了，
+// 这一步跳过（后面的步骤依赖前面的结果）。步骤之间共用的变量声明在外面；在外面定义、步骤里用的闭包要报错的，带上 t 参数
+// （不能在子测试里让外层的 t Fatal）。
+func (e *Env) Step(t *testing.T, name string, fn func(t *testing.T)) {
+	t.Helper()
+	t.Run(name, func(st *testing.T) {
+		if e.stepFailed {
+			st.Skip("前面的步骤失败了")
+		}
+		e.useT(st)
+		defer func() {
+			e.useT(t)
+			if st.Failed() {
+				e.stepFailed = true
+			}
+		}()
+		fn(st)
+	})
+}
+
+// useT 让 Env 和它建的客户端都向 t 报错。
+func (e *Env) useT(t *testing.T) {
+	e.clientsMu.Lock()
+	defer e.clientsMu.Unlock()
+	e.t = t
+	for _, c := range e.clients {
+		c.t = t
+	}
 }
 
 // NewEnv 建测试环境。opts 可以改 server 的配置（客户端版本、Cookie Secure、网页目录……）。
@@ -263,12 +299,22 @@ func NewEnvWithLog(t *testing.T, log *slog.Logger, opts ...func(*app.Options)) *
 	}
 	t.Cleanup(pool.Close)
 	// 模板库已经迁移过，这里再走一遍和启动时一样的流程（只核对校验和，不执行）。
-	if _, err := db.Migrate(ctx, pool, migrations.FS, nil); err != nil {
+	if _, err := db.Migrate(ctx, pool, migrations.FS, log); err != nil {
 		t.Fatal(err)
 	}
 	options := app.Options{SessionTTL: 12 * time.Hour, Password: fastPassword, MasterKey: testMasterKey()}
 	for _, o := range opts {
 		o(&options)
+	}
+	// 上传的配置在生产里由 config 给全；测试没给的补上（临时目录每个测试一个）。
+	if options.Upload.TmpDir == "" {
+		options.Upload.TmpDir = t.TempDir()
+	}
+	if options.Upload.MaxUploadBytes == 0 {
+		options.Upload.MaxUploadBytes = config.DefaultMaxUploadBytes
+	}
+	if options.Upload.MaxImagePixels == 0 {
+		options.Upload.MaxImagePixels = config.DefaultMaxImagePixels
 	}
 	a, err := app.New(pool, options, log)
 	if err != nil {
@@ -330,4 +376,18 @@ func sanitizeName(s string) string {
 		}
 	}
 	return b.String()
+}
+
+// eventually 每 20 毫秒看一次 cond，直到它为真（返回 true）；timeout 内没等到返回 false，由调用方带上现状报错。
+// 等后台任务、锁、事件之类异步的结果都用它，不要固定 sleep。
+func eventually(t *testing.T, timeout time.Duration, cond func() bool) bool {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for !cond() {
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return true
 }

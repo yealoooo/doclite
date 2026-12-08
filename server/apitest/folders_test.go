@@ -9,27 +9,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestPermsFolders 是文件目录接口（文件夹和文件的整理）的菜单权限：读、列、建文件夹 scan 或 files；整理只要 files。
-func TestPermsFolders(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                          admin  manager  scanner  reviewer  cataloger  scan  files  review_assign  none
-	GET    /api/folders/{id}                    Y      Y        Y        Y         Y         Y     Y        -           -
-	GET    /api/folders/{id}/children           Y      Y        Y        Y         Y         Y     Y        -           -
-	GET    /api/folders/{id}/search             Y      Y        Y        Y         Y         Y     Y        -           -
-	POST   /api/folders                         Y      Y        Y        Y         Y         Y     Y        -           -
-	PATCH  /api/folders/{id}                    Y      Y        Y        Y         Y         -     Y        -           -
-	DELETE /api/folders/{id}                    Y      Y        Y        Y         Y         -     Y        -           -
-	PUT    /api/folders/{id}/order              Y      Y        Y        Y         Y         -     Y        -           -
-	PATCH  /api/folder-files/{id}               Y      Y        Y        Y         Y         -     Y        -           -
-	POST   /api/folder-files/{id}/copy          Y      Y        Y        Y         Y         -     Y        -           -
-	DELETE /api/folder-files/{id}               Y      Y        Y        Y         Y         -     Y        -           -
-	POST   /api/folder-files:move               Y      Y        Y        Y         Y         -     Y        -           -
-	POST   /api/folder-files:delete             Y      Y        Y        Y         Y         -     Y        -           -
-	`)
-}
-
 // TestFolderTree：新建（重名、if_exists、名称规则）、读和祖先链、children、改名、备注、移动（子树换前缀、成环）、
 // 根文件夹、tree_full、别的项目、项目授权、审计和事件。
 func TestFolderTree(t *testing.T) {
@@ -54,9 +33,7 @@ func TestFolderTree(t *testing.T) {
 	if same.ID != a.ID {
 		t.Fatal("if_exists 没有返回已有的")
 	}
-	for _, bad := range []string{"con.txt", "a/b", " 前面有空格", "以点结尾.", ""} {
-		admin.Post("/api/folders", map[string]any{"parent_id": root, "folder_name": bad}).ExpectError(400, "invalid_input")
-	}
+	admin.Post("/api/folders", map[string]any{"parent_id": root, "folder_name": "con.txt"}).ExpectError(400, "invalid_input") // 规则见 names 的单元测试
 	admin.Post("/api/folders", map[string]any{"parent_id": uuid.New(), "folder_name": "x"}).ExpectError(404, "not_found")
 
 	// 多层；读文件夹带祖先链；children 带计数。
@@ -80,9 +57,9 @@ func TestFolderTree(t *testing.T) {
 	if upd.FolderName != "盒 003" || upd.Remark == nil || *upd.Remark != "3 号库 A 架" {
 		t.Fatalf("改名、备注：%+v", upd)
 	}
-	audits := QueryValue[int](env, `SELECT count(*) FROM audit_logs WHERE target_type = 'folder' AND target_id = $1`, b.ID)
+	audits := len(auditActions(env, b.ID))
 	admin.Patch("/api/folders/"+b.ID.String(), map[string]any{"folder_name": "盒 003"}).Expect(200)
-	if QueryValue[int](env, `SELECT count(*) FROM audit_logs WHERE target_type = 'folder' AND target_id = $1`, b.ID) != audits {
+	if len(auditActions(env, b.ID)) != audits {
 		t.Fatal("没有变化也写了审计")
 	}
 	upd = Decode[folderItem](admin.Patch("/api/folders/"+b.ID.String(), map[string]any{"remark": ""}).Expect(200))
@@ -184,156 +161,177 @@ func TestFolderFiles(t *testing.T) {
 	c := uploadOK(t, admin, x.ID, "c.jpg", "c")
 	yb := uploadOK(t, admin, y.ID, "B.jpg", "yb")
 	ff := func(id uuid.UUID) string { return "/api/folder-files/" + id.String() }
+	var copied uuid.UUID // 复制出来的文件
+	var d1 ingestResponse
+	var d2 ingestResponse
+	var z folderItem
 
-	// 改名：撞名（不分大小写）409；名字不合法 400；成功后只改 folder_files。
-	admin.Patch(ff(a.FolderFileID), map[string]any{"file_name": "B.JPG"}).ExpectError(409, "conflict")
-	admin.Patch(ff(a.FolderFileID), map[string]any{"file_name": "nul.jpg"}).ExpectError(400, "invalid_input")
-	r := Decode[struct {
-		FileName string `json:"file_name"`
-		Renamed  bool   `json:"renamed"`
-	}](admin.Patch(ff(a.FolderFileID), map[string]any{"file_name": "A1.jpg"}).Expect(200))
-	if r.FileName != "A1.jpg" || r.Renamed {
-		t.Fatalf("改名：%+v", r)
-	}
+	env.Step(t, "改名", func(t *testing.T) {
+		// 改名：撞名（不分大小写）409；名字不合法 400；成功后只改 folder_files。
+		admin.Patch(ff(a.FolderFileID), map[string]any{"file_name": "B.JPG"}).ExpectError(409, "conflict")
+		admin.Patch(ff(a.FolderFileID), map[string]any{"file_name": "nul.jpg"}).ExpectError(400, "invalid_input")
+		r := Decode[struct {
+			FileName string `json:"file_name"`
+			Renamed  bool   `json:"renamed"`
+		}](admin.Patch(ff(a.FolderFileID), map[string]any{"file_name": "A1.jpg"}).Expect(200))
+		if r.FileName != "A1.jpg" || r.Renamed {
+			t.Fatalf("改名：%+v", r)
+		}
+	})
 
-	// 移动：目标里有同名的自动改名，排到末尾；同时改名和移动、新名字撞名 409。
-	admin.Patch(ff(b.FolderFileID), map[string]any{"file_name": "B.jpg", "folder_id": y.ID}).ExpectError(409, "conflict")
-	keyBefore := QueryValue[string](env, `SELECT storage_key FROM file_snapshots WHERE file_id = $1`, b.FileID)
-	m := Decode[struct {
-		FolderID uuid.UUID `json:"folder_id"`
-		FileName string    `json:"file_name"`
-		SortNo   int       `json:"sort_no"`
-		Renamed  bool      `json:"renamed"`
-	}](admin.Patch(ff(b.FolderFileID), map[string]any{"folder_id": y.ID}).Expect(200))
-	if m.FolderID != y.ID || m.FileName != "b (1).jpg" || !m.Renamed || m.SortNo != 2 {
-		t.Fatalf("移动：%+v", m)
-	}
-	if QueryValue[string](env, `SELECT storage_key FROM file_snapshots WHERE file_id = $1`, b.FileID) != keyBefore {
-		t.Fatal("移动改了对象 key")
-	}
-	admin.Patch(ff(b.FolderFileID), map[string]any{"folder_id": uuid.New()}).ExpectError(404, "not_found")
+	env.Step(t, "移动", func(t *testing.T) {
+		// 移动：目标里有同名的自动改名，排到末尾；同时改名和移动、新名字撞名 409。
+		admin.Patch(ff(b.FolderFileID), map[string]any{"file_name": "B.jpg", "folder_id": y.ID}).ExpectError(409, "conflict")
+		keyBefore := QueryValue[string](env, `SELECT storage_key FROM file_snapshots WHERE file_id = $1`, b.FileID)
+		m := Decode[struct {
+			FolderID uuid.UUID `json:"folder_id"`
+			FileName string    `json:"file_name"`
+			SortNo   int       `json:"sort_no"`
+			Renamed  bool      `json:"renamed"`
+		}](admin.Patch(ff(b.FolderFileID), map[string]any{"folder_id": y.ID}).Expect(200))
+		if m.FolderID != y.ID || m.FileName != "b (1).jpg" || !m.Renamed || m.SortNo != 2 {
+			t.Fatalf("移动：%+v", m)
+		}
+		if QueryValue[string](env, `SELECT storage_key FROM file_snapshots WHERE file_id = $1`, b.FileID) != keyBefore {
+			t.Fatal("移动改了对象 key")
+		}
+		admin.Patch(ff(b.FolderFileID), map[string]any{"folder_id": uuid.New()}).ExpectError(404, "not_found")
+	})
 
-	// 复制：新 file_id，v1 copy，复用源快照的 key，不复制字节；不给 folder_id 时复制到原文件夹、自动改名。
-	objects := len(s3Keys(t, env))
-	cp := Decode[struct {
-		FileID     uuid.UUID `json:"file_id"`
-		SnapshotID uuid.UUID `json:"snapshot_id"`
-		FolderID   uuid.UUID `json:"folder_id"`
-		FileName   string    `json:"file_name"`
-		Renamed    bool      `json:"renamed"`
-	}](admin.Post(ff(c.FolderFileID)+"/copy", map[string]any{}).Expect(201))
-	if cp.FileID == c.FileID || cp.FolderID != x.ID || cp.FileName != "c (1).jpg" || !cp.Renamed {
-		t.Fatalf("复制：%+v", cp)
-	}
-	if QueryValue[string](env, `SELECT snapshot_type || ' ' || storage_key || ' ' || (parent_snapshot_id = $2)::text
-FROM file_snapshots WHERE file_id = $1 AND version_no = 1`, cp.FileID, c.SnapshotID) !=
-		"copy "+QueryValue[string](env, `SELECT storage_key FROM file_snapshots WHERE file_id = $1`, c.FileID)+" true" {
-		t.Fatal("复制的快照不对")
-	}
-	if len(s3Keys(t, env)) != objects {
-		t.Fatal("复制写了新的对象")
-	}
-	admin.Post(ff(c.FolderFileID)+"/copy", map[string]any{"folder_id": y.ID}).Expect(201)
+	env.Step(t, "复制", func(t *testing.T) {
+		// 复制：新 file_id，v1 copy，复用源快照的 key，不复制字节；不给 folder_id 时复制到原文件夹、自动改名。
+		objects := len(s3Keys(t, env))
+		cp := Decode[struct {
+			FileID     uuid.UUID `json:"file_id"`
+			SnapshotID uuid.UUID `json:"snapshot_id"`
+			FolderID   uuid.UUID `json:"folder_id"`
+			FileName   string    `json:"file_name"`
+			Renamed    bool      `json:"renamed"`
+		}](admin.Post(ff(c.FolderFileID)+"/copy", map[string]any{}).Expect(201))
+		if cp.FileID == c.FileID || cp.FolderID != x.ID || cp.FileName != "c (1).jpg" || !cp.Renamed {
+			t.Fatalf("复制：%+v", cp)
+		}
+		copied = cp.FileID
+		if QueryValue[string](env, `SELECT snapshot_type || ' ' || storage_key || ' ' || (parent_snapshot_id = $2)::text
+	FROM file_snapshots WHERE file_id = $1 AND version_no = 1`, cp.FileID, c.SnapshotID) !=
+			"copy "+QueryValue[string](env, `SELECT storage_key FROM file_snapshots WHERE file_id = $1`, c.FileID)+" true" {
+			t.Fatal("复制的快照不对")
+		}
+		if len(s3Keys(t, env)) != objects {
+			t.Fatal("复制写了新的对象")
+		}
+		admin.Post(ff(c.FolderFileID)+"/copy", map[string]any{"folder_id": y.ID}).Expect(201)
+	})
 
-	// 删除：已归类 409；取消进行中的分配；再删 404。
-	env.catalog(p.ID, mkdir(admin, p.RootFolderID, "来源").ID, c.FileID)
-	admin.Delete(ff(c.FolderFileID)).ExpectError(409, "file_cataloged")
-	rev := env.openReview(p.ID, a.FileID)
-	admin.Delete(ff(a.FolderFileID)).Expect(204)
-	if QueryValue[string](env, `SELECT status FROM file_reviews WHERE id = $1`, rev) != "cancelled" {
-		t.Fatal("没有取消分配")
-	}
-	admin.Delete(ff(a.FolderFileID)).ExpectError(404, "not_found")
+	env.Step(t, "删除", func(t *testing.T) {
+		// 删除：已归类 409；取消进行中的分配；再删 404。
+		env.catalog(p.ID, mkdir(admin, p.RootFolderID, "来源").ID, c.FileID)
+		admin.Delete(ff(c.FolderFileID)).ExpectError(409, "file_cataloged")
+		rev := env.openReview(p.ID, a.FileID)
+		admin.Delete(ff(a.FolderFileID)).Expect(204)
+		if QueryValue[string](env, `SELECT status FROM file_reviews WHERE id = $1`, rev) != "cancelled" {
+			t.Fatal("没有取消分配")
+		}
+		admin.Delete(ff(a.FolderFileID)).ExpectError(404, "not_found")
+	})
 
-	// 文件日志：新的在前，detail 存当时的名字和路径。
-	logs := Decode[struct {
-		Logs []struct {
-			Action       string         `json:"action"`
-			OperatorName string         `json:"operator_name"`
-			Detail       map[string]any `json:"detail"`
-		} `json:"logs"`
-	}](admin.Get("/api/files/" + b.FileID.String() + "/logs").Expect(200))
-	if len(logs.Logs) != 2 || logs.Logs[0].Action != "move" || logs.Logs[1].Action != "upload" ||
-		logs.Logs[0].Detail["from_path"] != "FF 项目/盒 X" || logs.Logs[0].Detail["renamed_from"] != "b.jpg" ||
-		logs.Logs[1].Detail["folder_path"] != "FF 项目/盒 X" || logs.Logs[0].OperatorName != "系统管理员" {
-		t.Fatalf("日志：%+v", logs.Logs)
-	}
-	admin.Get("/api/files/"+a.FileID.String()+"/logs").ExpectError(404, "not_found")
+	env.Step(t, "文件日志", func(t *testing.T) {
+		// 文件日志：新的在前，detail 存当时的名字和路径。
+		logs := Decode[struct {
+			Logs []struct {
+				Action       string         `json:"action"`
+				OperatorName string         `json:"operator_name"`
+				Detail       map[string]any `json:"detail"`
+			} `json:"logs"`
+		}](admin.Get("/api/files/" + b.FileID.String() + "/logs").Expect(200))
+		if len(logs.Logs) != 2 || logs.Logs[0].Action != "move" || logs.Logs[1].Action != "upload" ||
+			logs.Logs[0].Detail["from_path"] != "FF 项目/盒 X" || logs.Logs[0].Detail["renamed_from"] != "b.jpg" ||
+			logs.Logs[1].Detail["folder_path"] != "FF 项目/盒 X" || logs.Logs[0].OperatorName != "系统管理员" {
+			t.Fatalf("日志：%+v", logs.Logs)
+		}
+		admin.Get("/api/files/"+a.FileID.String()+"/logs").ExpectError(404, "not_found")
+	})
 
-	// 批量移动：按原文件夹、sort_no 排到目标末尾；已在目标里的 moved=false；参数和 404。
-	d1 := uploadOK(t, admin, x.ID, "d1.jpg", "d1")
-	d2 := uploadOK(t, admin, x.ID, "d2.jpg", "d2")
-	z := mkdir(admin, p.RootFolderID, "盒 Z")
-	mv := Decode[struct {
-		Items []struct {
-			FolderFileID uuid.UUID `json:"folder_file_id"`
-			SortNo       int       `json:"sort_no"`
-			Moved        bool      `json:"moved"`
-		} `json:"items"`
-	}](admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{d2.FolderFileID, d1.FolderFileID, yb.FolderFileID},
-		"folder_id": y.ID}).Expect(200))
-	if len(mv.Items) != 3 || mv.Items[0].FolderFileID != d1.FolderFileID || !mv.Items[0].Moved ||
-		mv.Items[1].FolderFileID != d2.FolderFileID || mv.Items[1].SortNo != mv.Items[0].SortNo+1 ||
-		mv.Items[2].FolderFileID != yb.FolderFileID || mv.Items[2].Moved {
-		t.Fatalf("批量移动：%+v", mv.Items)
-	}
-	many := make([]uuid.UUID, 501)
-	for i := range many {
-		many[i] = uuid.New()
-	}
-	admin.Post("/api/folder-files:move", map[string]any{"ids": many, "folder_id": z.ID}).ExpectError(400, "invalid_input")
-	admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{}, "folder_id": z.ID}).ExpectError(400, "invalid_input")
-	ghost := uuid.New()
-	res := admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, ghost}, "folder_id": z.ID}).
-		ExpectError(404, "not_found")
-	if det := Decode[struct {
-		Details struct {
-			IDs []uuid.UUID `json:"ids"`
-		} `json:"details"`
-	}](res); len(det.Details.IDs) != 1 || det.Details.IDs[0] != ghost {
-		t.Fatalf("details.ids：%s", res.Body)
-	}
-	q := env.CreateProject("FF2")
-	qf := uploadOK(t, admin, q.RootFolderID, "q.jpg", "q")
-	admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, qf.FolderFileID}, "folder_id": z.ID}).
-		ExpectError(400, "invalid_input")
+	env.Step(t, "批量移动", func(t *testing.T) {
+		// 批量移动：按原文件夹、sort_no 排到目标末尾；已在目标里的 moved=false；参数和 404。
+		d1 = uploadOK(t, admin, x.ID, "d1.jpg", "d1")
+		d2 = uploadOK(t, admin, x.ID, "d2.jpg", "d2")
+		z = mkdir(admin, p.RootFolderID, "盒 Z")
+		mv := Decode[struct {
+			Items []struct {
+				FolderFileID uuid.UUID `json:"folder_file_id"`
+				SortNo       int       `json:"sort_no"`
+				Moved        bool      `json:"moved"`
+			} `json:"items"`
+		}](admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{d2.FolderFileID, d1.FolderFileID, yb.FolderFileID},
+			"folder_id": y.ID}).Expect(200))
+		if len(mv.Items) != 3 || mv.Items[0].FolderFileID != d1.FolderFileID || !mv.Items[0].Moved ||
+			mv.Items[1].FolderFileID != d2.FolderFileID || mv.Items[1].SortNo != mv.Items[0].SortNo+1 ||
+			mv.Items[2].FolderFileID != yb.FolderFileID || mv.Items[2].Moved {
+			t.Fatalf("批量移动：%+v", mv.Items)
+		}
+		many := make([]uuid.UUID, 501)
+		for i := range many {
+			many[i] = uuid.New()
+		}
+		admin.Post("/api/folder-files:move", map[string]any{"ids": many, "folder_id": z.ID}).ExpectError(400, "invalid_input")
+		admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{}, "folder_id": z.ID}).ExpectError(400, "invalid_input")
+		ghost := uuid.New()
+		res := admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, ghost}, "folder_id": z.ID}).
+			ExpectError(404, "not_found")
+		if det := Decode[struct {
+			Details struct {
+				IDs []uuid.UUID `json:"ids"`
+			} `json:"details"`
+		}](res); len(det.Details.IDs) != 1 || det.Details.IDs[0] != ghost {
+			t.Fatalf("details.ids：%s", res.Body)
+		}
+		q := env.CreateProject("FF2")
+		qf := uploadOK(t, admin, q.RootFolderID, "q.jpg", "q")
+		admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, qf.FolderFileID}, "folder_id": z.ID}).
+			ExpectError(400, "invalid_input")
+	})
 
-	// 批量删除：有已归类的整体不做（details.ids 是 folder_files 的 id），去掉之后成功。
-	res = admin.Post("/api/folder-files:delete", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, c.FolderFileID}}).
-		ExpectError(409, "file_cataloged")
-	if !strings.Contains(string(res.Body), c.FolderFileID.String()) || strings.Contains(string(res.Body), d1.FolderFileID.String()) {
-		t.Fatalf("details.ids：%s", res.Body)
-	}
-	if QueryValue[bool](env, `SELECT deleted_at IS NULL FROM folder_files WHERE id = $1`, d1.FolderFileID) != true {
-		t.Fatal("整体不做却删了")
-	}
-	admin.Post("/api/folder-files:delete", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, d2.FolderFileID}}).Expect(204)
-	if names := listChildren(admin, y.ID).fileNames(); !slices.Equal(names, []string{"B.jpg", "b (1).jpg", "c.jpg"}) {
-		t.Fatalf("Y 里的文件：%v", names)
-	}
+	env.Step(t, "批量删除", func(t *testing.T) {
+		// 批量删除：有已归类的整体不做（details.ids 是 folder_files 的 id），去掉之后成功。
+		res := admin.Post("/api/folder-files:delete", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, c.FolderFileID}}).
+			ExpectError(409, "file_cataloged")
+		if !strings.Contains(string(res.Body), c.FolderFileID.String()) || strings.Contains(string(res.Body), d1.FolderFileID.String()) {
+			t.Fatalf("details.ids：%s", res.Body)
+		}
+		if QueryValue[bool](env, `SELECT deleted_at IS NULL FROM folder_files WHERE id = $1`, d1.FolderFileID) != true {
+			t.Fatal("整体不做却删了")
+		}
+		admin.Post("/api/folder-files:delete", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, d2.FolderFileID}}).Expect(204)
+		if names := listChildren(admin, y.ID).fileNames(); !slices.Equal(names, []string{"B.jpg", "b (1).jpg", "c.jpg"}) {
+			t.Fatalf("Y 里的文件：%v", names)
+		}
+	})
 
-	// 删除有文件的文件夹：子树里有已归类的 409、什么都不改；否则文件夹和文件一起删、每个文件记 delete、取消分配。
-	admin.Delete("/api/folders/"+x.ID.String()).ExpectError(409, "file_cataloged")
-	env.Exec(`DELETE FROM archive_item_files WHERE file_id = $1`, c.FileID)
-	sub := mkdir(admin, x.ID, "子")
-	s1 := uploadOK(t, admin, sub.ID, "s1.jpg", "s1")
-	rev = env.openReview(p.ID, s1.FileID)
-	admin.Delete("/api/folders/" + x.ID.String()).Expect(204)
-	if QueryValue[int](env, `SELECT count(*) FROM folder_files WHERE folder_id = ANY($1) AND deleted_at IS NULL`,
-		[]uuid.UUID{x.ID, sub.ID}) != 0 {
-		t.Fatal("文件没有一起删")
-	}
-	if QueryValue[int](env, `SELECT count(*) FROM file_logs WHERE action = 'delete' AND file_id = ANY($1)`,
-		[]uuid.UUID{c.FileID, cp.FileID, s1.FileID}) != 3 {
-		t.Fatal("每个文件要记一条 delete")
-	}
-	if QueryValue[string](env, `SELECT status FROM file_reviews WHERE id = $1`, rev) != "cancelled" {
-		t.Fatal("没有取消分配")
-	}
-	if QueryValue[string](env, `SELECT detail->'before'->>'folder_path' FROM audit_logs WHERE target_id = $1 AND action = 'delete'`,
-		x.ID) != "FF 项目/盒 X" {
-		t.Fatal("删除的审计不对")
-	}
+	env.Step(t, "删除有文件的文件夹", func(t *testing.T) {
+		// 删除有文件的文件夹：子树里有已归类的 409、什么都不改；否则文件夹和文件一起删、每个文件记 delete、取消分配。
+		admin.Delete("/api/folders/"+x.ID.String()).ExpectError(409, "file_cataloged")
+		env.Exec(`DELETE FROM archive_item_files WHERE file_id = $1`, c.FileID)
+		sub := mkdir(admin, x.ID, "子")
+		s1 := uploadOK(t, admin, sub.ID, "s1.jpg", "s1")
+		rev := env.openReview(p.ID, s1.FileID)
+		admin.Delete("/api/folders/" + x.ID.String()).Expect(204)
+		if QueryValue[int](env, `SELECT count(*) FROM folder_files WHERE folder_id = ANY($1) AND deleted_at IS NULL`,
+			[]uuid.UUID{x.ID, sub.ID}) != 0 {
+			t.Fatal("文件没有一起删")
+		}
+		if QueryValue[int](env, `SELECT count(*) FROM file_logs WHERE action = 'delete' AND file_id = ANY($1)`,
+			[]uuid.UUID{c.FileID, copied, s1.FileID}) != 3 {
+			t.Fatal("每个文件要记一条 delete")
+		}
+		if QueryValue[string](env, `SELECT status FROM file_reviews WHERE id = $1`, rev) != "cancelled" {
+			t.Fatal("没有取消分配")
+		}
+		if QueryValue[string](env, `SELECT detail->'before'->>'folder_path' FROM audit_logs WHERE target_id = $1 AND action = 'delete'`,
+			x.ID) != "FF 项目/盒 X" {
+			t.Fatal("删除的审计不对")
+		}
+	})
 }
 
 // TestFolderOrderSearch：文件夹内调序（sort_no 1..n、审计只记挪动过的、事件、顺序没变不写、清单对不上 409、参数 400；
@@ -371,7 +369,7 @@ WHERE folder_id = $1 AND deleted_at IS NULL`, x.ID) != "1,2,3" {
 	if ev := stream.next(t); ev["type"] != "files.changed" || !hasIDs(ev["folder_ids"], x.ID) || !hasIDs(ev["file_ids"], c.FileID) {
 		t.Fatalf("事件：%v", ev)
 	}
-	d := QueryValue[map[string]any](env, `SELECT detail FROM audit_logs WHERE target_id = $1 AND action = 'reorder'`, x.ID)
+	d := env.auditDetail("reorder", x.ID)
 	if moved, _ := d["moved"].([]any); len(moved) != 1 || moved[0].(map[string]any)["file_name"] != "c.jpg" ||
 		d["folder_path"] != "FO 项目/盒 X" || d["file_count"] != float64(3) {
 		t.Fatalf("审计：%v", d)

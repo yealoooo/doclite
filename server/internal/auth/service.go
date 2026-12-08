@@ -235,7 +235,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 		return nil, httpx.Unauthorized()
 	}
 	// M7-1：许可证到期（或没有有效的）时，非 admin 的请求一律拒绝（不记活动）。
-	if s.license != nil && !row.IsAdmin {
+	if !row.IsAdmin {
 		if err := s.license.RequestCheck(); err != nil {
 			return nil, err
 		}
@@ -296,7 +296,7 @@ func (s *Service) GetMe(ctx context.Context, userID uuid.UUID) (*Me, error) {
 	if err != nil {
 		return nil, err
 	}
-	if s.license != nil && licenseMenu {
+	if licenseMenu {
 		if notice := s.license.Notice(); notice != nil {
 			me.LicenseNotice = notice
 		}

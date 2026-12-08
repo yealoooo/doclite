@@ -3,6 +3,8 @@ package httpx
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 )
 
 // HandlerFunc 是接口的处理函数：出错时返回 error，由 [Router] 统一输出错误体。
@@ -11,36 +13,71 @@ type HandlerFunc func(w http.ResponseWriter, r *http.Request) error
 // Middleware 包一层 http.Handler。
 type Middleware func(http.Handler) http.Handler
 
-// Chain 把几个中间件按顺序串起来：Chain(a, b)(h) 等于 a(b(h))。
-func Chain(mws ...Middleware) Middleware {
-	return func(h http.Handler) http.Handler {
-		for i := len(mws) - 1; i >= 0; i-- {
-			h = mws[i](h)
-		}
-		return h
+// Rule 是一个接口声明的访问规则（硬性规则 10），路由表记下来，单元测试拿它和对照表比。
+type Rule struct {
+	// Public：不用登录。
+	Public bool
+	// Menus：有其中任意一个菜单即可；空（且不是 Public）表示登录即可。
+	Menus []string
+	// Project：还要能进路径里的资源所在的项目（auth.Gate.InProject）。
+	Project bool
+}
+
+// String 是规则的紧凑写法：`public`、`login`、`menu1|menu2`，要检查项目授权的后面加 ` +project`。
+func (r Rule) String() string {
+	s := "login"
+	switch {
+	case r.Public:
+		s = "public"
+	case len(r.Menus) > 0:
+		s = strings.Join(r.Menus, "|")
 	}
+	if r.Project {
+		s += " +project"
+	}
+	return s
+}
+
+// Access 是接口的访问控制：中间件和它声明的规则。由 auth.Gate 的 Public()、Login()、AnyMenu(…)、InProject(…) 生成。
+type Access struct {
+	Middleware Middleware
+	Rule       Rule
+}
+
+// WrappedBy 在访问控制外面再套一层中间件（outer 先执行），规则不变。
+func (a Access) WrappedBy(outer Middleware) Access {
+	inner := a.Middleware
+	a.Middleware = func(h http.Handler) http.Handler { return outer(inner(h)) }
+	return a
 }
 
 // Router 是 `/api` 的路由表，基于标准库 ServeMux 的"方法 + 路径"模式（`GET /api/users/{id}`）。
 //
 //   - 注册时必须给出访问控制（硬性规则 10：每个接口声明自己需要的菜单码）：auth.Gate 的
-//     Public()、Login()、AnyMenu(…)。传 nil 直接 panic，启动时就能发现漏写。
+//     Public()、Login()、AnyMenu(…)。没给中间件直接 panic，启动时就能发现漏写。
 //   - 没有匹配的路径返回 JSON 404 `not_found`；路径对但方法不对返回 JSON 405 `method_not_allowed`。
 type Router struct {
-	mux *http.ServeMux
+	mux   *http.ServeMux
+	rules map[string]Rule
 }
 
 // NewRouter 建一个空路由表。
 func NewRouter() *Router {
-	return &Router{mux: http.NewServeMux()}
+	return &Router{mux: http.NewServeMux(), rules: map[string]Rule{}}
 }
 
-// Handle 注册一个接口。pattern 形如 `GET /api/system/users/{id}`；access 是访问控制中间件。
-func (rt *Router) Handle(pattern string, access Middleware, h HandlerFunc) {
-	if access == nil {
+// Handle 注册一个接口。pattern 形如 `GET /api/system/users/{id}`；access 是访问控制。
+func (rt *Router) Handle(pattern string, access Access, h HandlerFunc) {
+	if access.Middleware == nil {
 		panic("httpx: 接口 " + pattern + " 没有声明访问控制（Public / Login / AnyMenu）")
 	}
-	rt.mux.Handle(pattern, access(h))
+	rt.mux.Handle(pattern, access.Middleware(h))
+	rt.rules[pattern] = Rule{Public: access.Rule.Public, Menus: slices.Clone(access.Rule.Menus), Project: access.Rule.Project}
+}
+
+// Rules 是注册过的接口和各自的访问规则（pattern → 规则）。
+func (rt *Router) Rules() map[string]Rule {
+	return rt.rules
 }
 
 // ServeHTTP 实现 http.Handler。

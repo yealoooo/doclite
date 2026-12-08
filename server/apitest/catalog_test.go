@@ -10,59 +10,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestPermsCatalog 是归类接口的菜单权限（归类的全部操作含解锁只要 catalog，用户 2026-10-19；归类信息、设置能进项目
-// 即可；看板要 dashboard）。
-func TestPermsCatalog(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                                   admin  manager  cataloger  review_assign  reviewer  dashboard  none
-	GET    /api/projects/{pid}/catalog-settings          Y      Y         Y           Y             Y        Y          Y
-	POST   /api/projects/{pid}/catalog-placements        Y      Y         Y           Y             Y        Y          Y
-	GET    /api/files/{fid}/catalog                      Y      Y         Y           Y             Y        Y          Y
-	GET    /api/projects/{pid}/catalog-summary           Y      Y         -           -             -        Y          -
-	GET    /api/projects/{pid}/archive-categories        Y      Y         Y           -             -        -          -
-	POST   /api/projects/{pid}/archive-categories        Y      Y         Y           -             -        -          -
-	PATCH  /api/projects/{pid}/archive-categories/{id}   Y      Y         Y           -             -        -          -
-	DELETE /api/projects/{pid}/archive-categories/{id}   Y      Y         Y           -             -        -          -
-	GET    /api/archive-categories/{id}/items            Y      Y         Y           -             -        -          -
-	POST   /api/archive-categories/{id}/items:from-folders Y    Y         Y           -             -        -          -
-	GET    /api/archive-items/{id}                       Y      Y         Y           -             -        -          -
-	PATCH  /api/archive-items/{id}                       Y      Y         Y           -             -        -          -
-	DELETE /api/archive-items/{id}                       Y      Y         Y           -             -        -          -
-	POST   /api/archive-items/{id}/lock                  Y      Y         Y           -             -        -          -
-	POST   /api/archive-items/{id}/unlock                Y      Y         Y           -             -        -          -
-	POST   /api/archive-items/{id}/unseal                Y      Y         Y           -             -        -          -
-	GET    /api/archive-items/{id}/reseal-preview        Y      Y         Y           -             -        -          -
-	POST   /api/archive-items/{id}/reseal                Y      Y         Y           -             -        -          -
-	POST   /api/projects/{pid}/archive-items:lock        Y      Y         Y           -             -        -          -
-	POST   /api/projects/{pid}/archive-items:renumber    Y      Y         Y           -             -        -          -
-	GET    /api/projects/{pid}/archive-items:modifying   Y      Y         Y           -             -        -          -
-	`)
-
-	// 去掉的接口：405 / 404（不再有新建空条目、按页挂接、标记完成、退回草稿）。
-	admin := env.Admin()
-	d := env.CreateProject("PC")
-	for _, r := range []*Response{
-		admin.Post("/api/archive-categories/"+d.CategoryRootID.String()+"/items", map[string]any{}),
-		admin.Put("/api/archive-items/"+uuid.NewString()+"/files", map[string]any{}),
-		admin.Post("/api/archive-items/"+uuid.NewString()+"/mark-done", map[string]any{}),
-		admin.Post("/api/archive-items/"+uuid.NewString()+"/back-to-draft", map[string]any{}),
-	} {
-		if r.Status != http.StatusNotFound && r.Status != http.StatusMethodNotAllowed {
-			t.Errorf("去掉的接口应是 404 / 405：%d %s", r.Status, r.Body)
-		}
-	}
-
-	// 项目授权：有菜单但进不了项目 403（以资源 id 为参数的接口也一样），授权后放行。
-	cat := env.As("cataloger")
-	path := "/api/projects/" + d.ID.String() + "/archive-categories"
-	cat.Get(path).ExpectError(http.StatusForbidden, "forbidden")
-	cat.Get("/api/archive-categories/"+d.CategoryRootID.String()+"/items").ExpectError(http.StatusForbidden, "forbidden")
-	env.GrantProject(d.ID, env.PersonaID("cataloger"))
-	cat.Get(path).Expect(http.StatusOK)
-}
-
 // TestCatalogCategories：节点的新建、按需加载、改名、改编码、移动、删除，规则和错误码，审计和事件。
 func TestCatalogCategories(t *testing.T) {
 	t.Parallel()
@@ -341,7 +288,7 @@ func TestItemLock(t *testing.T) {
 	if lk.Status != "locked" || lk.LockedAt == nil || lk.ArchiveNo == nil {
 		t.Fatalf("锁定：%+v", lk)
 	}
-	detail := QueryValue[map[string]any](c.Env, `SELECT detail FROM audit_logs WHERE target_id = $1 AND action = 'lock'`, pending.ID)
+	detail := c.Env.auditDetail("lock", pending.ID)
 	if detail["page_count"] != float64(3) || detail["archive_no"] != *lk.ArchiveNo || detail["lock_requires_approved"] != false {
 		t.Fatalf("lock 审计：%v", detail)
 	}

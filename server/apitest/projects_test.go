@@ -147,12 +147,9 @@ FROM archive_categories WHERE id = $1 AND project_id = $2 AND parent_id IS NULL`
 	}
 
 	// 编码：不合法 400，重复 409（区分大小写），删除后可再用。
-	for _, bad := range []string{"", ".", "..", "-a", "a/b", "文书", strings.Repeat("a", 33)} {
-		admin.Post("/api/system/projects", map[string]any{"project_code": bad, "project_name": "x"}).ExpectError(400, "invalid_input")
-	}
-	for _, bad := range []string{"", "a/b", "结尾是点.", "CON", strings.Repeat("名", 101)} {
-		admin.Post("/api/system/projects", map[string]any{"project_code": "OK1", "project_name": bad}).ExpectError(400, "invalid_input")
-	}
+	// 编码、名称的规则见 names 的单元测试，这里各留一个。
+	admin.Post("/api/system/projects", map[string]any{"project_code": "a/b", "project_name": "x"}).ExpectError(400, "invalid_input")
+	admin.Post("/api/system/projects", map[string]any{"project_code": "OK1", "project_name": "CON"}).ExpectError(400, "invalid_input")
 	admin.Post("/api/system/projects", map[string]any{"project_code": "OK1", "project_name": "x", "description": strings.Repeat("字", 501)}).
 		ExpectError(400, "invalid_input")
 	admin.Post("/api/system/projects", map[string]any{"project_code": "WS2025", "project_name": "重复"}).ExpectError(409, "conflict")
@@ -219,7 +216,7 @@ FROM archive_categories WHERE id = $1 AND project_id = $2 AND parent_id IS NULL`
 		t.Fatalf("我的项目：%d", got)
 	}
 	// 审计：create、update（一次 PATCH 一条）、delete；没有变化的 PATCH、被拒绝的删除不写。
-	if n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_type = 'project' AND target_id = $1", d.ID); n != 3 {
+	if n := len(auditActions(env, d.ID)); n != 3 {
 		t.Fatalf("审计条数 %d", n)
 	}
 }
@@ -267,10 +264,10 @@ func TestProjectVersionCheck(t *testing.T) {
 	admin.Patch(path, map[string]any{"description": "五", "expected_updated_at": d3.UpdatedAt}).ExpectError(409, "conflict")
 	// 没有实际变化：不换版本、不写审计。
 	admin.Get(path).Expect(200).JSON(&d3)
-	n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1", d.ID)
+	n := len(auditActions(env, d.ID))
 	var d4 projectDetail
 	admin.Patch(path, map[string]any{"description": " 四 ", "expected_updated_at": d3.UpdatedAt}).Expect(200).JSON(&d4)
-	if d4.UpdatedAt != d3.UpdatedAt || QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1", d.ID) != n {
+	if d4.UpdatedAt != d3.UpdatedAt || len(auditActions(env, d.ID)) != n {
 		t.Fatal("没有变化也换了版本或写了审计")
 	}
 }
@@ -307,48 +304,10 @@ func TestProjectSettings(t *testing.T) {
 		t.Fatalf("整体替换：%v", d2.Settings)
 	}
 
-	bad := []struct {
-		settings any
-		msg      string
-	}{
-		{[]any{1}, "必须是 JSON 对象"},
-		{map[string]any{"review": map[string]any{"reject_reasons": []any{}}}, "review.reject_reasons"},
-		{map[string]any{"review": map[string]any{"rescan_reassign": "any"}}, "rescan_reassign"},
-		{map[string]any{"export": map[string]any{"retention_days": 0}}, "retention_days"},
-		{map[string]any{"export": map[string]any{"retention_days": 7.5}}, "retention_days"},
-		{map[string]any{"export": map[string]any{"require_locked_item": "yes"}}, "require_locked_item"},
-		{map[string]any{"catalog": map[string]any{"lock_requires_approved": 1}}, "lock_requires_approved"},
-		{map[string]any{"archive_no": map[string]any{"template": "{fonds}-{year}"}}, "档号模板"},
-		{map[string]any{"archive_no": map[string]any{"template": "{fonds}{item_no}"}}, "档号模板"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "title", "label": "题名", "type": "text"}}}, "item_fields[0].key"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "text"}, map[string]any{"key": "a", "label": "B", "type": "text"}}}, "item_fields[1].key"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "number"}}}, "item_fields[0].type"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "enum"}}}, "item_fields[0]"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "enum", "options": []any{" 公开"}}}}, "item_fields[0].options[0]"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "date", "max_length": 10}}}, "item_fields[0].max_length"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "text", "max_length": 10001}}}, "item_fields[0].max_length"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "text", "max_length": 3, "default": "超过三个字"}}}, "item_fields[0].default"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "date", "default": "2025-02-30"}}}, "item_fields[0].default"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "a", "label": "A", "type": "enum", "options": []any{"x"}, "default": "y"}}}, "item_fields[0].default"},
-		{map[string]any{"item_fields": []any{map[string]any{"key": "", "label": "A", "type": "text"}}}, "item_fields[0].key"},
-		{map[string]any{"big": strings.Repeat("x", 64<<10)}, "KiB"},
-		{map[string]any{"scan_hint": []any{}}, "scan_hint 必须是对象"},
-		{map[string]any{"scan_hint": map[string]any{"color_mode": "rgb"}}, "scan_hint.color_mode"},
-		{map[string]any{"scan_hint": map[string]any{"dpi": 99}}, "scan_hint.dpi"},
-		{map[string]any{"scan_hint": map[string]any{"dpi": "300"}}, "scan_hint.dpi"},
-		{map[string]any{"scan_hint": map[string]any{"format": "jpg"}}, "scan_hint.format"},
-	}
-	for _, b := range bad {
-		res := admin.Patch(path, map[string]any{"settings": b.settings})
-		if res.Status == 413 {
-			continue // 超过 64 KiB 的请求体可能先被 JSON 上限挡住
-		}
-		res.ExpectError(400, "invalid_input")
-		var e struct{ Message string }
-		res.JSON(&e)
-		if !strings.HasPrefix(e.Message, "settings 不对：") || !strings.Contains(e.Message, b.msg) {
-			t.Errorf("settings %v：%s", b.settings, e.Message)
-		}
+	// 不合法 400，message 以"settings 不对："开头（逐项见单元测试 TestValidateSettings）。
+	res := admin.Patch(path, map[string]any{"settings": map[string]any{"item_fields": []any{map[string]any{"key": "title", "label": "题名", "type": "text"}}}})
+	if e := errOf(res.ExpectError(400, "invalid_input")); !strings.HasPrefix(e.Message, "settings 不对：") || !strings.Contains(e.Message, "item_fields[0].key") {
+		t.Errorf("settings 的错误：%s", e.Message)
 	}
 	// 扫描参数建议（M11-5）：三项都可以不填；`GET /api/projects` 带上它，没设的项为 null。
 	scanHint := func() map[string]any {
@@ -378,9 +337,9 @@ func TestProjectSettings(t *testing.T) {
 	}
 
 	// settings 不变、没有实际变化：不写审计。
-	n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1", d.ID)
+	n := len(auditActions(env, d.ID))
 	admin.Patch(path, map[string]any{"settings": map[string]any{"scan_hint": map[string]any{"format": "webp", "dpi": 300, "color_mode": "color"}, "x": 1}}).Expect(200)
-	if QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1", d.ID) != n {
+	if len(auditActions(env, d.ID)) != n {
 		t.Fatal("settings 没变也写了审计")
 	}
 }
@@ -492,23 +451,4 @@ func TestProjectAccess(t *testing.T) {
 	if err != nil || len(ok) != 1 || !ok[d.ID] {
 		t.Fatalf("AccessibleProjects：%v %v", ok, err)
 	}
-}
-
-// TestPermsProjects 是项目接口的菜单权限。
-func TestPermsProjects(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                                   admin  system.projects  system.users  manager  scanner  none
-	GET    /api/system/projects                          Y          Y              -           -        -       -
-	POST   /api/system/projects                          Y          Y              -           -        -       -
-	GET    /api/system/projects/access-candidates        Y          Y              -           -        -       -
-	GET    /api/system/projects/{id}                     Y          Y              -           -        -       -
-	PATCH  /api/system/projects/{id}                     Y          Y              -           -        -       -
-	DELETE /api/system/projects/{id}                     Y          Y              -           -        -       -
-	GET    /api/projects/{pid}/access                    Y          Y              -           -        -       -
-	PUT    /api/projects/{pid}/access                    Y          Y              -           -        -       -
-	# 能进项目即可（不要求菜单）：随机的项目 id 是 404，不是 403。
-	GET    /api/projects/{pid}/stream                    Y          Y              Y           Y        Y       Y
-	`)
 }

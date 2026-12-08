@@ -166,6 +166,45 @@ type Run struct {
 // Progress 报进度（处理完的数量，和 progress_total 同一个单位）。执行器最多每秒写一次库。
 func (r *Run) Progress(done int) { r.progress.Store(int64(done)) }
 
+// NewJob 是要排队的一个后台任务（[Enqueue]）。
+type NewJob struct {
+	ID uuid.UUID
+	// ProjectID 是所属项目；不属于项目的（存储迁移）为 nil。
+	ProjectID *uuid.UUID
+	Type      string
+	// Payload 是 JSON（Handler 自己解释）。
+	Payload []byte
+	// Priority 数字大的先领（默认 0）。
+	Priority int
+	// MaxAttempts 最多执行几次；0 用表的默认值 3。
+	MaxAttempts int
+	// ProgressTotal 是进度的总数（和 Run.Progress 同一个单位）；不报进度的为 0。
+	ProgressTotal int
+	CreatedBy     uuid.UUID
+}
+
+// defaultMaxAttempts 是 background_jobs.max_attempts 的默认值。
+const defaultMaxAttempts = 3
+
+// Enqueue 在调用方的事务里建一个排队的后台任务（业务对象和 job 一起提交，提交后执行器下次轮询领取）。
+func Enqueue(ctx context.Context, q db.Querier, j NewJob) error {
+	if j.MaxAttempts <= 0 {
+		j.MaxAttempts = defaultMaxAttempts
+	}
+	_, err := q.Exec(ctx, `INSERT INTO background_jobs (id, project_id, job_type, payload, status, priority, max_attempts, progress_total, created_by)
+VALUES ($1, $2, $3, $4, 'queued', $5, $6, $7, $8)`, j.ID, j.ProjectID, j.Type, string(j.Payload), j.Priority, j.MaxAttempts,
+		j.ProgressTotal, j.CreatedBy)
+	return err
+}
+
+// CancelQueued 在调用方的事务里取消一个还没在执行的 job（排队中、失败后等着重试的）。执行中的不能这样取消：要
+// [Executor.Interrupt]，执行器停下后按业务对象的状态改成 canceled。
+func CancelQueued(ctx context.Context, q db.Querier, id uuid.UUID) error {
+	_, err := q.Exec(ctx, `UPDATE background_jobs SET status = 'canceled', finished_at = now(), runner_id = NULL
+WHERE id = $1 AND status = 'queued'`, id)
+	return err
+}
+
 // MarkDone 在 Handler 完成业务的事务里调用：把这次执行的 job 改成 done（进度满、清掉错误）。job 已经不归这次执行时
 // 返回 [ErrLost]（调用方回滚）。
 func MarkDone(ctx context.Context, tx pgx.Tx, job *Job) error {

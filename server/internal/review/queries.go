@@ -172,7 +172,7 @@ func (s *Service) MyReviews(ctx context.Context, userID uuid.UUID, q MyReviewsQu
 			return err
 		}
 		lo, hi := sc.subtreeRange()
-		rows, err := myReviews(ctx, tx, userID, q.ProjectID, lo, hi, q.State, q.LowDPI, q.After, q.Limit+1)
+		rows, err := myReviews(ctx, tx, userID, q, lo, hi)
 		if err != nil {
 			return err
 		}

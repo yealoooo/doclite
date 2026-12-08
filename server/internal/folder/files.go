@@ -332,7 +332,7 @@ func (s *Service) deleteFolderFiles(ctx context.Context, userID, projectID uuid.
 		if _, err := softDeleteFolderFiles(ctx, tx, ids, userID); err != nil {
 			return err
 		}
-		if err := cancelOpenReviews(ctx, tx, fileIDs); err != nil {
+		if err := s.cancelAssignments(ctx, tx, fileIDs); err != nil {
 			return err
 		}
 		logs := make([]file.Log, len(entries))

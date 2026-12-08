@@ -33,7 +33,7 @@ type License interface {
 	Notice() any
 }
 
-// SetLicense 设置许可证的限制（app 组装时调用一次，在开始处理请求之前）。
+// SetLicense 设置许可证的限制（app 组装时、开始处理请求之前，必须调一次）。
 func (s *Service) SetLicense(l License) { s.license = l }
 
 // lockClassSeats 是席位检查的咨询锁：检查在线会话数和写会话串行，两个人同时登录不会一起占到最后一个席位。
@@ -47,9 +47,6 @@ func seatsFull(seats, online int) error {
 
 // checkLoginLicense 在登录的事务里（已锁住用户行）检查许可证；admin 不受限制。
 func (s *Service) checkLoginLicense(ctx context.Context, q db.Querier, cred *credentials) error {
-	if s.license == nil {
-		return nil
-	}
 	seats, limitErr := s.license.LoginLimit()
 	if limitErr == nil && seats <= 0 {
 		return nil // 不检查（开发版）

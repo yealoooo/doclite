@@ -15,7 +15,6 @@ const (
 	MenuReviewAssign   = "review_assign"
 	MenuCatalog        = "catalog"
 	MenuExport         = "export"
-	MenuSystem         = "system" // 分组，不能分配给角色
 	MenuSystemUsers    = "system.users"
 	MenuSystemRoles    = "system.roles"
 	MenuSystemProjects = "system.projects"

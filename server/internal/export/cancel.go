@@ -10,6 +10,7 @@ import (
 	"doclite/server/internal/audit"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/platform/jobs"
 )
 
 // 取消（requirements 5.11"取消"，总控决定）：
@@ -37,7 +38,7 @@ func (s *Service) Cancel(ctx context.Context, userID, id uuid.UUID) (*Task, erro
 		case jobStatus == StatusCanceled:
 			return httpx.InvalidState(fmt.Sprintf("任务%s，不能取消", statusLabel(StatusCanceled)))
 		case jobStatus == StatusQueued:
-			if _, err := tx.Exec(ctx, `UPDATE background_jobs SET status = 'canceled', finished_at = now() WHERE id = $1`, *jobID); err != nil {
+			if err := jobs.CancelQueued(ctx, tx, *jobID); err != nil {
 				return err
 			}
 		case jobStatus == StatusRunning:

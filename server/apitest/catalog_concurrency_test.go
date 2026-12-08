@@ -22,17 +22,13 @@ import (
 // 符合 pattern（LIKE）。最多等 5 秒。
 func waitLockWaiters(t *testing.T, e *Env, pattern string, n int) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for {
-		got := QueryValue[int](e, `SELECT count(*)::int FROM pg_stat_activity
+	got := 0
+	if !eventually(t, 5*time.Second, func() bool {
+		got = QueryValue[int](e, `SELECT count(*)::int FROM pg_stat_activity
 WHERE datname = current_database() AND wait_event_type = 'Lock' AND state = 'active' AND query LIKE $1`, pattern)
-		if got >= n {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("5 秒内没有等到 %d 个在等锁的会话（%s），现在 %d 个", n, pattern, got)
-		}
-		time.Sleep(10 * time.Millisecond)
+		return got >= n
+	}) {
+		t.Fatalf("5 秒内没有等到 %d 个在等锁的会话（%s），现在 %d 个", n, pattern, got)
 	}
 }
 
@@ -98,7 +94,7 @@ func TestCatalogArchiveRace(t *testing.T) {
 func TestCatalogArchiveUploadRace(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, "AU")
-	c := &catalogEnv{Env: e.Env, t: t, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
+	c := &catalogEnv{Env: e.Env, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
 		adminID: e.UserID(AdminUsername), admin: e.admin}
 	_, _, _, _, org := c.mkChain()
 	outcomes := map[int]int{}

@@ -267,7 +267,8 @@ func (s *Service) ArchiveFolders(ctx context.Context, operatorID, projectID, cat
 				}
 			}
 			if !in.DryRun {
-				return s.createArchived(ctx, tx, ev, operatorID, projectID, cat, ch, out, cands, extras, pageFiles)
+				return s.createArchived(ctx, tx, ev, operatorID, projectID, archivePlan{cat: cat, ch: ch, out: out,
+					cands: cands, extras: extras, pageFiles: pageFiles})
 			}
 		}
 		if !in.DryRun {
@@ -423,10 +424,21 @@ func filesElsewhere(ctx context.Context, q db.Querier, files map[uuid.UUID][]fol
 	return out, nil
 }
 
+// archivePlan 是检查完、要写下的归档：归到哪个节点（和它的层级链），每件的计划（out.Items，件号、档号已经排好）和对应的
+// 来源文件夹、著录项、各文件夹的页。
+type archivePlan struct {
+	cat       *catRow
+	ch        chain
+	out       *ArchiveResult
+	cands     []*folderNode
+	extras    []map[string]any
+	pageFiles map[uuid.UUID][]folderFile
+}
+
 // createArchived 写归档：条目、页、日志、审计、事件（锁和检查都已经做了）。
 func (s *Service) createArchived(ctx context.Context, tx pgx.Tx, ev *events.Pending, operatorID, projectID uuid.UUID,
-	cat *catRow, ch chain, out *ArchiveResult, cands []*folderNode, extras []map[string]any,
-	pageFiles map[uuid.UUID][]folderFile) error {
+	p archivePlan) error {
+	cat, ch, out, cands, extras, pageFiles := p.cat, p.ch, p.out, p.cands, p.extras, p.pageFiles
 	// 档号：一次按键排序拿全部咨询锁，再查占用；被别的条目占着的留空。
 	var nos []string
 	for _, it := range out.Items {

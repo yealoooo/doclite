@@ -16,18 +16,27 @@ import (
 
 // 执行器的兜底（M5-2 审查第 1 轮）：改状态写库失败后重启时收尾、真的走分片上传。
 
-// failSettles 让 background_jobs 从 running 改成别的状态都失败（模拟执行器改状态时写库出错）；返回删掉触发器的函数。
+// failSettles 让 background_jobs 从 running 改成别的状态都失败（模拟执行器改状态时写库出错），挡下的次数记在序列里
+// （序列不随事务回滚，见 settleFailures）；返回删掉触发器的函数。
 func failSettles(e *Env) func() {
 	e.t.Helper()
+	e.Exec(`CREATE SEQUENCE IF NOT EXISTS test_settle_failures`)
 	e.Exec(`CREATE OR REPLACE FUNCTION test_fail_settle() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF OLD.status = 'running' AND NEW.status <> 'running' THEN
+    PERFORM nextval('test_settle_failures');
     RAISE EXCEPTION 'test: settle fails';
   END IF;
   RETURN NEW;
 END $$`)
 	e.Exec(`CREATE TRIGGER test_fail_settle BEFORE UPDATE ON background_jobs FOR EACH ROW EXECUTE FUNCTION test_fail_settle()`)
 	return func() { e.Exec(`DROP TRIGGER IF EXISTS test_fail_settle ON background_jobs`) }
+}
+
+// settleFailures 是 failSettles 挡下了几次改状态。
+func settleFailures(e *Env) int64 {
+	e.t.Helper()
+	return QueryValue[int64](e, `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM test_settle_failures`)
 }
 
 // TestExportSettleFailure：执行器改状态写库失败时 job 留在 running（单服务器版不做周期回收）；重启时收尾——取消的变成
@@ -52,7 +61,10 @@ func TestExportSettleFailure(t *testing.T) {
 	e.proxy.delay.Store(0)
 	t2 := e.createTask(body)
 	e.waitTask(t2.ID, 10*time.Second, "开始执行", func(t exportTask) bool { return t.Status == "running" })
-	time.Sleep(time.Second)
+	// 挡下的改状态共 3 次：t1 取消后收尾一次；t2 完成时记 done 一次、放回队列一次。
+	if !eventually(t, 10*time.Second, func() bool { return settleFailures(e.Env) >= 3 }) {
+		t.Fatalf("10 秒内改状态只被挡下 %d 次", settleFailures(e.Env))
+	}
 	e.stop()
 	if tk := e.task(t1.ID); !tk.CleaningUp {
 		t.Fatalf("改状态失败时应一直是 cleaning_up：%+v", tk)
@@ -155,12 +167,8 @@ func TestExportMultipart(t *testing.T) {
 	}
 	e.proxy.delay.Store(int64(200 * time.Millisecond))
 	t2 := e.createTask(body)
-	deadline := time.Now().Add(15 * time.Second)
-	for len(pending()) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("15 秒内没看到进行中的分片上传")
-		}
-		time.Sleep(20 * time.Millisecond)
+	if !eventually(t, 15*time.Second, func() bool { return len(pending()) > 0 }) {
+		t.Fatal("15 秒内没看到进行中的分片上传")
 	}
 	if keys := pending(); len(keys) != 1 || !strings.Contains(keys[0], t2.ID.String()) {
 		t.Fatalf("进行中的分片上传：%v", keys)
@@ -186,7 +194,7 @@ func TestExportMultipart(t *testing.T) {
 		t2.ID.String()); n != 0 {
 		t.Errorf("取消的导出不该写 export 日志：%d", n)
 	}
-	if n := QueryValue[int](e.Env, `SELECT count(*) FROM audit_logs WHERE target_type = 'export_task' AND action = 'cancel'`); n != 2 {
+	if n := len(e.audits("export_task", "cancel")); n != 2 {
 		t.Errorf("取消审计 %d 条", n)
 	}
 	// 排队中取消的不会被执行。

@@ -95,7 +95,6 @@ func str(v *string) string {
 // catalogEnv 是一个项目和它的归类根。
 type catalogEnv struct {
 	*Env
-	t       *testing.T
 	pid     uuid.UUID
 	rootID  uuid.UUID
 	folder  uuid.UUID // 根文件夹（造页用）
@@ -108,7 +107,7 @@ func newCatalogEnv(t *testing.T, code string) *catalogEnv {
 	t.Helper()
 	env := NewEnv(t)
 	d := env.CreateProject(code)
-	return &catalogEnv{Env: env, t: t, pid: d.ID, rootID: d.CategoryRootID, folder: d.RootFolderID,
+	return &catalogEnv{Env: env, pid: d.ID, rootID: d.CategoryRootID, folder: d.RootFolderID,
 		adminID: env.UserID(AdminUsername), admin: env.Admin()}
 }
 

@@ -134,7 +134,7 @@ func TestCatalogArchive(t *testing.T) {
 		t.Fatalf("事件 3：%v", ev)
 	}
 	// 审计 archive（来源文件夹和路径、页数）；每页一条 link。
-	au := QueryValue[map[string]any](c.Env, `SELECT detail FROM audit_logs WHERE target_id = $1 AND action = 'archive'`, a.ID)
+	au := c.Env.auditDetail("archive", a.ID)
 	if af := au["after"].(map[string]any); af["page_count"] != float64(3) || af["source_folder_path"] != "AR 项目/盒 1/件 A" ||
 		af["source_folder_id"] != fa.String() || af["title"] != "关于 A 的通知" {
 		t.Fatalf("archive 审计：%v", au)
@@ -215,7 +215,7 @@ SELECT gen_random_uuid(), $1, t.folder_id, t.fid, 'p' || t.g || '.jpg', t.g, u.i
 func TestCatalogSeal(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, "SL")
-	c := &catalogEnv{Env: e.Env, t: t, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
+	c := &catalogEnv{Env: e.Env, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
 		adminID: e.UserID(AdminUsername), admin: e.admin}
 	_, _, _, _, org := c.mkChain()
 	admin := e.admin
@@ -379,7 +379,7 @@ func TestCatalogReseal(t *testing.T) {
 	if ev := s.next(t); ev["type"] != "catalog.changed" {
 		t.Fatalf("解除封存的事件：%v", ev)
 	}
-	if d := QueryValue[map[string]any](c.Env, `SELECT detail FROM audit_logs WHERE target_id = $1 AND action = 'unseal'`, x.ID); d["reason"] != "漏扫" {
+	if d := c.Env.auditDetail("unseal", x.ID); d["reason"] != "漏扫" {
 		t.Fatalf("unseal 审计：%v", d)
 	}
 	if p := preview(x.ID); p.Changed || p.OldPageCount != 3 || p.NewPageCount != 3 || p.Problem != nil {
@@ -575,7 +575,7 @@ func TestCatalogModifying(t *testing.T) {
 
 	// 别的项目的不列；进不了项目 403。
 	d := c.CreateProject("ME")
-	other := &catalogEnv{Env: c.Env, t: t, pid: d.ID, rootID: d.CategoryRootID, folder: d.RootFolderID, adminID: c.adminID, admin: c.admin}
+	other := &catalogEnv{Env: c.Env, pid: d.ID, rootID: d.CategoryRootID, folder: d.RootFolderID, adminID: c.adminID, admin: c.admin}
 	_, _, _, _, org2 := other.mkChain()
 	z := other.mkItem(org2.ID, nil)
 	other.unseal(z.ID).Expect(http.StatusOK)

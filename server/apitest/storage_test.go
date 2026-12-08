@@ -105,29 +105,10 @@ func TestStorageCRUD(t *testing.T) {
 		t.Fatalf("清空前缀：%q", p2.PathPrefix)
 	}
 
-	// 校验。
-	for _, bad := range []map[string]any{
-		{"endpoint": "http://127.0.0.1:8333/s3"},
-		{"endpoint": "127.0.0.1:8333"},
-		{"public_endpoint": "ftp://x"},
-		{"bucket": "Doclite"},
-		{"bucket": "ab"},
-		{"path_prefix": "doclite"},
-		{"path_prefix": "/doclite/"},
-		{"path_prefix": "a//b/"},
-		{"path_prefix": "a b/"},
-		{"url_expire_hours": 169},
-		{"url_expire_hours": 0},
-		{"region": "us east"},
-		{"secret_key": ""},
-		{"profile_name": " "},
-	} {
-		body := storageBody("坏的", prefix)
-		for k, v := range bad {
-			body[k] = v
-		}
-		admin.Post("/api/system/storage-profiles", body).ExpectError(400, "invalid_input")
-	}
+	// 校验（逐项见单元测试 TestNormalizeProfileFields）。
+	bad := storageBody("坏的", prefix)
+	bad["bucket"] = "Doclite"
+	admin.Post("/api/system/storage-profiles", bad).ExpectError(400, "invalid_input")
 
 	// PATCH：secret_key 不传或空串不改；改了只在审计里记 secret_key_changed。
 	before := QueryValue[[]byte](env, "SELECT secret_key_enc FROM storage_profiles WHERE id = $1", p.ID)
@@ -140,9 +121,9 @@ func TestStorageCRUD(t *testing.T) {
 		t.Fatalf("审计：%s", d)
 	}
 	// 没有实际变化：不写审计。
-	n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1", p.ID)
+	n := len(auditActions(env, p.ID))
 	admin.Patch("/api/system/storage-profiles/"+p.ID.String(), map[string]any{"secret_key": "new-secret", "remark": " 备注 "}).Expect(200)
-	if QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1", p.ID) != n {
+	if len(auditActions(env, p.ID)) != n {
 		t.Fatal("没有变化也写了审计")
 	}
 
@@ -455,21 +436,4 @@ func mustQuery(t *testing.T, raw string) url.Values {
 		t.Fatal(err)
 	}
 	return u.Query()
-}
-
-// TestPermsStorage 是存储配置接口的菜单权限。
-func TestPermsStorage(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                                          admin  system.storage  system.projects  manager  none
-	GET    /api/system/storage-profiles                         Y          Y              -            -       -
-	POST   /api/system/storage-profiles                         Y          Y              -            -       -
-	POST   /api/system/storage-profiles/test                    Y          Y              -            -       -
-	GET    /api/system/storage-profiles/{id}                    Y          Y              -            -       -
-	PATCH  /api/system/storage-profiles/{id}                    Y          Y              -            -       -
-	DELETE /api/system/storage-profiles/{id}                    Y          Y              -            -       -
-	POST   /api/system/storage-profiles/{id}/test               Y          Y              -            -       -
-	POST   /api/system/storage-profiles/{id}/set-default        Y          Y              -            -       -
-	`)
 }

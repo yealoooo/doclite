@@ -68,11 +68,18 @@ type Service struct {
 	events  *events.Bus
 	auth    *auth.Service
 	storage *storage.Service
+	// cancelAssignments 在删除文件的事务里取消这些文件进行中的分配（review.CancelOpenAssignments；review 引用本包，
+	// 这里不能反过来引用它）。
+	cancelAssignments CancelAssignments
 }
 
+// CancelAssignments 在调用方的事务里取消这些文件进行中的分配。
+type CancelAssignments func(ctx context.Context, q db.Querier, fileIDs []uuid.UUID) error
+
 // NewService 建 Service。
-func NewService(pool *pgxpool.Pool, bus *events.Bus, authSvc *auth.Service, storageSvc *storage.Service) *Service {
-	return &Service{pool: pool, events: bus, auth: authSvc, storage: storageSvc}
+func NewService(pool *pgxpool.Pool, bus *events.Bus, authSvc *auth.Service, storageSvc *storage.Service,
+	cancelAssignments CancelAssignments) *Service {
+	return &Service{pool: pool, events: bus, auth: authSvc, storage: storageSvc, cancelAssignments: cancelAssignments}
 }
 
 var _ file.Folders = (*Service)(nil)
@@ -562,7 +569,7 @@ func (s *Service) Delete(ctx context.Context, userID, projectID, id uuid.UUID) e
 			logs[i] = file.Log{ProjectID: projectID, FileID: d.FileID, Action: file.ActionDelete, OperatorID: userID,
 				Detail: map[string]any{"file_name": d.FileName, "folder": locked[d.FolderID].FolderName, "folder_path": paths[d.FolderID]}}
 		}
-		if err := cancelOpenReviews(ctx, tx, deletedIDs); err != nil {
+		if err := s.cancelAssignments(ctx, tx, deletedIDs); err != nil {
 			return err
 		}
 		if err := file.WriteLogs(ctx, tx, logs...); err != nil {

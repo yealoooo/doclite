@@ -86,7 +86,7 @@ func newExportEnv(t *testing.T, code string, opts ...func(*exportOpts)) *exportE
 	}
 	e.profile = QueryValue[uuid.UUID](env, "SELECT id FROM storage_profiles WHERE is_default")
 
-	re := &reviewEnv{Env: env, t: t, admin: env.Admin(), p: env.CreateProject(code)}
+	re := &reviewEnv{Env: env, admin: env.Admin(), p: env.CreateProject(code)}
 	re.mgrID = env.CreateUser("mgr", "manager")
 	re.rv1ID = env.CreateUser("rv1", "reviewer")
 	re.rv2ID = env.CreateUser("rv2", "reviewer")
@@ -98,7 +98,7 @@ func newExportEnv(t *testing.T, code string, opts ...func(*exportOpts)) *exportE
 	re.scan = env.Login("scan1", DefaultPassword)
 	re.box = mkdir(re.admin, re.p.RootFolderID, "盒 1")
 	e.reviewEnv = re
-	e.cat = &catalogEnv{Env: env, t: t, pid: re.p.ID, rootID: re.p.CategoryRootID, folder: re.p.RootFolderID,
+	e.cat = &catalogEnv{Env: env, pid: re.p.ID, rootID: re.p.CategoryRootID, folder: re.p.RootFolderID,
 		adminID: env.UserID(AdminUsername), admin: re.admin}
 	_, _, _, _, e.org = e.cat.mkChain()
 	t.Cleanup(func() {
@@ -197,20 +197,14 @@ func (e *exportEnv) task(id uuid.UUID) exportTask {
 	return Decode[exportTask](e.mgr.Get("/api/export-tasks/" + id.String()).Expect(http.StatusOK))
 }
 
-// waitTask 等任务满足 cond（每 30 毫秒看一次，最多 timeout）。
+// waitTask 等任务满足 cond（最多 timeout）。
 func (e *exportEnv) waitTask(id uuid.UUID, timeout time.Duration, what string, cond func(exportTask) bool) exportTask {
 	e.t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		t := e.task(id)
-		if cond(t) {
-			return t
-		}
-		if time.Now().After(deadline) {
-			e.t.Fatalf("任务 %s 在 %s 内没有%s：%+v（error_message %s）", id, timeout, what, t, str(t.ErrorMessage))
-		}
-		time.Sleep(30 * time.Millisecond)
+	var t exportTask
+	if !eventually(e.t, timeout, func() bool { t = e.task(id); return cond(t) }) {
+		e.t.Fatalf("任务 %s 在 %s 内没有%s：%+v（error_message %s）", id, timeout, what, t, str(t.ErrorMessage))
 	}
+	return t
 }
 
 func (e *exportEnv) waitDone(id uuid.UUID) exportTask {

@@ -173,12 +173,6 @@ VALUES ($1, $2, $3, $4, $5, $6, 'queued', $7, $8)`, t.ID, t.ProjectID, t.ScopeTy
 	return err
 }
 
-func insertJob(ctx context.Context, q db.Querier, jobID, projectID, createdBy uuid.UUID, payload []byte, pages int) error {
-	_, err := q.Exec(ctx, `INSERT INTO background_jobs (id, project_id, job_type, payload, status, progress_total, created_by)
-VALUES ($1, $2, $3, $4, 'queued', $5, $6)`, jobID, projectID, JobType, string(payload), pages, createdBy)
-	return err
-}
-
 type taskInsert struct {
 	ID, ProjectID, JobID, CreatedBy uuid.UUID
 	ScopeType, Format               string

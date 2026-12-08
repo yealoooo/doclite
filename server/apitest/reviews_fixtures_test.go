@@ -12,7 +12,6 @@ import (
 
 type reviewEnv struct {
 	*Env
-	t       *testing.T
 	admin   *Client
 	p       projectDetail
 	mgr     *Client
@@ -36,7 +35,7 @@ func newReviewEnv(t *testing.T, code string) *reviewEnv {
 // reviewEnvOn 同 [newReviewEnv]，用调用方建好的、能上传的环境（默认存储已经设好）。
 func reviewEnvOn(t *testing.T, env *Env, code string) *reviewEnv {
 	t.Helper()
-	e := &reviewEnv{Env: env, t: t, admin: env.Admin(), p: env.CreateProject(code)}
+	e := &reviewEnv{Env: env, admin: env.Admin(), p: env.CreateProject(code)}
 	e.mgrID = env.CreateUser("mgr", "manager")
 	e.rv1ID = env.CreateUser("rv1", "reviewer")
 	e.rv2ID = env.CreateUser("rv2", "reviewer")
@@ -127,8 +126,14 @@ func (e *reviewEnv) openReviewer(fileID uuid.UUID) uuid.UUID {
 // lastLog 是文件最近一条 action 日志的 detail。
 func (e *reviewEnv) lastLog(fileID uuid.UUID, action string) map[string]any {
 	e.t.Helper()
-	return QueryValue[map[string]any](e.Env, `SELECT detail FROM file_logs WHERE file_id = $1 AND action = $2 ORDER BY id DESC LIMIT 1`,
-		fileID, action)
+	logs := fileLogs(e.Env, fileID)
+	for i := len(logs) - 1; i >= 0; i-- {
+		if logs[i].Action == action {
+			return logs[i].Detail
+		}
+	}
+	e.t.Fatalf("文件 %s 没有 %s 日志", fileID, action)
+	return nil
 }
 
 // rescanResponse 是重扫的响应。

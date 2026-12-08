@@ -55,23 +55,13 @@ func effectiveFlow(ctx context.Context, q db.Querier, folderID uuid.UUID) (*Effe
 	return &EffectiveFlow{FlowID: *flowID, FlowName: *name, FromFolderID: from}, nil
 }
 
-// enqueueRun 在入库的事务里：文件夹生效的流程不为空时记一行处理记录（queued）、建后台任务 image_flow（payload {run_id}），
-// 一条语句。返回建了没有。
-func enqueueRun(ctx context.Context, tx pgx.Tx, runID, jobID uuid.UUID, v file.NewVersion) (bool, error) {
-	var n int
-	err := tx.QueryRow(ctx, `WITH eff AS (`+effectiveSQL+`),
-r AS (
-  INSERT INTO image_flow_runs (id, project_id, folder_id, file_id, image_flow_id, flow_name, source_snapshot_id, source_version_no)
-  SELECT $2::uuid, $3::uuid, $1, $4::uuid, image_flow_id, flow_name, $5::uuid, $6::int FROM eff WHERE flow_name IS NOT NULL
-  RETURNING id
-),
-j AS (
-  INSERT INTO background_jobs (id, project_id, job_type, payload, status, priority, max_attempts, created_by)
-  SELECT $7::uuid, $3::uuid, $8::text, jsonb_build_object('run_id', r.id), 'queued', $9::smallint, $10::smallint, $11::uuid FROM r
-)
-SELECT count(*) FROM r`, v.FolderID, runID, v.ProjectID, v.FileID, v.SnapshotID, v.VersionNo, jobID, JobType,
-		jobPriority, jobMaxAttempts, v.CreatedBy).Scan(&n)
-	return n > 0, err
+// insertRun 在入库的事务里：文件夹生效的流程不为空时记一行处理记录（queued）。返回记了没有。
+func insertRun(ctx context.Context, tx pgx.Tx, runID uuid.UUID, v file.NewVersion) (bool, error) {
+	tag, err := tx.Exec(ctx, `WITH eff AS (`+effectiveSQL+`)
+INSERT INTO image_flow_runs (id, project_id, folder_id, file_id, image_flow_id, flow_name, source_snapshot_id, source_version_no)
+SELECT $2::uuid, $3::uuid, $1, $4::uuid, image_flow_id, flow_name, $5::uuid, $6::int FROM eff WHERE flow_name IS NOT NULL`,
+		v.FolderID, runID, v.ProjectID, v.FileID, v.SnapshotID, v.VersionNo)
+	return tag.RowsAffected() > 0, err
 }
 
 // ---- 文件夹的设置 ----

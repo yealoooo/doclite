@@ -115,20 +115,14 @@ func (e *exportEnv) migration(src uuid.UUID) migration {
 	return Decode[migration](e.admin.Get(storagePath(src, "/migrate")).Expect(http.StatusOK))
 }
 
-// waitMigration 等迁移满足 cond（每 30 毫秒看一次）。
+// waitMigration 等迁移满足 cond（最多 timeout）。
 func (e *exportEnv) waitMigration(src uuid.UUID, timeout time.Duration, what string, cond func(migration) bool) migration {
 	e.t.Helper()
-	deadline := time.Now().Add(timeout)
-	for {
-		m := e.migration(src)
-		if cond(m) {
-			return m
-		}
-		if time.Now().After(deadline) {
-			e.t.Fatalf("迁移在 %s 内没有%s：%+v（error_message %s）", timeout, what, m, str(m.ErrorMessage))
-		}
-		time.Sleep(30 * time.Millisecond)
+	var m migration
+	if !eventually(e.t, timeout, func() bool { m = e.migration(src); return cond(m) }) {
+		e.t.Fatalf("迁移在 %s 内没有%s：%+v（error_message %s）", timeout, what, m, str(m.ErrorMessage))
 	}
+	return m
 }
 
 func (e *exportEnv) waitMigrationDone(src uuid.UUID) migration {
@@ -281,8 +275,8 @@ func tail3(key string) string {
 	return strings.Join(parts[len(parts)-3:], "/")
 }
 
-// auditCount 数审计。
+// auditCount 数审计（经审计日志接口）。
 func (e *exportEnv) auditCount(targetType, action string) int {
 	e.t.Helper()
-	return QueryValue[int](e.Env, `SELECT count(*) FROM audit_logs WHERE target_type = $1 AND action = $2`, targetType, action)
+	return len(e.audits(targetType, action))
 }

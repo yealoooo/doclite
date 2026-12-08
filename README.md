@@ -119,12 +119,12 @@ cd web && npm ci && npm run dev            # 另一个终端；浏览器打开 h
 
 ## 跑测试
 
-API 测试连本机 Docker 里的测试库（`server/dev/compose.yml` 的 `test-pg`，`docker compose -f server/dev/compose.yml up -d` 一起起来）和本机 S3，全部跑一遍约 15 秒（M24-1，2026-12-09；以前连远程要 8–11 分钟）。改了 server 跑改到的模块，定版本前跑完整的（见 CLAUDE.md"测试"）。每个 Go 模块在自己的目录下跑（没有 Go 工作区，server、client、imaging 各自独立）：
+API 测试连本机 Docker 里的测试库（`server/dev/compose.yml` 的 `test-pg`，`docker compose -f server/dev/compose.yml up -d` 一起起来）和本机 S3，全部跑一遍约 6 秒（M24-4，2026-12-09；连远程时要 8–11 分钟），server 完整的 `go test ./...` 约 15 秒（最慢的是 `internal/imaging` 的修图、模型测试，约 10 秒）。改了 server 跑改到的模块，定版本前跑完整的（见 CLAUDE.md"测试"）。每个 Go 模块在自己的目录下跑（没有 Go 工作区，server、client、imaging 各自独立）：
 
 ```sh
 cd server && gofmt -l . && go vet ./... && go test ./internal/...   # 格式、vet、单元测试（不连远程，几秒）
 cd server && go test -run 'Review|Rescan' ./apitest/               # 改到的模块的 API 测试（写法见下面）
-cd server && go test -timeout 60m ./...                            # 定版本前：全部（API 测试 104 个 + 单元测试）
+cd server && go test -timeout 60m ./...                            # 定版本前：全部（API 测试 83 个 + 单元测试）
 cd client && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && go test ./...   # 客户端的纯逻辑（Mac 上要 cgo，Wails 需要）
 cd imaging && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && GOOS=linux go vet ./... && go test ./...   # 共用模块（本机的 Go 1.25）
 cd web && npm run build && npm test                                # vue-tsc 类型检查 + 构建；单元测试（Vitest，src/**/*.test.ts）
@@ -132,16 +132,16 @@ cd web && npm run build && npm test                                # vue-tsc 类
 
 **各模块的 API 测试**（`-run` 按测试名的一部分匹配，可以用 `|` 连起来跑几个模块；只跑一个测试写全名加 `$`，例如 `-run 'TestUpload$'`）：
 
-- 登录、会话、迁移、健康检查、客户端版本：`go test -run 'TestHealth|Login|Session|TestCookieSecure|TestClientVersion|TestInitialAdmin|TestMigrations|TestPermsSystem|TestBuiltinRoleMenus|TestClientDisconnect' ./apitest/`
+- 登录、会话、迁移、访问控制：`go test -run 'Login|Session|TestAccessControl|TestInitialAdmin|TestMigrations|TestBuiltinRoleMenus|TestClientDisconnect' ./apitest/`。每个接口要哪个菜单（"路由 → 菜单码"对照表）、客户端版本检查、未知路径的 404/405、Cookie 的属性都是单元测试：`go test ./internal/app/ ./internal/auth/ ./internal/platform/httpx/`；加接口、改权限时同步改 `internal/app/routes_test.go` 的对照表
 - 用户、角色：`go test -run 'User|Role|TestPrivilegeEscalation' ./apitest/`
 - 项目（含实时推送）：`go test -run 'Project' ./apitest/`
-- 存储配置：`go test -run 'TestStorage(CRUD|StatusRules|Connection|Usage)|TestPresign|TestPermsStorage$' ./apitest/`
+- 存储配置：`go test -run 'TestStorage(CRUD|StatusRules|Connection|Usage)|TestPresign' ./apitest/`
 - 存储迁移：`go test -run 'StorageMigrate' ./apitest/`
-- 文件目录、上传：`go test -run 'Folder|Upload|TestPermsFiles' ./apitest/`
+- 文件目录、上传：`go test -run 'Folder|Upload' ./apitest/`
 - 审核（分配、审核、重扫）：`go test -run 'Review|Rescan' ./apitest/`
 - 修图、恢复旧版本：`go test -run 'Image' ./apitest/`
 - 处理流程（M20-1；M20-2 文件夹自动处理）：`go test -run 'ImageFlow' ./apitest/`
-- 服务端图像接口（能力查询、检测、处理）：`go test -run 'Imaging' ./apitest/`。要版面模型的 `TestImagingSeals`、`TestImagingProcessSeals` 从环境变量 `LAYOUT_MODEL_PATH` 找模型（不在仓库里，见 `server/models/README.md`），没设或文件不在就跳过，其余的不要模型、总要跑：`LAYOUT_MODEL_PATH=$PWD/models/PP-DocLayoutV3.onnx go test -run 'Imaging' ./apitest/`（在 `server/` 下；worktree 里没有模型文件，写主目录 `server/models/` 的绝对路径）。`imaging/layout` 的单元测试同样读 `LAYOUT_MODEL_PATH`
+- 服务端图像接口（能力查询、检测、处理）：请求、响应、错误在 `internal/imaging` 里用 httptest 测（不连库，登录的用户由测试的 Gate 给）：`go test ./internal/imaging/`；API 测试只留走真实鉴权的一条 `go test -run 'TestImagingThroughAuth' ./apitest/`。要版面模型的 `TestImagingSeals`、`TestImagingProcessSeals` 从环境变量 `LAYOUT_MODEL_PATH` 找模型（不在仓库里，见 `server/models/README.md`），没设或文件不在就跳过，其余的不要模型、总要跑：`LAYOUT_MODEL_PATH=$PWD/models/PP-DocLayoutV3.onnx go test ./internal/imaging/`（在 `server/` 下；worktree 里没有模型文件，写主目录 `server/models/` 的绝对路径）。`imaging/layout` 的单元测试同样读 `LAYOUT_MODEL_PATH`
 - 归类（分类、条目、档号、挂接、看板）：`go test -run 'Catalog|ArchiveNo|TestItem' ./apitest/`
 - 导出：`go test -run 'Export' ./apitest/`
 - 许可证：`go test -run 'License' ./apitest/`
@@ -151,6 +151,7 @@ cd web && npm run build && npm test                                # vue-tsc 类
 
 - 读图片文件头的 `imagehdr` 只有一份（`imaging/imagehdr`，server、client 都用；M19-2 删了 server 的副本），改了跑 `cd imaging && go test ./imagehdr/`，再跑 server 的上传 API 测试（`-run 'Upload'`）和导出的 `TestUploadCheckMatchesExport`；罕见编码的夹具 `imaging/imagehdr/testdata/encoding` 重新生成后复制到 `server/testdata/encoding`（导出测试和上传的 API 测试读它），`client/internal/upload/testdata/encoding` 是其中几个的副本。上传是否拒收以 server 为准。测试样本各带各的：`server/testdata/samples`、`imaging/testdata/samples`、`client/testdata/samples`（完整副本）、`web/scripts/samples`（截图脚本要的几个）。
 - **API 测试**（`server/apitest/`）连真实的 PostgreSQL 和 S3，启动时读 `server/.env`（已经设了的环境变量优先）。连接参数：`TEST_DATABASE_URL`（只拿它建库删库）、`TEST_S3_ENDPOINT`、`TEST_S3_ACCESS_KEY`、`TEST_S3_SECRET_KEY`、`TEST_S3_BUCKET`，存储迁移的第二个桶 `TEST_S3_BUCKET2`（默认 `doclite-migrate-test`，不存在时测试自己建）。连不上 S3 时测试直接报错。`TEST_LOG=1` 打出 server 日志。
+- **写法**：长场景用 `env.Step(t, "步骤名", func(t *testing.T) {…})` 分步（失败时报哪一步，后面的步骤跳过）；等后台任务、锁、事件之类异步的结果用 `eventually(t, 超时, 条件)`，不要固定 sleep；接口或日志能看到的事实（审计 `env.audits`/`auditDetail`、文件日志 `fileLogs`）经接口查，不直接查表。
 - **隔离**：第一次运行时建模板库 `doclite_test_tpl_<迁移哈希>`，每个测试从它克隆一个库（`doclite_test_<建库时间><随机>`）、用自己的 S3 前缀（`apitest/<日期>/<测试名>-<随机>/`），结束时删掉。几个 worktree 同时跑互不影响。
 - **同时跑几个**：没给 `-parallel` 时同时跑 `TEST_PARALLEL` 个（不设时测试库在本机为 CPU 核数，在远程为 4），给了 `-parallel` 以命令行为准。每个测试的连接池最多 10 个连接（用到时才建），建库删库的最多 4 个。
 - **自动清理**：测试被强杀、超时会留下库和 S3 对象。每次跑测试时在后台顺带清理：建了超过 6 小时、没人连着的 `doclite_test_<16 位十六进制>` 库；两个测试桶里 `apitest/<日期>/` 下日期早于今天的对象（0 点到 6 点之间只删前天及更早的，跨零点还在跑的测试不受影响）。当天留下的等第二天再清；急着清就手工删，**只删这两种**。

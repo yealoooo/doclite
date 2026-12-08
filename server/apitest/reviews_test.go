@@ -7,29 +7,6 @@ import (
 	"github.com/google/uuid"
 )
 
-// TestPermsReviews 是审核、重扫接口的菜单权限。
-func TestPermsReviews(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                                      admin manager scanner reviewer cataloger review review_assign scan files none
-	POST   /api/projects/{pid}/review-assignments            Y     Y       -       -        -        -        Y          -    -    -
-	POST   /api/review-assignments/{id}/reassign             Y     Y       -       -        -        -        Y          -    -    -
-	POST   /api/projects/{pid}/review-assignments:reassign   Y     Y       -       -        -        -        Y          -    -    -
-	GET    /api/projects/{pid}/reviewers                     Y     Y       -       -        -        -        Y          -    -    -
-	GET    /api/projects/{pid}/review-summary                Y     Y       -       -        -        -        Y          -    -    -
-	GET    /api/projects/{pid}/review-assignments            Y     Y       -       -        -        -        Y          -    -    -
-	GET    /api/me/reviews                                   Y     Y       -       Y        -        Y        -          -    -    -
-	POST   /api/files/{fid}/review                           Y     Y       -       Y        -        Y        -          -    -    -
-	POST   /api/projects/{pid}/reviews:approve               Y     Y       -       Y        -        Y        -          -    -    -
-	POST   /api/files/{fid}/reopen                           Y     Y       -       Y        -        Y        Y          -    -    -
-	GET    /api/files/{fid}/reviews                          Y     Y       -       Y        -        Y        Y          -    -    -
-	POST   /api/files/{fid}/rescan                           Y     Y       Y       Y        Y        -        -          Y    Y    -
-	GET    /api/projects/{pid}/rescans                       Y     Y       Y       Y        Y        -        -          Y    Y    -
-	GET    /api/projects/{pid}/review-settings               Y     Y       Y       Y        Y        Y        Y          Y    Y    Y
-	`)
-}
-
 // TestReviewStateTable：requirements 5.8 状态流转表的每一格（4 种状态 × 7 个动作；重扫、撤回通过时原审核人不能再审
 // （→ 待分配）在 reviews_rescan_test、reviews_submit_test 里测）。每格一个新文件，审核人 rv1。
 func TestReviewStateTable(t *testing.T) {

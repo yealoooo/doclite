@@ -28,23 +28,6 @@ type imageFlowList struct {
 const presetSteps = `[{"type":"orient"},{"type":"deskew"},{"type":"crop_auto","mode":"cut"},{"type":"holes"},{"type":"spine"},` +
 	`{"type":"despeckle","level":"medium"},{"type":"whiten","level":"medium"}]`
 
-// TestPermsImageFlows：读流程只要登录；存、改、删流程和设文件夹的自动处理只有 image.flows（默认只有 admin）；看文件夹的设置和结果
-// 要 image（内置角色都有）。
-func TestPermsImageFlows(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                              admin  image.flows  image  manager  scanner  reviewer  cataloger  none
-	GET    /api/image-flows                         Y        Y          Y       Y        Y        Y          Y        Y
-	POST   /api/image-flows                         Y        Y          -       -        -        -          -        -
-	PATCH  /api/image-flows/{id}                    Y        Y          -       -        -        -          -        -
-	DELETE /api/image-flows/{id}                    Y        Y          -       -        -        -          -        -
-	GET    /api/projects/{pid}/folder-image-flows   Y        -          Y       Y        Y        Y          Y        -
-	PUT    /api/folders/{id}/image-flow             Y        Y          -       -        -        -          -        -
-	GET    /api/folders/{id}/image-flow-runs        Y        -          Y       Y        Y        Y          Y        -
-	`)
-}
-
 // TestImageFlows：预置的"清理背景"、新建、列表顺序、改（版本、重名）、删（软删除、预置的不能删）、审计。
 func TestImageFlows(t *testing.T) {
 	t.Parallel()

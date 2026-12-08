@@ -1,46 +1,40 @@
 package apitest
 
 import (
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
 )
 
-// TestPermsSession 是会话接口的菜单权限：不用登录的、登录即可的。
-func TestPermsSession(t *testing.T) {
+// TestAccessControl 是访问控制中间件本身（各接口要哪个菜单由单元测试 app.TestRouteRules 对照）：没登录 401、
+// 菜单不够 403、admin 有全部菜单、菜单检查在参数解析之前；项目授权：先查菜单再查项目，项目不存在 404，进不了 403（路径给项目 id、给资源 id
+// 的都一样），授权后放行。
+func TestAccessControl(t *testing.T) {
 	t.Parallel()
 	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                         anon  admin  none
-	GET    /api/health         Y     Y     Y
-	POST   /api/auth/login     Y     Y     Y
-	GET    /api/me             -     Y     Y
-	GET    /api/me/menus       -     Y     Y
-	GET    /api/projects       -     Y     Y
-	`)
-}
+	env.Anon().Get("/api/me").ExpectError(http.StatusUnauthorized, "unauthorized")
+	env.Anon().Get("/api/health").Expect(http.StatusOK)
+	env.As("scanner").Get("/api/system/users").ExpectError(http.StatusForbidden, "forbidden")
+	env.Admin().Get("/api/system/users").Expect(http.StatusOK)
+	// 先查菜单再解析参数：路径参数不是 UUID，没菜单 403，有菜单 400。
+	env.As("scanner").Get("/api/system/users/not-a-uuid").ExpectError(http.StatusForbidden, "forbidden")
+	env.Admin().Get("/api/system/users/not-a-uuid").ExpectError(http.StatusBadRequest, "invalid_input")
 
-// TestPermsSystem 是用户、角色接口的菜单权限。
-func TestPermsSystem(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                          admin  system.users  system.roles  manager  scanner  reviewer  cataloger  none
-	GET    /api/system/users                    Y        Y             -            -        -        -         -        -
-	POST   /api/system/users                    Y        Y             -            -        -        -         -        -
-	GET    /api/system/users/{id}               Y        Y             -            -        -        -         -        -
-	PATCH  /api/system/users/{id}               Y        Y             -            -        -        -         -        -
-	POST   /api/system/users/{id}/disable       Y        Y             -            -        -        -         -        -
-	POST   /api/system/users/{id}/enable        Y        Y             -            -        -        -         -        -
-	POST   /api/system/users/{id}/reset-password Y       Y             -            -        -        -         -        -
-	PUT    /api/system/users/{id}/roles         Y        Y             -            -        -        -         -        -
-	GET    /api/system/roles                    Y        Y             Y            -        -        -         -        -
-	POST   /api/system/roles                    Y        -             Y            -        -        -         -        -
-	GET    /api/system/roles/{id}               Y        -             Y            -        -        -         -        -
-	PATCH  /api/system/roles/{id}               Y        -             Y            -        -        -         -        -
-	DELETE /api/system/roles/{id}               Y        -             Y            -        -        -         -        -
-	PUT    /api/system/roles/{id}/menus         Y        -             Y            -        -        -         -        -
-	GET    /api/system/menus                    Y        -             Y            -        -        -         -        -
-	`)
+	d := env.CreateProject("PA")
+	cat := env.As("cataloger")
+	categories := "/api/projects/" + d.ID.String() + "/archive-categories"
+	items := "/api/archive-categories/" + d.CategoryRootID.String() + "/items"
+	env.As("scanner").Get("/api/projects/"+uuid.NewString()+"/archive-categories").ExpectError(http.StatusForbidden, "forbidden")
+	cat.Get("/api/projects/"+uuid.NewString()+"/archive-categories").ExpectError(http.StatusNotFound, "not_found")
+	cat.Get("/api/archive-categories/"+uuid.NewString()+"/items").ExpectError(http.StatusNotFound, "not_found")
+	cat.Get(categories).ExpectError(http.StatusForbidden, "forbidden")
+	cat.Get(items).ExpectError(http.StatusForbidden, "forbidden")
+	env.GrantProject(d.ID, env.PersonaID("cataloger"))
+	cat.Get(categories).Expect(http.StatusOK)
+	cat.Get(items).Expect(http.StatusOK)
+	env.Admin().Get(categories).Expect(http.StatusOK)
 }
 
 // TestBuiltinRoleMenus：内置角色的菜单（requirements 第 4 节的表），多个角色取并集。

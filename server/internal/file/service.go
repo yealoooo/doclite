@@ -18,7 +18,6 @@ package file
 
 import (
 	"context"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -27,7 +26,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"doclite/server/internal/auth"
-	"doclite/server/internal/config"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/storage"
 )
@@ -51,15 +49,6 @@ type Options struct {
 }
 
 func (o Options) withDefaults() Options {
-	if o.TmpDir == "" {
-		o.TmpDir = filepath.Join(os.TempDir(), "doclite")
-	}
-	if o.MaxUploadBytes <= 0 {
-		o.MaxUploadBytes = config.DefaultMaxUploadBytes
-	}
-	if o.MaxImagePixels <= 0 {
-		o.MaxImagePixels = config.DefaultMaxImagePixels
-	}
 	if o.IdleTimeout <= 0 {
 		o.IdleTimeout = DefaultIdleTimeout
 	}
@@ -129,23 +118,18 @@ type Service struct {
 	auto    AutoFlow
 }
 
-// SetAutoFlow 注入处理流程（app 里，处理请求之前）。没注入时上传、重扫不触发自动处理。
+// SetAutoFlow 注入处理流程（app 组装时、处理请求之前，必须调）。
 func (s *Service) SetAutoFlow(a AutoFlow) { s.auto = a }
 
 // EnqueueAuto 在上传、重扫入库的事务里按页所在文件夹生效的流程建处理任务（见 [AutoFlow]）；建了返回 true，提交后要调
 // [Service.WakeAuto]。
 func (s *Service) EnqueueAuto(ctx context.Context, tx pgx.Tx, v NewVersion) (bool, error) {
-	if s.auto == nil {
-		return false, nil
-	}
 	return s.auto.Enqueue(ctx, tx, v)
 }
 
 // WakeAuto 在建了处理任务的事务提交之后叫醒后台任务执行器。
 func (s *Service) WakeAuto() {
-	if s.auto != nil {
-		s.auto.Wake()
-	}
+	s.auto.Wake()
 }
 
 // NewService 建 Service。

@@ -124,6 +124,18 @@ func Busy() *Error {
 	return NewError(http.StatusServiceUnavailable, CodeBusy, "服务器繁忙，请稍后再试")
 }
 
+// Tagged 让接口错误 e 同时是 kind（errors.Is(err, kind) 为真）；写响应照旧按 e。不经 HTTP 的调用方（后台任务）按 kind
+// 判断是哪种情况，不看状态码。
+func (e *Error) Tagged(kind error) error { return &taggedError{http: e, kind: kind} }
+
+type taggedError struct {
+	http *Error
+	kind error
+}
+
+func (t *taggedError) Error() string   { return t.http.Error() }
+func (t *taggedError) Unwrap() []error { return []error{t.http, t.kind} }
+
 // AsError 取出 err 链里的 *Error。
 func AsError(err error) (*Error, bool) {
 	var e *Error

@@ -45,7 +45,8 @@ type Options struct {
 	MasterKey config.MasterKey
 	// Stream 是实时通道的保活、复核间隔；零值用默认的 15 秒、60 秒（测试里调短）。
 	Stream events.StreamOptions
-	// Upload 是上传的配置（TMP_DIR、MAX_UPLOAD_BYTES、MAX_IMAGE_PIXELS）；零值用默认值。导出的临时目录也在 TMP_DIR 下。
+	// Upload 是上传的配置（TMP_DIR、MAX_UPLOAD_BYTES、MAX_IMAGE_PIXELS，都要给；默认值由 config 定）。导出、存储迁移、
+	// 处理流程的临时目录也在 TMP_DIR 下。
 	Upload file.Options
 	// Jobs 是后台任务执行器的配置（JOB_CONCURRENCY；心跳、重试间隔只给测试调小）。Concurrency 为 0 时
 	// StartBackground 什么都不启动（测试默认如此，要执行导出的测试自己设）。
@@ -56,7 +57,7 @@ type Options struct {
 	ExportPartSize int64
 	// License 是许可证（M7-1）：PublicKey 为空时不检查（开发构建）。Run 里用编进程序的公钥，测试注入测试公钥。
 	License license.Options
-	// StorageMigrate 是存储迁移（M7-2）执行的配置（每页取几个对象、几个并行），只给测试调；TmpDir 为空时用 Upload.TmpDir。
+	// StorageMigrate 是存储迁移（M7-2）执行的配置（每页取几个对象、几个并行），只给测试调；TmpDir 总是 Upload.TmpDir。
 	StorageMigrate storage.MigrateOptions
 	// Imaging 是图像接口（M19-2）的配置：零值不加载推理库和模型（测试默认如此，各项能力不可用）。
 	Imaging imaging.Options
@@ -66,6 +67,7 @@ type Options struct {
 type App struct {
 	log     *slog.Logger
 	handler http.Handler
+	api     *httpx.Router // 注册的接口和访问规则（单元测试对照）
 
 	Auth     *auth.Service
 	Users    *user.Service
@@ -99,6 +101,10 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	if opts.MasterKey == (config.MasterKey{}) {
 		return nil, errors.New("app: 没有设置主密钥（MASTER_KEY）")
 	}
+	if opts.Upload.TmpDir == "" || opts.Upload.MaxUploadBytes <= 0 || opts.Upload.MaxImagePixels <= 0 {
+		return nil, errors.New("app: 没有给上传的配置（TMP_DIR、MAX_UPLOAD_BYTES、MAX_IMAGE_PIXELS）")
+	}
+	tmp := opts.Upload.TmpDir
 	authSvc, err := auth.NewService(pool, auth.Options{
 		SessionTTL:   opts.SessionTTL,
 		CookieSecure: opts.CookieSecure,
@@ -112,34 +118,31 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	bus := events.NewBus()
 	projectSvc := project.NewService(pool, bus, authSvc)
 	storageSvc := storage.NewService(pool, opts.MasterKey)
-	folderSvc := folder.NewService(pool, bus, authSvc, storageSvc)
+	folderSvc := folder.NewService(pool, bus, authSvc, storageSvc, review.CancelOpenAssignments)
 	fileSvc := file.NewService(pool, bus, authSvc, storageSvc, folderSvc, opts.Upload)
 	reviewSvc := review.NewService(pool, bus, authSvc, folderSvc, fileSvc)
 	executor := jobs.New(pool, opts.Jobs, log)
-	exportSvc := export.NewService(pool, bus, storageSvc, executor, export.Options{TmpDir: opts.Upload.TmpDir, PartSize: opts.ExportPartSize}, log)
+	exportSvc := export.NewService(pool, bus, storageSvc, executor, export.Options{TmpDir: tmp, PartSize: opts.ExportPartSize}, log)
 	executor.Register(export.JobType, exportSvc.JobHandler())
-	// 导出的临时目录由执行后台任务的进程在启动时清。
-	executor.OnStart(func() { export.SweepTmp(opts.Upload.TmpDir, log) })
+	// 后台任务的临时目录由执行后台任务的进程在启动时清。
+	executor.ClearDirOnStart(export.TmpDir(tmp))
 	licenseSvc := license.NewService(pool, authSvc, opts.License)
 	authSvc.SetLicense(licenseSvc)
-	// 存储迁移（M7-2）：后台任务 storage_migrate；迁移的临时目录同样在执行器启动时清。
+	// 存储迁移（M7-2）：后台任务 storage_migrate。
 	migrateOpts := opts.StorageMigrate
-	if migrateOpts.TmpDir == "" {
-		migrateOpts.TmpDir = opts.Upload.TmpDir
-	}
+	migrateOpts.TmpDir = tmp
 	migrator := storage.NewMigrator(storageSvc, executor, migrateOpts, log)
 	executor.Register(storage.MigrateJobType, migrator.JobHandler())
-	executor.OnStart(func() { storage.SweepMigrateTmp(migrateOpts.TmpDir, log) })
+	executor.ClearDirOnStart(storage.MigrateTmpDir(tmp))
 	// 图像接口（M19-2）：推理库和模型在后台加载，加载不了只记日志、那一项不可用。
 	imagingSvc := imaging.NewService(opts.Imaging, log)
 	imagingSvc.Start()
-	// 文件夹自动处理（M20-2）：上传、重扫入库时建后台任务 image_flow，调图像接口按流程生成、经保存修图存成新版本；
-	// 临时原图同样在执行器启动时清。
+	// 文件夹自动处理（M20-2）：上传、重扫入库时建后台任务 image_flow，调图像接口按流程生成、经保存修图存成新版本。
 	auto := imageflow.NewAuto(imageflow.AutoDeps{Pool: pool, Bus: bus, Jobs: executor, Storage: storageSvc, Files: fileSvc,
-		Reviews: reviewSvc, Imaging: imagingSvc, TmpDir: opts.Upload.TmpDir, Log: log})
+		Reviews: reviewSvc, Imaging: imagingSvc, TmpDir: tmp, Log: log})
 	fileSvc.SetAutoFlow(auto)
 	executor.Register(imageflow.JobType, auto.JobHandler())
-	executor.OnStart(auto.SweepTmp)
+	executor.ClearDirOnStart(imageflow.TmpDir(tmp))
 
 	gate := auth.NewGate(authSvc)
 	api := httpx.NewRouter()
@@ -177,6 +180,7 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	return &App{
 		log:          log,
 		handler:      httpx.Logging(log)(root),
+		api:          api,
 		Auth:         authSvc,
 		Users:        userSvc,
 		Roles:        roleSvc,

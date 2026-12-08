@@ -52,11 +52,13 @@ func ProjectID(ctx context.Context) uuid.UUID {
 
 // InProject 在 access（Login、AnyMenu）之后检查项目授权：resolve 找出项目，项目不存在或已删除 404，
 // 没授权 403 `forbidden`；通过后把项目 id 放进 context（[ProjectID]）。
-func (g *Gate) InProject(access httpx.Middleware, resolve ProjectResolver) httpx.Middleware {
-	if access == nil || resolve == nil {
-		panic("auth: InProject 的 access 和 resolve 都要给")
+func (g *Gate) InProject(access httpx.Access, resolve ProjectResolver) httpx.Access {
+	if access.Middleware == nil || access.Rule.Public || resolve == nil {
+		panic("auth: InProject 的 access（Login、AnyMenu）和 resolve 都要给")
 	}
-	return func(next http.Handler) http.Handler {
+	rule := access.Rule
+	rule.Project = true
+	return httpx.Access{Rule: rule, Middleware: func(next http.Handler) http.Handler {
 		check := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			p := Current(r.Context())
 			if p == nil {
@@ -72,8 +74,8 @@ func (g *Gate) InProject(access httpx.Middleware, resolve ProjectResolver) httpx
 			}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), projectKey{}, pid)))
 		})
-		return access(check)
-	}
+		return access.Middleware(check)
+	}}
 }
 
 var (

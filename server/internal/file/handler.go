@@ -37,7 +37,7 @@ func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	scanOrFiles := g.AnyMenu(auth.MenuScan, auth.MenuFiles)
 	// 上传：最外层是 UploadBody（出错时先读完请求体、空闲超时），鉴权和项目授权的错误也会先读完再返回。
-	r.Handle("POST /api/folders/{id}/files", httpx.Chain(h.svc.UploadBody(), g.InProject(scanOrFiles, h.folderProject)), h.upload)
+	r.Handle("POST /api/folders/{id}/files", g.InProject(scanOrFiles, h.folderProject).WrappedBy(h.svc.UploadBody()), h.upload)
 	r.Handle("POST /api/folders/{id}/files:check", g.InProject(scanOrFiles, h.folderProject), h.check)
 	r.Handle("POST /api/files/batch", g.Login(), h.batch)
 	r.Handle("GET /api/files/{fid}/snapshots", g.Login(), h.snapshots)

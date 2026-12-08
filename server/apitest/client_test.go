@@ -41,7 +41,11 @@ type Client struct {
 // Anon 是没登录的客户端。
 func (e *Env) Anon() *Client {
 	jar, _ := cookiejar.New(nil)
-	return &Client{t: e.t, base: e.URL, hc: &http.Client{Jar: jar, Transport: testTransport}, Header: http.Header{}}
+	e.clientsMu.Lock()
+	defer e.clientsMu.Unlock()
+	c := &Client{t: e.t, base: e.URL, hc: &http.Client{Jar: jar, Transport: testTransport}, Header: http.Header{}}
+	e.clients = append(e.clients, c)
+	return c
 }
 
 // Login 用登录名和密码登录，失败时测试失败。

@@ -13,6 +13,7 @@ import (
 	"doclite/server/internal/file"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
+	"doclite/server/internal/platform/jobs"
 )
 
 // 建任务（requirements 5.11"冻结"，用户决定 Q4）：一个 REPEATABLE READ 事务，第一条语句（读项目设置）定下快照，
@@ -111,7 +112,8 @@ func (s *Service) create(ctx context.Context, userID, projectID uuid.UUID, req *
 		ScopeType: req.ScopeType, Format: string(req.Format), ScopeIDs: req.ScopeIDs, OnlyApproved: req.OnlyApproved}); err != nil {
 		return uuid.Nil, err
 	}
-	if err := insertJob(ctx, tx, jobID, projectID, userID, raw, len(rows)); err != nil {
+	if err := jobs.Enqueue(ctx, tx, jobs.NewJob{ID: jobID, ProjectID: &projectID, Type: JobType, Payload: raw,
+		ProgressTotal: len(rows), CreatedBy: userID}); err != nil {
 		return uuid.Nil, err
 	}
 	if err := insertTaskFiles(ctx, tx, taskID, rows); err != nil {

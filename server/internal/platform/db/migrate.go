@@ -151,9 +151,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool, fsys fs.FS, log *slog.Logg
 		if err != nil {
 			return ran, fmt.Errorf("执行迁移 %s 失败：%w", m.Version, err)
 		}
-		if log != nil {
-			log.Info("已执行迁移", "version", m.Version)
-		}
+		log.Info("已执行迁移", "version", m.Version)
 		ran = append(ran, m.Version)
 	}
 	return ran, nil

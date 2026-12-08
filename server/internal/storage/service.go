@@ -42,6 +42,10 @@ const (
 	StatusDisabled = "disabled"
 )
 
+// ErrStorageChanged：存对象期间默认存储换了或改了状态（接口上是 409 storage_changed），重试即可。不经 HTTP 的调用方
+// （后台任务）用 errors.Is 认。
+var ErrStorageChanged = errors.New("默认存储变了")
+
 // 错误码。
 const (
 	CodeStorageNotActive   = "storage_not_active"

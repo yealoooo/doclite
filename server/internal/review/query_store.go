@@ -49,12 +49,12 @@ type myRow struct {
 	Item     MyReviewItem
 }
 
-// myReviews 一条 SQL 出按文件夹的计数（不受 state、low_dpi 影响）和这一页（limit 行，调用方多要一行判断有没有下一页）。
+// myReviews 一条 SQL 出按文件夹的计数（不受 state、low_dpi 影响）和这一页（in.Limit 行再多一行，调用方据此判断有没有
+// 下一页）；文件夹的范围是 path_code 在 [lo, hi) 里的。
 // 每个文件取最近一次分给我、没有取消的那一行（DISTINCT ON，按 id 不按时间：只扫一遍我在这个项目里的行再排序，
 // 不用每行再按 file_id 回查一次）；is_current：这个文件上没有 id 更大的分配。
-func myReviews(ctx context.Context, q db.Querier, userID, projectID uuid.UUID, lo, hi, state string, lowDPI bool,
-	after *keyset, limit int) ([]myRow, error) {
-	cPath, cSort, cFile := after.args()
+func myReviews(ctx context.Context, q db.Querier, userID uuid.UUID, in MyReviewsQuery, lo, hi string) ([]myRow, error) {
+	cPath, cSort, cFile := in.After.args()
 	rows, err := q.Query(ctx, `WITH mine AS (
   SELECT DISTINCT ON (r.file_id) r.id, r.file_id, r.status, r.result
   FROM file_reviews r
@@ -86,7 +86,7 @@ SELECT 1, p.folder_id, p.path_code, 0, 0, 0, 0, 0,
   r.assigned_at, r.status, r.result, r.reviewed_at,
   NOT EXISTS (SELECT 1 FROM file_reviews x WHERE x.file_id = p.file_id AND x.id > p.id)
 FROM page p JOIN folder_files ff ON ff.file_id = p.file_id JOIN file_reviews r ON r.id = p.id
-ORDER BY 1, 3, 13, 10`, unnamed, userID, projectID, lo, hi, state, lowDPI, LowDPI, cPath, cSort, cFile, limit)
+ORDER BY 1, 3, 13, 10`, unnamed, userID, in.ProjectID, lo, hi, in.State, in.LowDPI, LowDPI, cPath, cSort, cFile, in.Limit+1)
 	if err != nil {
 		return nil, err
 	}

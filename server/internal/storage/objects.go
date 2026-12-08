@@ -234,7 +234,7 @@ func (s *Service) LockForSnapshot(ctx context.Context, tx pgx.Tx, profileID uuid
 		return err
 	}
 	if !found || status != StatusActive || !isDefault {
-		return httpx.Conflict(CodeStorageChanged, "上传期间默认存储变了，请重试")
+		return httpx.Conflict(CodeStorageChanged, "上传期间默认存储变了，请重试").Tagged(ErrStorageChanged)
 	}
 	return nil
 }

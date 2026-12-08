@@ -21,8 +21,8 @@ import (
 // 新快照复用被恢复那一版的对象。两样都走 [Service.addVersion]（和重扫
 // 同一个按文件的互斥、同样分回审核人）：
 //
-//	POST /api/files/{fid}/edit     multipart：expected_version_no、edit_ops、content_sha256?、cover?、file → 201 RescanResponse
-//	POST /api/files/{fid}/restore  {snapshot_id, expected_version_no} → 201 RescanResponse
+//	POST /api/files/{fid}/edit     multipart：expected_version_no、edit_ops、content_sha256?、cover?、file → 201 VersionResponse
+//	POST /api/files/{fid}/restore  {snapshot_id, expected_version_no} → 201 VersionResponse
 //
 // 检查顺序：菜单 403 → 项目 404 / 403 → 参数 400 → 文件已删除 404 →（恢复：那一版不是这个文件的 404 → 已是当前版本
 // 409 invalid_state）→ 当前版本号不是 expected_version_no 409 conflict →（修图：内容 400，文件头、封面；恢复：那一版
@@ -119,7 +119,7 @@ func badJSONBEscape(raw []byte) bool {
 // checkVersion：当前版本号不是 want 409 conflict。
 func checkVersion(f *fileState, want int) error {
 	if f.VersionNo != want {
-		return httpx.Conflict("", "这一页已经有新版本（v"+strconv.Itoa(f.VersionNo)+"），请重新打开再修")
+		return httpx.Conflict("", "这一页已经有新版本（v"+strconv.Itoa(f.VersionNo)+"），请重新打开再修").Tagged(ErrVersionChanged)
 	}
 	return nil
 }
@@ -138,7 +138,7 @@ func (s *Service) checkEditable(ctx context.Context, projectID, fileID uuid.UUID
 }
 
 // Edit 把收好的修图结果追加为文件的新版本（edit 快照；项目授权已经查过）。ctx 要已经脱离请求的取消。
-func (s *Service) Edit(ctx context.Context, userID, projectID, fileID uuid.UUID, in EditForm, u *file.Upload) (*RescanResponse, error) {
+func (s *Service) Edit(ctx context.Context, userID, projectID, fileID uuid.UUID, in EditForm, u *file.Upload) (*VersionResponse, error) {
 	detail := map[string]any{}
 	maps.Copy(detail, in.Detail)
 	if in.BatchID != nil {
@@ -185,7 +185,7 @@ type RestoreInput struct {
 }
 
 // Restore 把文件的一个旧版本恢复为当前版本（追加 restore 快照，复用那一版的对象；项目授权已经查过）。
-func (s *Service) Restore(ctx context.Context, userID, projectID, fileID uuid.UUID, in RestoreInput) (*RescanResponse, error) {
+func (s *Service) Restore(ctx context.Context, userID, projectID, fileID uuid.UUID, in RestoreInput) (*VersionResponse, error) {
 	if in.SnapshotID == nil {
 		return nil, httpx.Invalid("缺少 snapshot_id（要恢复的那一版）")
 	}

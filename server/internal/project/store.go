@@ -18,7 +18,7 @@ import (
 // 跨模块的读：folders（根文件夹）、archive_categories（归类根）、folder_files（项目里还有没有文件）、
 // users、user_roles、roles（授权、选人候选、是不是 admin）。
 // 跨模块的写（例外，必须和项目在同一个事务里，requirements 5.3）：建项目时插入根文件夹（folders）和归类根
-// （archive_categories），项目改名时一起改它们的名称。
+// （archive_categories），项目改名时一起改它们的名称。folder、catalog 都引用本包，挪过去会成环，所以留在这里。
 
 // rootPathCode 是根文件夹和归类根的 path_code（硬性规则 8）。
 const rootPathCode = "00001."

@@ -353,32 +353,15 @@ func (s *Service) UpdateItem(ctx context.Context, operatorID, id uuid.UUID, in I
 			return err
 		}
 
-		b, a := map[string]any{}, map[string]any{}
-		if after.Title != r.Title {
-			b["title"], a["title"] = r.Title, after.Title
-		}
-		if fb, fa := fieldDiff(r.ExtraFields, after.ExtraFields); len(fa) > 0 {
-			b["extra_fields"], a["extra_fields"] = fb, fa
-		}
-		action := "update"
+		var beforePath string
 		if after.CategoryID != r.CategoryID {
-			action = "move"
 			beforeChain, err := categoryChain(ctx, tx, projectID, r.CategoryPath)
 			if err != nil {
 				return err
 			}
-			b["category_id"], a["category_id"] = r.CategoryID, after.CategoryID
-			b["category_path"], a["category_path"] = beforeChain.path(), afterChain.path()
+			beforePath = beforeChain.path()
 		}
-		if after.ItemNo != r.ItemNo {
-			b["item_no"], a["item_no"] = r.ItemNo, after.ItemNo
-		}
-		if !equalStr(after.ArchiveNo, r.ArchiveNo) {
-			b["archive_no"], a["archive_no"] = r.ArchiveNo, after.ArchiveNo
-		}
-		if conflict != nil {
-			a["archive_no_conflict"] = conflict
-		}
+		action, b, a := itemUpdateAudit(r, &after, beforePath, afterChain.path(), conflict)
 		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &projectID, OperatorID: audit.Operator(operatorID),
 			TargetType: audit.TargetArchiveItem, TargetID: id, Action: action,
 			Detail: map[string]any{"before": b, "after": a}}); err != nil {
@@ -394,6 +377,36 @@ func (s *Service) UpdateItem(ctx context.Context, operatorID, id uuid.UUID, in I
 		return nil, err
 	}
 	return out, nil
+}
+
+// itemUpdateAudit 是改条目的审计：动作（移到别的节点是 move，其余 update）和改前、改后变了的项（题名、著录项按 key、
+// 节点和层级路径、件号、档号）。beforePath、afterPath 是移动前后的层级路径（没移动时不用）；conflict 是自动分配的档号撞了
+// 时记下的（没有为 nil），写在改后里。
+func itemUpdateAudit(before, after *itemRow, beforePath, afterPath string, conflict map[string]any) (action string,
+	b, a map[string]any) {
+	b, a = map[string]any{}, map[string]any{}
+	if after.Title != before.Title {
+		b["title"], a["title"] = before.Title, after.Title
+	}
+	if fb, fa := fieldDiff(before.ExtraFields, after.ExtraFields); len(fa) > 0 {
+		b["extra_fields"], a["extra_fields"] = fb, fa
+	}
+	action = "update"
+	if after.CategoryID != before.CategoryID {
+		action = "move"
+		b["category_id"], a["category_id"] = before.CategoryID, after.CategoryID
+		b["category_path"], a["category_path"] = beforePath, afterPath
+	}
+	if after.ItemNo != before.ItemNo {
+		b["item_no"], a["item_no"] = before.ItemNo, after.ItemNo
+	}
+	if !equalStr(after.ArchiveNo, before.ArchiveNo) {
+		b["archive_no"], a["archive_no"] = before.ArchiveNo, after.ArchiveNo
+	}
+	if conflict != nil {
+		a["archive_no_conflict"] = conflict
+	}
+	return action, b, a
 }
 
 // DeleteItem 撤销归档：软删除条目，页一并移出（每页一条 unlink，带 item_deleted），来源文件夹回到未归档。

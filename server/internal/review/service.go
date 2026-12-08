@@ -26,6 +26,7 @@ package review
 
 import (
 	"context"
+	"errors"
 	"strconv"
 
 	"github.com/google/uuid"
@@ -70,8 +71,16 @@ const (
 	CodeNotAssignee = "not_assignee"
 )
 
+// 存新版本（重扫、修图、恢复）存不了的两种情况：不经 HTTP 的调用方（处理流程的后台任务）用 errors.Is 认，决定跳过。
 var (
-	errFileNotFound       = httpx.NotFound("文件")
+	// ErrFileGone：这一页不存在或已删除（接口上是 404 not_found）。
+	ErrFileGone = errors.New("文件不存在或已删除")
+	// ErrVersionChanged：当前版本已经不是打开时的那一版（接口上是 409 conflict）。
+	ErrVersionChanged = errors.New("当前版本变了")
+)
+
+var (
+	errFileNotFound       = httpx.NotFound("文件").Tagged(ErrFileGone)
 	errFolderNotFound     = httpx.NotFound("文件夹")
 	errAssignmentNotFound = httpx.NotFound("分配记录")
 )

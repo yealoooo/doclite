@@ -12,17 +12,6 @@ import (
 // 修图和恢复旧版本（requirements 5.12）：POST files/{fid}/edit、files/{fid}/restore，snapshots、batch 的新字段，
 // 查重加"当前版本的原图"。
 
-// TestPermsImageEdit 是修图、恢复的菜单权限：image、files、scan、review 任一（内置角色都有 files、image），只有 catalog 的 403。
-func TestPermsImageEdit(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                admin manager scanner reviewer cataloger image files scan review catalog none
-	POST   /api/files/{fid}/edit      Y     Y       Y       Y        Y        Y     Y     Y    Y      -       -
-	POST   /api/files/{fid}/restore   Y     Y       Y       Y        Y        Y     Y     Y    Y      -       -
-	`)
-}
-
 const editOps = `{"engine":"doclite-client/1","settings":{"rotate":90}}`
 
 // editPage 发修图请求（expected_version_no、edit_ops、cover?、file）。
@@ -120,21 +109,12 @@ func TestImageEdit(t *testing.T) {
 	prefix := QueryValue[string](e.Env, `SELECT path_prefix FROM storage_profiles WHERE is_default`)
 	u := e.upload(e.box.ID, "u.tif") // 待分配
 
-	// 参数 400：版本号不是正整数、edit_ops 不是对象、没有 settings 对象、超过 32 KiB、有 jsonb 存不了的转义（\u0000、
-	// 不成对的代理项）、缺字段、顺序不对。
-	for _, bad := range [][2]string{{"0", editOps}, {"x", editOps}, {"1", `[1]`}, {"1", `{"engine":"x"}`},
-		{"1", `{"settings":[1]}`}, {"1", `{"settings":{"note":"` + strings.Repeat("x", 32<<10) + `"}}`},
-		{"1", `{"settings":{"note":"a\u0000"}}`}, {"1", `{"settings":{"note":"\ud800x"}}`}, {"1", `{"settings":{},"x":"\udc00"}`}} {
+	// 参数 400（逐项见单元测试 TestParseEditForm）：版本号不是正整数、edit_ops 超过 32 KiB（multipart 字段的上限）、字段顺序不对。
+	for _, bad := range [][2]string{{"0", editOps}, {"1", `{"settings":{"note":"` + strings.Repeat("x", 32<<10) + `"}}`}} {
 		editPage(e.scan, u.FileID, bad[0], bad[1], e.pngPage("bad"), nil).ExpectError(400, "invalid_input")
 	}
-	for _, parts := range [][]part{
-		{textPart("edit_ops", editOps), filePart("file", e.pngPage("p1"))},
-		{textPart("edit_ops", editOps), textPart("expected_version_no", "1"), filePart("file", e.pngPage("p2"))},
-		{textPart("expected_version_no", "1"), textPart("edit_ops", editOps)},
-	} {
-		body, ct := multipartBody(t, parts...)
-		e.scan.PostRaw("/api/files/"+u.FileID.String()+"/edit", ct, body).ExpectError(400, "invalid_input")
-	}
+	body, ct := multipartBody(t, textPart("edit_ops", editOps), textPart("expected_version_no", "1"), filePart("file", e.pngPage("p2")))
+	e.scan.PostRaw("/api/files/"+u.FileID.String()+"/edit", ct, body).ExpectError(400, "invalid_input")
 	// 文件不存在 404；版本号不对 409 conflict，在内容 400 之前（封面不合规也是 409）；版本号对了才查内容。
 	editPage(e.scan, uuid.New(), "1", editOps, e.pngPage("n"), nil).ExpectError(404, "not_found")
 	badCover := coverJPEG(t, 100, 100)
@@ -404,7 +384,7 @@ SELECT $1, '旧存储', endpoint, bucket, path_prefix, access_key, secret_key_en
 func TestImageEditSealed(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, "IL")
-	c := &catalogEnv{Env: e.Env, t: t, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
+	c := &catalogEnv{Env: e.Env, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
 		adminID: e.UserID(AdminUsername), admin: e.admin}
 	_, _, _, _, org := c.mkChain()
 	fa := mkdir(e.admin, e.p.RootFolderID, "件 A").ID

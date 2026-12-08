@@ -71,9 +71,9 @@ package storage
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -110,7 +110,7 @@ const (
 
 // MigrateOptions 是迁移执行的配置。零值用默认值。
 type MigrateOptions struct {
-	// TmpDir 是 TMP_DIR（复制原图的临时文件在 TmpDir/migrate/ 下）；为空时用系统临时目录下的 doclite。
+	// TmpDir 是 TMP_DIR（复制原图的临时文件在 TmpDir/migrate/ 下），app 组装时给。
 	TmpDir string
 	// Workers 是一个迁移任务里同时复制几个对象（默认 4）。
 	Workers int
@@ -129,11 +129,8 @@ type Migrator struct {
 	log  *slog.Logger
 }
 
-// NewMigrator 建 Migrator。app 里还要 Register(MigrateJobType, m.JobHandler())、OnStart(清临时目录)。
+// NewMigrator 建 Migrator。app 里还要 Register(MigrateJobType, m.JobHandler())、ClearDirOnStart(MigrateTmpDir(…))。
 func NewMigrator(svc *Service, executor *jobs.Executor, opts MigrateOptions, log *slog.Logger) *Migrator {
-	if opts.TmpDir == "" {
-		opts.TmpDir = filepath.Join(os.TempDir(), "doclite")
-	}
 	if opts.Workers <= 0 {
 		opts.Workers = defaultMigrateWorkers
 	}
@@ -143,36 +140,11 @@ func NewMigrator(svc *Service, executor *jobs.Executor, opts MigrateOptions, log
 	if opts.RetryBackoff <= 0 {
 		opts.RetryBackoff = defaultMigrateRetryBackoff
 	}
-	if log == nil {
-		log = slog.Default()
-	}
 	return &Migrator{svc: svc, jobs: executor, opts: opts, log: log}
 }
 
-// MigrateTmpDir 是迁移用的临时目录：TMP_DIR 下的 migrate/。
-func MigrateTmpDir(base string) string {
-	if base == "" {
-		base = filepath.Join(os.TempDir(), "doclite")
-	}
-	return filepath.Join(base, "migrate")
-}
-
-// SweepMigrateTmp 启动时删掉迁移临时目录里上次留下的文件（进程被杀时没删的）。执行器启动时调用。
-func SweepMigrateTmp(base string, log *slog.Logger) {
-	dir := MigrateTmpDir(base)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil && log != nil {
-			log.Warn("清理迁移临时目录失败", "path", filepath.Join(dir, e.Name()), "error", err)
-		}
-	}
-	if len(entries) > 0 && log != nil {
-		log.Info("清理了上次留下的迁移临时文件", "count", len(entries))
-	}
-}
+// MigrateTmpDir 是迁移用的临时目录：TMP_DIR 下的 migrate/（执行器启动时清上次留下的）。
+func MigrateTmpDir(base string) string { return filepath.Join(base, "migrate") }
 
 // ---------------------------------------------------------------------------
 // 类型
@@ -355,7 +327,13 @@ func (m *Migrator) Start(ctx context.Context, operatorID, sourceID, targetID uui
 		p := &migratePayload{PayloadVersion: migratePayloadVersion, SourceProfileID: sourceID, TargetProfileID: targetID,
 			SourceProfileName: src.ProfileName, TargetProfileName: dst.ProfileName,
 			State: migrateState{Total: total, AuditMark: mark, Failures: []MigrationFailure{}}}
-		if err := insertMigrationJob(ctx, tx, jobID, p, total, migrateMaxAttempts, operatorID); err != nil {
+		raw, err := json.Marshal(p)
+		if err != nil {
+			return err
+		}
+		// 优先级 -1：和导出一起排队时导出先领。
+		if err := jobs.Enqueue(ctx, tx, jobs.NewJob{ID: jobID, Type: MigrateJobType, Payload: raw, Priority: -1,
+			MaxAttempts: migrateMaxAttempts, ProgressTotal: total, CreatedBy: operatorID}); err != nil {
 			return err
 		}
 		return audit.Write(ctx, tx, audit.Entry{OperatorID: audit.Operator(operatorID), TargetType: audit.TargetStorageProfile,
@@ -440,8 +418,7 @@ func (m *Migrator) Cancel(ctx context.Context, operatorID, sourceID uuid.UUID) (
 			return nil
 		}
 		// 排队中（没人在执行；含失败后等待重试的）：直接取消，最后的断点和结束的审计也在这里写。
-		if _, err := tx.Exec(ctx, `UPDATE background_jobs SET status = 'canceled', finished_at = now(), runner_id = NULL WHERE id = $1`,
-			jobID); err != nil {
+		if err := jobs.CancelQueued(ctx, tx, jobID); err != nil {
 			return err
 		}
 		if err := closeState(ctx, tx, jobID, p); err != nil {

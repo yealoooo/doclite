@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"sync"
 	"time"
@@ -76,45 +75,38 @@ type AutoDeps struct {
 	Files   *file.Service
 	Reviews *review.Service
 	Imaging *imaging.Service
-	// TmpDir 是 TMP_DIR：原图取到 TmpDir/imageflow 下，用完就删（执行器启动时清上次留下的，[Auto.SweepTmp]）。
+	// TmpDir 是 TMP_DIR：原图取到 TmpDir/imageflow 下（[TmpDir]），用完就删（执行器启动时清上次留下的）。
 	TmpDir string
 	Log    *slog.Logger
 }
 
-// NewAuto 建 Auto。app 里还要 Files.SetAutoFlow(auto)、Register(JobType, auto.JobHandler())、OnStart(auto.SweepTmp)。
+// NewAuto 建 Auto。app 里还要 Files.SetAutoFlow(auto)、Register(JobType, auto.JobHandler())、ClearDirOnStart(TmpDir(…))。
 func NewAuto(d AutoDeps) *Auto {
-	log := d.Log
-	if log == nil {
-		log = slog.Default()
-	}
-	tmp := d.TmpDir
-	if tmp == "" {
-		tmp = filepath.Join(os.TempDir(), "doclite") // 同上传的默认
-	}
 	return &Auto{pool: d.Pool, bus: d.Bus, jobs: d.Jobs, storage: d.Storage, files: d.Files, reviews: d.Reviews,
-		imaging: d.Imaging, tmpDir: filepath.Join(tmp, "imageflow"), log: log}
+		imaging: d.Imaging, tmpDir: TmpDir(d.TmpDir), log: d.Log}
 }
 
-// Enqueue 在上传、重扫入库的事务里：页所在文件夹生效的流程不为空时记处理记录、建后台任务，返回 true。
+// TmpDir 是处理流程取原图的临时目录：TMP_DIR 下的 imageflow/。
+func TmpDir(base string) string { return filepath.Join(base, "imageflow") }
+
+// Enqueue 在上传、重扫入库的事务里：页所在文件夹生效的流程不为空时记处理记录、建后台任务 image_flow（payload {run_id}），
+// 返回 true。
 func (a *Auto) Enqueue(ctx context.Context, tx pgx.Tx, v file.NewVersion) (bool, error) {
-	return enqueueRun(ctx, tx, db.NewID(), db.NewID(), v)
+	runID := db.NewID()
+	ok, err := insertRun(ctx, tx, runID, v)
+	if err != nil || !ok {
+		return false, err
+	}
+	raw, err := json.Marshal(payload{RunID: runID})
+	if err != nil {
+		return false, err
+	}
+	return true, jobs.Enqueue(ctx, tx, jobs.NewJob{ID: db.NewID(), ProjectID: &v.ProjectID, Type: JobType, Payload: raw,
+		Priority: jobPriority, MaxAttempts: jobMaxAttempts, CreatedBy: v.CreatedBy})
 }
 
 // Wake 叫醒后台任务执行器（建了任务的事务提交之后）。
 func (a *Auto) Wake() { a.jobs.Wake() }
-
-// SweepTmp 清上次留下的临时原图（执行器启动时）。
-func (a *Auto) SweepTmp() {
-	entries, err := os.ReadDir(a.tmpDir)
-	if err != nil {
-		return
-	}
-	for _, e := range entries {
-		if err := os.RemoveAll(filepath.Join(a.tmpDir, e.Name())); err != nil {
-			a.log.Warn("清理处理流程的临时目录失败", "path", filepath.Join(a.tmpDir, e.Name()), "error", err)
-		}
-	}
-}
 
 // JobHandler 是在执行器里的 Handler（app 里 Register(JobType, …)）。
 func (a *Auto) JobHandler() jobs.Handler { return &runner{a: a} }

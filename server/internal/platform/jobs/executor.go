@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -50,9 +51,6 @@ type session struct {
 
 // New 建执行器（还不启动）。
 func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) *Executor {
-	if log == nil {
-		log = slog.Default()
-	}
 	host, _ := os.Hostname()
 	return &Executor{
 		pool:     pool,
@@ -80,6 +78,25 @@ func (e *Executor) OnStart(fn func()) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.onStart = append(e.onStart, fn)
+}
+
+// ClearDirOnStart 让执行器启动时（领取之前）清空 dir 里的东西：后台任务的临时目录里进程被杀时没删的文件。单个 server 进程
+// （硬性规则 16），启动时没有别的执行在用它们。
+func (e *Executor) ClearDirOnStart(dir string) {
+	e.OnStart(func() {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			return
+		}
+		for _, d := range entries {
+			if err := os.RemoveAll(filepath.Join(dir, d.Name())); err != nil {
+				e.log.Warn("后台任务：清理临时目录失败", "path", filepath.Join(dir, d.Name()), "error", err)
+			}
+		}
+		if len(entries) > 0 {
+			e.log.Info("后台任务：清理了上次留下的临时文件", "dir", dir, "count", len(entries))
+		}
+	})
 }
 
 // Enabled：Concurrency 大于 0（这个进程要执行后台任务）。

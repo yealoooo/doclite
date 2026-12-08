@@ -1,6 +1,7 @@
 package apitest
 
 import (
+	"net/http"
 	"slices"
 	"testing"
 
@@ -9,13 +10,27 @@ import (
 
 // 归类的测试共用的：文件日志、409 file_cataloged 的错误体、事件里的 id。
 
-// fileLog 是 file_logs 的一行。
+// fileLog 是文件日志的一条。
 type fileLog struct {
-	Action string
-	Detail map[string]any
+	Action string         `json:"action"`
+	Detail map[string]any `json:"detail"`
 }
 
+// fileLogs 是文件的日志，旧的在前：经文件日志接口（管理员看）；文件已删除时接口 404，只能直接查表。
 func fileLogs(e *Env, fileID uuid.UUID) []fileLog {
+	e.t.Helper()
+	res := e.Admin().Get("/api/files/" + fileID.String() + "/logs")
+	if res.Status == http.StatusNotFound {
+		return deletedFileLogs(e, fileID)
+	}
+	logs := Decode[struct {
+		Logs []fileLog `json:"logs"`
+	}](res.Expect(http.StatusOK)).Logs
+	slices.Reverse(logs)
+	return logs
+}
+
+func deletedFileLogs(e *Env, fileID uuid.UUID) []fileLog {
 	e.t.Helper()
 	rows, err := e.Pool.Query(e.t.Context(), `SELECT action, detail FROM file_logs WHERE file_id = $1 ORDER BY id`, fileID)
 	if err != nil {

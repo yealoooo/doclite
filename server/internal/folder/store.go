@@ -17,9 +17,8 @@ import (
 //
 // 跨模块的读（只读）：projects（是否已删除）、file_snapshots（当前版本号）、archive_item_files、archive_items（是否
 // 已归类、条目是否修改中）。封存检查和文件夹的归档信息经 catalog 的包级函数（SealedCheck、FolderArchives）。
-// 跨模块的写（例外）：删除文件时把进行中的分配（file_reviews 里 open 的行）改成 cancelled——删除必须在同一个事务里
-// 取消分配（requirements 5.5、5.8），而 internal/review 引用本包，这里不能反过来调它。files、file_snapshots、file_logs
-// 经 internal/file 的包级函数写。
+// files、file_snapshots、file_logs 经 internal/file 的包级函数写；删除文件时取消进行中的分配经 Service.cancelAssignments
+// （review.CancelOpenAssignments，组装时传进来）。
 
 // folderRow 是 folders 的一行。
 type folderRow struct {
@@ -310,15 +309,6 @@ func scanDeleted(rows interface {
 		out = append(out, d)
 	}
 	return out, rows.Err()
-}
-
-// cancelOpenReviews 把这些文件进行中的分配改成 cancelled（跨模块的写，见文件开头）。
-func cancelOpenReviews(ctx context.Context, q db.Querier, fileIDs []uuid.UUID) error {
-	if len(fileIDs) == 0 {
-		return nil
-	}
-	_, err := q.Exec(ctx, `UPDATE file_reviews SET status = 'cancelled' WHERE status = 'open' AND file_id = ANY($1)`, fileIDs)
-	return err
 }
 
 // folderFileRow 是 folder_files 的一行（界面上的"文件"）。

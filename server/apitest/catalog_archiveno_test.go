@@ -66,7 +66,7 @@ func TestArchiveNoGeneration(t *testing.T) {
 	if d.CategoryID != rsc.ID || d.ItemNo != 1 || str(d.ArchiveNo) != prefix+"RSC-0001" {
 		t.Fatalf("移动：%+v", d)
 	}
-	mv := QueryValue[map[string]any](c.Env, `SELECT detail FROM audit_logs WHERE target_id = $1 AND action = 'move'`, d.ID)
+	mv := c.Env.auditDetail("move", d.ID)
 	if mv["after"].(map[string]any)["category_path"] != "AN 项目/全宗/文书/2025 年/永久/人事处" || mv["before"].(map[string]any)["item_no"] != float64(7) {
 		t.Fatalf("move 审计：%v", mv)
 	}
@@ -85,7 +85,7 @@ func TestArchiveNoGeneration(t *testing.T) {
 	if a2 := c.item(a.ID); str(a2.ArchiveNo) != prefix+"BG2-0001" || a2.RowVersion != 2 {
 		t.Fatalf("改编码后：%s v%d", str(a2.ArchiveNo), a2.RowVersion)
 	}
-	rn := QueryValue[map[string]any](c.Env, `SELECT detail FROM audit_logs WHERE target_id = $1 AND action = 'renumber'`, a.ID)
+	rn := c.Env.auditDetail("renumber", a.ID)
 	if rn["cause"].(map[string]any)["category_id"] != org.ID.String() || rn["before"].(map[string]any)["archive_no"] != prefix+"BGS-0001" {
 		t.Fatalf("renumber 审计：%v", rn)
 	}
@@ -145,7 +145,7 @@ func TestArchiveNoConflict(t *testing.T) {
 		*b.ArchiveNoReason.ConflictCategoryID != org.ID || *b.ArchiveNoReason.ConflictItemNo != 1 {
 		t.Fatalf("撞号：A %s，B %+v", str(a.ArchiveNo), b.ArchiveNoReason)
 	}
-	cr := QueryValue[map[string]any](c.Env, `SELECT detail FROM audit_logs WHERE target_id = $1 AND action = 'archive'`, b.ID)
+	cr := c.Env.auditDetail("archive", b.ID)
 	if cr["after"].(map[string]any)["archive_no_conflict"].(map[string]any)["item_id"] != a.ID.String() {
 		t.Fatalf("archive 审计：%v", cr)
 	}

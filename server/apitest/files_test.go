@@ -20,20 +20,6 @@ import (
 	"doclite/server/internal/file"
 )
 
-// TestPermsFiles 是上传、预检、图片信息、快照、日志的菜单权限。
-func TestPermsFiles(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	CheckPerms(t, env, `
-	                                          admin  manager  scanner  reviewer  cataloger  scan  files  review_assign  none
-	POST   /api/folders/{id}/files              Y      Y        Y        Y         Y         Y     Y        -           -
-	POST   /api/folders/{id}/files:check        Y      Y        Y        Y         Y         Y     Y        -           -
-	POST   /api/files/batch                     Y      Y        Y        Y         Y         Y     Y        Y           Y
-	GET    /api/files/{fid}/snapshots           Y      Y        Y        Y         Y         Y     Y        Y           Y
-	GET    /api/files/{fid}/logs                Y      Y        Y        Y         Y         -     Y        -           -
-	`)
-}
-
 func shaHex(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
@@ -401,9 +387,11 @@ func TestUploadIdleTimeout(t *testing.T) {
 	p := env.CreateProject("UI")
 	body, ct := multipartBody(t, textPart("file_name", "a.jpg"), filePart("file", sampleBytes(t, "jpeg-progressive.jpg")))
 	pr, pw := io.Pipe()
+	stop := make(chan struct{})
+	t.Cleanup(func() { close(stop) })
 	go func() {
-		_, _ = pw.Write(body[:len(body)/2]) // 发一半就停住
-		time.Sleep(3 * time.Second)
+		_, _ = pw.Write(body[:len(body)/2]) // 发一半就停住，到测试结束
+		<-stop
 		pw.Close()
 	}()
 	req, _ := http.NewRequest("POST", admin.base+"/api/folders/"+p.RootFolderID.String()+"/files", pr)

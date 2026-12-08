@@ -38,14 +38,14 @@ import (
 //
 // scan 或 files：
 //
-//	POST /api/files/{fid}/rescan                           multipart（同上传）→ 201 RescanResponse
+//	POST /api/files/{fid}/rescan                           multipart（同上传）→ 201 VersionResponse
 //	GET  /api/projects/{pid}/rescans?folder_id=&limit=&cursor= → 200 RescanList
 //
 // image、files、scan、review 任一（修图，edit.go）：
 //
 //	POST /api/files/{fid}/edit                             multipart（expected_version_no、edit_ops、content_sha256?、
-//	                                                       cover?、file）→ 201 RescanResponse
-//	POST /api/files/{fid}/restore                          {snapshot_id, expected_version_no} → 201 RescanResponse
+//	                                                       cover?、file）→ 201 VersionResponse
+//	POST /api/files/{fid}/restore                          {snapshot_id, expected_version_no} → 201 VersionResponse
 //
 // 能进项目即可：
 //
@@ -81,11 +81,11 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	r.Handle("GET /api/files/{fid}/reviews", g.InProject(either, h.fileProject), h.fileReviews)
 
 	// 重扫：最外层是 UploadBody（出错时先读完请求体、空闲超时），鉴权和项目授权的错误也会先读完再返回。
-	r.Handle("POST /api/files/{fid}/rescan", httpx.Chain(h.svc.files.UploadBody(), g.InProject(scanOrFiles, h.fileProject)), h.rescan)
+	r.Handle("POST /api/files/{fid}/rescan", g.InProject(scanOrFiles, h.fileProject).WrappedBy(h.svc.files.UploadBody()), h.rescan)
 	r.Handle("GET /api/projects/{pid}/rescans", g.InProject(scanOrFiles, pid), h.rescans)
 
 	// 修图：同重扫，最外层是 UploadBody。
-	r.Handle("POST /api/files/{fid}/edit", httpx.Chain(h.svc.files.UploadBody(), g.InProject(editors, h.fileProject)), h.edit)
+	r.Handle("POST /api/files/{fid}/edit", g.InProject(editors, h.fileProject).WrappedBy(h.svc.files.UploadBody()), h.edit)
 	r.Handle("POST /api/files/{fid}/restore", g.InProject(editors, h.fileProject), h.restore)
 
 	r.Handle("GET /api/projects/{pid}/review-settings", g.InProject(g.Login(), pid), h.settings)

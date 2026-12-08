@@ -162,17 +162,6 @@ func countSnapshots(ctx context.Context, q db.Querier, profileID uuid.UUID) (int
 	return n, err
 }
 
-// insertMigrationJob 建迁移任务的 job 行（排队；优先级 -1：和导出一起排队时导出先领）。
-func insertMigrationJob(ctx context.Context, q db.Querier, id uuid.UUID, p *migratePayload, total, maxAttempts int, createdBy uuid.UUID) error {
-	raw, err := json.Marshal(p)
-	if err != nil {
-		return err
-	}
-	_, err = q.Exec(ctx, `INSERT INTO background_jobs (id, job_type, payload, status, priority, max_attempts, progress_total, created_by)
-VALUES ($1, $2, $3, 'queued', -1, $4, $5, $6)`, id, MigrateJobType, string(raw), maxAttempts, total, createdBy)
-	return err
-}
-
 // setPayloadKey 改 payload 里的一个键（state 或 cancel），不动别的键。
 func setPayloadKey(ctx context.Context, q db.Querier, jobID uuid.UUID, key string, v any) error {
 	raw, err := json.Marshal(v)
@@ -246,24 +235,33 @@ type movedSnapshot struct {
 	NewCover  *string
 }
 
-// moveObject 把源存储里引用 key、内容记录和核对过的一致（sha256、大小）的快照改到目标存储的 newKey，封面按 covers
-// （旧 → 新，nil 表示没有封面）改。封面不在 covers 里、或者记的 sha256、大小不一样的快照不改（调用方随后用 countAt
-// 发现、回滚重来，再不行记 inconsistent）。
-func moveObject(ctx context.Context, tx pgx.Tx, sourceID uuid.UUID, key string, targetID uuid.UUID, newKey string,
-	sha []byte, size int64, oldCovers, newCovers []*string) ([]movedSnapshot, error) {
+// objectMove 是一个对象从源存储的 key 换到目标存储的 newKey：核对过的内容（sha256、大小），封面按 oldCovers[i] →
+// newCovers[i] 换（nil 表示没有封面）。
+type objectMove struct {
+	sourceID, targetID   uuid.UUID
+	key, newKey          string
+	sha                  []byte
+	size                 int64
+	oldCovers, newCovers []*string
+}
+
+// moveObject 把源存储里引用 m.key、内容记录和核对过的一致（sha256、大小）的快照改到目标存储的 m.newKey，封面按
+// oldCovers → newCovers 改。封面不在里面、或者记的 sha256、大小不一样的快照不改（调用方随后用 countAt 发现、回滚重来，
+// 再不行记 inconsistent）。
+func moveObject(ctx context.Context, tx pgx.Tx, m objectMove) ([]movedSnapshot, error) {
 	rows, err := tx.Query(ctx, `UPDATE file_snapshots s SET storage_profile_id = $3, storage_key = $4, cover_key = m.new_cover
 FROM unnest($5::text[], $6::text[]) AS m(old_cover, new_cover)
 WHERE s.storage_profile_id = $1 AND s.storage_key = $2 AND s.content_sha256 = $7 AND s.file_size = $8
   AND s.cover_key IS NOT DISTINCT FROM m.old_cover
-RETURNING s.id, s.file_id, s.version_no, m.old_cover, m.new_cover`, sourceID, key, targetID, newKey, oldCovers, newCovers,
-		sha, size)
+RETURNING s.id, s.file_id, s.version_no, m.old_cover, m.new_cover`, m.sourceID, m.key, m.targetID, m.newKey, m.oldCovers,
+		m.newCovers, m.sha, m.size)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (movedSnapshot, error) {
-		var m movedSnapshot
-		err := r.Scan(&m.ID, &m.FileID, &m.VersionNo, &m.OldCover, &m.NewCover)
-		return m, err
+		var ms movedSnapshot
+		err := r.Scan(&ms.ID, &ms.FileID, &ms.VersionNo, &ms.OldCover, &ms.NewCover)
+		return ms, err
 	})
 }
 
@@ -276,6 +274,8 @@ func countAt(ctx context.Context, q db.Querier, profileID uuid.UUID, key string)
 
 // auditMoved 给改了位置的每个快照写一条审计（target_type file_snapshot、action storage_migrate；project_id 是文件所在
 // 的项目；detail 带 job_id、file_id、version_no、文件现在的名字，和改前改后的存储（id、名字）、key、封面 key）。
+// 这里直接写 audit_logs、不走 audit.Write：一个对象可能被成千上万个快照共用，一条集合 INSERT 带着项目和文件名一起写，
+// 逐条调 audit.Write 要先把每个快照的项目、文件名查回来再一条条插。
 func auditMoved(ctx context.Context, tx pgx.Tx, jobID uuid.UUID, operator *uuid.UUID, src, dst *row, key, newKey string,
 	moved []movedSnapshot) error {
 	ids := make([]uuid.UUID, len(moved))

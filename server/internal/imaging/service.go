@@ -48,7 +48,7 @@ type Options struct {
 	// 测试里改短。
 	WriteIdle time.Duration
 	// Layout 只给测试用（nil：版面模型）：装上它就不加载版面模型，印章、照片检测直接调它，能力查询报能用（model 照样写版面模型的
-	// 名字）。API 测试用假的检测器测检测接口"找到了"的响应、数跑了几次，不用 130 MB 的模型。
+	// 名字）。接口的测试用假的检测器测检测接口"找到了"的响应、数跑了几次，不用 130 MB 的模型。
 	Layout imageedit.LayoutDetector
 }
 
@@ -142,11 +142,8 @@ type Service struct {
 	layoutMu sync.Mutex
 }
 
-// NewService 建 service（不加载：[Service.Start] 在后台加载，app 建好就调）。log 可为 nil。
+// NewService 建 service（不加载：[Service.Start] 在后台加载，app 建好就调）。
 func NewService(opts Options, log *slog.Logger) *Service {
-	if log == nil {
-		log = slog.New(slog.DiscardHandler)
-	}
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = max(1, runtime.NumCPU()/2)
 	}

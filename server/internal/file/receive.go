@@ -210,7 +210,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(valu
 		}
 		switch name {
 		case "file_name":
-			v, err := readText(part, name, lead[idx].max())
+			v, err := ReadText(part, name, lead[idx].max(), nil)
 			if err != nil {
 				return nil, err
 			}
@@ -219,7 +219,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(valu
 			}
 			u.FileName = v
 		case "content_sha256":
-			v, err := readText(part, name, maxTextBytes)
+			v, err := ReadText(part, name, maxTextBytes, nil)
 			if err != nil {
 				return nil, err
 			}
@@ -247,7 +247,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(valu
 				return nil, httpx.Invalid("file 后面不能再有字段：%s", hint)
 			}
 		default: // lead 里的别的字段
-			v, err := readText(part, name, lead[idx].max())
+			v, err := ReadText(part, name, lead[idx].max(), nil)
 			if err != nil {
 				return nil, err
 			}
@@ -345,17 +345,18 @@ func (s *Service) spool(u *Upload, part io.Reader) error {
 	return nil
 }
 
-// readText 读 multipart 的一个文本字段（≤ max 字节、UTF-8；name 是字段名，写进错误里）。
-func readText(part io.Reader, name string, max int) (string, error) {
+// ReadText 读 multipart 的一个文本字段（≤ max 字节、UTF-8；name 是字段名，写进错误里）。太长、不是 UTF-8 是 400
+// invalid_input，details 不为 nil 时带上（图像接口带 {field}）；读请求体出错按 [BodyError]。上传和图像接口共用。
+func ReadText(part io.Reader, name string, max int, details any) (string, error) {
 	data, err := io.ReadAll(io.LimitReader(part, int64(max)+1))
 	if err != nil {
 		return "", BodyError(err)
 	}
 	if len(data) > max {
-		return "", httpx.Invalid("字段 %s 太长（上限 %s）", name, HumanBytes(int64(max)))
+		return "", httpx.Invalid("字段 %s 太长（上限 %s）", name, HumanBytes(int64(max))).WithDetails(details)
 	}
 	if !utf8.Valid(data) {
-		return "", httpx.Invalid("字段 %s 不是 UTF-8 文本", name)
+		return "", httpx.Invalid("字段 %s 不是 UTF-8 文本", name).WithDetails(details)
 	}
 	return string(data), nil
 }
@@ -390,7 +391,7 @@ func indexOf(list []string, v string) int {
 	return -1
 }
 
-// UploadBody 是上传路由的中间件，套在访问控制外面（httpx.Chain(svc.UploadBody(), gate…)）：
+// UploadBody 是上传路由的中间件，套在访问控制外面（gate….WrappedBy(svc.UploadBody())）：
 //   - 请求体空闲超时：每次读之前把连接的读截止时间推到 60 秒之后，超时按 400 invalid_input；读完请求体时清掉；
 //   - 写响应之前先读掉剩余的请求体（最多 MAX_UPLOAD_BYTES + 2 MiB）：业务错误（包括鉴权、找不到文件夹）提前返回时，
 //     客户端还在发原图，不读完它看到的是"连接被重置"，而不是错误响应（requirements 5.6）。

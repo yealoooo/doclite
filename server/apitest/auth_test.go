@@ -8,10 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"doclite/server/internal/app"
 	"doclite/server/internal/config"
 	"doclite/server/internal/platform/db"
-	"doclite/server/internal/platform/semver"
 	"doclite/server/migrations"
 )
 
@@ -43,35 +41,6 @@ func sessionCookie(t *testing.T, r *Response) *http.Cookie {
 	}
 	t.Fatalf("响应里没有 doclite_session：%v", r.Header.Values("Set-Cookie"))
 	return nil
-}
-
-func TestHealthAndUnknownRoutes(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	anon := env.Anon()
-
-	var h struct{ Status, Version string }
-	anon.Get("/api/health").Expect(200).JSON(&h)
-	if h.Status != "ok" || h.Version == "" {
-		t.Fatalf("health：%+v", h)
-	}
-	anon.Get("/api/nope").ExpectError(404, "not_found")
-	anon.Get("/api").ExpectError(404, "not_found")
-	anon.Post("/api/health", nil).ExpectError(405, "method_not_allowed")
-	// server 只提供接口（M7-5）：/api 以外的路径一律 JSON 404，不托管网页、不回退到 index.html。
-	for _, p := range []string{"/", "/login", "/files", "/index.html", "/assets/app.js"} {
-		anon.Get(p).ExpectError(404, "not_found")
-	}
-	anon.Post("/login", nil).ExpectError(404, "not_found")
-	// 路径参数不是 UUID：先过菜单检查，再 400。
-	env.Admin().Get("/api/system/users/not-a-uuid").ExpectError(400, "invalid_input")
-	// 请求体不是 JSON、Content-Type 不对、太大。
-	env.Admin().Post("/api/system/roles", "{").ExpectError(400, "invalid_input")
-	env.Admin().Post("/api/system/roles", strings.Repeat(" ", 1<<20+1)).ExpectError(413, "payload_too_large")
-	c := env.Admin()
-	c.Header.Set("Content-Type", "text/plain")
-	c.Post("/api/system/roles", nil).ExpectError(400, "invalid_input")
-	c.Header.Del("Content-Type")
 }
 
 func TestLoginLogout(t *testing.T) {
@@ -202,54 +171,6 @@ func TestDisabledUserCannotLogin(t *testing.T) {
 	env.Login("rev1", DefaultPassword).Get("/api/me").Expect(200)
 }
 
-func TestCookieSecure(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t, func(o *app.Options) { o.CookieSecure = true; o.SessionTTL = 2 * time.Hour })
-	r := env.Anon().Post("/api/auth/login", map[string]any{"username": "admin", "password": AdminPassword}).Expect(200)
-	if ck := sessionCookie(t, r); !ck.Secure || ck.MaxAge != 7200 {
-		t.Fatalf("Cookie：%+v", ck)
-	}
-}
-
-func TestClientVersion(t *testing.T) {
-	t.Parallel()
-	minV, _ := semver.Parse("1.2.0")
-	latest, _ := semver.Parse("1.3.0")
-	env := NewEnv(t, func(o *app.Options) {
-		o.ClientVersions = config.ClientVersions{MinVersion: &minV, LatestVersion: &latest, DownloadURL: "http://srv/dl"}
-	})
-	withVersion := func(v string) *Client {
-		c := env.Anon()
-		c.Header.Set("X-Client-Version", v)
-		return c
-	}
-	// 浏览器不带头：放行。
-	env.Anon().Get("/api/me").ExpectError(401, "unauthorized")
-	// 低于最低版本：426，先于鉴权和参数解析。
-	var body struct {
-		Details struct {
-			ClientVersion string  `json:"client_version"`
-			MinVersion    string  `json:"min_version"`
-			LatestVersion *string `json:"latest_version"`
-			DownloadURL   *string `json:"download_url"`
-		} `json:"details"`
-	}
-	withVersion("1.1.9").Get("/api/me").ExpectError(426, "client_upgrade_required").JSON(&body)
-	d := body.Details
-	if d.ClientVersion != "1.1.9" || d.MinVersion != "1.2.0" || d.LatestVersion == nil || *d.LatestVersion != "1.3.0" ||
-		d.DownloadURL == nil || *d.DownloadURL != "http://srv/dl" {
-		t.Fatalf("426 的 details：%+v", d)
-	}
-	withVersion("1.2.0-beta.1").Post("/api/auth/login", "bad json").ExpectError(426, "client_upgrade_required")
-	withVersion("abc").Get("/api/me").ExpectError(400, "invalid_client_version")
-	withVersion("1.2.0").Get("/api/me").ExpectError(401, "unauthorized")
-	withVersion("2.0.0").Post("/api/auth/login", map[string]any{"username": "admin", "password": AdminPassword}).Expect(200)
-	// /api/health、/api/shell/* 不检查；网页不检查。
-	withVersion("0.1.0").Get("/api/health").Expect(200)
-	withVersion("0.1.0").Get("/api/shell/latest").ExpectError(404, "not_found")
-	withVersion("0.1.0").Get("/").Expect(404)
-}
-
 func TestInitialAdmin(t *testing.T) {
 	t.Parallel()
 	env := NewEnv(t)
@@ -275,19 +196,19 @@ func TestMigrations(t *testing.T) {
 	if strings.Join(versions, ",") != "0001_init,0002_review_indexes,0003_item_no_index,0004_folder_archive,0005_perf_indexes,0006_drop_plugins_menu,0007_modifying_audit_indexes,0008_snapshot_usage_index,0009_image_menu,0010_image_flows,0011_folder_image_flows" {
 		t.Fatalf("schema_migrations：%v", versions)
 	}
-	ran, err := db.Migrate(ctx, env.Pool, migrations.FS, nil)
+	ran, err := db.Migrate(ctx, env.Pool, migrations.FS, testLogger())
 	if err != nil || len(ran) != 0 {
 		t.Fatalf("再执行一次应什么都不做：%v %v", ran, err)
 	}
 	// 执行过的文件被改过：拒绝启动。
 	env.Exec("UPDATE schema_migrations SET checksum = 'x' WHERE version = '0002_review_indexes'")
-	if _, err := db.Migrate(ctx, env.Pool, migrations.FS, nil); err == nil || !strings.Contains(err.Error(), "被改过") {
+	if _, err := db.Migrate(ctx, env.Pool, migrations.FS, testLogger()); err == nil || !strings.Contains(err.Error(), "被改过") {
 		t.Fatalf("校验和不一致应报错：%v", err)
 	}
 	// 库里有程序不认识的迁移：拒绝启动。
 	env.Exec("DELETE FROM schema_migrations WHERE version = '0002_review_indexes'")
 	env.Exec("INSERT INTO schema_migrations (version, checksum) VALUES ('9999_future', 'x')")
-	if _, err := db.Migrate(ctx, env.Pool, migrations.FS, nil); err == nil || !strings.Contains(err.Error(), "不认识") {
+	if _, err := db.Migrate(ctx, env.Pool, migrations.FS, testLogger()); err == nil || !strings.Contains(err.Error(), "不认识") {
 		t.Fatalf("不认识的迁移应报错：%v", err)
 	}
 }

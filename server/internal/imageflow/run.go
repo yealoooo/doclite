@@ -285,18 +285,18 @@ func (a *Auto) save(ctx context.Context, job *jobs.Job, st *runState, res *resul
 		return a.finish(ctx, job, st, RunSkipped, nil, why)
 	case errors.Is(err, jobs.ErrLost):
 		return err
-	}
-	e, ok := httpx.AsError(err)
-	switch {
-	case !ok, e.Status >= http.StatusInternalServerError,
-		e.Status == http.StatusConflict && e.Code == storage.CodeStorageChanged:
-		return jobs.Retry(err)
-	case e.Status == http.StatusNotFound:
+	case errors.Is(err, review.ErrFileGone):
 		return a.finish(ctx, job, st, RunSkipped, nil, whyGone)
-	case e.Status == http.StatusConflict && e.Code == httpx.CodeConflict:
+	case errors.Is(err, review.ErrVersionChanged):
 		return a.finish(ctx, job, st, RunSkipped, nil, whyChanged)
+	case errors.Is(err, storage.ErrStorageChanged):
+		return jobs.Retry(err)
 	}
-	return errors.New("存新版本失败：" + e.Message)
+	// 其余的：写库、S3 出错（不是接口错误或 5xx）重试；参数之类的接口错误重试也没用，直接失败。
+	if e, ok := httpx.AsError(err); ok && e.Status < http.StatusInternalServerError {
+		return errors.New("存新版本失败：" + e.Message)
+	}
+	return jobs.Retry(err)
 }
 
 // finish 在一个事务里把任务记完、处理记录改成 status（不存新版本：unchanged、skipped；已经不是 queued 的不改），提交后发这一页的

@@ -19,6 +19,16 @@ import (
 // projects（settings、是否已删除）、users、user_roles、role_menus、roles、project_members、project_roles（审核人能不能审）。
 // folder_files 的审核状态、轮次经 folder.Service 写；files 行的锁、文件日志、快照经 internal/file 的包级函数。
 
+// CancelOpenAssignments 在调用方的事务里把这些文件进行中的分配（open）改成 cancelled：删除文件时用（requirements 5.5、
+// 5.8，必须和删除在同一个事务里）。folder 引用不了本包（本包引用 folder），由 app 组装时把这个函数交给 folder.NewService。
+func CancelOpenAssignments(ctx context.Context, q db.Querier, fileIDs []uuid.UUID) error {
+	if len(fileIDs) == 0 {
+		return nil
+	}
+	_, err := q.Exec(ctx, `UPDATE file_reviews SET status = 'cancelled' WHERE status = 'open' AND file_id = ANY($1)`, fileIDs)
+	return err
+}
+
 // fileState 是锁住 files 行之后重读的一个文件。
 type fileState struct {
 	FileID       uuid.UUID

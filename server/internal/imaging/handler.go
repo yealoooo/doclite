@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imageops"
@@ -41,8 +40,8 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	editors := g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview)
 	r.Handle("GET /api/imaging/capabilities", editors, h.capabilities)
 	// 检测、处理：同上传，最外层是 UploadBody（出错时先读完请求体、请求体空闲超时），鉴权的错误也会先读完再返回。
-	r.Handle("POST /api/imaging/detect", httpx.Chain(h.files.UploadBody(), editors), h.detect)
-	r.Handle("POST /api/imaging/process", httpx.Chain(h.files.UploadBody(), editors), h.process)
+	r.Handle("POST /api/imaging/detect", editors.WrappedBy(h.files.UploadBody()), h.detect)
+	r.Handle("POST /api/imaging/process", editors.WrappedBy(h.files.UploadBody()), h.process)
 }
 
 // capabilitiesWait 是能力查询最多等后台加载多久（启动后马上来的查询）。
@@ -242,7 +241,7 @@ func (h *Handler) receive(r *http.Request, f form, parse func(name, value string
 		}
 		next = idx + 1
 		if name != imageField {
-			v, err := readText(part, name, f.fields[idx].max)
+			v, err := file.ReadText(part, name, f.fields[idx].max, map[string]any{"field": name})
 			if err != nil {
 				return u, err
 			}
@@ -265,21 +264,6 @@ func (h *Handler) receive(r *http.Request, f form, parse func(name, value string
 	}
 	m := required(next, len(names))
 	return u, fieldError(m, "缺少字段 %s：%s", m, f.hint)
-}
-
-// readText 读一个文本字段（≤ max 字节、UTF-8；太长、不是 UTF-8 时 details.field 写字段名）。
-func readText(part io.Reader, name string, max int) (string, error) {
-	data, err := io.ReadAll(io.LimitReader(part, int64(max)+1))
-	if err != nil {
-		return "", file.BodyError(err)
-	}
-	if len(data) > max {
-		return "", fieldError(name, "字段 %s 太长（上限 %s）", name, file.HumanBytes(int64(max)))
-	}
-	if !utf8.Valid(data) {
-		return "", fieldError(name, "字段 %s 不是 UTF-8 文本", name)
-	}
-	return string(data), nil
 }
 
 // parseWhat 解析 what：逗号隔开（两边的空白不算，重复的算一次），都要在 Detectors 里，至少一项。不认识的列在 details.unknown

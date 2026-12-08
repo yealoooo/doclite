@@ -2,6 +2,7 @@ package apitest
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -38,8 +39,17 @@ type userPage struct {
 	PageSize int        `json:"page_size"`
 }
 
+// auditActions 是 targetID 的审计动作，旧的在前（经审计日志接口，最近 200 条里找）。
 func auditActions(env *Env, targetID uuid.UUID) []string {
-	return QueryValue[[]string](env, "SELECT coalesce(array_agg(action ORDER BY id), '{}') FROM audit_logs WHERE target_id = $1", targetID)
+	env.t.Helper()
+	out := []string{}
+	for _, l := range env.audits("", "") {
+		if l.TargetID == targetID {
+			out = append(out, l.Action)
+		}
+	}
+	slices.Reverse(out)
+	return out
 }
 
 func TestUsersCRUD(t *testing.T) {

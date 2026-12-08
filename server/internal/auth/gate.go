@@ -3,7 +3,10 @@ package auth
 import (
 	"context"
 	"net/http"
+	"slices"
 	"time"
+
+	"github.com/google/uuid"
 
 	"doclite/server/internal/platform/httpx"
 )
@@ -21,11 +24,25 @@ const SessionCookie = "doclite_session"
 // （requirements 第 4 节的检查顺序：菜单 403 → 项目 404/403 → 参数 400 → …）。
 // 项目授权（能不能进这个项目）用 [Gate.InProject] 套在菜单检查外面，见 project.go。
 type Gate struct {
-	svc *Service
+	svc   *Service
+	fixed *Principal // 只在 NewTestGate 建的 Gate 里有：不查会话，一律当作这个用户
 }
 
 // NewGate 建 Gate。
 func NewGate(svc *Service) *Gate { return &Gate{svc: svc} }
+
+// NewTestGate 建一个不查会话的 Gate：每个请求都当作 p 登录（菜单照样检查）。只给别的包的单元测试用 httptest 测
+// handler、不连库；InProject 要查库，不能用。
+func NewTestGate(p *Principal) *Gate { return &Gate{fixed: p} }
+
+// NewTestPrincipal 建测试用的登录用户，有 menus 这些菜单。
+func NewTestPrincipal(menus ...string) *Principal {
+	m := make(map[string]bool, len(menus))
+	for _, c := range menus {
+		m[c] = true
+	}
+	return &Principal{UserID: uuid.Must(uuid.NewV7()), Username: "test", DisplayName: "测试", menus: m}
+}
 
 type principalKey struct{}
 
@@ -36,45 +53,55 @@ func Current(ctx context.Context) *Principal {
 }
 
 // Public 不检查登录。
-func (g *Gate) Public() httpx.Middleware {
-	return func(next http.Handler) http.Handler { return next }
+func (g *Gate) Public() httpx.Access {
+	return httpx.Access{
+		Middleware: func(next http.Handler) http.Handler { return next },
+		Rule:       httpx.Rule{Public: true},
+	}
 }
 
 // Login 要求登录。
-func (g *Gate) Login() httpx.Middleware {
-	return g.require(nil)
+func (g *Gate) Login() httpx.Access {
+	return httpx.Access{Middleware: g.require(nil)}
 }
 
 // AnyMenu 要求有 codes 里的任意一个菜单。
-func (g *Gate) AnyMenu(codes ...string) httpx.Middleware {
+func (g *Gate) AnyMenu(codes ...string) httpx.Access {
 	if len(codes) == 0 {
 		panic("auth: AnyMenu 至少要一个菜单码")
 	}
-	return g.require(func(p *Principal) bool {
-		for _, c := range codes {
-			if p.HasMenu(c) {
-				return true
-			}
-		}
-		return false
-	})
+	return httpx.Access{Middleware: g.require(codes), Rule: httpx.Rule{Menus: codes}}
 }
 
-func (g *Gate) require(allowed func(*Principal) bool) httpx.Middleware {
+// require 认出当前用户（没登录 401），menus 不空时还要有其中一个菜单（否则 403）。
+func (g *Gate) require(menus []string) httpx.Middleware {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			p, err := g.svc.Authenticate(r.Context(), SessionToken(r))
+			p, err := g.authenticate(r)
 			if err != nil {
 				httpx.WriteError(w, r, err)
 				return
 			}
-			if allowed != nil && !allowed(p) {
+			if len(menus) > 0 && !slices.ContainsFunc(menus, p.HasMenu) {
 				httpx.WriteError(w, r, httpx.Forbidden())
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), principalKey{}, p)))
+			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
 		})
 	}
+}
+
+// authenticate 按会话 Cookie 认出当前用户；测试用的 Gate（[NewTestGate]）直接给固定的用户。
+func (g *Gate) authenticate(r *http.Request) (*Principal, error) {
+	if g.fixed != nil {
+		return g.fixed, nil
+	}
+	return g.svc.Authenticate(r.Context(), SessionToken(r))
+}
+
+// WithPrincipal 把登录的用户放进 context（Gate 用；别的包的单元测试也拿它造"已登录"的请求）。
+func WithPrincipal(ctx context.Context, p *Principal) context.Context {
+	return context.WithValue(ctx, principalKey{}, p)
 }
 
 // SessionToken 取请求 Cookie 里的会话令牌；没有时为空。

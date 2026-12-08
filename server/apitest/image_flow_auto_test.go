@@ -115,12 +115,10 @@ func newAutoEnv(t *testing.T, code string, opts ...func(*app.Options)) (e *revie
 // waitRuns 等到没有排队的处理记录（最多 2 分钟）。
 func waitRuns(t *testing.T, env *Env) {
 	t.Helper()
-	deadline := time.Now().Add(2 * time.Minute)
-	for QueryValue[int](env, `SELECT count(*) FROM image_flow_runs WHERE status = 'queued'`) > 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("等了 2 分钟，处理记录还在排队")
-		}
-		time.Sleep(200 * time.Millisecond)
+	if !eventually(t, 2*time.Minute, func() bool {
+		return QueryValue[int](env, `SELECT count(*) FROM image_flow_runs WHERE status = 'queued'`) == 0
+	}) {
+		t.Fatal("等了 2 分钟，处理记录还在排队")
 	}
 }
 
@@ -219,141 +217,161 @@ func TestImageFlowAuto(t *testing.T) {
 	start()
 	waitRuns(t, e.Env)
 
-	// a1：存成 v2（edit），右转 90° 之后是横的；edit_ops 同客户端另加 image_flow；有封面；日志带 image_flow，操作人是扫描员。
-	runs := e.runsOf(a1.FileID)
-	if len(runs) != 1 || runs[0].Status != "done" || runs[0].Result == nil || runs[0].Reason != nil {
-		t.Fatalf("a1 的处理记录：%+v", runs)
-	}
-	// 只记要人看的：没找到书脊阴影不记，文字增强做不了（模型用不了）记下、带原因。
-	m := runs[0].Missing
-	if len(m) != 1 || m[0].Type != "text_enhance" || m[0].Status != "unavailable" || m[0].Reason == "" {
-		t.Errorf("a1 没做的步骤：%+v", m)
-	}
-	var snapType string
-	var w, h int
-	var cover *string
-	var ops struct {
-		Engine   string          `json:"engine"`
-		Settings json.RawMessage `json:"settings"`
-		Steps    []missingStep   `json:"steps"`
-		Flow     struct {
-			FlowID   uuid.UUID `json:"flow_id"`
-			FlowName string    `json:"flow_name"`
-			RunID    uuid.UUID `json:"run_id"`
-		} `json:"image_flow"`
-	}
-	var createdBy uuid.UUID
-	var versionNo int
-	if err := e.Pool.QueryRow(t.Context(), `SELECT snapshot_type, version_no, width_px, height_px, cover_key, edit_ops, created_by
-FROM file_snapshots WHERE id = $1`, *runs[0].Result).Scan(&snapType, &versionNo, &w, &h, &cover, &ops, &createdBy); err != nil {
-		t.Fatal(err)
-	}
-	runID := QueryValue[uuid.UUID](e.Env, `SELECT id FROM image_flow_runs WHERE file_id = $1`, a1.FileID)
-	if snapType != "edit" || versionNo != 2 || w != 1754 || h != 1240 || cover == nil || createdBy != e.scanID ||
-		ops.Engine == "" || !strings.Contains(strings.ReplaceAll(string(ops.Settings), " ", ""), `"rotate":90`) || len(ops.Steps) != 3 ||
-		ops.Steps[0] != (missingStep{Type: "rotate", Status: "applied"}) || ops.Steps[1].Status != "nothing" ||
-		ops.Steps[2].Status != "unavailable" || ops.Flow.FlowID != f1.ID || ops.Flow.FlowName != "转正文字" || ops.Flow.RunID != runID {
-		t.Errorf("a1 的新版本：%s v%d %d×%d 封面 %v 操作人 %v edit_ops %+v %s", snapType, versionNo, w, h, cover, createdBy, ops, ops.Settings)
-	}
-	log := e.lastLog(a1.FileID, "edit")
-	if flow, _ := log["image_flow"].(map[string]any); flow["flow_name"] != "转正文字" || flow["flow_id"] != f1.ID.String() {
-		t.Errorf("a1 的日志：%v", log)
-	}
-	if op := QueryValue[uuid.UUID](e.Env, `SELECT operator_id FROM file_logs WHERE file_id = $1 AND action = 'edit'`, a1.FileID); op != e.scanID {
-		t.Errorf("a1 日志的操作人：%v", op)
-	}
-	if s, _ := e.status(a1.FileID); s != "unassigned" {
-		t.Errorf("a1 的审核状态：%s", s)
-	}
+	e.Step(t, "a1 存成新版本", func(t *testing.T) {
+		// a1：存成 v2（edit），右转 90° 之后是横的；edit_ops 同客户端另加 image_flow；有封面；日志带 image_flow，操作人是扫描员。
+		runs := e.runsOf(a1.FileID)
+		if len(runs) != 1 || runs[0].Status != "done" || runs[0].Result == nil || runs[0].Reason != nil {
+			t.Fatalf("a1 的处理记录：%+v", runs)
+		}
+		// 只记要人看的：没找到书脊阴影不记，文字增强做不了（模型用不了）记下、带原因。
+		m := runs[0].Missing
+		if len(m) != 1 || m[0].Type != "text_enhance" || m[0].Status != "unavailable" || m[0].Reason == "" {
+			t.Errorf("a1 没做的步骤：%+v", m)
+		}
+		var snapType string
+		var w, h int
+		var cover *string
+		var ops struct {
+			Engine   string          `json:"engine"`
+			Settings json.RawMessage `json:"settings"`
+			Steps    []missingStep   `json:"steps"`
+			Flow     struct {
+				FlowID   uuid.UUID `json:"flow_id"`
+				FlowName string    `json:"flow_name"`
+				RunID    uuid.UUID `json:"run_id"`
+			} `json:"image_flow"`
+		}
+		var createdBy uuid.UUID
+		var versionNo int
+		if err := e.Pool.QueryRow(t.Context(), `SELECT snapshot_type, version_no, width_px, height_px, cover_key, edit_ops, created_by
+	FROM file_snapshots WHERE id = $1`, *runs[0].Result).Scan(&snapType, &versionNo, &w, &h, &cover, &ops, &createdBy); err != nil {
+			t.Fatal(err)
+		}
+		runID := QueryValue[uuid.UUID](e.Env, `SELECT id FROM image_flow_runs WHERE file_id = $1`, a1.FileID)
+		if snapType != "edit" || versionNo != 2 || w != 1754 || h != 1240 || cover == nil || createdBy != e.scanID ||
+			ops.Engine == "" || !strings.Contains(strings.ReplaceAll(string(ops.Settings), " ", ""), `"rotate":90`) || len(ops.Steps) != 3 ||
+			ops.Steps[0] != (missingStep{Type: "rotate", Status: "applied"}) || ops.Steps[1].Status != "nothing" ||
+			ops.Steps[2].Status != "unavailable" || ops.Flow.FlowID != f1.ID || ops.Flow.FlowName != "转正文字" || ops.Flow.RunID != runID {
+			t.Errorf("a1 的新版本：%s v%d %d×%d 封面 %v 操作人 %v edit_ops %+v %s", snapType, versionNo, w, h, cover, createdBy, ops, ops.Settings)
+		}
+		log := e.lastLog(a1.FileID, "edit")
+		if flow, _ := log["image_flow"].(map[string]any); flow["flow_name"] != "转正文字" || flow["flow_id"] != f1.ID.String() {
+			t.Errorf("a1 的日志：%v", log)
+		}
+		if op := QueryValue[uuid.UUID](e.Env, `SELECT operator_id FROM file_logs WHERE file_id = $1 AND action = 'edit'`, a1.FileID); op != e.scanID {
+			t.Errorf("a1 日志的操作人：%v", op)
+		}
+		if s, _ := e.status(a1.FileID); s != "unassigned" {
+			t.Errorf("a1 的审核状态：%s", s)
+		}
+	})
 
-	// s1：跟上级（"自动"的流程），同样存成 v2。
-	if r := e.runsOf(s1.FileID); len(r) != 1 || r[0].Status != "done" || e.versionOf(s1.FileID) != 2 {
-		t.Errorf("s1：%+v v%d", r, e.versionOf(s1.FileID))
-	}
-	// n1（明确不自动处理）、o1（根文件夹没有设置）：没有处理记录。
-	for _, id := range []uuid.UUID{n1.FileID, o1.FileID} {
-		if r := e.runsOf(id); len(r) != 0 || e.versionOf(id) != 1 {
-			t.Errorf("不自动处理的页：%+v", r)
+	e.Step(t, "s1 跟上级", func(t *testing.T) {
+		// s1：跟上级（"自动"的流程），同样存成 v2。
+		if r := e.runsOf(s1.FileID); len(r) != 1 || r[0].Status != "done" || e.versionOf(s1.FileID) != 2 {
+			t.Errorf("s1：%+v v%d", r, e.versionOf(s1.FileID))
 		}
-	}
-	// p1、p2：一步都没做成、参数没变：不存新版本，记 unchanged。p1 方向已经是正的、没有书脊阴影：没有要人看的；p2（照片页）测不出
-	// 方向：记下 orient nothing。
-	if r := e.runsOf(p1.FileID); len(r) != 1 || r[0].Status != "unchanged" || r[0].Result != nil || len(r[0].Missing) != 0 ||
-		e.versionOf(p1.FileID) != 1 {
-		t.Errorf("p1：%+v v%d", r, e.versionOf(p1.FileID))
-	}
-	if r := e.runsOf(p2.FileID); len(r) != 1 || r[0].Status != "unchanged" || len(r[0].Missing) != 1 ||
-		r[0].Missing[0] != (missingStep{Type: "orient", Status: "nothing"}) || e.versionOf(p2.FileID) != 1 {
-		t.Errorf("p2：%+v v%d", r, e.versionOf(p2.FileID))
-	}
-	// 跳过的：已通过、中间修过、已驳回、流程删了。
-	for _, c := range []struct {
-		name string
-		id   uuid.UUID
-		why  string
-		v    int
-	}{
-		{"已通过", ap.FileID, "审核通过", 1},
-		{"中间修过", ed.FileID, "被改过", 2},
-		{"已驳回", rj.FileID, "驳回", 1},
-		{"流程删了", g1.FileID, "“变灰”已删除", 1},
-	} {
-		r := e.runsOf(c.id)
-		if len(r) != 1 || r[0].Status != "skipped" || r[0].Reason == nil || !strings.Contains(*r[0].Reason, c.why) ||
-			e.versionOf(c.id) != c.v {
-			t.Errorf("%s：%+v v%d", c.name, r, e.versionOf(c.id))
-		}
-	}
-	if n := QueryValue[int](e.Env, `SELECT count(*) FROM background_jobs WHERE job_type = 'image_flow' AND status <> 'done'`); n != 0 {
-		t.Errorf("还有 %d 个 image_flow 任务没完成", n)
-	}
+	})
 
-	// 重扫被驳回的那一页：新版本入库时建任务，处理后存成 v3。
-	data := unique(sampleBytes(t, "scans/scan-stamp.jpg"), "AUTO-rj-rescan")
-	rescan(e.scan, rj.FileID, "rj.jpg", data).Expect(http.StatusCreated)
-	waitRuns(t, e.Env)
-	if r := e.runsOf(rj.FileID); len(r) != 2 || r[1].Status != "done" || e.versionOf(rj.FileID) != 3 {
-		t.Errorf("重扫后：%+v v%d", r, e.versionOf(rj.FileID))
-	}
+	e.Step(t, "不处理的没有记录", func(t *testing.T) {
+		// n1（明确不自动处理）、o1（根文件夹没有设置）：没有处理记录。
+		for _, id := range []uuid.UUID{n1.FileID, o1.FileID} {
+			if r := e.runsOf(id); len(r) != 0 || e.versionOf(id) != 1 {
+				t.Errorf("不自动处理的页：%+v", r)
+			}
+		}
+	})
 
-	// 结果：文件夹里直接放着的页各自最近的一条；items 只列有没做的步骤、跳过、失败的。
-	res := folderRuns(e.rv1, auto.ID)
-	if res.Flow == nil || res.Flow.FlowID != f1.ID || res.Flow.FlowName != "转正文字" || res.Flow.FromFolderID != auto.ID {
-		t.Errorf("自动 的 flow：%+v", res.Flow)
-	}
-	c := res.Counts
-	if c.Queued != 0 || c.Done != 2 || c.Unchanged != 0 || c.Missing != 2 || c.Skipped != 2 || c.Failed != 0 || len(res.Items) != 4 {
-		t.Errorf("自动 的统计：%+v %d 项", c, len(res.Items))
-	}
-	for _, it := range res.Items {
-		if it.FinishedAt == nil || (it.Status == "skipped") != (it.Reason != nil) {
-			t.Errorf("自动 的一项：%+v", it)
+	e.Step(t, "没做成的记 unchanged", func(t *testing.T) {
+		// p1、p2：一步都没做成、参数没变：不存新版本，记 unchanged。p1 方向已经是正的、没有书脊阴影：没有要人看的；p2（照片页）测不出
+		// 方向：记下 orient nothing。
+		if r := e.runsOf(p1.FileID); len(r) != 1 || r[0].Status != "unchanged" || r[0].Result != nil || len(r[0].Missing) != 0 ||
+			e.versionOf(p1.FileID) != 1 {
+			t.Errorf("p1：%+v v%d", r, e.versionOf(p1.FileID))
 		}
-		// 中间修过的那页现在的版本不是触发的那一版：current false；其余的还是。
-		if it.Current != (it.FileID != ed.FileID) {
-			t.Errorf("自动 的一项 current：%+v", it)
+		if r := e.runsOf(p2.FileID); len(r) != 1 || r[0].Status != "unchanged" || len(r[0].Missing) != 1 ||
+			r[0].Missing[0] != (missingStep{Type: "orient", Status: "nothing"}) || e.versionOf(p2.FileID) != 1 {
+			t.Errorf("p2：%+v v%d", r, e.versionOf(p2.FileID))
 		}
-	}
-	if res := folderRuns(e.rv1, sub.ID); res.Flow == nil || res.Flow.FromFolderID != auto.ID || res.Counts.Done != 1 {
-		t.Errorf("下级：%+v %+v", res.Flow, res.Counts)
-	}
-	if res := folderRuns(e.rv1, off.ID); res.Flow != nil || res.Counts.Done != 0 || len(res.Items) != 0 {
-		t.Errorf("不处理：%+v %+v", res.Flow, res.Counts)
-	}
-	if res := folderRuns(e.rv1, plain.ID); res.Flow == nil || res.Counts.Unchanged != 2 || res.Counts.Missing != 1 || len(res.Items) != 1 ||
-		res.Items[0].FileID != p2.FileID {
-		t.Errorf("不用处理：%+v %+v", res.Flow, res.Counts)
-	}
-	if res := folderRuns(e.rv1, root); res.Flow != nil || len(res.Items) != 0 {
-		t.Errorf("根文件夹：%+v", res)
-	}
-	// 临时文件（取下来的原图、存新版本时的图）都删了。
-	if left, _ := os.ReadDir(filepath.Join(tmp, "imageflow")); len(left) != 0 {
-		t.Errorf("临时原图没删：%v", left)
-	}
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Errorf("上传的临时文件没删：%v", left)
-	}
+	})
+
+	e.Step(t, "跳过的", func(t *testing.T) {
+		// 跳过的：已通过、中间修过、已驳回、流程删了。
+		for _, c := range []struct {
+			name string
+			id   uuid.UUID
+			why  string
+			v    int
+		}{
+			{"已通过", ap.FileID, "审核通过", 1},
+			{"中间修过", ed.FileID, "被改过", 2},
+			{"已驳回", rj.FileID, "驳回", 1},
+			{"流程删了", g1.FileID, "“变灰”已删除", 1},
+		} {
+			r := e.runsOf(c.id)
+			if len(r) != 1 || r[0].Status != "skipped" || r[0].Reason == nil || !strings.Contains(*r[0].Reason, c.why) ||
+				e.versionOf(c.id) != c.v {
+				t.Errorf("%s：%+v v%d", c.name, r, e.versionOf(c.id))
+			}
+		}
+		if n := QueryValue[int](e.Env, `SELECT count(*) FROM background_jobs WHERE job_type = 'image_flow' AND status <> 'done'`); n != 0 {
+			t.Errorf("还有 %d 个 image_flow 任务没完成", n)
+		}
+	})
+
+	e.Step(t, "重扫后再处理", func(t *testing.T) {
+		// 重扫被驳回的那一页：新版本入库时建任务，处理后存成 v3。
+		data := unique(sampleBytes(t, "scans/scan-stamp.jpg"), "AUTO-rj-rescan")
+		rescan(e.scan, rj.FileID, "rj.jpg", data).Expect(http.StatusCreated)
+		waitRuns(t, e.Env)
+		if r := e.runsOf(rj.FileID); len(r) != 2 || r[1].Status != "done" || e.versionOf(rj.FileID) != 3 {
+			t.Errorf("重扫后：%+v v%d", r, e.versionOf(rj.FileID))
+		}
+	})
+
+	e.Step(t, "文件夹的结果", func(t *testing.T) {
+		// 结果：文件夹里直接放着的页各自最近的一条；items 只列有没做的步骤、跳过、失败的。
+		res := folderRuns(e.rv1, auto.ID)
+		if res.Flow == nil || res.Flow.FlowID != f1.ID || res.Flow.FlowName != "转正文字" || res.Flow.FromFolderID != auto.ID {
+			t.Errorf("自动 的 flow：%+v", res.Flow)
+		}
+		c := res.Counts
+		if c.Queued != 0 || c.Done != 2 || c.Unchanged != 0 || c.Missing != 2 || c.Skipped != 2 || c.Failed != 0 || len(res.Items) != 4 {
+			t.Errorf("自动 的统计：%+v %d 项", c, len(res.Items))
+		}
+		for _, it := range res.Items {
+			if it.FinishedAt == nil || (it.Status == "skipped") != (it.Reason != nil) {
+				t.Errorf("自动 的一项：%+v", it)
+			}
+			// 中间修过的那页现在的版本不是触发的那一版：current false；其余的还是。
+			if it.Current != (it.FileID != ed.FileID) {
+				t.Errorf("自动 的一项 current：%+v", it)
+			}
+		}
+		if res := folderRuns(e.rv1, sub.ID); res.Flow == nil || res.Flow.FromFolderID != auto.ID || res.Counts.Done != 1 {
+			t.Errorf("下级：%+v %+v", res.Flow, res.Counts)
+		}
+		if res := folderRuns(e.rv1, off.ID); res.Flow != nil || res.Counts.Done != 0 || len(res.Items) != 0 {
+			t.Errorf("不处理：%+v %+v", res.Flow, res.Counts)
+		}
+		if res := folderRuns(e.rv1, plain.ID); res.Flow == nil || res.Counts.Unchanged != 2 || res.Counts.Missing != 1 || len(res.Items) != 1 ||
+			res.Items[0].FileID != p2.FileID {
+			t.Errorf("不用处理：%+v %+v", res.Flow, res.Counts)
+		}
+		if res := folderRuns(e.rv1, root); res.Flow != nil || len(res.Items) != 0 {
+			t.Errorf("根文件夹：%+v", res)
+		}
+	})
+
+	e.Step(t, "临时文件都删了", func(t *testing.T) {
+		// 临时文件（取下来的原图、存新版本时的图）都删了。
+		if left, _ := os.ReadDir(filepath.Join(tmp, "imageflow")); len(left) != 0 {
+			t.Errorf("临时原图没删：%v", left)
+		}
+		if left := uploadTmpFiles(t, tmp); len(left) != 0 {
+			t.Errorf("上传的临时文件没删：%v", left)
+		}
+	})
 }
 
 // TestImageFlowFolders：文件夹的设置（自己的流程、跟上级、不自动处理；参数、流程不存在、项目授权）、列表、审计；GET image-flows 的
@@ -490,8 +508,8 @@ func TestImageFlowFailed(t *testing.T) {
 	}
 }
 
-// TestImageFlowBusy：图像接口的名额满了时后台任务等着（不是 busy 失败、不算一次执行）；名额还回来后接着做完，任务只执行了 1 次。
-// 等的时候处理接口照旧不等、回 503 busy。
+// TestImageFlowBusy：图像接口的名额满了时后台任务等着（不是 busy 失败、不算一次执行；等名额本身见 imaging 的单元测试
+// TestAcquireWait）；名额还回来后接着做完，任务只执行了 1 次。等的时候处理接口照旧不等、回 503 busy。
 func TestImageFlowBusy(t *testing.T) {
 	t.Parallel()
 	e, start, _ := newAutoEnv(t, "AUTOB", func(a *app.Options) { a.Imaging.Concurrency = 1 })
@@ -503,17 +521,10 @@ func TestImageFlowBusy(t *testing.T) {
 	}
 	p := e.uploadScan(e.box.ID, "p.jpg")
 	start()
-	deadline := time.Now().Add(time.Minute)
-	for QueryValue[string](e.Env, `SELECT status FROM background_jobs WHERE job_type = 'image_flow'`) != "running" {
-		if time.Now().After(deadline) {
-			t.Fatal("任务一直没开始执行")
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	// 比重试间隔（200 毫秒）长得多：忙要是算失败，这时早该重试过了。
-	time.Sleep(1500 * time.Millisecond)
-	if st := QueryValue[string](e.Env, `SELECT status || ':' || attempts FROM background_jobs WHERE job_type = 'image_flow'`); st != "running:1" {
-		t.Fatalf("等名额时任务：%s", st)
+	if !eventually(t, time.Minute, func() bool {
+		return QueryValue[string](e.Env, `SELECT status FROM background_jobs WHERE job_type = 'image_flow'`) == "running"
+	}) {
+		t.Fatal("任务一直没开始执行")
 	}
 	processReq(e.rv1, "", `[]`, sampleBytes(t, "jpeg-gray.jpg")).ExpectError(http.StatusServiceUnavailable, "busy")
 	lease.Release()

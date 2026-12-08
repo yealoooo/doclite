@@ -535,7 +535,8 @@ func (r *migrateRunner) switchObject(ctx context.Context, job *jobs.Job, ends *e
 		if err := project.LockContents(ctx, tx, projects, head.SHA256); err != nil {
 			return err
 		}
-		moved, err := moveObject(ctx, tx, ends.src.ID, key, ends.dst.ID, newKey, head.SHA256, head.Size, oldCovers, newCovers)
+		moved, err := moveObject(ctx, tx, objectMove{sourceID: ends.src.ID, key: key, targetID: ends.dst.ID, newKey: newKey,
+			sha: head.SHA256, size: head.Size, oldCovers: oldCovers, newCovers: newCovers})
 		if err != nil {
 			return err
 		}

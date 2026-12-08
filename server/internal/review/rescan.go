@@ -32,9 +32,9 @@ import (
 //
 // 断网重试不适用于重扫：成功之后文件已经不是已驳回，重试得到 409 invalid_state；修图重试得到 409 conflict。
 
-// RescanResponse 是重扫的响应（201）：字段同上传（file_name 不变，renamed 总是 false），另加所在文件夹、审核状态、
-// 重扫后的轮次和分给的审核人（没分配时为 null）。修图、恢复的响应也是它。
-type RescanResponse struct {
+// VersionResponse 是存了新版本（重扫、修图、恢复）的响应（201）：字段同上传（file_name 不变，renamed 总是 false），另加
+// 所在文件夹、审核状态、之后的轮次和分给的审核人（没分配时为 null）。
+type VersionResponse struct {
 	file.IngestResponse
 	FolderID     uuid.UUID  `json:"folder_id"`
 	ReviewStatus string     `json:"review_status"`
@@ -63,7 +63,7 @@ type newVersion struct {
 }
 
 // addVersion 按 nv 给文件追加一版（步骤见本文件开头；项目授权已经查过）。ctx 要已经脱离请求的取消（context.WithoutCancel）。
-func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid.UUID, nv newVersion) (*RescanResponse, error) {
+func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid.UUID, nv newVersion) (*VersionResponse, error) {
 	unlock := s.versions.Lock(fileID)
 	defer unlock()
 
@@ -88,7 +88,7 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 		}
 	}
 
-	var out *RescanResponse
+	var out *VersionResponse
 	queued := false
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
@@ -151,7 +151,7 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 		}
 		r := file.SnapshotResponse(snap)
 		r.FolderFileID, r.FileName, r.SortNo = f.FolderFileID, f.FileName, f.SortNo
-		out = &RescanResponse{IngestResponse: r, FolderID: f.FolderID, ReviewStatus: status, ReviewRound: round,
+		out = &VersionResponse{IngestResponse: r, FolderID: f.FolderID, ReviewStatus: status, ReviewRound: round,
 			ReviewerID: reviewer}
 		ev.Add(filesChanged(projectID, []*fileState{f}))
 		return nil
@@ -170,7 +170,7 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 
 // Rescan 把收好的重扫件追加为文件的新版本（rescan 快照、轮次 +1、分回审核人；项目授权已经查过）。ctx 要已经脱离
 // 请求的取消（context.WithoutCancel）。
-func (s *Service) Rescan(ctx context.Context, userID, projectID, fileID uuid.UUID, u *file.Upload) (*RescanResponse, error) {
+func (s *Service) Rescan(ctx context.Context, userID, projectID, fileID uuid.UUID, u *file.Upload) (*VersionResponse, error) {
 	return s.addVersion(ctx, userID, projectID, fileID, newVersion{
 		action: file.ActionRescan,
 		check: func(_ context.Context, _ db.Querier, f *fileState, want int) error {
@@ -214,7 +214,7 @@ func checkRescannable(f *fileState, version int) error {
 			SnapshotType: f.SnapshotType})
 	}
 	if f.VersionNo != version {
-		return httpx.Conflict("", "文件的版本刚刚变了（现在是 v"+strconv.Itoa(f.VersionNo)+"），请刷新后重试")
+		return httpx.Conflict("", "文件的版本刚刚变了（现在是 v"+strconv.Itoa(f.VersionNo)+"），请刷新后重试").Tagged(ErrVersionChanged)
 	}
 	return nil
 }

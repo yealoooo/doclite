@@ -5,6 +5,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,10 +18,13 @@ import (
 	"doclite/imaging/layout"
 )
 
+// discardLog 是测试里不要的日志。
+var discardLog = slog.New(slog.DiscardHandler)
+
 // 不等待地占名额和内存：名额满了、预算不够是 ErrBusy，超过整个预算是 TooLargeError；还回去之后又能占；Release 只算一次；
 // Shrink 先还内存、名额留着（M19-4：检测排队等版面模型时不占着大图的预约）。
 func TestAcquire(t *testing.T) {
-	s := NewService(Options{Concurrency: 2, MemoryBytes: 100 << 20}, nil)
+	s := NewService(Options{Concurrency: 2, MemoryBytes: 100 << 20}, discardLog)
 	l1, err := s.Acquire(10 << 20)
 	if err != nil {
 		t.Fatal(err)
@@ -66,9 +70,43 @@ func TestAcquire(t *testing.T) {
 	l5.Release()
 }
 
+// AcquireWait（后台任务用）：名额满了时等着、不是 ErrBusy，名额还回来就占到；等的时候 ctx 结束返回 ctx 的错误，什么也不占。
+func TestAcquireWait(t *testing.T) {
+	s := NewService(Options{Concurrency: 1, MemoryBytes: 100 << 20}, discardLog)
+	held, err := s.Acquire(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan error, 1)
+	go func() {
+		l, err := s.AcquireWait(context.Background(), 10<<20)
+		if err == nil {
+			l.Release()
+		}
+		got <- err
+	}()
+	held.Release()
+	if err := <-got; err != nil {
+		t.Fatalf("名额还回来以后：%v", err)
+	}
+	held, _ = s.Acquire(0)
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { _, err := s.AcquireWait(ctx, 0); got <- err }()
+	cancel()
+	if err := <-got; !errors.Is(err, context.Canceled) {
+		t.Fatalf("ctx 结束：%v", err)
+	}
+	held.Release()
+	if l, err := s.Acquire(100 << 20); err != nil {
+		t.Fatalf("取消的那次不该占着：%v", err)
+	} else {
+		l.Release()
+	}
+}
+
 // 没配推理库目录：三项（印章、照片、修图模型）都不可用、写明原因；引擎照常能用，版面检测器问了的都报不可用。
 func TestCapabilitiesNoRuntime(t *testing.T) {
-	s := NewService(Options{}, nil)
+	s := NewService(Options{}, discardLog)
 	s.Start()
 	caps := s.Capabilities(context.Background())
 	if len(caps) != 3 || caps[0].Name != CapSeals || caps[1].Name != CapPhotos || caps[2].Name != CapEditModels {
@@ -95,7 +133,7 @@ func TestCapabilitiesNoRuntime(t *testing.T) {
 // 有推理库、没有版面模型文件：修图模型能用，印章检测不可用（原因不带路径）。没加载完时报"还在加载"。
 func TestCapabilitiesNoLayoutModel(t *testing.T) {
 	dir := t.TempDir()
-	s := NewService(Options{RuntimeDir: filepath.Join(dir, "runtime"), LayoutModel: filepath.Join(dir, "none.onnx")}, nil)
+	s := NewService(Options{RuntimeDir: filepath.Join(dir, "runtime"), LayoutModel: filepath.Join(dir, "none.onnx")}, discardLog)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if caps := s.Capabilities(ctx); caps[0].Available || caps[0].Reason != ReasonLoading {
@@ -148,7 +186,7 @@ func TestDetectOnce(t *testing.T) {
 	}
 	f.Close()
 	fake := &countLayout{}
-	s := NewService(Options{Layout: fake}, nil)
+	s := NewService(Options{Layout: fake}, discardLog)
 	s.Start()
 	for _, c := range s.Capabilities(context.Background()) {
 		if c.Name != CapEditModels && (!c.Available || c.Reason != "") {
@@ -182,7 +220,7 @@ func TestProcessTimeout(t *testing.T) {
 	}
 	f.Close()
 	ops := []imageops.Op{}
-	s := NewService(Options{Concurrency: 1, ProcessTimeout: time.Nanosecond}, nil)
+	s := NewService(Options{Concurrency: 1, ProcessTimeout: time.Nanosecond}, discardLog)
 	s.Start()
 	if err := s.Process(context.Background(), path, imageedit.Settings{}, ops, ProcessOptions{}, func(*imageops.Processed) error { return nil }); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("超时：%v", err)
@@ -194,7 +232,7 @@ func TestProcessTimeout(t *testing.T) {
 		!errors.As(err, &ee) || ee.Code != imageedit.CodeCanceled {
 		t.Fatalf("客户端断开：%v", err)
 	}
-	s = NewService(Options{Concurrency: 1}, nil)
+	s = NewService(Options{Concurrency: 1}, discardLog)
 	s.Start()
 	err = s.Process(context.Background(), path, imageedit.Settings{}, ops, ProcessOptions{}, func(p *imageops.Processed) error {
 		if _, err := s.Acquire(0); !errors.Is(err, ErrBusy) {
@@ -247,14 +285,14 @@ func TestProcessLayoutWaitsSmall(t *testing.T) {
 	f.Close()
 	whiten := []imageops.Op{{Type: imageops.TypeWhiten, Level: "medium"}}
 	fake := &blockLayout{started: make(chan struct{}, 1), release: make(chan struct{})}
-	probe := NewService(Options{}, nil)
+	probe := NewService(Options{}, discardLog)
 	job, err := imageops.NewJob(probe.Env(), path, imageedit.Settings{}, whiten)
 	if err != nil || !job.NeedsLayout() {
 		t.Fatalf("%v", err)
 	}
 	need := job.Need()
 	// 预算是整张要的再加 200 MB：缩小图（2400×1600 灰度）加检测的临时数据约 116 MB，放得下第二张整张的图要的就说明第一张没占着整张的。
-	s := NewService(Options{Layout: fake, Concurrency: 3, MemoryBytes: need + 200<<20}, nil)
+	s := NewService(Options{Layout: fake, Concurrency: 3, MemoryBytes: need + 200<<20}, discardLog)
 	s.Start()
 	done := make(chan error, 1)
 	go func() {
