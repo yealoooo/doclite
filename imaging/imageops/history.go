@@ -75,7 +75,9 @@ type StepInfo struct {
 	Page   bool       `json:"page"`
 	Detail StepDetail `json:"detail"`
 	Extra  bool       `json:"extra"`
-	Marks  *StepMarks `json:"marks,omitempty"`
+	// Undetected：记下的这一步测不出（自动摆正、自动纠斜 nothing，M22-5）；其余不写。
+	Undetected bool       `json:"undetected,omitempty"`
+	Marks      *StepMarks `json:"marks,omitempty"`
 }
 
 // StepDetail 是一步的细节：只写和这一种有关的（BRIDGE.md）。seal 的 Added 是这一版的章框数，whiten、binarize 的是照片框数。
@@ -290,12 +292,14 @@ func (pv *pageVersions) stepsOf(v *verInfo, depth int) (inferred bool, steps []s
 	for i, s := range v.steps {
 		status := s.Status
 		g := groupOf(s.Type)
+		var sc stepCalc
 		if _, known := fields[s.Type]; !known || last[g] != i {
-			steps = append(steps, stepCalc{StepInfo: StepInfo{Type: s.Type, Status: &status, Change: ChangeNone,
-				Page: pageTypes[s.Type]}})
-			continue
+			sc = stepCalc{StepInfo: StepInfo{Type: s.Type, Status: &status, Change: ChangeNone, Page: pageTypes[s.Type]}}
+		} else {
+			sc = diffOf(g).step(s.Type, &status, false)
 		}
-		steps = append(steps, diffOf(g).step(s.Type, &status, false))
+		sc.Undetected = s.Undetected
+		steps = append(steps, sc)
 	}
 	for _, g := range groupOrder {
 		if _, recorded := last[g]; !recorded {

@@ -16,7 +16,7 @@ func TestSteps(t *testing.T) {
 		{Type: TypeGrayscale}, {Type: TypeTextEnhance, Level: "large"}, {Type: TypeCrop, Mode: "cut"},
 	}
 	res := []Result{
-		nothing(), applied(), applied(), {Status: StatusNotApplicable}, {Status: StatusUnavailable, Reason: "连不上"},
+		valued(StatusNothing, 0), applied(), applied(), {Status: StatusNotApplicable}, {Status: StatusUnavailable, Reason: "连不上"},
 		applied(), {Status: StatusUnavailable, Reason: "没有模型"}, {Status: StatusNotApplicable}, applied(),
 		{Status: StatusNotApplicable},
 	}
@@ -36,5 +36,29 @@ func TestSteps(t *testing.T) {
 	}
 	if raw, _ = imageedit.EditOpsSteps(imageedit.Settings{}, nil, ""); string(raw) != `{"engine":"doclite-client/3","settings":{"rotate":0}}` {
 		t.Fatalf("没有 steps 的 edit_ops：%s", raw)
+	}
+}
+
+// 测不出（M22-5）：自动摆正、自动纠斜 nothing 且没有测出值记 undetected；测出了（已经是正的）、别的种类不写；同一种按最后一次。
+func TestStepsUndetected(t *testing.T) {
+	ops := []Op{{Type: TypeOrient}, {Type: TypeDeskew}, {Type: TypeCropAuto}, {Type: TypeHoles}, {Type: TypeOrient}}
+	cases := []struct {
+		res  []Result
+		want string
+	}{
+		{[]Result{nothing(), nothing(), nothing(), nothing(), nothing()},
+			`[{"type":"orient","status":"nothing","undetected":true},{"type":"deskew","status":"nothing","undetected":true},` +
+				`{"type":"crop_auto","status":"nothing"},{"type":"holes","status":"nothing"}]`},
+		{[]Result{nothing(), valued(StatusNothing, 0.1), nothing(), nothing(), valued(StatusNothing, 0)},
+			`[{"type":"orient","status":"nothing"},{"type":"deskew","status":"nothing"},` +
+				`{"type":"crop_auto","status":"nothing"},{"type":"holes","status":"nothing"}]`},
+		{[]Result{valued(StatusApplied, 90), valued(StatusApplied, 1.5), applied(), applied(), nothing()},
+			`[{"type":"orient","status":"nothing","undetected":true},{"type":"deskew","status":"applied"},` +
+				`{"type":"crop_auto","status":"applied"},{"type":"holes","status":"applied"}]`},
+	}
+	for i, c := range cases {
+		if b, _ := json.Marshal(Steps(ops, c.res)); string(b) != c.want {
+			t.Errorf("%d：%s", i, b)
+		}
 	}
 }

@@ -1236,8 +1236,9 @@ PreviewBox = {
 合成出来的那份）。进度事件同 `imageedit:progress`。
 
 **处理记录**（M22-1，requirements 5.12"处理记录和版本对比"）：存成 edit 新版本时（`imageops_save`、批量的 `inplace`）edit_ops 里写
-`steps: [{type, status}]`——这一次按先后做了哪几步、每步的结果：`type` 是操作的种类（`Op.type`），`status` 是合成给的结果（`applied`、
-`nothing`、`not_applicable`、`unavailable`，不带原因和值）。同一种操作合成一项（位置按第一次、结果按最后一次）；这一页跳过的【手动】操作
+`steps: [{type, status, undetected?}]`——这一次按先后做了哪几步、每步的结果：`type` 是操作的种类（`Op.type`），`status` 是合成给的结果（`applied`、
+`nothing`、`not_applicable`、`unavailable`，不带原因和值）；`undetected: true` 只在 orient、deskew 的 `nothing` 且没有测出值（`value` 为 null，
+测不出）时写（M22-5），以前存的没有。同一种操作合成一项（位置按第一次、结果按最后一次）；这一页跳过的【手动】操作
 （批量里不是 `current` 的页）不记；没有一项时不写。不带坐标：位置从这一版和它的上一版（`parent_snapshot_id`）的 settings 比出来。
 `folder`、`local` 的去向不写（新文件的 v1 是 original，没有 edit_ops）；旧的 `imageedit_save`、`imageedit_batch_start` 不写。
 读 edit_ops 的一方只认自己要的键（settings、batch_id），多出 `steps` 照常。
@@ -1443,6 +1444,8 @@ StepInfo = {
                                   // 文字增强、去噪、锐化、亮度对比度只改了 areas 的那一组（整页那一项没变）也是 false（M22-3）
   detail: StepDetail
   extra: boolean                  // 记下的几步里没有、和上一版的参数比出来多了的（例如批量换掉了自动找的装订孔框）；按参数推出的版本都是 false
+  undetected?: true               // M22-5：记下的这一步测不出（orient、deskew 的 nothing 且没有测出值，界面写"测不出方向""测不出倾斜"）；
+                                  // nothing 而没有这个键的是测出了、已经是正的。其余不写；以前存的版本没有这个键，照旧
 }
 
 StepDetail = {                    // 只写和这一种有关的，没有的不写

@@ -12,7 +12,7 @@ import (
 // historyPage 是一页的几版（原图 1000×1400）：
 //
 //	v1 原始上传；
-//	v2 修图（有 steps）：自动摆正没变、右转、自动纠斜、手画擦除框、去底色；参数里另有记下的几步里没有的自动装订孔框（批量换的）；
+//	v2 修图（有 steps）：自动摆正测不出（undetected）、右转、自动纠斜、手画擦除框、去底色；参数里另有记下的几步里没有的自动装订孔框（批量换的）；
 //	v3 修图（以前存的，没有 steps）：去掉装订孔框、裁掉、去底色改大档；
 //	v4 恢复成 v2；
 //	v5 修图（有 steps）：右转、手拖角度、自动摆正——同一种参数两步，变化算在最后一步；
@@ -30,7 +30,7 @@ func historyPage(t *testing.T) []Version {
 	}
 	s2 := map[string]any{"rotate": 90, "deskew": map[string]any{"angle": 2, "auto": true}, "whiten": "medium",
 		"erase": []any{map[string]any{"x": 100, "y": 200, "w": 50, "h": 40}, map[string]any{"x": 20, "y": 30, "w": 10, "h": 10, "auto": true}}}
-	steps2 := []any{map[string]any{"type": "orient", "status": "nothing"}, map[string]any{"type": "rotate", "status": "applied"},
+	steps2 := []any{map[string]any{"type": "orient", "status": "nothing", "undetected": true}, map[string]any{"type": "rotate", "status": "applied"},
 		map[string]any{"type": "deskew", "status": "applied"}, map[string]any{"type": "erase", "status": "applied"},
 		map[string]any{"type": "whiten", "status": "applied"}}
 	s3 := map[string]any{"rotate": 90, "deskew": map[string]any{"angle": 2, "auto": true}, "whiten": "large",
@@ -58,7 +58,7 @@ func historyPage(t *testing.T) []Version {
 	}
 }
 
-// stepLine 是一步的简写：类型/结果/变化，extra 的加 "+"，page 的加 "*"。
+// stepLine 是一步的简写：类型/结果/变化，extra 的加 "+"，page 的加 "*"，undetected 的加 "?"。
 func stepLine(s StepInfo) string {
 	out := s.Type + "/"
 	if s.Status != nil {
@@ -70,6 +70,9 @@ func stepLine(s StepInfo) string {
 	}
 	if s.Page {
 		out += "*"
+	}
+	if s.Undetected {
+		out += "?"
 	}
 	return out
 }
@@ -106,10 +109,10 @@ func TestHistory(t *testing.T) {
 	}
 	want := map[int64][]string{
 		1: {},
-		2: {"orient/nothing/none", "rotate/applied/added", "deskew/applied/added", "erase/applied/added",
+		2: {"orient/nothing/none?", "rotate/applied/added", "deskew/applied/added", "erase/applied/added",
 			"whiten/applied/added*", "holes//added+"},
 		3: {"holes//removed", "crop//added", "whiten//changed*"},
-		4: {"orient/nothing/none", "rotate/applied/added", "deskew/applied/added", "erase/applied/added",
+		4: {"orient/nothing/none?", "rotate/applied/added", "deskew/applied/added", "erase/applied/added",
 			"whiten/applied/added*", "holes//added+"},
 		5: {"rotate/applied/none", "deskew_by/applied/changed", "orient/applied/changed", "holes//changed+", "erase//changed+"},
 		6: {},

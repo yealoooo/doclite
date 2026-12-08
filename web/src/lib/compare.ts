@@ -37,6 +37,8 @@ export interface StepInfo {
   page: boolean
   detail: StepDetail
   extra: boolean
+  /** 记下的这一步测不出（自动摆正、自动纠斜 nothing，M22-5）；以前存的没有这个键。 */
+  undetected?: boolean
 }
 
 export interface VersionSteps {
@@ -208,6 +210,12 @@ const NOTHING_TEXT: Record<string, string> = {
   spine: '没找到书脊阴影',
 }
 
+/** 测不出（undetected）时的写法（M22-5）；以前存的没有 undetected，照旧用 NOTHING_TEXT。 */
+const UNDETECTED_TEXT: Record<string, string> = {
+  orient: '测不出方向',
+  deskew: '测不出倾斜',
+}
+
 /** 加了、去掉了几个框：数量的写法和"去掉…"。 */
 function boxes(d: StepDetail, unit: string): { value: string; removedOnly: boolean } {
   const a = d.added ?? 0
@@ -244,7 +252,10 @@ export interface StepText {
 export function stepText(s: StepInfo): StepText {
   const base = opTypeLabel(s.type)
   const d = s.detail ?? {}
-  if (s.status === 'nothing') return { label: base, value: NOTHING_TEXT[s.type] ?? '没有可做的', muted: true, removed: false }
+  if (s.status === 'nothing') {
+    const value = (s.undetected && UNDETECTED_TEXT[s.type]) || NOTHING_TEXT[s.type] || '没有可做的'
+    return { label: base, value, muted: true, removed: false }
+  }
   if (s.status === 'not_applicable') return { label: base, value: '用不上', muted: true, removed: false }
   if (s.status === 'unavailable') return { label: base, value: '没做（测不了）', muted: true, removed: false }
   const out: StepText = { label: base, value: '', muted: false, removed: false }

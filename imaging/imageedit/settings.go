@@ -352,10 +352,12 @@ func EditOps(st Settings, batchID string) ([]byte, error) { return EditOpsSteps(
 
 // Step 是处理记录 edit_ops.steps 的一项（M22-1，requirements 5.12"处理记录和版本对比"）：操作的种类（client/BRIDGE.md 的
 // Op.type）和结果（applied、nothing、not_applicable、unavailable），不带坐标——位置从这一版和上一版的 settings 比出来。
+// Undetected（M22-5）：自动摆正、自动纠斜 nothing 且没有测出值（测不出，不是"已经是正的"）；其余不写，以前存的没有这个键。
 // 由 imageops.Steps 给。
 type Step struct {
-	Type   string `json:"type"`
-	Status string `json:"status"`
+	Type       string `json:"type"`
+	Status     string `json:"status"`
+	Undetected bool   `json:"undetected,omitempty"`
 }
 
 // EditOpsSteps 同 [EditOps]，另带处理记录：`{"engine","settings","steps"?,"batch_id"?}`；steps 为空不写。

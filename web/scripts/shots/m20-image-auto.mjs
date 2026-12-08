@@ -17,8 +17,8 @@
 //   扫描员往「自动」传 3 页端正的和 1 页空白页、「跟上级」「不自动」各 1 页扫歪了的 → 等后台处理完（轮询结果接口）：「自动」「跟上级」的页
 //   都是 v2（edit_ops 带 image_flow 和 steps），「不自动」的还是 v1；缩略图换成新版本的封面，当前页重新读成 v2；左下角的统计同接口
 //   （m20-img-auto-result）；只记要人看的没做的步骤（M20-2c）：端正的页没有点，空白页测不出方向、倾斜，缩略图上有橙点，气泡写
-//   "测不出这一页的方向"等（m20-img-auto-dot）；点"n 页有没做的步骤"跳到它；历史版本里 v2 写"自动处理（清理背景）"和几步
-//   （m20-img-auto-history）；看着 v1 时这一页改名、同一文件夹另一页处理完都不打断；页面之外修出 v3 后点去掉（current false），看着
+//   "测不出这一页的方向"等（m20-img-auto-dot）；点"n 页有没做的步骤"跳到它；历史版本里 v2 写"自动处理（清理背景）"和几步，
+//   空白页测不出的写"测不出方向""测不出倾斜"（M22-5，m20-img-auto-history）；看着 v1 时这一页改名、同一文件夹另一页处理完都不打断；页面之外修出 v3 后点去掉（current false），看着
 //   历史版本时不重新读、回到操作后读成 v3；「跟上级」的左下角"（跟上级）· 处理了 1 页"；「不自动」没有这一块。
 // - m20-image-auto-manage（admin）：管理流程里写"n 个文件夹在用"（m20-img-auto-manage）；删在用的流程：确认 → 服务器 409 → 确认框
 //   里列出在用的文件夹（m20-img-auto-in-use）。
@@ -410,8 +410,12 @@ const shots = [
     assert(vers.length === 2 && vers[0].v === '2' && vers[0].cur && vers[0].text.includes(`自动处理（${PRESET}）`) && vers[1].text.includes('原始上传'), `历史版本：${JSON.stringify(vers)}`)
     const steps = await page.$$eval('[data-testid=edit-version][data-version="2"] [data-testid=edit-step], [data-testid=edit-version][data-version="2"] [data-testid=edit-version-steps]', (els) => els.map((x) => x.textContent.replace(/\s+/g, ' ').trim()))
     assert(steps.length > 0, `v2 下面写了几步：${JSON.stringify(vers[0])}`)
+    // M22-5：空白页测不出的那几步写"测不出方向""测不出倾斜"（同气泡），不写"不用转""已经是正的"。
+    const UNDET = { orient: '测不出方向', deskew: '测不出倾斜' }
+    const stepRows = await page.$$eval('[data-testid=edit-version][data-version="2"] [data-testid=edit-step]', (els) => els.map((x) => ({ type: x.dataset.type, text: x.textContent.replace(/\s+/g, ' ').trim() })))
+    assert(blank.missing.every((m) => stepRows.some((r) => r.type === m.type && r.text.includes(UNDET[m.type]))) && !stepRows.some((r) => /不用转|已经是正的/.test(r.text)), `空白页 v2 的几步写测不出：${JSON.stringify(stepRows)}`)
     await page.screenshot({ path: `${OUT}/m20-img-auto-history.png` })
-    console.log(`  ✓ 历史版本：v2「${vers[0].text.slice(0, 60)}」`)
+    console.log(`  ✓ 历史版本：v2「${vers[0].text.slice(0, 60)}」；测不出的几步「${stepRows.filter((r) => UNDET[r.type]).map((r) => r.text).join('、')}」`)
 
     // 正看着 v1 时，这一页来了 files.changed 但版本没变（改名）、这个文件夹里另一页处理完：不打断看历史版本。
     const viewingV1 = () =>
