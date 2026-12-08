@@ -12,8 +12,8 @@
 // - 工具栏：文件夹下拉（"全部"和有我的页的文件夹，带待审数；底下"其他项目还有 n 个待审"，点一个项目切过去）、进度
 //   "已审 x / y"、缩放、旋转（只转视图）、"修图"、批量、详情 ⓘ、实时状态。范围跟随项目切换（Q12），可以缩到一个文件夹子树
 //   （地址栏 `?folder=<id>`）。
-// - 详情（默认收起，ⓘ 从右边滑出，ReviewDetail）：文件信息、上次驳回、版本（点一版和当前的对比，也可以勾两版）、审核记录
-//   （已取消的默认隐藏）、归类信息、下载原图。
+// - 详情（默认收起，ⓘ 从右边滑出，ReviewDetail）：文件名、位置、规格的小标签，"版本和审核"时间线（M22-6：每版挂它的审核结果，
+//   旧版本"和当前对比"，也可以勾两版；已取消的默认隐藏）、归类信息、下载原图。进对比时自动收起（ⓘ 还能打开），退出对比恢复。
 // - 批量（工具栏的网格图标，ReviewBatch）：单独的缩略图视图，列出当前范围里的待审，点选、Shift 连选、"全选"、
 //   "通过选中的"（Q9：最多 500 个，确认框写明个数）。
 // is_current 为 false 的页（后来被撤回或改派，只是历史）只显示状态、不给撤回。
@@ -105,7 +105,7 @@ import { useSelection } from '@/composables/useSelection'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { shellImages } from '@/lib/client'
 import { cachedHistory, stepsSummary } from '@/lib/compare'
-import { isEdited } from '@/lib/files'
+import { isEdited, snapshotLabel } from '@/lib/files'
 import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
 import { prepareTiles } from '@/lib/image-cache'
 import { currentOriginalUrl, openOriginal, urlFresh } from '@/lib/original'
@@ -570,7 +570,6 @@ function openCompare(pair?: [string, string]) {
     }
     let left: SnapshotItem | undefined
     let right: SnapshotItem | undefined
-    let leftLabel = '上一版'
     if (pair) {
       left = snaps.find((s) => s.snapshot_id === pair[0])
       right = snaps.find((s) => s.snapshot_id === pair[1])
@@ -578,24 +577,37 @@ function openCompare(pair?: [string, string]) {
       const p = defaultComparePair(snaps, prevReject.value)
       left = p?.left
       right = p?.right
-      leftLabel = p?.leftLabel ?? leftLabel
     }
     if (!left || !right) {
       toast.info('这个文件只有一个版本，没有可以对比的', { id: 'compare-single' })
       return null
     }
     const latest = snaps[snaps.length - 1]!
-    const labelOf = (s: SnapshotItem, fallback: string) => (s.snapshot_id === latest.snapshot_id ? '当前' : fallback)
+    // 角标是"v<n> · 类型"，当前版本再加"· 当前"（M22-6）；上一轮被驳回的看红色的"驳回 · 原因"。
+    const labelOf = (s: SnapshotItem) => `${snapshotLabel(s)}${s.snapshot_id === latest.snapshot_id ? ' · 当前' : ''}`
     viewerStatus.value = null
     return {
       fileId: fid,
-      // 角标是"v<n> · 说明"：自选的两个版本里不是当前版本的只显示 v<n>，不再重复版本号。
-      left: sideOf(left, pair ? labelOf(left, '') : leftLabel),
-      right: sideOf(right, labelOf(right, '')),
+      left: sideOf(left, labelOf(left)),
+      right: sideOf(right, labelOf(right)),
       snapshots: snaps,
     }
   })
 }
+
+/**
+ * 对比时详情栏自动收起（M22-6：三栏太挤），点 ⓘ 还能打开；退出对比恢复进对比之前的样子。对比里换两版不算退出（active 一直是 true）。
+ */
+let infoBeforeCompare: boolean | null = null
+watch(cmp.active, (on) => {
+  if (on) {
+    infoBeforeCompare = infoOpen.value
+    infoOpen.value = false
+  } else if (infoBeforeCompare !== null) {
+    infoOpen.value = infoBeforeCompare
+    infoBeforeCompare = null
+  }
+})
 
 function closeCompare() {
   const had = !!compare.value

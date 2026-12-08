@@ -288,7 +288,7 @@ export default {
   waitUntil: IDLE,
   accounts: { [admin]: adminPassword },
   shots: [
-    // 右键菜单（一个文件）：打开、重命名 F2、移动到…、复制、下载原图、查看快照历史、删除 Del。
+    // 右键菜单（一个文件）：打开、重命名 F2、移动到…、复制、下载原图、版本历史（一个版本时灰着）、删除 Del。
     {
       name: 'files-context-menu',
       user: admin,
@@ -301,7 +301,7 @@ export default {
         await clickCell(page, 'IMG_0002.png', { button: 'right' })
         await page.waitForSelector('[data-testid=context-menu][data-kind=file]', { visible: true })
         const items = await page.$$eval('[data-testid=context-menu] [role=menuitem]', (els) => els.map((e) => e.textContent?.replace(/\s+/g, '')))
-        const want = ['打开', '重命名F2', '移动到…', '复制', '下载原图', '查看快照历史', '删除Del']
+        const want = ['打开', '重命名F2', '移动到…', '复制', '下载原图', '版本历史', '删除Del']
         for (const w of want) assert(items.some((t) => t.startsWith(w)), `右键菜单缺「${w}」：${items.join('、')}`)
         console.log(`  断言 右键菜单：${items.join('、')}`)
       },

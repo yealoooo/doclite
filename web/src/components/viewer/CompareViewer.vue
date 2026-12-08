@@ -5,7 +5,8 @@
 //   （M2-4 审查第 1 轮：点"100%"后鼠标划进另一侧，原来为准的一侧的动画会被截断）。换 leader 时先把旧 leader 的
 //   目标值（动画的终点，不是动画进行到一半的值）同步给新 leader，接着在新 leader 上操作。
 // - toggle：两张叠在同一个位置，只显示一张，`toggleSide()` 在两张之间切换（位置、缩放不变），方便看出差别。
-// - 两侧角标写版本号和那一轮的驳回原因（数据由页面传进来：M2-6 用 M2-2 的审核记录，/files 里用文件日志）。
+// - 两侧角标写版本号和那一轮的驳回原因（数据由页面传进来：M2-6 用 M2-2 的审核记录，/files 里用文件日志）；M22-6 起只有两个小标签
+//   "v1 · 原始上传"和红色"驳回 · 原因"，驳回说明不压在图上，放在红色小标签的悬停提示里。
 // - 两张原图同时加载（对比时允许，Q2）；每侧是一个 ImageViewer，各自显示加载、失败、太大的提示。
 //   `status` 事件带上是哪一侧，页面据此重取过期的图片信息。
 // - 操作方法同 ImageViewer（对为准的一侧做，另一侧联动），另有 setMode、toggleMode、showSide、toggleSide。
@@ -37,11 +38,11 @@ export interface CompareSide {
   info: ViewerImageInfo | null | undefined
   /** 角标上的版本号。 */
   versionNo: number
-  /** 角标上的说明，例如"上一轮"、"当前"。 */
+  /** 角标上的说明，例如"原始上传"、"重扫 · 当前"。 */
   label?: string
   /** 那一轮的驳回原因（内置的传代码，例如 blur；项目自定义的传中文）；没有驳回时不传。 */
   rejectReasons?: readonly string[] | null
-  /** 那一轮驳回的说明。 */
+  /** 那一轮驳回的说明（红色小标签的悬停提示）。 */
   rejectComment?: string | null
 }
 
@@ -482,23 +483,20 @@ const alignAttr = computed(() => {
         />
         <div
           v-if="showLabels"
-          class="pointer-events-none absolute top-2 left-2 flex max-w-[calc(100%-1rem)] flex-col items-start gap-1"
+          class="pointer-events-none absolute top-2 left-2 flex max-w-[calc(100%-1rem)] flex-wrap items-center gap-1"
           data-testid="compare-label"
           :data-side="key"
         >
           <span
-            class="rounded px-1.5 font-mono text-xs leading-5 font-medium shadow-outline"
+            class="ui-pill shadow-outline"
             :class="key === 'right' ? 'bg-foreground text-background' : 'bg-background text-foreground'"
           >v{{ side.versionNo }}<template v-if="side.label"> · {{ side.label }}</template></span>
           <span
             v-if="side.rejectReasons?.length"
-            class="max-w-full text-xs leading-5 text-destructive ring-1 ring-destructive/15"
+            class="ui-pill pointer-events-auto bg-background text-[#d70015] shadow-[0_0_0_0.5px_rgba(215,0,21,0.25)]"
+            :title="side.rejectComment ?? undefined"
             data-testid="compare-reasons"
-          >驳回：{{ reasonsOf(side) }}</span>
-          <span
-            v-if="side.rejectComment"
-            class="line-clamp-2 max-w-full rounded bg-background/90 px-1.5 text-2xs leading-4 text-muted-foreground"
-          >{{ side.rejectComment }}</span>
+          ><span class="truncate">驳回 · {{ reasonsOf(side) }}</span></span>
         </div>
       </ImageViewer>
     </div>

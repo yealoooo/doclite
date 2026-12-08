@@ -6,7 +6,10 @@
 // - 中间：CompareViewer（按 imageops_compare 的 transform 对齐；不是同一张原图的、对齐信息取不到的先把两张的中心对上，滑动、洋葱皮里
 //   拖动图、调角度手动对齐，"还原"，只为了看、不保存）。下面一行按看法放：适合、洋葱皮的滑杆（V 在两版之间切换）、手动对齐的角度、
 //   差异的图例和"上一处 / 下一处"。展平过的（approximate）写"展平过，叠着看只能大致对上"。
-// - 右边"处理记录"：中间每一版的几步（按版本分组，按参数推出的标出来），"显示位置"开关；指着一步亮出位置（别的变淡），点一下放大过去。
+// - 右边"处理记录"（M22-6 改版，设计稿 doclite-compare-sidebar.html）：上面一张小卡片（v1 → v2，不是同一张原图的标"重扫""复制"，
+//   同一张原图修出来的标"改了 n 步"（起了作用的几步），一两行说明）；下面按版本竖排成时间线，两头都列（小的那版标"对比起点"，
+//   imageops_compare 的 versions 不含它，从 snapshots 补上；当前版本标"当前"），每版"人 · 时间"（今年的不写年份，悬停看完整时间），
+//   下面是那一版的几步（按参数推出的标出来）或者灰底小条（没有几步时）；"显示位置"开关；指着一步亮出位置（别的变淡），点一下放大过去。
 // - 差异：看法换成"差异"时算（cmp.loadDiff），算的时候写"正在算差异…"，出错写原因；图上编号的框（多了蓝、少了红），一处处看时
 //   上面写"第 2 处 · 少了 · 可能是：去底色（v2 · 整页） · 看看有没有丢字"，右边亮出那一步；不是同一张原图时置灰。
 // - 键：keyV 时 V（洋葱皮里两版之间切换，别的看法先换成洋葱皮、显示左边那版）；keyEsc 时 Esc 返回。审核台自己绑键（调 pressV）。
@@ -15,8 +18,9 @@
 // compare-pick-left、compare-pick-right；compare-tag；compare-bar（data-mode）、compare-fit、compare-opacity、compare-angle、
 // compare-angle-value、compare-reset、compare-approximate、compare-geo-error、compare-diff-legend（data-more、data-less）、
 // compare-diff-prev、compare-diff-next、compare-diff-pos、compare-diff-loading、compare-diff-error、compare-quiet、compare-region
-// （data-index、data-kind、data-faint）；处理记录 compare-steps、compare-show-marks（aria-checked）、compare-steps-caption、compare-version
-// （data-version）、compare-step（data-key、data-type、data-change、data-on、data-marks）、compare-inferred；图上的见 MarksSvg。
+// （data-index、data-kind、data-faint）；处理记录 compare-steps、compare-show-marks（aria-checked）、compare-summary（data-pill）、
+// compare-steps-caption、compare-version（data-version、data-start）、compare-current、compare-start、compare-who、
+// compare-step（data-key、data-type、data-change、data-on、data-marks）、compare-no-steps、compare-inferred；图上的见 MarksSvg。
 import { useEventListener } from '@vueuse/core'
 import { ChevronLeftIcon, ChevronRightIcon, LoaderCircleIcon } from '@lucide/vue'
 import { computed, nextTick, reactive, ref, watch } from 'vue'
@@ -42,7 +46,7 @@ import {
   stepText,
 } from '@/lib/compare'
 import { snapshotLabel } from '@/lib/files'
-import { formatDateTime } from '@/lib/format'
+import { formatDateTime, formatShortDateTime } from '@/lib/format'
 import { isEditable } from '@/lib/utils'
 
 import CompareViewer, { type CompareMode, type CompareSideKey } from './CompareViewer.vue'
@@ -141,7 +145,6 @@ const hover = ref<string | null>(null)
 const picked = ref<string | null>(null)
 const highlight = computed(() => hover.value ?? picked.value)
 
-const stepCount = computed(() => versions.value.reduce((n, v) => n + v.steps.length, 0))
 const hasMarks = computed(() => versions.value.some((v) => v.steps.some((s) => s.marks.left.length || s.marks.right.length)))
 
 /** 差异里看的第几处（从 1 数，0 是没在看哪一处）。 */
@@ -168,11 +171,6 @@ function snapshotOf(sid: string): SnapshotItem | undefined {
   return pair.value.snapshots?.find((s) => s.snapshot_id === sid)
 }
 
-function whoWhen(v: CompareVersion): string {
-  const s = snapshotOf(v.snapshot_id)
-  return s ? `${s.created_by_name ?? '系统'} ${formatDateTime(s.created_at)}` : ''
-}
-
 const currentSid = computed(() => {
   const list = pair.value.snapshots
   return list?.length ? list[list.length - 1]!.snapshot_id : null
@@ -195,15 +193,84 @@ async function focusStep(v: CompareVersion, index: number) {
   else if (left) viewerRef.value?.focus('left', left)
 }
 
-const caption = computed(() => {
-  if (geo.value.state === 'loading') return '正在取处理记录…'
-  if (geo.value.state === 'error') return `取不到处理记录：${geo.value.error}`
-  if (geo.value.state !== 'ready') return ''
-  if (leftNo.value === rightNo.value) return '两边是同一版'
-  const lo = Math.min(leftNo.value, rightNo.value)
-  const hi = Math.max(leftNo.value, rightNo.value)
-  if (!aligned.value) return `v${lo}、v${hi} 不是同一张原图修出来的（重扫、复制的），按参数对不齐：滑动、洋葱皮里可以手动对齐，没有差异。`
-  return `v${lo} → v${hi} 之间做了 ${stepCount.value} 步。指着一步看它在哪，点一下放大过去。`
+// ---------- 处理记录：小卡片和时间线（M22-6） ----------
+
+const loNo = computed(() => Math.min(leftNo.value, rightNo.value))
+const hiNo = computed(() => Math.max(leftNo.value, rightNo.value))
+
+/** 时间线上的一版：imageops_compare 的 versions（不含小的那版）前面补上对比起点（从 snapshots 取，没有几步）。 */
+interface TimelineNode {
+  version: CompareVersion
+  start: boolean
+}
+
+const nodes = computed<TimelineNode[]>(() => {
+  if (!info.value || loNo.value === hiNo.value) return []
+  const list: TimelineNode[] = versions.value.map((v) => ({ version: v, start: false }))
+  if (versions.value[0]?.version_no !== loNo.value) {
+    const s = pair.value.snapshots?.find((x) => x.version_no === loNo.value)
+      ?? [pair.value.left.info, pair.value.right.info].find((x) => x?.version_no === loNo.value)
+    if (s) {
+      const type = (s as Partial<SnapshotItem>).snapshot_type ?? 'original'
+      list.unshift({
+        start: true,
+        version: {
+          snapshot_id: s.snapshot_id,
+          version_no: s.version_no,
+          snapshot_type: type as CompareVersion['snapshot_type'],
+          base_snapshot_id: '',
+          parent_version_no: null,
+          restored_from: null,
+          inferred: false,
+          steps: [],
+        },
+      })
+    }
+  } else list[0]!.start = true
+  return list
+})
+
+/** 时间线上一版的类型（恢复的写"恢复为 vN"，对比起点的从 snapshots 取 edit_ops）。 */
+function nodeLabel(v: CompareVersion): string {
+  const s = snapshotOf(v.snapshot_id)
+  return snapshotLabel({ snapshot_type: v.snapshot_type, edit_ops: s?.edit_ops ?? null, restored_from: v.restored_from })
+}
+
+function whoOf(v: CompareVersion): { text: string; title: string } | null {
+  const s = snapshotOf(v.snapshot_id)
+  if (!s) return null
+  const who = s.created_by_name ?? '系统'
+  return { text: `${who} · ${formatShortDateTime(s.created_at)}`, title: `${who} ${formatDateTime(s.created_at)}` }
+}
+
+/** 改了几步：起了作用的（没找到、用不上、测不了的不算；恢复的版本列的是被恢复那一版的几步，不再算一遍）。 */
+const changedCount = computed(() =>
+  versions.value.reduce((n, v) => (v.snapshot_type === 'restore' ? n : n + v.steps.filter((s) => !stepText(s).muted).length), 0),
+)
+
+/** 不是同一张原图时为什么：中间最后一版换了原图的是重扫还是复制来的。 */
+const newBase = computed<'rescan' | 'copy' | null>(() => {
+  for (let i = versions.value.length - 1; i >= 0; i--) {
+    const t = versions.value[i]!.snapshot_type
+    if (t === 'rescan' || t === 'copy') return t
+  }
+  return null
+})
+
+/** 小卡片：右上角的小标签和一两行说明。 */
+const summary = computed<{ pill: { text: string; tone: string } | null; lines: string[] }>(() => {
+  const g = geo.value
+  if (g.state === 'loading') return { pill: null, lines: ['正在取处理记录…'] }
+  if (g.state === 'error') return { pill: null, lines: [`取不到处理记录：${g.error}`] }
+  if (g.state !== 'ready') return { pill: null, lines: [] }
+  if (leftNo.value === rightNo.value) return { pill: null, lines: ['两边是同一版'] }
+  if (!aligned.value) {
+    const drag = '滑动、洋葱皮里可以拖动图来对齐。'
+    if (newBase.value === 'rescan') return { pill: { text: '重扫', tone: 'orange' }, lines: [`换了一张新扫描件，和 v${loNo.value} 不是同一张图，看不了差异。`, drag] }
+    if (newBase.value === 'copy') return { pill: { text: '复制', tone: 'orange' }, lines: [`是复制来的，和 v${loNo.value} 不是同一张图，看不了差异。`, drag] }
+    return { pill: { text: '原图不同', tone: 'orange' }, lines: [`v${loNo.value}、v${hiNo.value} 不是同一张原图修出来的，看不了差异。`, drag] }
+  }
+  return { pill: { text: `改了 ${changedCount.value} 步`, tone: 'blue' }, lines: ['指着一步看它在图上哪里，点一下放大过去。'] }
 })
 
 // ---------- 差异 ----------
@@ -490,37 +557,78 @@ function blurTarget(e: Event) {
             </button>
           </template>
         </div>
-        <p class="mt-0.5 mb-1 text-xs text-muted-foreground" data-testid="compare-steps-caption">{{ caption }}</p>
-        <div v-for="v in versions" :key="v.snapshot_id" class="mt-3" data-testid="compare-version" :data-version="v.version_no">
-          <div class="flex flex-wrap items-baseline gap-x-1.5 px-1.5 pb-1 text-xs text-muted-foreground">
-            <b class="text-[13px] font-semibold text-foreground">v{{ v.version_no }}</b>{{ snapshotLabel(v) }}
-            <span v-if="whoWhen(v)">· {{ whoWhen(v) }}</span>
-            <span v-if="v.snapshot_id === currentSid" class="font-medium text-primary">当前</span>
+        <!-- 小卡片：v1 → v2，重扫 / 改了 n 步，一两行说明 -->
+        <div
+          v-if="summary.lines.length"
+          class="mt-2.5 rounded-[10px] px-3 py-2.5 shadow-[0_0_0_0.5px_var(--border)]"
+          data-testid="compare-summary"
+          :data-pill="summary.pill?.text"
+        >
+          <div class="flex items-center gap-1.5 text-sm font-semibold">
+            v{{ loNo }}<span class="font-normal text-faint">→</span>v{{ hiNo }}
+            <span class="flex-1" />
+            <span v-if="summary.pill" class="ui-pill" :class="summary.pill.tone">{{ summary.pill.text }}</span>
           </div>
+          <p class="mt-1 text-xs leading-[1.55] text-muted-foreground" data-testid="compare-steps-caption">
+            <template v-for="(line, i) in summary.lines" :key="i"><br v-if="i" />{{ line }}</template>
+          </p>
+        </div>
+        <!-- 时间线：两头的版本都列（小的那版是对比起点），当前版本标"当前" -->
+        <div v-if="nodes.length" class="mt-3.5">
           <div
-            v-for="(s, i) in v.steps"
-            :key="i"
-            class="flex cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1.5"
-            :class="[highlight === stepKey(v.version_no, i) ? 'bg-fill' : 'hover:bg-fill', stepText(s).removed ? 'text-[#b25f00]' : '']"
-            data-testid="compare-step"
-            :data-key="stepKey(v.version_no, i)"
-            :data-type="s.type"
-            :data-change="s.change"
-            :data-on="highlight === stepKey(v.version_no, i) ? 'true' : undefined"
-            :data-marks="s.marks.left.length + s.marks.right.length"
-            @mouseenter="hover = stepKey(v.version_no, i)"
-            @mouseleave="hover = null"
-            @click="focusStep(v, i)"
+            v-for="(n, ni) in nodes"
+            :key="n.version.snapshot_id"
+            class="relative pb-3.5 pl-[22px]"
+            data-testid="compare-version"
+            :data-version="n.version.version_no"
+            :data-start="n.start ? 'true' : undefined"
           >
+            <span v-if="ni < nodes.length - 1" class="absolute top-[14px] -bottom-0.5 left-[6px] w-[1.5px] bg-border" />
             <span
-              class="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
-              :class="highlight === stepKey(v.version_no, i) ? (stepText(s).removed ? 'bg-[#ff9500] text-white' : 'bg-primary text-white') : 'bg-fill-strong text-muted-foreground'"
-            >{{ i + 1 }}</span>
-            <span class="min-w-0 truncate">{{ stepText(s).label }}</span>
-            <span class="ml-auto shrink-0 text-xs whitespace-nowrap" :class="stepText(s).muted ? 'text-faint' : 'text-muted-foreground'">{{ stepText(s).value }}</span>
+              class="absolute top-[5px] left-[1px] size-3 rounded-full"
+              :class="n.version.snapshot_id === currentSid ? 'bg-primary' : 'bg-background shadow-[inset_0_0_0_2px_var(--faint)]'"
+            />
+            <div class="flex min-w-0 items-center gap-1.5">
+              <b class="shrink-0 font-semibold">v{{ n.version.version_no }}</b>
+              <span class="min-w-0 truncate" :title="nodeLabel(n.version)">{{ nodeLabel(n.version) }}</span>
+              <span class="flex-1" />
+              <span v-if="n.version.snapshot_id === currentSid" class="ui-pill blue" data-testid="compare-current">当前</span>
+              <span v-if="n.start" class="ui-pill" data-testid="compare-start">对比起点</span>
+            </div>
+            <div v-if="whoOf(n.version)" class="mt-px truncate text-xs text-muted-foreground" :title="whoOf(n.version)!.title" data-testid="compare-who">
+              {{ whoOf(n.version)!.text }}
+            </div>
+            <div v-if="n.version.steps.length" class="-mx-2 mt-1.5">
+              <div
+                v-for="(s, i) in n.version.steps"
+                :key="i"
+                class="flex cursor-pointer items-center gap-2 rounded-[7px] px-2 py-1.5"
+                :class="[highlight === stepKey(n.version.version_no, i) ? 'bg-fill' : 'hover:bg-fill', stepText(s).removed ? 'text-[#b25f00]' : '']"
+                data-testid="compare-step"
+                :data-key="stepKey(n.version.version_no, i)"
+                :data-type="s.type"
+                :data-change="s.change"
+                :data-on="highlight === stepKey(n.version.version_no, i) ? 'true' : undefined"
+                :data-marks="s.marks.left.length + s.marks.right.length"
+                @mouseenter="hover = stepKey(n.version.version_no, i)"
+                @mouseleave="hover = null"
+                @click="focusStep(n.version, i)"
+              >
+                <span
+                  class="flex size-[18px] shrink-0 items-center justify-center rounded-full text-[11px] font-semibold"
+                  :class="highlight === stepKey(n.version.version_no, i) ? (stepText(s).removed ? 'bg-[#ff9500] text-white' : 'bg-primary text-white') : 'bg-fill-strong text-muted-foreground'"
+                >{{ i + 1 }}</span>
+                <span class="min-w-0 truncate">{{ stepText(s).label }}</span>
+                <span class="ml-auto shrink-0 text-xs whitespace-nowrap" :class="stepText(s).muted ? 'text-faint' : 'text-muted-foreground'">{{ stepText(s).value }}</span>
+              </div>
+            </div>
+            <div
+              v-else-if="!n.start"
+              class="mt-1.5 rounded-[7px] bg-fill px-2 py-1.5 text-xs text-muted-foreground"
+              data-testid="compare-no-steps"
+            >{{ noStepsText(n.version) }}</div>
+            <p v-if="n.version.inferred" class="pt-1 text-2xs text-faint" data-testid="compare-inferred">以前存的，按参数推出，没有先后</p>
           </div>
-          <p v-if="!v.steps.length" class="px-2 pt-0.5 text-xs text-faint">{{ noStepsText(v) }}</p>
-          <p v-if="v.inferred" class="px-2 pt-0.5 text-2xs text-faint" data-testid="compare-inferred">以前存的，按参数推出，没有先后</p>
         </div>
       </aside>
     </div>

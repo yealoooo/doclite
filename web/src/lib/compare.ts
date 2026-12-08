@@ -326,7 +326,7 @@ export function noStepsText(v: Pick<VersionSteps, 'snapshot_type'>): string {
     case 'original':
       return '上传的扫描件'
     case 'rescan':
-      return '重扫的扫描件，没有处理'
+      return '换了新扫描件，没做处理'
     case 'copy':
       return '复制来的'
     case 'restore':

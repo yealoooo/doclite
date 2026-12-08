@@ -2,9 +2,11 @@
 // /files 右键"查看原图"（M2-4，用户决定 Q11）：全屏层里用 ImageViewer 看原图。
 // - 打开时看右键的那个文件；左右两个按钮在当前文件夹的文件之间切换（换图时上一张的请求一起取消）。
 // - 图片信息经 image-info store 取（batch，壳里因此记下来源）；当前这张和前后各一张一起取。
-// - 版本号大于 1 时可以"对比上一版"（CompareViewer，useSnapshotCompare）：两侧取自 snapshots 接口；"上一版"是最近一次
-//   被驳回的版本（文件日志里最近一条 reject 的 version_no，比当前小），没有驳回记录时取前一个版本；两侧的驳回原因也取自文件日志。
-// - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、对比、修图（editable 时，发 edit，调用方进编辑器）、
+// - 版本号大于 1 时工具栏有"版本历史"（M22-6 起的名字，原来叫"对比上一版"；CompareViewer，useSnapshotCompare）：两侧取自 snapshots
+//   接口；默认左边是最近一次被驳回的版本（文件日志里最近一条 reject 的 version_no，比当前小），没有驳回记录时取前一个版本；两侧的
+//   驳回原因也取自文件日志。角标是"v<n> · 类型"，当前版本加"· 当前"。
+// - comparePair（M22-6）：打开时直接进对比（文件目录详情栏的"版本历史 ›"传 'default'，"和当前对比"传那两版）。
+// - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、版本历史、修图（editable 时，发 edit，调用方进编辑器）、
 //   下载原图。键盘只有 Esc 关闭（审核台的键位在 M2-6）。
 // - 版本对比（M22-2，客户端有能力 imageops5 时）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置，在它上面一行选两版；
 //   V 在洋葱皮里切换），工具栏只留"退出对比"。
@@ -13,6 +15,7 @@ import {
   ChevronRightIcon,
   Columns2Icon,
   DownloadIcon,
+  HistoryIcon,
   LayersIcon,
   LoaderCircleIcon,
   SlidersHorizontalIcon,
@@ -29,7 +32,7 @@ import ImageViewer, { type ViewerStatus, type ViewerView } from '@/components/vi
 import { staleInfo, viewerModeLabel, viewerStatusText } from '@/components/viewer/viewer-status'
 import ViewerToolbar from '@/components/viewer/ViewerToolbar.vue'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
-import { formatSpec } from '@/lib/files'
+import { formatSpec, snapshotLabel } from '@/lib/files'
 import { currentOriginalUrl, openOriginal } from '@/lib/original'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
 import { useImageInfoStore } from '@/stores/image-info'
@@ -49,7 +52,9 @@ const props = withDefaults(defineProps<{
   canReadLogs?: boolean
   /** 工具栏上有"修图"（M12-3，/files）。 */
   editable?: boolean
-}>(), { canReadLogs: true, editable: false })
+  /** 打开时直接进对比（M22-6）：'default' 是默认的两版，给两个 snapshot_id 是这两版（左旧右新）。 */
+  comparePair?: readonly [string, string] | 'default' | null
+}>(), { canReadLogs: true, editable: false, comparePair: null })
 const open = defineModel<boolean>('open', { required: true })
 const emit = defineEmits<{
   /** 修这一页（调用方进编辑器）。 */
@@ -69,15 +74,16 @@ const cmp = useSnapshotCompare({
   onStale: (fid) => images.reportBroken(fid),
 })
 const { pair: compareSides, mode: compareMode, showing: compareShowing, loading: compareLoading, error: compareError } = cmp
-/** 正在对比上一版（含正在取、出错）。 */
+/** 正在对比（含正在取、出错）。 */
 const compare = cmp.active
 
 watch(
-  () => [open.value, props.fileId] as const,
-  ([isOpen, fileId]) => {
+  () => [open.value, props.fileId, props.comparePair] as const,
+  ([isOpen, fileId, pair]) => {
     if (!isOpen) return
     currentId.value = fileId
     cmp.close()
+    if (pair) openCompare(pair === 'default' ? undefined : [pair[0], pair[1]])
   },
   { immediate: true },
 )
@@ -128,7 +134,7 @@ function target() {
 const statusText = computed(() => viewerStatusText(status.value))
 const modeLabel = computed(() => viewerModeLabel(status.value))
 
-// ---------- 对比上一版 ----------
+// ---------- 版本历史（对比） ----------
 
 function sideOf(s: SnapshotItem, label: string, logs: FileLog[]): CompareSide {
   // 日志新的在前：同一个版本被驳回多次（撤回通过后再驳回）时取最近一次。
@@ -156,11 +162,12 @@ function openCompare(pair?: [string, string]) {
     const list = snaps.snapshots
     const cur = list[list.length - 1]
     if (!cur || list.length < 2) return '这个文件只有一个版本，没有可以对比的'
+    // 角标："v<n> · 类型"，当前版本加"· 当前"（M22-6）。
+    const label = (s: SnapshotItem) => `${snapshotLabel(s)}${s.snapshot_id === cur.snapshot_id ? ' · 当前' : ''}`
     if (pair) {
       const l = list.find((s) => s.snapshot_id === pair[0])
       const r = list.find((s) => s.snapshot_id === pair[1])
       if (!l || !r) return '取不到选的版本，请重新打开对比'
-      const label = (s: SnapshotItem) => (s.snapshot_id === cur.snapshot_id ? '当前' : '')
       return { fileId: fid, left: sideOf(l, label(l), logs), right: sideOf(r, label(r), logs), snapshots: list }
     }
     const lastReject = logs.find(
@@ -168,7 +175,7 @@ function openCompare(pair?: [string, string]) {
     )
     const prevNo = (lastReject?.detail.version_no as number | undefined) ?? cur.version_no - 1
     const prev = list.find((s) => s.version_no === prevNo) ?? list[list.length - 2]!
-    return { fileId: fid, left: sideOf(prev, lastReject ? '上一轮' : '上一版', logs), right: sideOf(cur, '当前', logs), snapshots: list }
+    return { fileId: fid, left: sideOf(prev, label(prev), logs), right: sideOf(cur, label(cur), logs), snapshots: list }
   })
 }
 
@@ -253,10 +260,10 @@ const spec = computed(() => (info.value ? formatSpec(info.value) : ''))
                 type="button"
                 class="viewer-tool"
                 data-testid="viewer-compare"
-                title="和上一版（上一轮被驳回的版本）对比"
+                title="版本历史：各版本做了什么，两版对比"
                 @click="openCompare()"
               >
-                <Columns2Icon class="size-3.5" />对比上一版
+                <HistoryIcon class="size-3.5" />版本历史
               </button>
             </template>
             <template v-else-if="cmp.rich">

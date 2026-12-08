@@ -15,15 +15,6 @@ export function previousRejection(rows: readonly FileReviewRow[], currentSnapsho
   return null
 }
 
-/** 审这个快照的最近一条有结果的行（快照时间线上写"通过：某人""驳回：原因"）。 */
-export function resultForSnapshot(rows: readonly FileReviewRow[], snapshotId: string): FileReviewRow | null {
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const r = rows[i]!
-    if (r.snapshot_id === snapshotId && r.status === 'done' && r.result) return r
-  }
-  return null
-}
-
 /** 驳回这个快照的最近一条行（对比视图的角标写原因）。 */
 export function rejectionForSnapshot(rows: readonly FileReviewRow[], snapshotId: string): FileReviewRow | null {
   for (let i = rows.length - 1; i >= 0; i--) {
@@ -39,10 +30,10 @@ export function rejectionForSnapshot(rows: readonly FileReviewRow[], snapshotId:
 export function defaultComparePair(
   snapshots: readonly SnapshotItem[],
   prev: FileReviewRow | null,
-): { left: SnapshotItem; right: SnapshotItem; leftLabel: string } | null {
+): { left: SnapshotItem; right: SnapshotItem } | null {
   if (snapshots.length < 2) return null
   const right = snapshots[snapshots.length - 1]!
   const fromReject = prev ? snapshots.find((s) => s.snapshot_id === prev.snapshot_id) : undefined
-  if (fromReject && fromReject.snapshot_id !== right.snapshot_id) return { left: fromReject, right, leftLabel: '上一轮' }
-  return { left: snapshots[snapshots.length - 2]!, right, leftLabel: '上一版' }
+  if (fromReject && fromReject.snapshot_id !== right.snapshot_id) return { left: fromReject, right }
+  return { left: snapshots[snapshots.length - 2]!, right }
 }

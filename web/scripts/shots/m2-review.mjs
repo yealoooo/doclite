@@ -36,9 +36,10 @@
 // - m2-review-list：没有左栏、状态筛选（三栏的残留）；文件夹下拉列出的文件夹和待审数与接口的 folders 一致（演示的 3 个都在）、
 //   点一个文件夹范围缩到它（地址栏 ?folder=）；进度"已审 x / y"和接口的 counts 一致；审过的页留在缩略图里（变淡）；
 //   "历史"页只显示状态、没有撤回按钮；已通过的显示"已通过"和"撤回通过"、已驳回的显示原因；浏览器里小条上有"只看了封面"。
-// - m2-review-round2 / m2-review-compare：第 2 轮的页小条上"上次驳回 模糊"，详情栏里上次驳回的原因、说明；按 C 进入对比：
-//   左边 v1、标"上一轮"和驳回原因，右边 v2；左侧的快照就是 files/{fid}/reviews 里最近一条 rejected 行的 snapshot_id；
-//   退出后在详情栏的版本里点 v1 也进入对比（和当前版本）。
+// - m2-review-round2 / m2-review-compare：第 2 轮的页小条上"上次驳回 模糊"；详情栏（M22-6）：文件名、规格小标签、"版本和审核"时间线
+//   （v2 当前待审、v1 驳回 · 模糊和说明，"第 2 轮"，时间不写年份）；按 C 进入对比：左边"v1 · 原始上传"和红色"驳回 · 模糊"（说明不在图上），
+//   右边"v2 · 重扫 · 当前"；左侧的快照就是 files/{fid}/reviews 里最近一条 rejected 行的 snapshot_id；在详情栏 v1 的"和当前对比"也进入
+//   对比（详情栏自动收起，ⓘ 打开后 v1 写"正在和当前对比"，退出对比后恢复开着）。
 // - m2-review-reject-panel：R（或点"驳回"）打开原因列表，1–9 勾选，Tab 进说明框，Esc 取消后什么都没提交（接口核对仍是待审）。
 // - m2-review-keyboard-done：20 页只用键盘：18 页按 A，第 5、13 页按 R → 数字勾原因 → Tab → 写说明 → Enter；每次通过、
 //   驳回后自动跳到下一张待审。接口核对 20 个文件的 file_reviews（结果、原因、说明、所审快照）和最新一条日志
@@ -623,9 +624,24 @@ export default {
         await openInfo(page)
         await page.waitForSelector('[data-testid=prev-reject][data-version="1"]', { timeout: 5000 })
         const text = await page.$eval('[data-testid=prev-reject]', (e) => e.textContent ?? '')
-        assert(text.includes('模糊') && text.includes(ROUND2[0].comment), `上一轮的提示不对：${text}`)
+        assert(text.includes('驳回 · 模糊') && text.includes(ROUND2[0].comment), `上一轮的提示不对：${text}`)
+        // M22-6：文件名在上、规格的小标签；"版本和审核"一条时间线（新的在上，标题右边"第 2 轮"）。
         const sections = await page.$$eval('[data-testid=review-right] h4', (els) => els.map((e) => e.firstChild.textContent.trim()))
-        assert(JSON.stringify(sections) === JSON.stringify(['文件', '上次驳回', '版本', '审核记录']), `详情栏的小标题：${sections}`)
+        assert(JSON.stringify(sections) === JSON.stringify(['版本和审核']), `详情栏的小标题：${sections}`)
+        const tl = await page.evaluate(() => ({
+          name: document.querySelector('[data-testid=review-file-name]')?.textContent.trim(),
+          chips: [...document.querySelectorAll('[data-testid=review-file-info] span')].map((e) => e.textContent.trim()),
+          round: document.querySelector('[data-testid=review-round]')?.textContent.trim(),
+          nodes: [...document.querySelectorAll('[data-testid=review-right] [data-testid=snapshot-item]')].map((e) => ({
+            v: e.dataset.version,
+            result: e.dataset.result ?? null,
+            text: e.textContent.replace(/\s+/g, ' ').trim(),
+          })),
+        }))
+        assert(tl.name === ROUND2[0].name && tl.chips.length === 4 && tl.round === '第 2 轮', `文件名、规格、轮次：${JSON.stringify(tl)}`)
+        assert(tl.nodes.map((n) => n.v).join() === '2,1' && tl.nodes[0].result === 'pending' && tl.nodes[1].result === 'rejected', `时间线：${JSON.stringify(tl.nodes)}`)
+        assert(tl.nodes[0].text.includes('当前') && tl.nodes[0].text.includes('待审') && tl.nodes[1].text.includes('和当前对比'), `时间线的字：${JSON.stringify(tl.nodes)}`)
+        assert(tl.nodes.every((n) => /\d{2}-\d{2} \d{2}:\d{2}/.test(n.text) && !/\d{4}-\d{2}-\d{2}/.test(n.text)), `今年的时间不写年份：${JSON.stringify(tl.nodes)}`)
         assert(await page.$('[data-testid=review-right] [data-testid=catalog-info]'), '详情栏里应该有归类信息')
         assert(await page.$('[data-testid=review-right] [data-testid=detail-download]'), '详情栏里应该有下载原图')
         await rest(page)
@@ -645,16 +661,21 @@ export default {
         await clickRow(page, f.file_id)
         await waitReady(page, f.file_id)
         await page.waitForSelector('[data-testid=viewer-prev-reject]', { timeout: 5000 })
-        // 详情栏的版本里点 v1：和当前版本对比；Esc 退出。
+        // 详情栏的版本里点 v1 的"和当前对比"：和当前版本对比，详情栏自动收起（M22-6），ⓘ 打开后 v1 框出来；Esc 退出后详情栏恢复开着。
         await openInfo(page)
         await page.click('[data-testid=snapshot-item][data-version="1"] [data-testid=snapshot-compare]')
         await page.waitForSelector('[data-testid=compare-viewer]', { timeout: 5000 })
         const viaInfo = await page.$$eval('[data-testid=compare-pane]', (els) => els.map((e) => e.querySelector('[data-testid=compare-label]')?.textContent?.replace(/\s+/g, ' ').trim()))
         assert(viaInfo[0].includes('v1') && viaInfo[1].includes('v2'), `在版本里点 v1 之后两侧是 ${viaInfo}`)
+        await page.waitForSelector('[data-testid=review-right]', { hidden: true, timeout: 3000 })
+        await openInfo(page)
         await page.waitForSelector('[data-testid=snapshot-item][data-version="1"][data-comparing=true]', { timeout: 3000 })
+        const cmpText = await page.$eval('[data-testid=snapshot-item][data-version="1"]', (e) => e.textContent ?? '')
+        assert(cmpText.includes('正在和当前对比'), `对比时 v1：${cmpText}`)
         await rest(page)
         await page.keyboard.press('Escape')
         await page.waitForSelector('[data-testid=review-page][data-compare=off]', { timeout: 3000 })
+        await page.waitForSelector('[data-testid=review-right] [data-testid=review-detail]', { timeout: 3000 })
         await closeInfo(page)
         await rest(page)
         await page.keyboard.press('c')
@@ -676,8 +697,10 @@ export default {
         const left = sides.find((s) => s.side === 'left')
         const right = sides.find((s) => s.side === 'right')
         assert(left.sid === rej.snapshot_id, `左侧的快照 ${left.sid} 不是上一轮驳回的 ${rej.snapshot_id}`)
-        assert(left.label.includes('v1') && left.label.includes('上一轮') && left.label.includes('模糊'), `左侧角标不对：${left.label}`)
-        assert(right.label.includes('v2'), `右侧角标不对：${right.label}`)
+        // M22-6：角标只有"v1 · 原始上传"和红色"驳回 · 模糊"，驳回说明不压在图上（放在悬停提示里）。
+        assert(left.label.includes('v1 · 原始上传') && left.label.includes('驳回 · 模糊') && !left.label.includes(ROUND2[0].comment), `左侧角标不对：${left.label}`)
+        assert(right.label === 'v2 · 重扫 · 当前', `右侧角标不对：${right.label}`)
+        assert(!(await page.$('[data-testid=review-right]')), '没开详情栏时进对比，详情栏照旧收着')
         // 联动：放大两次，两侧的视口一致。
         await page.keyboard.press('=')
         await page.keyboard.press('=')

@@ -21,7 +21,7 @@
 //   "…"里是移到第…页、复制）；F2、Delete、Ctrl/⌘+C。
 // - 上传（M1-12）：只在客户端里，调 `pick_and_enqueue_upload`（上传进度在 /scan 页看）；浏览器里提示"请在客户端中使用"。
 // - 查看原图（M2-4，Q11）：文件的右键菜单"查看原图"打开全屏的 OriginalViewerDialog（OpenSeadragon），可以在当前文件夹的
-//   文件之间切换、对比上一版。
+//   文件之间切换、看版本历史（版本对比）。详情栏的"版本历史 ›"、旧版本的"和当前对比"（M22-6）直接打开它的版本对比。
 // - 修图（requirements 5.12"入口"，M17）：文件的右键菜单"修图…"、选择栏"修图"（选了一页）、看原图对话框工具栏的"修图"原地进入
 //   编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、有能力 imageops 时，否则提示"请在客户端中使用 / 请升级客户端"），
 //   工具栏的 ‹ › 在当前文件夹的文件之间换页；完成、取消后回到这里（从看原图进的回到看原图），列表、详情跟着刷新。
@@ -397,7 +397,6 @@ const actions = useFileActions({
   selected: () => selectedEntries.value,
   selection,
   afterChange,
-  openSnapshots,
   navigate: (id) => void navigate(id),
   viewOriginal: (entry) => viewOriginal(entry),
 })
@@ -457,9 +456,19 @@ const viewerFileId = ref<string | null>(null)
 const viewerFiles = computed(() =>
   entries.value.filter((e): e is Extract<Entry, { kind: 'file' }> => e.kind === 'file').map((e) => e.file),
 )
+/** 打开时直接进版本对比（M22-6，详情栏的"版本历史 ›""和当前对比"）；null 是只看原图。 */
+const viewerComparePair = ref<readonly [string, string] | 'default' | null>(null)
 function viewOriginal(entry: Entry | null) {
   if (!entry || entry.kind !== 'file') return
   viewerFileId.value = entry.file.file_id
+  viewerComparePair.value = null
+  viewerMounted.value = true
+  viewerOpen.value = true
+}
+/** 详情栏里点"版本历史 ›"（pair 为 null，默认的两版）或旧版本的"和当前对比"：在看原图里打开版本对比。 */
+function viewCompare(file: FileEntry, pair: [string, string] | null) {
+  viewerFileId.value = file.file_id
+  viewerComparePair.value = pair ?? 'default'
   viewerMounted.value = true
   viewerOpen.value = true
 }
@@ -482,6 +491,8 @@ function openEdit(fileId: string | null | undefined) {
   }
   editFromViewer = viewerOpen.value
   viewerOpen.value = false
+  // 从编辑器回到看原图时只看原图，不再自动进对比。
+  viewerComparePair.value = null
   editFileId.value = fileId
 }
 function closeEdit() {
@@ -531,6 +542,12 @@ watch(
 const rescanFile = computed(() => {
   const f = actions.kind.value === 'file' ? actions.files.value[0] : undefined
   return f?.review_status === 'rejected' ? f : null
+})
+
+/** 右键"版本历史"：选中一个文件、有两个以上版本时可用。 */
+const historyFile = computed(() => {
+  const f = actions.kind.value === 'file' ? actions.files.value[0] : undefined
+  return f && f.version_no > 1 ? f : null
 })
 
 const rescanOpen = ref(false)
@@ -969,8 +986,9 @@ function onRescanFinished() {
               <ContextMenuItem data-testid="menu-download" @select="actions.downloadOriginal()">
                 <DownloadIcon />下载原图
               </ContextMenuItem>
-              <ContextMenuItem data-testid="menu-snapshots" @select="actions.snapshotsOfSelected()">
-                <HistoryIcon />查看快照历史
+              <!-- M22-6：原来的"查看快照历史"改成"版本历史"（只有一个版本时灰着），打开看原图的版本对比；各版本的存储信息在详情栏"技术信息"里。 -->
+              <ContextMenuItem :disabled="!historyFile" data-testid="menu-snapshots" @select="historyFile && viewCompare(historyFile, null)">
+                <HistoryIcon />版本历史
               </ContextMenuItem>
               <!-- M2-7：已驳回的文件上传重扫件。 -->
               <ContextMenuItem v-if="rescanFile" data-testid="menu-rescan" @select="rescanFile && openRescan(rescanFile)">
@@ -1136,6 +1154,7 @@ function onRescanFinished() {
           :catalog-refresh-token="catalogRefresh"
           :page-of="pageOf"
           @snapshots="openSnapshots"
+          @compare="viewCompare"
           @edit-folder="actions.editCurrentFolder()"
         />
       </aside>
@@ -1205,6 +1224,7 @@ function onRescanFinished() {
       v-model:open="viewerOpen"
       :files="viewerFiles"
       :file-id="viewerFileId"
+      :compare-pair="viewerComparePair"
       editable
       @edit="openEdit"
     />

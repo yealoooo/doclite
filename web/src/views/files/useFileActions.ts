@@ -38,7 +38,6 @@ interface Options {
   selection: Selection
   /** 操作成功后：刷新这些文件夹（列表和树）。 */
   afterChange: (folderIds: string[]) => void
-  openSnapshots: (file: FileEntry) => void
   /** 进入一个文件夹。 */
   navigate: (folderId: string) => void
   /** 看一个文件的原图。 */
@@ -373,10 +372,6 @@ export function useFileActions(opts: Options) {
     else opts.viewOriginal(entry)
   }
 
-  function snapshotsOfSelected() {
-    if (kind.value === 'file') opts.openSnapshots(files.value[0]!)
-  }
-
   async function downloadOriginal() {
     if (kind.value !== 'file') return
     await openOriginal(await currentOriginalUrl(files.value[0]!.file_id))
@@ -431,7 +426,6 @@ export function useFileActions(opts: Options) {
     deleteSelected,
     confirmDelete,
     openEntry,
-    snapshotsOfSelected,
     downloadOriginal,
     startUpload,
   }

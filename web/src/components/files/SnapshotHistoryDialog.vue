@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 快照历史（M1-10）：`GET /api/files/{fid}/snapshots`，按版本显示封面、类型、时间、创建人，以及规格和存储。
+// 各版本的存储信息（M1-10 的快照历史，M22-6 改名；文件目录详情栏"技术信息"里的链接、右键菜单原来的"查看快照历史"M22-6 起改成"版本历史"、打开看原图的版本对比）：
+// `GET /api/files/{fid}/snapshots`，按版本显示封面、类型、时间、创建人，以及规格和存储。
 // 快照只追加（硬性规则 2），最大的版本号就是当前版本。封面地址同样经 imageSrc() 取。
 import { LoaderCircleIcon } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
@@ -62,7 +63,7 @@ watch(
   <Dialog v-model:open="open">
     <DialogContent class="gap-4 sm:max-w-2xl" data-testid="snapshot-dialog">
       <DialogHeader>
-        <DialogTitle>快照历史</DialogTitle>
+        <DialogTitle>各版本的存储信息</DialogTitle>
         <DialogDescription>
           {{ props.fileName }} · 快照只追加不修改，最大的版本号就是当前版本
         </DialogDescription>

@@ -30,3 +30,12 @@ export function reviewRowLabel(row: Pick<FileReviewRow, 'status' | 'result'>): s
   if (row.result === 'rejected') return '驳回'
   return row.status
 }
+
+/** 审这个快照的最近一条有结果的行（行按分配的先后；"版本和审核"时间线上写通过、驳回）。 */
+export function resultForSnapshot(rows: readonly FileReviewRow[], snapshotId: string): FileReviewRow | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const r = rows[i]!
+    if (r.snapshot_id === snapshotId && r.status === 'done' && r.result) return r
+  }
+  return null
+}

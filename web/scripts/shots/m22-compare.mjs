@@ -26,8 +26,14 @@
 //   提示"当前版完整显示时才能通过，再按一次 A"，没有提交；再按一次 A 通过的是 v2。
 // - m22-review-rescan：第 2 轮的重扫页（C）：按 C 默认并排，处理记录写不是同一张原图；差异置灰（"两次扫描对不齐，不能算差异"）；
 //   洋葱皮里拖动图、转角度手动对齐（换算跟着变），"还原"回去；Esc 退出对比。
-// - m22-files-compare：文件目录"看原图"的"对比上一版"是同一个对比（v3 → v4，v4 写"恢复为 v2"）；上面一行换成 v1 → v4，中间三版的
-//   几步按版本分组；工具栏只有"退出对比"。
+// - m22-files-compare：文件目录"看原图"的工具栏"版本历史"（m22-files-viewer，M22-6 前叫"对比上一版"）是同一个对比（v3 → v4，v4 写
+//   "恢复为 v2"）；上面一行换成 v1 → v4（m22-files-compare-v1-v4），时间线从 v1（对比起点）到 v4（当前）；工具栏只有"退出对比"。
+// - m22-files-detail（M22-6）：文件目录 ⓘ 详情栏：C 的"版本和审核"（v2 待审、v1 驳回 · 倾斜，m22-files-detail-rescan）；A 的 4 版、
+//   "技术信息 ▸"展开（file_id、存储 key，m22-files-detail-tech）、"各版本的存储信息"打开快照对话框；v1 的"和当前对比"在看原图里打开 v1 → v4，
+//   "版本历史 ›"打开 v3 → v4。
+// M22-6 起处理记录是小卡片加时间线：几张对比都核对时间线的版本（第一个"对比起点"、最后一个"当前"）、"人 · 时间"写短的（今年的不写年份），
+// 小卡片"改了 n 步"、重扫的"重扫"和灰底小条；审核台的重扫页进对比时详情栏自动收起、ⓘ 能打开、退出恢复（m22-review-rescan-compare、
+// m22-review-rescan-detail）；修过的页的对比另存 m22-review-edited-compare。
 // - m22-old-client：客户端没有 imageops5：看原图的对比照旧是"左右并排 / 同位切换"，不问 imageops_compare；历史版本不写几步、没有"对比"。
 
 import {
@@ -223,10 +229,21 @@ function compareData(page) {
       tag: document.querySelector('[data-testid=compare-tag]')?.textContent.replace(/\s+/g, ' ').trim() ?? null,
       bar: document.querySelector('[data-testid=compare-bar]')?.textContent.replace(/\s+/g, ' ').trim() ?? null,
       caption: document.querySelector('[data-testid=compare-steps-caption]')?.textContent.trim() ?? null,
+      summary: document.querySelector('[data-testid=compare-summary]')?.textContent.replace(/\s+/g, ' ').trim() ?? null,
+      pill: document.querySelector('[data-testid=compare-summary]')?.dataset.pill ?? null,
+      labels: [...document.querySelectorAll('[data-testid=compare-pane]')].map((p) => ({
+        side: p.dataset.side,
+        text: p.querySelector('[data-testid=compare-label]')?.textContent.replace(/\s+/g, ' ').trim() ?? '',
+      })),
       back: document.querySelector('[data-testid=compare-back]')?.textContent.trim() ?? null,
       versions: [...document.querySelectorAll('[data-testid=compare-version]')].map((el) => ({
         v: el.dataset.version,
         text: el.textContent.replace(/\s+/g, ' ').trim(),
+        start: el.dataset.start === 'true',
+        current: !!el.querySelector('[data-testid=compare-current]'),
+        who: el.querySelector('[data-testid=compare-who]')?.textContent.trim() ?? null,
+        whoTitle: el.querySelector('[data-testid=compare-who]')?.getAttribute('title') ?? null,
+        noSteps: el.querySelector('[data-testid=compare-no-steps]')?.textContent.trim() ?? null,
         steps: [...el.querySelectorAll('[data-testid=compare-step]')].map((s) => ({ key: s.dataset.key, type: s.dataset.type, marks: Number(s.dataset.marks) })),
       })),
       marks: Object.fromEntries(
@@ -237,6 +254,21 @@ function compareData(page) {
       ),
     }
   })
+}
+
+/** 今年的时间写 MM-DD HH:mm（M22-6），悬停提示里是带年份的完整时间。 */
+const SHORT_TIME = /\d{2}-\d{2} \d{2}:\d{2}$/
+const FULL_TIME = /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/
+
+/** 处理记录的时间线（M22-6）：版本号依次是 want，第一个是对比起点，最后一个标"当前"（lastCurrent 时），人 · 时间写短的。 */
+function checkTimeline(d, want, label, lastCurrent = true) {
+  const vs = d.versions
+  assert(vs.map((v) => v.v).join() === want, `${label}：时间线的版本 ${vs.map((v) => v.v).join()}，应为 ${want}`)
+  assert(vs[0].start && vs.slice(1).every((v) => !v.start), `${label}：只有第一版标"对比起点"：${JSON.stringify(vs.map((v) => [v.v, v.start]))}`)
+  if (lastCurrent) assert(vs.at(-1).current && vs.slice(0, -1).every((v) => !v.current), `${label}：最后一版标"当前"`)
+  for (const v of vs) {
+    assert(SHORT_TIME.test(v.who ?? '') && FULL_TIME.test(v.whoTitle ?? ''), `${label}：v${v.v} 的"人 · 时间"写短的、悬停看完整的：${v.who} / ${v.whoTitle}`)
+  }
 }
 
 /**
@@ -377,7 +409,9 @@ const shots = [
     const d = await compareData(page)
     assert(d.back === '编辑器' && d.mode === 'side' && d.geo === 'ready', `编辑器里的对比：${JSON.stringify({ back: d.back, mode: d.mode, geo: d.geo })}`)
     assert(d.left.sid === ctx.snaps.A[0].snapshot_id && d.right.sid === ctx.snaps.A[1].snapshot_id, '默认是它和它的上一版')
-    assert(d.versions.length === 1 && d.versions[0].v === '2' && d.versions[0].steps.map((s) => s.type).join() === 'deskew,crop_auto,erase', `处理记录：${JSON.stringify(d.versions)}`)
+    checkTimeline(d, '1,2', '编辑器里的对比', false)
+    assert(d.versions[1].steps.map((s) => s.type).join() === 'deskew,crop_auto,erase' && d.versions[0].steps.length === 0 && !d.versions[0].noSteps, `处理记录：${JSON.stringify(d.versions)}`)
+    assert(/^v1 ?→ ?v2/.test(d.summary ?? '') && /^改了 \d+ 步$/.test(d.pill ?? '') && d.caption === '指着一步看它在图上哪里，点一下放大过去。', `小卡片：${d.summary}（${d.pill}）`)
     await page.screenshot({ path: `${OUT}/m22-history-compare.png` })
     await click(page, '[data-testid=compare-back]')
     await page.waitForFunction(() => !document.querySelector('[data-testid=edit-compare]') && document.querySelector('[data-testid=ops-panel]')?.dataset.pane === 'versions', { timeout: 5000 })
@@ -522,6 +556,12 @@ const shots = [
       await waitPanes(page)
       const d = await compareData(page)
       assert(d.mode === 'side' && d.back === '审核' && d.left.sid === ctx.snaps.B[0].snapshot_id && d.right.sid === ctx.snaps.B[1].snapshot_id, `按 C：${JSON.stringify({ mode: d.mode, back: d.back })}`)
+      // M22-6：小卡片"v1 → v2 · 改了 n 步"，时间线 v1（对比起点）、v2（当前，几步）；图上角标"v1 · 原始上传""v2 · 修图 · 当前"。
+      checkTimeline(d, '1,2', '修过的页')
+      assert(/^改了 \d+ 步$/.test(d.pill ?? '') && d.versions[1].steps.length === 3, `修过的页的小卡片：${d.summary}（${d.pill}）`)
+      const lb = Object.fromEntries(d.labels.map((l) => [l.side, l.text]))
+      assert(lb.left === 'v1 · 原始上传' && lb.right === 'v2 · 修图 · 当前', `角标：${JSON.stringify(lb)}`)
+      await page.screenshot({ path: `${OUT}/m22-review-edited-compare.png` })
       await page.waitForSelector('[data-testid=review-actions][data-can-act=true]', { timeout: 10000 })
       // 洋葱皮里按 A：先切回并排，不提交。
       await setMode(page, 'onion')
@@ -552,12 +592,29 @@ const shots = [
       const C = ctx.F('C').file_id
       await reviewGo(page, C)
       await page.waitForSelector('[data-testid=review-hint] [data-testid=viewer-prev-reject]', { timeout: 10000 })
+      // 详情栏开着进对比（M22-6）：进对比时自动收起，ⓘ 还能打开，退出对比恢复开着。
+      await click(page, '[data-testid=review-info-toggle]')
+      await page.waitForSelector('[data-testid=review-right] [data-testid=version-timeline]', { timeout: 10000 })
       await key(page, 'c')
       await page.waitForSelector('[data-testid=version-compare][data-geo=ready]', { timeout: 20000 })
       await waitPanes(page)
+      assert(!(await page.$('[data-testid=review-right]')), '进对比时详情栏自动收起')
       let d = await compareData(page)
       assert(d.aligned === 'false' && d.mode === 'side', `重扫的：不是同一张原图，默认并排：${JSON.stringify({ aligned: d.aligned, mode: d.mode })}`)
-      assert(d.caption?.includes('不是同一张原图'), `处理记录：${d.caption}`)
+      assert(d.pill === '重扫' && d.caption?.includes('换了一张新扫描件，和 v1 不是同一张图') && d.caption.includes('拖动图来对齐'), `处理记录的小卡片：${d.summary}`)
+      checkTimeline(d, '1,2', '重扫的页')
+      assert(d.versions[1].noSteps === '换了新扫描件，没做处理', `重扫的版本写灰底小条：${JSON.stringify(d.versions[1])}`)
+      const lb = Object.fromEntries(d.labels.map((l) => [l.side, l.text]))
+      assert(lb.left.replace(/\s/g, '') === 'v1·原始上传驳回·倾斜' && lb.right === 'v2 · 重扫 · 当前', `角标：${JSON.stringify(lb)}`)
+      await page.screenshot({ path: `${OUT}/m22-review-rescan-compare.png` })
+      await click(page, '[data-testid=review-info-toggle]')
+      await page.waitForSelector('[data-testid=review-right] [data-testid=snapshot-item][data-version="1"][data-comparing=true]', { timeout: 10000 })
+      const cmpNode = await text(page, '[data-testid=review-right] [data-testid=snapshot-item][data-version="1"]')
+      assert(cmpNode.includes('正在和当前对比') && cmpNode.includes('驳回 · 倾斜'), `详情栏里 v1：${cmpNode}`)
+      await sleep(300)
+      await page.screenshot({ path: `${OUT}/m22-review-rescan-detail.png` })
+      await click(page, '[data-testid=review-info-toggle]')
+      await page.waitForSelector('[data-testid=review-right]', { hidden: true, timeout: 3000 })
       const diffBtn = await page.$eval('[data-testid=compare-mode-diff]', (b) => ({ disabled: b.disabled, title: b.getAttribute('title') }))
       assert(diffBtn.disabled && diffBtn.title?.includes('两次扫描对不齐，不能算差异'), `差异置灰：${JSON.stringify(diffBtn)}`)
       assert((await opsCalls(page, 'imageops_diff')).length === 0, '不算差异')
@@ -588,9 +645,10 @@ const shots = [
       await sleep(300)
       d = await compareData(page)
       assert((await text(page, '[data-testid=compare-angle-value]')) === '0.0°' && d.align.every((v, i) => Math.abs(v - m0[i]) < 0.01), `还原：${d.align}`)
-      console.log('  ✓ 重扫的页：默认并排、处理记录写不是同一张原图、差异置灰；洋葱皮里拖动、转 2.5° 手动对齐，"还原"回去')
       await key(page, 'Escape')
       await page.waitForSelector('[data-testid=review-page][data-compare=off]', { timeout: 3000 })
+      await page.waitForSelector('[data-testid=review-right] [data-testid=version-timeline]', { timeout: 3000 })
+      console.log('  ✓ 重扫的页：进对比时详情栏收起、ⓘ 能打开（v1"正在和当前对比"）、退出恢复；默认并排、小卡片"重扫"、v2 灰底小条、差异置灰；洋葱皮里拖动、转 2.5° 手动对齐，"还原"回去')
     },
     { path: '/review' },
   ),
@@ -600,22 +658,112 @@ const shots = [
     const A = ctx.F('A').file_id
     await page.click(`[data-file-id="${A}"]`, { button: 'right' })
     await click(page, '[data-testid=menu-view-original]')
+    await page.waitForSelector('[data-testid=original-viewer] [data-testid=image-viewer][data-state=ready]', { timeout: 30000 })
+    const btn = await page.$eval('[data-testid=viewer-compare]', (b) => ({ text: b.textContent.trim(), title: b.getAttribute('title') }))
+    assert(btn.text === '版本历史' && btn.title?.startsWith('版本历史'), `工具栏的按钮：${JSON.stringify(btn)}`)
+    await page.screenshot({ path: `${OUT}/m22-files-viewer.png` })
     await click(page, '[data-testid=viewer-compare]')
     await page.waitForSelector('[data-testid=original-viewer][data-compare=on] [data-testid=version-compare]:not([data-geo=loading])', { timeout: 20000 })
     await waitPanes(page)
     let d = await compareData(page)
-    assert(d.left.sid === ctx.snaps.A[2].snapshot_id && d.right.sid === ctx.snaps.A[3].snapshot_id, '看原图的"对比上一版"：v3 → v4')
-    assert(d.versions.length === 1 && d.versions[0].text.includes('恢复为 v2'), `v4 写"恢复为 v2"：${JSON.stringify(d.versions)}`)
+    assert(d.left.sid === ctx.snaps.A[2].snapshot_id && d.right.sid === ctx.snaps.A[3].snapshot_id, '看原图的"版本历史"：v3 → v4')
+    checkTimeline(d, '3,4', '看原图 v3 → v4')
+    assert(d.versions[1].text.includes('恢复为 v2'), `v4 写"恢复为 v2"：${JSON.stringify(d.versions)}`)
     assert(await page.$('[data-testid=original-viewer] [data-testid=compare-close]'), '工具栏有"退出对比"')
     assert(!(await page.$('[data-testid=original-viewer] [data-testid=compare-mode-toggle]')), '没有老样子的"同位切换"')
     // 换成 v1 → v4：中间三版按版本分组。
     await pick(page, 'left', ctx.snaps.A[0].snapshot_id)
     d = await compareData(page)
-    assert(d.versions.map((v) => v.v).join() === '2,3,4' && d.caption?.includes('v1 → v4'), `v1 → v4：${JSON.stringify({ versions: d.versions.map((v) => v.v), caption: d.caption })}`)
-    await page.screenshot({ path: `${OUT}/m22-files-compare.png` })
+    checkTimeline(d, '1,2,3,4', '看原图 v1 → v4')
+    assert(/^v1 ?→ ?v4/.test(d.summary ?? '') && /^改了 \d+ 步$/.test(d.pill ?? ''), `v1 → v4 的小卡片：${d.summary}`)
+    await page.screenshot({ path: `${OUT}/m22-files-compare-v1-v4.png` })
     await click(page, '[data-testid=original-viewer] [data-testid=compare-close]')
     await page.waitForSelector('[data-testid=original-viewer][data-compare=off]', { timeout: 3000 })
-    console.log(`  ✓ 看原图的对比是同一个（v3 → v4，"恢复为 v2"）；换成 v1 → v4，几步按版本分组（${d.caption}）`)
+    console.log(`  ✓ 看原图工具栏"版本历史"，对比是同一个（v3 → v4，"恢复为 v2"）；换成 v1 → v4，时间线 1~4（${d.summary}）`)
+  }),
+
+  shell('m22-files-detail', SCANNER, async (page) => {
+    // 文件目录 ⓘ 详情栏（M22-6）：小封面、名字、"文件夹 · 第 n 页"、状态小标签；规格小标签；"版本和审核"时间线（新的在上）；
+    // 旧版本"和当前对比"、标题旁"版本历史 ›"打开看原图的版本对比；技术信息默认收起，"各版本的存储信息"打开快照对话框。
+    const ctx = await openFiles(page)
+    const detail = async (fid) => {
+      await page.click(`[data-file-id="${fid}"]`)
+      if (!(await page.$('[data-testid=detail-panel]'))) await click(page, '[data-testid=toggle-inspector]')
+      await page.waitForFunction(
+        (n) => document.querySelector('[data-testid=detail-file-name]')?.textContent.trim() === n && document.querySelector('[data-testid=detail-panel] [data-testid=version-timeline]'),
+        { timeout: 10000 },
+        ctx.files[Object.keys(ctx.files).find((k) => ctx.files[k].file_id === fid)].file_name,
+      )
+      await sleep(400)
+      return page.evaluate(() => ({
+        where: document.querySelector('[data-testid=detail-file-where]')?.textContent.trim(),
+        review: document.querySelector('[data-testid=detail-review]')?.textContent.replace(/\s+/g, ' ').trim(),
+        chips: [...document.querySelectorAll('[data-testid=detail-panel] [data-testid=spec-chips] span')].map((e) => e.textContent.trim()),
+        nodes: [...document.querySelectorAll('[data-testid=detail-panel] [data-testid=snapshot-item]')].map((e) => ({
+          v: e.dataset.version,
+          current: e.dataset.current === 'true',
+          result: e.dataset.result ?? null,
+          text: e.textContent.replace(/\s+/g, ' ').trim(),
+          compare: !!e.querySelector('[data-testid=snapshot-compare]'),
+        })),
+        tech: !!document.querySelector('[data-testid=detail-tech]'),
+        oldButton: [...document.querySelectorAll('[data-testid=detail-panel] button')].some((b) => b.textContent.includes('查看快照历史')),
+      }))
+    }
+
+    // C：v1 驳回（倾斜），v2 重扫待审。
+    const C = ctx.F('C').file_id
+    let d = await detail(C)
+    assert(d.where?.startsWith('截图验证 M22-2 对比') && d.where.endsWith(' · 第 3 页') && d.review === '待审 · 第 2 轮', `C 的名字下面：${d.where}；${d.review}`)
+    assert(d.chips.length === 4 && /dpi|DPI/.test(d.chips[1]), `规格小标签：${JSON.stringify(d.chips)}`)
+    assert(d.nodes.map((n) => n.v).join() === '2,1' && d.nodes[0].current && d.nodes[0].result === 'pending' && d.nodes[1].result === 'rejected', `C 的时间线：${JSON.stringify(d.nodes)}`)
+    assert(d.nodes[1].text.includes('驳回 · 倾斜') && d.nodes[1].compare && !d.nodes[0].compare && /\d{2}-\d{2} \d{2}:\d{2}/.test(d.nodes[1].text), `C 的 v1：${d.nodes[1].text}`)
+    assert(!d.tech && !d.oldButton, '技术信息默认收起，没有"查看快照历史"按钮')
+    await page.screenshot({ path: `${OUT}/m22-files-detail-rescan.png` })
+    const cReview = d.review
+
+    // A：4 版，技术信息展开。
+    const A = ctx.F('A').file_id
+    d = await detail(A)
+    assert(d.nodes.map((n) => n.v).join() === '4,3,2,1' && d.nodes[0].text.includes('恢复为 v2') && d.nodes.filter((n) => n.compare).length === 3, `A 的时间线：${JSON.stringify(d.nodes)}`)
+    await click(page, '[data-testid=detail-tech-toggle]')
+    await page.waitForSelector('[data-testid=detail-tech] [data-testid=detail-file-id]', { timeout: 3000 })
+    const tech = await page.evaluate(() => ({
+      id: document.querySelector('[data-testid=detail-file-id]')?.textContent.trim(),
+      key: document.querySelector('[data-testid=detail-storage-key]')?.textContent.trim(),
+      link: document.querySelector('[data-testid=open-snapshots]')?.textContent.trim(),
+    }))
+    assert(tech.id === A && tech.key === ctx.snaps.A[3].storage_key && tech.link === '各版本的存储信息', `技术信息：${JSON.stringify(tech)}`)
+    await page.evaluate(() => document.querySelector('[data-testid=detail-tech]')?.scrollIntoView({ block: 'end' }))
+    await sleep(300)
+    await page.screenshot({ path: `${OUT}/m22-files-detail-tech.png` })
+
+    // "各版本的存储信息"打开原来的快照对话框（改了标题）。
+    await click(page, '[data-testid=open-snapshots]')
+    await page.waitForSelector('[data-testid=snapshot-dialog] [data-testid=snapshot-item]', { timeout: 10000 })
+    const title = await text(page, '[data-testid=snapshot-dialog] h2')
+    assert(title === '各版本的存储信息', `对话框标题：${title}`)
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('[data-testid=snapshot-dialog]'), { timeout: 5000 })
+
+    // v1 的"和当前对比"：看原图里直接打开 v1 → v4。
+    await page.evaluate(() => document.querySelector('[data-testid=detail-panel] [data-testid=version-timeline]')?.scrollIntoView())
+    await click(page, '[data-testid=detail-panel] [data-testid=snapshot-item][data-version="1"] [data-testid=snapshot-compare]')
+    await page.waitForSelector('[data-testid=original-viewer][data-compare=on] [data-testid=version-compare]:not([data-geo=loading])', { timeout: 20000 })
+    await waitPanes(page)
+    let c = await compareData(page)
+    assert(c.left.sid === ctx.snaps.A[0].snapshot_id && c.right.sid === ctx.snaps.A[3].snapshot_id, `"和当前对比"：${c.left.sid} → ${c.right.sid}`)
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('[data-testid=original-viewer]'), { timeout: 5000 })
+    // "版本历史 ›"：默认的两版（v3 → v4）。
+    await click(page, '[data-testid=detail-open-history]')
+    await page.waitForSelector('[data-testid=original-viewer][data-compare=on] [data-testid=version-compare]:not([data-geo=loading])', { timeout: 20000 })
+    await waitPanes(page)
+    c = await compareData(page)
+    assert(c.left.sid === ctx.snaps.A[2].snapshot_id && c.right.sid === ctx.snaps.A[3].snapshot_id, `"版本历史 ›"：${c.left.sid} → ${c.right.sid}`)
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => !document.querySelector('[data-testid=original-viewer]'), { timeout: 5000 })
+    console.log(`  ✓ 详情栏：C「${cReview}」时间线 v2 待审 / v1 驳回 · 倾斜；A 4 版、技术信息收起后展开（file_id、key），"各版本的存储信息"；"和当前对比" v1 → v4、"版本历史 ›" v3 → v4`)
   }),
 
   shell(

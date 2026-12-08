@@ -735,7 +735,7 @@ async function compareAndApprove(page, ctx, f, reviewer, rj, { mode, shot } = {}
   const snaps = await snapshotsOf(ctx, f.file_id)
   const left = sides.find((s) => s.side === 'left')
   const right = sides.find((s) => s.side === 'right')
-  assert(left.sid === snaps[0].snapshot_id && left.label.includes('v1') && left.label.includes('上一轮'), `左侧：${JSON.stringify(left)}`)
+  assert(left.sid === snaps[0].snapshot_id && left.label.includes('v1') && left.label.includes('驳回'), `左侧：${JSON.stringify(left)}`)
   assert(right.sid === snaps[1].snapshot_id && right.label.includes('v2'), `右侧：${JSON.stringify(right)}`)
   if (shot) {
     await sleep(400)
