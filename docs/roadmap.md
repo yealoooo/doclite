@@ -1544,7 +1544,26 @@
 - **给 M24-5**：wails-mock 的 BEFORE_IMAGEOPS5/6 不再起作用：viewer-shots.mjs:518、m22-compare 的 m22-old-client、m22-local 的
   m22-local-old-client、m12-image-edit 的 m18-edit-no-ops2 会失败（这些场景该删）。client 的 smoke.go 注释里 `web/src/lib/smoke*.ts` 路径过时。
 
-### [ ] M24-4 server 测试瘦身（权限表 → 路由菜单对照的单元测试；纯校验改单元测试；图像接口测试不连库；长场景 t.Run；eventually 替换 sleep；删重复）
+### [x] M24-4 server 测试瘦身和清理（2026-12-09）
+- **权限**：Gate 的 Public/Login/AnyMenu/InProject 返回 `httpx.Access`（中间件 + 规则），Router 记下"路由 → 规则"；`internal/app/routes_test.go`
+  用 `app.New(nil, …)` 不连库对照全部 117 个路由（含项目范围），逐格核对过和原来 16 张 CheckPerms 表一致（原来漏了 logout）。
+  CheckPerms 和 TestPerms* 删掉，接口测试只留 `TestAccessControl`（401、403、admin、菜单先于参数的 400、项目 404/403）。
+- **纯逻辑改单元测试**：review.checkInput、parseEditForm、audit.ParseFilter、project 设置校验、storage normalize、config.FromLookup、
+  ClientVersionCheck、cookie、路由 404/405 等；接口测试里的循环各留一个 400。
+- **图像接口**：`auth.NewTestGate`/`NewTestPrincipal`（不查会话的 Gate，只给测试用；正式组装碰不到 `fixed` 字段），9 个测试挪到
+  internal/imaging 不连库，接口测试留 `TestImagingThroughAuth`。
+- **写法**：`env.Step` 分步（最长的 10 个），`eventually` 替换全部固定 sleep 和轮询；审计、文件日志改用接口查（直接查 audit_logs 48 → 23 处）；
+  TestCleanupRules 挪到 `apitest/stale`。
+- **清理**：`jobs.Enqueue`、`jobs.CancelQueued`（替换 3 处 INSERT、2 处取消）；file_reviews 的取消挪到 `review.CancelOpenAssignments`；
+  自动处理按 `errors.Is`（ErrFileGone、ErrVersionChanged、ErrStorageChanged，`httpx.Error.Tagged`）决定跳过 / 重试，不再看状态码；
+  `Executor.ClearDirOnStart` 合并 3 处清临时目录；TMP_DIR、上传上限只由 config 定（app.New 缺了报错）；去掉只为测试的 nil 判断；
+  删 auth.MenuSystem；RescanResponse → VersionResponse（JSON 不变）；createArchived、myReviews、moveObject 用参数结构体；
+  UpdateItem 的审计 diff 抽成 itemUpdateAudit。项目根的 INSERT 留在 project（挪了会循环引用，写了注释）。
+- **数字**：接口测试 109 → 83 个，一次运行的请求 4820 → 3462；单元测试 48 → 76 个；server 完整 `go test ./...` 29 s → 14 s。
+- 独立审查一轮（迁入任务、取消、自动处理的跳过 / 重试表、清目录、路由中间件顺序、参数结构体）：没有问题。
+- 遗留：writePages、switchObject、finish、renumberSubtree 仍是 8–9 个参数；TestLicenseExpiry 还有一个 400 ms 的反向等待；
+  internal/imaging 的两个处理测试各 3–5 秒（真在处理样本）。
+
 ### [ ] M24-5 截图脚本瘦身（26 → 5 个冒烟，公共助手一份，文字从源码常量取）
 ### [x] M24-6 client、imaging 清理僵尸和重复、测试提速（2026-12-09，a9ff844）
 - 删 4 个桥命令（imageedit_detect、imageedit_batch_preview、imageedit_batch_start、imageedit_save）、`Executor.Start` 和执行器里第二套操作模型；
