@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T extends string | number">
-// 分段控件（M17，requirements 5.13）：几个选项里选一个，v-model 是选中的 value。样式是 style.css 的 .ui-seg
+// 分段控件（requirements 5.13）：几个选项里选一个，v-model 是选中的 value。样式是 style.css 的 .ui-seg
 // （手写按钮的地方直接用那个类）。每个按钮带 data-value；选项可以带 testid、count（跟在文字后面的数）、disabled。
 import type { HTMLAttributes } from 'vue'
 

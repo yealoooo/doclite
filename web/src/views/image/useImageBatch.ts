@@ -7,18 +7,19 @@
 import { onScopeDispose, ref, shallowReactive, shallowRef, watch } from 'vue'
 
 import {
+  batchErrorText,
   type BatchEvent,
   type BatchPage,
-  type BatchStatus,
-  batchErrorText,
   batchPageKey,
   batchPause,
   batchResume,
   batchStart,
+  type BatchStatus,
   batchStatus,
   batchUndo,
   onBatchEvent,
-} from '@/lib/imagebatch'
+} from '@/lib/image-batch'
+import { latestOnly } from '@/lib/latest-only'
 
 export type BatchAction = 'start' | 'pause' | 'resume' | 'retry' | 'undo'
 
@@ -62,13 +63,13 @@ export function useImageBatch(opts: { projectId: () => string | null; enabled: b
   const loadError = ref<string | null>(null)
   const acting = ref<BatchAction | null>(null)
 
-  let seq = 0
+  const loadReq = latestOnly()
   let loading = false
   let eventsWhileLoading = false
 
   async function reload() {
     const pid = opts.projectId()
-    const my = ++seq
+    const isLatest = loadReq.next()
     if (!opts.enabled || !pid) {
       live.set(null)
       recent.set(null)
@@ -78,14 +79,14 @@ export function useImageBatch(opts: { projectId: () => string | null; enabled: b
     eventsWhileLoading = false
     try {
       const [a, b] = await Promise.all([batchStatus(pid, { pages: true }), batchStatus(pid, { pages: true, inplaceOnly: true })])
-      if (my !== seq) return
+      if (!isLatest()) return
       loadError.value = null
       live.set(a)
       recent.set(b)
     } catch (e) {
-      if (my === seq) loadError.value = batchErrorText(e)
+      if (isLatest()) loadError.value = batchErrorText(e)
     } finally {
-      if (my === seq) {
+      if (isLatest()) {
         loading = false
         // 取的时候来过事件：取到的可能比事件旧，再取一次。
         if (eventsWhileLoading) void reload()

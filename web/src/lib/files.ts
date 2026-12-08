@@ -3,7 +3,7 @@
 
 import type { ColorMode, FileImageItem, FileLog, ReviewStatus, SnapshotImageFields, SnapshotItem } from '@/api/types'
 import { rejectReasonLabel } from '@/lib/reviews'
-import { type StatusStyle, unknownStatus } from '@/lib/status'
+import { type StatusStyle, unknownStatus } from '@/lib/status-style'
 
 /** 审核状态的文字和颜色（design §2.2）。 */
 export const REVIEW_STATUS: Record<ReviewStatus, Required<Pick<StatusStyle, 'label' | 'badge' | 'dot'>>> = {
@@ -37,7 +37,7 @@ export function snapshotTypeLabel(type: string): string {
 }
 
 /**
- * 已修图（M12，requirements 5.12）：当前版本的内容和它的原图不一样，看 batch 的 `edited`（恢复成原始扫描件的、撤销批量的
+ * 已修图（requirements 5.12）：当前版本的内容和它的原图不一样，看 batch 的 `edited`（恢复成原始扫描件的、撤销批量的
  * 不算，用户 2026-11-02）。server 旧、batch 没有这个字段时退回按类型：当前版本是 edit、restore 的算。
  * 封面网格的"已修图"、图像处理页的"修过的 / 没修过的"用它。
  */
@@ -58,7 +58,7 @@ export function isEditedSnapshot(snapshots: readonly SnapshotItem[] | null | und
 }
 
 /**
- * 审的不是当前版本时的说明（M12，requirements 5.12"状态"：修图、恢复不改已通过的状态）："审的是 v2，当前 v3"。
+ * 审的不是当前版本时的说明（requirements 5.12"状态"：修图、恢复不改已通过的状态）："审的是 v2，当前 v3"。
  * 按 snapshots 每一版的 review 找最近审过的那一版（审核时间最晚的）；文件现在是通过、驳回，而那一版不是当前版本时
  * 才有，否则 null。
  */
@@ -124,7 +124,7 @@ const LOG_ACTION: Record<string, string> = {
 
 /**
  * 一个版本的类型给人看的说法（各处写版本的都用它）：恢复的写"恢复为 vN"（restored_from，或 edit_ops.source_version_no），文件夹自动处理
- * 存的（edit_ops.image_flow，M20-2）写"自动处理（流程名）"，其余同 snapshotTypeLabel。
+ * 存的（edit_ops.image_flow）写"自动处理（流程名）"，其余同 snapshotTypeLabel。
  */
 export function snapshotLabel(s: { snapshot_type: string; edit_ops?: Record<string, unknown> | null; restored_from?: number | null }): string {
   if (s.snapshot_type === 'restore') {
@@ -135,13 +135,13 @@ export function snapshotLabel(s: { snapshot_type: string; edit_ops?: Record<stri
   return flow !== null ? `自动处理（${flow}）` : snapshotTypeLabel(s.snapshot_type)
 }
 
-/** 自动处理（M20-2）出的版本的流程名：日志的 detail、版本的 edit_ops 里的 image_flow.flow_name；不是自动处理的为 null。 */
+/** 自动处理出的版本的流程名：日志的 detail、版本的 edit_ops 里的 image_flow.flow_name；不是自动处理的为 null。 */
 export function autoFlowName(d: Record<string, unknown> | null | undefined): string | null {
   const f = d?.image_flow
   return f && typeof f === 'object' && typeof (f as { flow_name?: unknown }).flow_name === 'string' ? (f as { flow_name: string }).flow_name : null
 }
 
-/** 日志的动作名；文件夹自动处理存的版本（edit 带 detail.image_flow，M20-2）写"自动处理（流程名）"。 */
+/** 日志的动作名；文件夹自动处理存的版本（edit 带 detail.image_flow）写"自动处理（流程名）"。 */
 export function logActionLabel(action: string, detail?: Record<string, unknown> | null): string {
   const flow = action === 'edit' ? autoFlowName(detail) : null
   return flow !== null ? `自动处理（${flow}）` : (LOG_ACTION[action] ?? action)
@@ -176,7 +176,7 @@ function reasons(v: unknown): string {
 
 /**
  * 出了新版本（重扫、修图、恢复）的日志：新版本号、第几轮；回去再审的（重扫，已驳回的页修图、恢复）写自动分给了谁——
- * 最近一次驳回它的审核人不能再审时没有分配（skipped_reviewer，M2-1）。
+ * 最近一次驳回它的审核人不能再审时没有分配（skipped_reviewer）。
  */
 function newVersionSummary(d: Record<string, unknown>, reassigned = true): string {
   const v = str(d.version_no)
@@ -194,7 +194,7 @@ function newVersionSummary(d: Record<string, unknown>, reassigned = true): strin
 
 /**
  * 一条文件日志的说明（不认识的 action 返回空串）。detail 的字段见 roadmap M1-7、M1-8 的后续须知和
- * design §2.2 的"接口细化（M2-1）"：审核动作都带 file_name、folder_path、version_no、review_round。
+ * design §2.2 的"接口细化"：审核动作都带 file_name、folder_path、version_no、review_round。
  * 操作人和时间由调用方另外显示，这里不重复。
  */
 export function logSummary(log: FileLog): string {
@@ -209,7 +209,7 @@ export function logSummary(log: FileLog): string {
     }
     case 'rescan':
       return newVersionSummary(d)
-    // 修图、恢复（M12-1）：已驳回的和重扫一样回去再审（带 reviewer、skipped_reviewer），其余状态不变（只有 version_no、
+    // 修图、恢复：已驳回的和重扫一样回去再审（带 reviewer、skipped_reviewer），其余状态不变（只有 version_no、
     // review_status、review_round）。恢复另带 from_version_no。
     case 'edit':
       return newVersionSummary(d, d.reviewer !== undefined || d.skipped_reviewer !== undefined)
@@ -255,8 +255,8 @@ export function logSummary(log: FileLog): string {
     }
     // 挂接、移出条目（M3-7 补；日志由 M3-3 写，detail 按 roadmap M3 全局约定：item_id、archive_no、title、page_no、
     // file_name、folder_path、version_no、review_status，都是当时的值）。档号为空时有 item_no 就写"第 n 件"。
-    // 动作名（"挂接""移出条目"）由调用方显示。删除条目时一并移出的 unlink 带 `item_deleted: true`（M3-3），
-    // 写成"条目已删除，从 … 移出"（M3-6）。
+    // 动作名（"挂接""移出条目"）由调用方显示。删除条目时一并移出的 unlink 带 `item_deleted: true`，
+    // 写成"条目已删除，从 … 移出"。
     case 'link':
     case 'unlink': {
       const no = str(d.archive_no) ?? (str(d.item_no) ? `第 ${str(d.item_no)} 件` : '（档号为空的条目）')

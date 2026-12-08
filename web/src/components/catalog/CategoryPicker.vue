@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 选择归类节点的对话框（M3-5）：基于 CategoryTree，按需加载。归类页的"移动节点到…"和"条目移到别的节点…"用。
+// 选择归类节点的对话框：基于 CategoryTree，按需加载。归类页的"移动节点到…"和"条目移到别的节点…"用。
 //
 //   <CategoryPicker
 //     v-model:open="open"
@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/dialog'
 import { useCategoryTree } from '@/composables/useCategoryTree'
 import { categoryTypeLabel } from '@/lib/catalog'
+import { latestOnly } from '@/lib/latest-only'
 
 export interface PickedCategory {
   id: string
@@ -87,28 +88,28 @@ const selected = computed<PickedCategory | null>(() => {
   return { id, path: id === tree.rootId.value ? '' : tree.pathText(id), node }
 })
 
-let openSeq = 0
+const loadReq = latestOnly()
 /** 打开时（和失败后重试）加载归类树，定位到 initialId。 */
 async function load() {
-  const my = ++openSeq
+  const isLatest = loadReq.next()
   state.value = 'loading'
   settled.value = false
   selectedId.value = null
   try {
     const root = await tree.init(props.projectId)
-    if (my !== openSeq || !root) return
+    if (!isLatest() || !root) return
     state.value = 'ready'
     if (props.initialId && props.initialId !== root.id) {
       const node = await tree.reveal(props.initialId).catch(() => null)
-      if (my !== openSeq) return
+      if (!isLatest()) return
       if (node) {
         selectedId.value = node.id
         if (!tree.expanded.value.includes(node.id)) tree.expanded.value = [...tree.expanded.value, node.id]
       }
     } else if (props.allowTop) selectedId.value = root.id
-    if (my === openSeq) settled.value = true
+    if (isLatest()) settled.value = true
   } catch {
-    if (my === openSeq) state.value = 'error'
+    if (isLatest()) state.value = 'error'
   }
 }
 watch(

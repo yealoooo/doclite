@@ -2,7 +2,7 @@
 // 图像处理页下面的一排缩略图（requirements 5.12"图像处理页 /image"）：要处理的页，横着排、可以左右滚（只渲染看得见的）。
 // 点一页 = 中间看它；Ctrl/⌘ 点加减选中，Shift 点选一段（由页面管，这里只发 pick）。保存过的打 ✓，失败的标红，正在处理的转圈。
 // 项目里的页用封面（图片信息只取看得见的），本机图片用壳现做的缩略图。
-// 文件夹自动处理（M20-2）有没做的步骤、失败的页右上角标一个橙色的点，气泡（title）写哪几步没做和原因（flags 里这一页的字）。
+// 文件夹自动处理有没做的步骤、失败的页右上角标一个橙色的点，气泡（title）写哪几步没做和原因（flags 里这一页的字）。
 // 截图脚本用的属性：data-testid=film-strip；film-thumb（data-key、data-name、data-current、data-selected、data-mark：done、
 // failed、skipped、processing；data-flag：有自动处理的点）；film-flag（那个点）。
 import { CheckIcon, LoaderCircleIcon } from '@lucide/vue'
@@ -10,7 +10,7 @@ import { useVirtualizer } from '@tanstack/vue-virtual'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import FileCover from '@/components/files/FileCover.vue'
-import { localThumbSrc } from '@/lib/imageedit'
+import { localThumbSrc } from '@/lib/image-edit-bridge'
 import { useImageInfoStore } from '@/stores/image-info'
 
 export interface FilmItem {
@@ -26,7 +26,7 @@ const props = defineProps<{
   currentKey: string | null
   selected: ReadonlySet<string>
   mark: (key: string) => FilmMark | null
-  /** 自动处理的点（M20-2）：标点的页 → 说明。 */
+  /** 自动处理的点：标点的页 → 说明。 */
   flags?: ReadonlyMap<string, string>
 }>()
 const emit = defineEmits<{ pick: [key: string, mods: { toggle: boolean; range: boolean }] }>()

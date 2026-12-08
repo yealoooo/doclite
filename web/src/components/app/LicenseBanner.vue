@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// M7-1：许可证提醒条（页面顶部）。只有 GET /api/me 带了 license_notice 时显示：服务器只给有 system.license 菜单的人
+// 许可证提醒条（页面顶部）。只有 GET /api/me 带了 license_notice 时显示：服务器只给有 system.license 菜单的人
 // （管理员），在许可证 30 天内到期、已到期、没导入、无效时带上。导入新的许可证后许可证页会刷新会话，提醒条随之更新。
 import { TriangleAlertIcon } from '@lucide/vue'
 import { computed } from 'vue'

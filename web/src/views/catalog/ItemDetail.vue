@@ -1,17 +1,17 @@
 <script setup lang="ts">
-// 归类页右栏的条目详情（M3-5；M9 改成整个文件夹归档，Mockup v3.1 的件详情）：档号、状态、著录表单、页（只读，来自来源
-// 文件夹）和动作。在件列表里双击打开，"‹ 返回"回到列表。
+// 归类页右栏的条目详情（整个文件夹归档，Mockup v3.1 的件详情）：档号、状态、著录表单、页（只读，来自来源文件夹）和
+// 动作。在件列表里双击打开，"‹ 返回"回到列表。
 //
 // - **档号只读**，按模板自动生成；为空时显示原因（`archive_no_reason`）：缺级、撞号（可以跳到占用的条目）、未生成
 //   （"按新模板重新生成"）、模板不对。件号未锁定时可以改（撞号、被占用 409 `conflict`，提示换一个号）。
-// - **细横条**（M9；M17-5 改成一行）：已封存写来源文件夹和"解除封存…"；修改中（橙字）写
-//   谁、何时、原因，"去文件目录"（有 files 菜单时；跳到 /files 的来源文件夹，同解除封存后提示里的那个）和"重新归档…"。解除封存、重新归档的对话框在页面里
+// - **细横条**（一行）：已封存写来源文件夹和"解除封存…"；修改中（橙字）写谁、何时、原因，"去文件目录"（有 files 菜单
+//   时；跳到 /files 的来源文件夹，同解除封存后提示里的那个）和"重新归档…"。解除封存、重新归档的对话框在页面里
 //   （`unseal`、`reseal` 事件）。
-// - **著录表单**按 catalog-settings 的 item_fields 动态生成：text（长的用多行框）、date、enum（下拉）。旧值（Q1）：库里
-//   的值和现在的设置对不上（`field_issues`）时照样显示原值和提示；设置里已经删掉的著录项单独列出，只能保留或清空。保存时
-//   **只提交改过的项**（PATCH 的 extra_fields 按 key 合并）。必填在锁定时才查（M9）。
+// - **著录表单**（useItemForm）按 catalog-settings 的 item_fields 动态生成：text（长的用多行框）、date、enum（下拉）。
+//   旧值（Q1）：库里的值和现在的设置对不上（`field_issues`）时照样显示原值和提示；设置里已经删掉的著录项单独列出，只能
+//   保留或清空。保存时**只提交改过的项**（PATCH 的 extra_fields 按 key 合并）。必填在锁定时才查。
 // - **乐观锁**：保存、状态动作都带 row_version。409 `conflict` 时重新加载最新版本：没改过的项换成最新的值，改过的项保留，
-//   两边都改了的项标出"别人改成了…"。SSE 告诉页面条目变了时，表单没改动就直接换成最新的；有改动就只提示。
+//   两边都改了的项标出"别人改成了…"。SSE 告诉页面条目变了时，表单没改动就直接换成最新的；有改动就只提示（freshAction）。
 // - **动作**（requirements 5.9 的状态 × 动作表）：锁定（修改中、没页、没档号、要求全部通过而没通过时置灰并写明原因；
 //   必填项没填 server 400 `invalid_input` 标到对应的项）、解锁、移到别的节点、改件号、解除封存、撤销归档（DELETE）、
 //   导出这件（有 export 菜单）。有未保存的修改时先保存再做。锁定、解锁、撤销归档都要确认。
@@ -48,23 +48,23 @@ import GuardedButton from '@/components/app/GuardedButton.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useSelection } from '@/composables/useSelection'
-import {
-  archiveNoReasonShort,
-  checkFieldValue,
-  checkTitle,
-  fieldIssuesOf,
-  formatItemNo,
-  itemStatusOf,
-  MAX_ITEM_NO,
-  storedFieldText,
-  TITLE_KEY,
-} from '@/lib/catalog'
+import { archiveNoReasonShort, fieldIssuesOf, formatItemNo, itemStatusOf } from '@/lib/catalog'
 import { formatDateTime } from '@/lib/format'
-import { type Entry, fileKey } from '@/components/files/entries'
+import { latestOnly } from '@/lib/latest-only'
+import type { Entry } from '@/components/files/entries'
 import FileGrid from '@/components/files/FileGrid.vue'
 
-import { itemOpErrorText } from './catalog-errors'
+import { itemOpErrorText } from '@/views/catalog/catalog-op-errors'
+import {
+  freshAction,
+  itemShortName,
+  lockBlockers as lockBlockersOf,
+  pageEntries as pageEntriesOf,
+  parseItemNo,
+  sameFields,
+} from './item-rules'
 import ItemFieldsForm from './ItemFieldsForm.vue'
+import { useItemForm } from './useItemForm'
 
 const props = defineProps<{
   itemId: string
@@ -119,50 +119,43 @@ const emit = defineEmits<{
 
 /** server 最新的条目（显示档号、状态、页都用它）。 */
 const item = ref<ArchiveItem | null>(null)
-/** 表单是从哪个版本开始编辑的（row_version、题名、著录项）；保存时带这个 row_version。 */
-const base = ref<{ row_version: number; title: string; extra: Record<string, unknown> } | null>(null)
 const loadState = ref<'loading' | 'ready' | 'error'>('loading')
 const loadError = ref('')
-const title = ref('')
-/** 著录项的表单值（设置里的和设置里已经没有、库里还存着的都在这里）。 */
-const values = reactive<Record<string, string>>({})
-/** 每一项开始编辑时的表单值（判断改没改过）。 */
-const initial = ref<Record<string, string>>({})
-/** 设置里已经没有、用户点了"清空"的著录项。 */
-const cleared = ref<Set<string>>(new Set())
-/** 每一项的错误（本地校验和 server 的 details.fields；`title` 是题名）。 */
-const errors = ref<Record<string, string>>({})
-/** 409 之后合并时两边都改了的项：key → 别人改成的值。 */
-const theirs = ref<Record<string, string>>({})
 const mergeNote = ref<string | null>(null)
 const busy = ref<'' | 'save' | ItemAction | 'move' | 'item-no' | 'delete'>('')
 
 const defs = computed<ItemFieldDef[]>(() => props.settings?.item_fields ?? [])
 const status = computed(() => item.value?.status ?? 'draft')
 const locked = computed(() => status.value === 'locked')
-/** 库里存着、设置里已经没有的著录项（按库里的顺序）。 */
-const orphanKeys = computed(() => {
-  const known = new Set(defs.value.map((d) => d.key))
-  return Object.keys(base.value?.extra ?? {}).filter((k) => !known.has(k))
-})
 const issues = computed(() => {
   const m = new Map<string, string>()
   for (const i of item.value?.field_issues ?? []) m.set(i.key, i.message)
   return m
 })
 
-/** 改过的著录项（只提交这些）：key → 新值（空串、清空为 null）。 */
-const changedExtra = computed(() => {
-  const out: Record<string, string | null> = {}
-  for (const d of defs.value) {
-    const v = (values[d.key] ?? '').trim()
-    if (v !== (initial.value[d.key] ?? '').trim()) out[d.key] = v || null
-  }
-  for (const k of cleared.value) out[k] = null
-  return out
-})
-const titleChanged = computed(() => !!base.value && title.value.trim() !== base.value.title.trim())
-const dirty = computed(() => !locked.value && (titleChanged.value || Object.keys(changedExtra.value).length > 0))
+const form = useItemForm(
+  () => defs.value,
+  () => locked.value,
+)
+const {
+  base,
+  title,
+  values,
+  initial,
+  cleared,
+  errors,
+  theirs,
+  orphanKeys,
+  changedExtra,
+  titleChanged,
+  dirty,
+  validateChanged,
+  missingRequired,
+  clearOrphan,
+  keepOrphan,
+  onInput,
+  onField,
+} = form
 watch(dirty, (d) => emit('dirty', d), { immediate: true })
 
 /** 别人在你编辑期间改了这个条目（SSE 拿到的最新版本比表单开始编辑的版本新）。 */
@@ -175,46 +168,24 @@ const remoteChanged = computed(
     !sameFields(item.value, base.value),
 )
 
-/** 条目的题名、著录项和表单开始编辑时的一样（别人只动了状态、页、件号这些）：表单的修改照样能直接套在新版本上。 */
-function sameFields(it: ArchiveItem, b: { title: string; extra: Record<string, unknown> }): boolean {
-  return it.title === b.title && JSON.stringify(it.extra_fields) === JSON.stringify(b.extra)
-}
-
 // ---------- 加载 ----------
 
-let loadSeq = 0
-
-function resetForm(it: ArchiveItem, opts: { keepErrors?: boolean } = {}) {
-  base.value = { row_version: it.row_version, title: it.title, extra: { ...it.extra_fields } }
-  title.value = it.title
-  for (const k of Object.keys(values)) delete values[k]
-  const init: Record<string, string> = {}
-  for (const d of defs.value) init[d.key] = storedFieldText(it.extra_fields[d.key])
-  for (const k of Object.keys(it.extra_fields)) if (!(k in init)) init[k] = storedFieldText(it.extra_fields[k])
-  Object.assign(values, init)
-  initial.value = init
-  cleared.value = new Set()
-  if (!opts.keepErrors) errors.value = {}
-  theirs.value = {}
-}
+const loadReq = latestOnly()
 
 /**
  * 拿到 server 的新版本：表单没改动时整个换掉，有改动时只更新显示的部分（表单保留，提示别人改过）。
- * 别人把它锁定了：表单不能再改，未保存的修改作废（提示一次）。
+ * 别人把它锁定了：表单不能再改，未保存的修改作废（提示一次）。规则见 freshAction。
  */
 function applyFresh(it: ArchiveItem, opts: { force?: boolean } = {}) {
-  // 慢回来的旧结果（比现在显示的版本旧，例如保存之前发出的 GET）不要盖掉刚保存的。版本相同照样用：页的审核状态、
-  // 版本号变了不改 row_version。
-  if (!opts.force && item.value && item.value.id === it.id && it.row_version < item.value.row_version) return
-  const lostEdits = !opts.force && dirty.value && it.status === 'locked'
+  const action = freshAction({ shown: item.value, fresh: it, edits: form.hasEdits.value, base: base.value, force: !!opts.force })
+  if (action === 'stale') return
   item.value = it
-  if (lostEdits) toast.warning('这一件刚被别人锁定，你没有保存的修改已作废', { description: '要修改请先解锁' })
-  if (opts.force || lostEdits || !dirty.value || !base.value) {
-    resetForm(it)
+  if (action === 'reset-lost-edits') toast.warning('这一件刚被别人锁定，你没有保存的修改已作废', { description: '要修改请先解锁' })
+  if (action === 'reset' || action === 'reset-lost-edits') {
+    form.reset(it)
     mergeNote.value = null
-  } else if (it.row_version > base.value.row_version && it.status !== 'locked' && sameFields(it, base.value)) {
-    // 别人只动了状态、页这些（著录还是开始编辑时的样子）：修改留在表单里，基础版本跟着前进。
-    base.value = { ...base.value, row_version: it.row_version }
+  } else if (action === 'advance-base') {
+    base.value = { ...base.value!, row_version: it.row_version }
   }
   loadState.value = 'ready'
   emit('loaded', it)
@@ -222,14 +193,14 @@ function applyFresh(it: ArchiveItem, opts: { force?: boolean } = {}) {
 
 async function load(opts: { force?: boolean } = {}) {
   const id = props.itemId
-  const my = ++loadSeq
+  const isLatest = loadReq.next()
   if (!item.value || item.value.id !== id) loadState.value = 'loading'
   try {
     const it = await getArchiveItem(id, ['not_found'])
-    if (my !== loadSeq || props.itemId !== id) return
+    if (!isLatest() || props.itemId !== id) return
     applyFresh(it, opts)
   } catch (e) {
-    if (my !== loadSeq) return
+    if (!isLatest()) return
     if (isApiError(e, 'not_found')) {
       emit('gone', id)
       return
@@ -255,50 +226,14 @@ watch(
   () => props.refreshToken,
   () => void load(),
 )
-// 设置变了（重新取到 catalog-settings）：没改动时按新设置重排表单。保留各项上的错误标记：锁定被
-// 400 拒绝时页面会重取设置（M3-5 审查：原来这里把 server 刚标出的错误清掉了）。
+// 设置变了（重新取到 catalog-settings）：没改动时按新设置重排表单。保留各项上的错误标记：锁定被 400 拒绝时页面会
+// 重取设置，不能把 server 刚标出的错误清掉。
 watch(defs, () => {
-  if (item.value && !dirty.value) resetForm(item.value, { keepErrors: true })
+  if (item.value && !dirty.value) form.reset(item.value, { keepErrors: true })
 })
 
-// ---------- 校验 ----------
-
-function defOf(key: string): ItemFieldDef | undefined {
-  return defs.value.find((d) => d.key === key)
-}
-
-/** 本地校验改过的项（草稿规则：类型和格式）。 */
-function validateChanged(): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (titleChanged.value) {
-    const why = checkTitle(title.value.trim())
-    if (why) out[TITLE_KEY] = why
-  }
-  for (const [k, v] of Object.entries(changedExtra.value)) {
-    const d = defOf(k)
-    if (!d || v === null) continue
-    const why = checkFieldValue(d, v)
-    if (why) out[k] = why
-  }
-  return out
-}
-
-/** 必填（含题名）为空的（锁定前查；M9 起必填在锁定时才查）。 */
-function missingRequired(): Record<string, string> {
-  const out: Record<string, string> = {}
-  if (!title.value.trim()) out[TITLE_KEY] = '题名不能为空'
-  for (const d of defs.value) if (d.required && !(values[d.key] ?? '').trim()) out[d.key] = `${d.label}不能为空`
-  return out
-}
-
-function labelOf(key: string): string {
-  return key === TITLE_KEY ? '题名' : (defOf(key)?.label ?? key)
-}
-
 function showFieldErrors(list: FieldIssue[], head: string) {
-  const map: Record<string, string> = {}
-  for (const f of list) map[f.key] ??= f.message
-  errors.value = map
+  form.setFieldErrors(list)
   toast.error(head, { description: list.slice(0, 3).map((f) => f.message).join('；') })
 }
 
@@ -324,34 +259,8 @@ async function mergeAfterConflict(fresh?: ArchiveItem) {
     toast.warning('这一件已被别人锁定，你没有保存的修改已作废', { description: '要修改请先解锁' })
     return
   }
-  const mineTitle = title.value
-  const mine = { ...values }
-  const startTitle = base.value?.title ?? ''
-  const start = { ...initial.value }
-  const userChangedTitle = titleChanged.value
-  const userChanged = new Set(Object.keys(changedExtra.value))
-  const keepCleared = new Set(cleared.value)
   item.value = latest
-  resetForm(latest)
-  const both: Record<string, string> = {}
-  if (userChangedTitle) {
-    title.value = mineTitle
-    if (latest.title.trim() !== startTitle.trim() && latest.title.trim() !== mineTitle.trim()) both[TITLE_KEY] = latest.title
-  }
-  for (const k of userChanged) {
-    if (keepCleared.has(k)) continue
-    const now = storedFieldText(latest.extra_fields[k])
-    values[k] = mine[k] ?? ''
-    if (now.trim() !== (start[k] ?? '').trim() && now.trim() !== (mine[k] ?? '').trim()) both[k] = now
-  }
-  cleared.value = new Set([...keepCleared].filter((k) => k in latest.extra_fields))
-  theirs.value = both
-  const kept = [...(userChangedTitle ? [TITLE_KEY] : []), ...userChanged].map(labelOf)
-  mergeNote.value =
-    `别人在你编辑时修改了这个条目，已载入最新的第 ${latest.row_version} 版。` +
-    (kept.length ? `你改过的${kept.join('、')}还在表单里，` : '') +
-    (Object.keys(both).length ? `其中${Object.keys(both).map(labelOf).join('、')}别人也改了（见各项下面），` : '') +
-    '请核对后再保存。'
+  mergeNote.value = form.mergeLatest(latest)
   emit('loaded', latest)
   toast.warning('条目已被别人修改，已重新加载', { description: '你的修改保留在表单里，请核对后再保存' })
 }
@@ -443,20 +352,10 @@ useEventListener(window, 'keydown', (ev: KeyboardEvent) => {
 
 // ---------- 状态动作 ----------
 
-/** 锁定前在本地预判还差什么（requirements 5.9"锁定前置"）；最终以 server 为准。 */
-const lockBlockers = computed(() => {
-  const it = item.value
-  if (!it) return []
-  const out: string[] = []
-  if (it.source_status === 'modifying') out.push('修改中，先重新归档')
-  if (it.page_count === 0) out.push('没有页')
-  if (!it.archive_no) out.push('没有档号')
-  const notApproved = it.page_count - it.page_counts.approved
-  if ((props.settings?.lock_requires_approved ?? true) && notApproved > 0) {
-    out.push(`还有 ${notApproved} 页没有审核通过（项目设置要求全部页通过）`)
-  }
-  return out
-})
+/** 锁定前在本地预判还差什么；最终以 server 为准。 */
+const lockBlockers = computed(() =>
+  item.value ? lockBlockersOf(item.value, props.settings?.lock_requires_approved ?? true) : [],
+)
 
 async function act(action: ItemAction) {
   const it = item.value
@@ -513,11 +412,12 @@ function startItemNo() {
 async function submitItemNo() {
   const it = item.value
   if (!it || busy.value) return
-  const n = Number(itemNoText.value.trim())
-  if (!Number.isInteger(n) || n < 1 || n > MAX_ITEM_NO) {
-    itemNoError.value = `件号要是 1–${MAX_ITEM_NO} 的整数`
+  const parsed = parseItemNo(itemNoText.value)
+  if (!parsed.ok) {
+    itemNoError.value = parsed.error
     return
   }
+  const n = parsed.value
   if (n === it.item_no) {
     itemNoEditing.value = false
     return
@@ -572,7 +472,7 @@ async function moveTo(target: PickedCategory) {
     emit('moved', res, from)
   } catch (e) {
     if (isApiError(e, 'not_found')) {
-      // 404 可能是条目没了，也可能是目标节点刚被删掉：再取一次条目来区分（M3-5 审查）。
+      // 404 可能是条目没了，也可能是目标节点刚被删掉：再取一次条目来区分。
       const still = await getArchiveItem(current.id, HANDLE_ALL).catch(() => null)
       if (still) {
         applyFresh(still)
@@ -586,7 +486,7 @@ async function moveTo(target: PickedCategory) {
   }
 }
 
-// ---------- 撤销归档（DELETE，M9：未锁定的才能撤销；修改中的也可以） ----------
+// ---------- 撤销归档（DELETE：未锁定的才能撤销；修改中的也可以） ----------
 
 /**
  * 确认框打开时记下 row_version，DELETE 带它；期间这一件被改了 server 返回 409 conflict：重新读取，确认框不关，写明
@@ -610,7 +510,7 @@ async function doDelete() {
   try {
     await deleteArchiveItem(it.id, deleteAsk.rowVersion, HANDLE_ALL)
     deleteAsk.open = false
-    resetForm(it)
+    form.reset(it)
     emit('deleted', it)
   } catch (e) {
     if (handledGlobally(e)) {
@@ -654,47 +554,8 @@ async function doDelete() {
 const reason = computed(() => item.value?.archive_no_reason ?? null)
 const statusInfo = computed(() => itemStatusOf(status.value))
 
-function clearOrphan(key: string) {
-  cleared.value = new Set([...cleared.value, key])
-}
-function keepOrphan(key: string) {
-  const next = new Set(cleared.value)
-  next.delete(key)
-  cleared.value = next
-}
-
-/** 著录表单里一项改了：写进表单值，清掉它的错误。 */
-function onField(key: string, value: string) {
-  values[key] = value
-  onInput(key)
-}
-
-function onInput(key: string) {
-  if (errors.value[key]) {
-    const next = { ...errors.value }
-    delete next[key]
-    errors.value = next
-  }
-}
-
 /** 页（只读，来自来源文件夹）：给 FileGrid 的小格子用，"#n"就是页号。 */
-const pageEntries = computed<Entry[]>(() =>
-  (item.value?.pages ?? []).map((p) => ({
-    kind: 'file',
-    key: fileKey(p.file_id),
-    file: {
-      folder_file_id: '',
-      file_id: p.file_id,
-      file_name: p.file_name,
-      sort_no: p.page_no,
-      review_status: p.review_status,
-      review_round: p.review_round,
-      version_no: p.version_no,
-      cataloged: false,
-      created_at: '',
-    },
-  })),
-)
+const pageEntries = computed<Entry[]>(() => pageEntriesOf(item.value?.pages ?? []))
 const pageSelection = useSelection(() => pageEntries.value.map((e) => e.key))
 const newAfterLock = computed(() => new Set((item.value?.pages ?? []).filter((p) => p.new_version_after_lock).map((p) => p.file_id)))
 
@@ -710,19 +571,14 @@ function openViewer(entry: Entry) {
 
 const modifying = computed(() => item.value?.source_status === 'modifying')
 /** 件的简称（"办公室 0003"），对话框标题用。 */
-const shortLabel = computed(() => {
-  const it = item.value
-  if (!it) return ''
-  const node = (props.categoryLabel ?? it.category_path.split('/').slice(1).join(' / ')).split(' / ').pop()
-  return node ? `${node} ${formatItemNo(it.item_no, props.itemNoWidth)}` : `第 ${formatItemNo(it.item_no, props.itemNoWidth)} 件`
-})
+const shortLabel = computed(() => (item.value ? itemShortName(item.value, props.categoryLabel, props.itemNoWidth) : ''))
 
 defineExpose({
   /** 有没保存的著录修改。 */
   isDirty: () => dirty.value,
   save,
   discard: () => {
-    if (item.value) resetForm(item.value)
+    if (item.value) form.reset(item.value)
   },
   /** 重新取详情（页面的实时事件用，可以 await）。 */
   refresh: () => load(),
@@ -730,6 +586,7 @@ defineExpose({
   apply: (it: ArchiveItem) => applyFresh(it, { force: !dirty.value }),
 })
 </script>
+
 
 <template>
   <div
@@ -752,7 +609,7 @@ defineExpose({
     </div>
 
     <template v-else-if="item">
-      <!-- 封存、修改中：一条细横条（M9；M17-5 改细；外框和 SealBanner 共用 StateBanner） -->
+      <!-- 封存、修改中：一条细横条（M17-5 改细；外框和 SealBanner 共用 StateBanner） -->
       <StateBanner v-if="modifying" thin tone="modifying" data-testid="item-banner" data-state="modifying">
         <span class="shrink-0 font-medium text-warn">修改中</span>
         <span

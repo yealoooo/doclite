@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 选目标文件夹时"新建文件夹"（M1-13，放在 FolderPicker 的 footer-start 插槽里）：在当前选中的文件夹下面建一个
+// 选目标文件夹时"新建文件夹"（放在 FolderPicker 的 footer-start 插槽里）：在当前选中的文件夹下面建一个
 // 子文件夹，可以带备注（原件位置，重扫时用来找原纸）。`POST /api/folders`（菜单码 scan 或 files 都行，design §7）。
 // 名字、备注先按 lib/validate.ts 预检（同 server，design §1.7：不能有 \ / : * ? < > | 和双引号、不能是 Windows 保留名……），
 // server 仍会校验；同名返回 409 `conflict`；错误都显示在对话框里。

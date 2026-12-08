@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="T">
-// 原生下拉框（M10-5）：样式和 Input 一样（浅灰底、焦点环、字号）。高度：default、sm 都是 28px（和 Input、按钮一样），
+// 原生下拉框：样式和 Input 一样（浅灰底、焦点环、字号）。高度：default、sm 都是 28px（和 Input、按钮一样），
 // xs 24px（表格里）。用 v-model；<option> 写在插槽里。
 import type { HTMLAttributes } from 'vue'
 

@@ -1,4 +1,4 @@
-// M7-1：许可证（菜单码 system.license）。
+// 许可证（菜单码 system.license）。
 
 import { type Handle, request } from './http'
 import type { LicenseState } from './types'

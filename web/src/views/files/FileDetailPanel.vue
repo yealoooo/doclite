@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 文件目录的 ⓘ 详情栏（M1-10；M17-5b 起默认收起，点工具栏的 ⓘ 才出现，收起时不挂载、不取快照和日志）：
+// 文件目录的 ⓘ 详情栏（默认收起，点工具栏的 ⓘ 才出现，收起时不挂载、不取快照和日志）：
 // - 选中一个文件（M22-6 改版，设计稿 doclite-compare-sidebar.html）：左边小封面，右边文件名、"文件夹 · 第 n 页"（悬停看完整位置）、
 //   审核状态小标签（待审橙、通过绿、驳回红，"· 第 n 轮"）和"已修图"；规格的一排小标签（SpecChips，DPI 低于 200 标橙色）；
 //   "版本和审核"时间线（VersionTimeline，按 snapshots 每一版的 review，当前版本的状态按文件的 review_status；标题旁"版本历史 ›"、
@@ -8,14 +8,14 @@
 //   快照和日志在选中后去抖 150 ms 再取（Shift 区间选择、方向键移动时不连发）。
 // - 选中多个：数量和汇总（大小、低 DPI、无封面），图片信息经 image-info store 合批获取。
 // - 什么都没选：当前文件夹的信息（位置、路径编码、原件位置、子项数）。
-// - 当前文件夹可以编辑名称和备注（M1-12）。
-// - M12-3：当前快照的内容和原图不一样的标"已修图"（按 snapshots 比 sha，同 batch 的 edited，M12-4c）；审的不是当前版本时
+// - 当前文件夹可以编辑名称和备注。
+// - 当前快照的内容和原图不一样的标"已修图"（按 snapshots 比 sha，同 batch 的 edited）；审的不是当前版本时
 //   （修图、恢复不改已通过的状态）规格下面写"审的是 v2，当前 v3"（按 snapshots 每一版的 review）。
 // 截图脚本用的属性：data-testid=detail-panel；detail-file-name、detail-file-where、detail-review（data-status）、detail-edited、
 // spec-chips、detail-reviewed-version、版本和审核（见 VersionTimeline）、detail-open-history、file-logs、detail-tech-toggle
 // （aria-expanded）、detail-tech、detail-file-id、detail-storage-key、open-snapshots；多选 selection-summary；文件夹 folder-info、
 // edit-current-folder。
-// - 单个文件的归类信息（M3-7，只读，用户决定 Q10）：CatalogPlacementInfo 自己取 files/{fid}/catalog，只给档号
+// - 单个文件的归类信息（只读，用户决定 Q10）：CatalogPlacementInfo 自己取 files/{fid}/catalog，只给档号
 //   （为空时"第 n 件"）、题名、第几页，没挂接时"未归类"；`refreshToken`、`catalogRefreshToken` 变了重新取。
 import { LoaderCircleIcon, PencilIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -33,16 +33,18 @@ import { formatDateTime, formatShortDateTime } from '@/lib/format'
 import {
   formatBytes,
   isEditedSnapshot,
-  isLowDpi,
   logActionLabel,
   LOW_DPI,
   logSummary,
   reviewedVersionNote,
   reviewStatusOf,
 } from '@/lib/files'
+import { latestOnly } from '@/lib/latest-only'
 import { useImageInfoStore } from '@/stores/image-info'
 
 import type { Entry } from '@/components/files/entries'
+
+import { filesOf, selectionSummary } from './files-view-rules'
 
 const props = defineProps<{
   /** 最后点的条目（多选时也是它）。 */
@@ -57,7 +59,7 @@ const props = defineProps<{
   counts: { folders: number; files: number }
   /** 变了就重新取快照和日志（SSE 说这个文件变了）。 */
   refreshToken: number
-  /** M3-7：变了就重新取归类信息（收到 `catalog.changed`）。 */
+  /** 变了就重新取归类信息（收到 `catalog.changed`）。 */
   catalogRefreshToken?: number
   /** 文件在当前文件夹里是第几页（按扫描顺序）。 */
   pageOf?: Map<string, number>
@@ -65,9 +67,9 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   snapshots: [file: FileEntry]
-  /** 在看原图里打开版本对比（M22-6）：pair 是两个 snapshot_id（左旧右当前），null 是默认的两版。 */
+  /** 在看原图里打开版本对比：pair 是两个 snapshot_id（左旧右当前），null 是默认的两版。 */
   compare: [file: FileEntry, pair: [string, string] | null]
-  /** 编辑当前文件夹的名称和备注（M1-12；根文件夹只能改备注）。 */
+  /** 编辑当前文件夹的名称和备注（根文件夹只能改备注）。 */
   editFolder: []
 }>()
 
@@ -85,7 +87,7 @@ const logs = ref<FileLog[] | null>(null)
 const loading = ref(false)
 const loadError = ref<string | null>(null)
 let timer: ReturnType<typeof setTimeout> | null = null
-let seq = 0
+const loadReq = latestOnly()
 /** 快照和日志属于哪个文件（防止上一个文件的请求晚到、写进这个文件的面板）。 */
 const loadedFor = ref<string | null>(null)
 
@@ -108,7 +110,7 @@ const STATUS_TONE: Record<string, string> = { pending: 'orange', approved: 'gree
 
 /** 清空快照和日志，并让在途的请求作废。 */
 function reset() {
-  seq++
+  loadReq.cancel()
   snapshots.value = null
   logs.value = null
   loadedFor.value = null
@@ -117,24 +119,24 @@ function reset() {
 }
 
 async function load(fileId: string) {
-  const my = ++seq
+  const isLatest = loadReq.next()
   loading.value = true
   loadError.value = null
   try {
     const [s, l] = await Promise.all([getFileSnapshots(fileId, HANDLE_ALL), getFileLogs(fileId, HANDLE_ALL)])
-    if (my !== seq || file.value?.file_id !== fileId) return
+    if (!isLatest() || file.value?.file_id !== fileId) return
     snapshots.value = s.snapshots
     logs.value = l.logs
     loadedFor.value = fileId
   } catch (e) {
-    if (my !== seq || file.value?.file_id !== fileId) return
+    if (!isLatest() || file.value?.file_id !== fileId) return
     // 失败时不留旧内容（哪怕是同一个文件刷新失败），只显示错误。
     snapshots.value = null
     logs.value = null
     loadedFor.value = null
     loadError.value = errorMessage(e)
   } finally {
-    if (my === seq) loading.value = false
+    if (isLatest()) loading.value = false
   }
 }
 
@@ -152,35 +154,19 @@ watch(
 )
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer)
-  seq++
+  loadReq.cancel()
 })
 
 // ---------- 多选汇总 ----------
 
-const selectedFiles = computed(() =>
-  props.selected.filter((e): e is Extract<Entry, { kind: 'file' }> => e.kind === 'file').map((e) => e.file),
-)
+const selectedFiles = computed(() => filesOf(props.selected))
 watch(
   () => (props.selected.length > 1 ? selectedFiles.value.map((f) => f.file_id) : []),
   (ids) => {
     if (ids.length) images.request(ids)
   },
 )
-const summary = computed(() => {
-  let bytes = 0
-  let known = 0
-  let lowDpi = 0
-  let noCover = 0
-  for (const f of selectedFiles.value) {
-    const i = images.get(f.file_id)
-    if (!i) continue
-    known++
-    bytes += i.file_size
-    if (isLowDpi(i.dpi)) lowDpi++
-    if (!i.cover_url) noCover++
-  }
-  return { bytes, known, lowDpi, noCover, folders: props.selected.length - selectedFiles.value.length }
-})
+const summary = computed(() => selectionSummary(props.selected, images.get))
 </script>
 
 <template>
@@ -223,7 +209,7 @@ const summary = computed(() => {
         <div v-else-if="info && !info.cover_url" class="mt-1.5 text-xs text-muted-foreground">无封面（上传时没有带封面）</div>
       </div>
 
-      <!-- 版本和审核（M22-6） -->
+      <!-- 版本和审核 -->
       <div class="-mt-3">
         <VersionTimeline
           v-if="current && snapshots"

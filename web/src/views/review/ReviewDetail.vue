@@ -6,8 +6,8 @@
 //   当前版本待审），分配人、分配时间在悬停提示里；上次驳回的那一版（第 2 轮起）是 prev-reject。旧版本"和当前对比"，正在对比的那版
 //   框出来；三个以上版本时每版多一个勾选框，勾两个可以对比任意两版（Q2："可以选任意两个版本对比"）。
 // - 已取消的分配行（改派、删除留下的）默认隐藏，时间线下面"已取消 n 条 ▸"展开。
-// - M12-3：审的不是当前版本时（修图、恢复不改已通过的状态）写"审的是 v2，当前 v3"（testid review-reviewed-version）。
-// - M3-7：最后是"归类信息"（CatalogPlacementInfo，自己取 files/{fid}/catalog；`catalogRefresh` 变了重新取），只给档号、
+// - 审的不是当前版本时（修图、恢复不改已通过的状态）写"审的是 v2，当前 v3"（testid review-reviewed-version）。
+// - 最后是"归类信息"（CatalogPlacementInfo，自己取 files/{fid}/catalog；`catalogRefresh` 变了重新取），只给档号、
 //   题名、第几页（用户决定 Q10）。testid catalog-info。
 // 截图脚本用的属性：data-testid=review-detail（data-file-id、data-state）；review-file-name；review-file-info（规格的小标签）；
 // review-low-dpi；review-round；review-reviewed-version；时间线里的 version-timeline、snapshot-item（data-version、data-current、
@@ -35,7 +35,7 @@ const props = defineProps<{
   lowDpiThreshold: number
   /** 正在对比的两个快照（snapshot_id），时间线上标出来。 */
   comparing: readonly [string, string] | null
-  /** M3-7：变了就重新取归类信息。 */
+  /** 变了就重新取归类信息。 */
   catalogRefresh?: number
 }>()
 
@@ -129,7 +129,7 @@ const round = computed(() => props.reviews?.review_round ?? props.item?.review_r
         </template>
       </template>
 
-      <!-- 归类信息（M3-7，只读） -->
+      <!-- 归类信息（只读） -->
       <div class="mt-3">
         <CatalogPlacementInfo :file-id="props.item.file_id" :refresh-token="props.catalogRefresh ?? 0" />
       </div>

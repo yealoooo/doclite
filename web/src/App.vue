@@ -5,7 +5,7 @@ import { RouterView } from 'vue-router'
 import { Toaster } from '@/components/ui/sonner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { editNoteSpot, editNoteVars } from '@/lib/edit-note'
-// M7-11：托盘菜单的"设置…"（只在有 settings 能力的客户端里订阅）。
+// 托盘菜单的"设置…"（只在有 settings 能力的客户端里订阅）。
 import { useTraySettings } from '@/composables/useTraySettings'
 
 useTraySettings()

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 原图查看器（M2-4，基于 OpenSeadragon；design §4.4 的"看原图"，用户决定 Q1）。
+// 原图查看器（基于 OpenSeadragon；design §4.4 的"看原图"，用户决定 Q1）。
 //
 // - 先显示封面（当作原图大小，缩放、位置和原图一致），原图就绪后盖上去，画完再拿掉封面。
 // - 原图：客户端里用 M2-3 的分块（只取看得到的块，lib/viewer/load-original.ts）；浏览器里只显示封面，提示"请在客户端中
@@ -20,7 +20,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, type S
 
 import { Button } from '@/components/ui/button'
 import { imageSrc } from '@/lib/image-url'
-import { ViewerLoadError } from '@/lib/viewer/errors'
+import { ViewerLoadError } from '@/lib/viewer/load-error'
 import { loadOriginal, type LoadStep, type ViewerImageInfo } from '@/lib/viewer/load-original'
 import { addImage, CoverTileSource, createOsdViewer, type OsdTiledImage, type OsdViewer } from '@/lib/viewer/osd'
 
@@ -65,7 +65,7 @@ const props = defineProps<{
   info: ViewerImageInfo | null | undefined
   /** 画布的样式（M22-2 的对比：滑动时裁掉一半、洋葱皮的透明度、差异时变灰）。 */
   canvasStyle?: StyleValue
-  /** 不显示加载中、失败、封面这些提示（M22-2：叠在下面的那一版，提示由上面那一版显示）。 */
+  /** 不显示加载中、失败、封面这些提示（叠在下面的那一版，提示由上面那一版显示）。 */
   quiet?: boolean
 }>()
 
@@ -314,7 +314,7 @@ watch(
 
 // 换图（file_id、快照、有没有原图地址变了）时重新加载；只是 URL 换了（同一天重签、store 重取，info 换了一个对象）
 // 不重新加载，用户点"重试"时才用新的地址。比较的是拼起来的字符串：getter 每次返回新数组的话，info 一换对象就会被
-// 当成"变了"（M2-4 审查第 1 轮发现：对比时重取 snapshots 会让失败的一侧反复重新加载）。
+// 当成"变了"（对比时重取 snapshots 会让失败的一侧反复重新加载）。
 watch(
   () =>
     [props.fileId ?? '', props.info?.snapshot_id ?? '', !!props.info?.original_url, !!props.info?.cover_url, reloadToken.value].join('|'),

@@ -1,5 +1,5 @@
-// 审核工作台里一个文件的审核记录（`GET /api/files/{fid}/reviews`，M2-2）的几个取法（M2-6）。
-// 行按 id 升序（分配的先后）；"最近一次"都按 id 取（M2-1），不按时间。
+// 审核工作台里一个文件的审核记录（`GET /api/files/{fid}/reviews`）的几个取法。
+// 行按 id 升序（分配的先后）；"最近一次"都按 id 取，不按时间。
 
 import type { FileReviewRow, SnapshotItem } from '@/api/types'
 

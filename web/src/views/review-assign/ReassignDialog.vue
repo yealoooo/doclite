@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 改派（M2-5，用户决定 Q5）：当前文件夹整棵子树里的 open 分配（`GET /api/projects/{pid}/review-assignments`），
+// 改派（用户决定 Q5）：当前文件夹整棵子树里的 open 分配（`GET /api/projects/{pid}/review-assignments`），
 // keyset 分页、每页 500 个，"加载更多"接着取（按 file_id 去重，M2-2 须知）。
 // - 上面一排是范围里有待审的审核人和个数（不受筛选影响），点一个只看他的；已不能再审这个项目的人
 //   （停用、没有审核菜单、失去项目授权，`problems`）标红并写明原因，他名下的行整行高亮。
@@ -8,7 +8,7 @@
 //   2. 勾选几行 → "改派选中的"：批量改派（file_ids，每 500 个一批；中途失败时只取消已成功那几批的勾选）；
 //   3. 筛选了某人时 → "把他在这里的全部待审改派"：按子树改派（from_reviewer_id + folder_id，最多 1 万个），先确认；
 //      确认框记下打开时的文件夹、原审核人、目标，范围变了就不发请求。
-// - 对话框跟着当前文件夹：页面的文件夹一变（点树、后退、当前文件夹被删回到上一级）就关闭（审查第 1 轮）。
+// - 对话框跟着当前文件夹：页面的文件夹一变（点树、后退、当前文件夹被删回到上一级）就关闭。
 // - 不做取消分配（用改派代替，Q5）。`refreshToken` 变了（SSE）按已加载的行数重新取（超过 2000 行时分几页取），
 //   勾选保留仍在的；勾选的行不在了（刚被审完、改派、删除）时提示。
 // - 错误只提示一次：请求都声明自己处理错误（handle: HANDLE_ALL），全局已经处理过的（401、403 forbidden、426）不再提示。
@@ -32,10 +32,11 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatDateTime } from '@/lib/format'
+import { latestOnly } from '@/lib/latest-only'
 import { reviewerProblemsText } from '@/lib/reviews'
 import { chunk } from '@/lib/utils'
 
-import { reviewOpErrorText } from './review-errors'
+import { assignOpErrorText } from '@/views/review-assign/assign-op-errors'
 
 const open = defineModel<boolean>('open', { required: true })
 /** 改派目标（和右栏共用）。 */
@@ -67,7 +68,8 @@ const loadError = ref<string | null>(null)
 const filter = ref<string | null>(null)
 const checked = shallowRef<ReadonlySet<string>>(new Set())
 const busy = ref(false)
-let seq = 0
+/** 列表请求只认最后一次（加载、加载更多、关闭对话框）。 */
+const listReq = latestOnly()
 
 const problemOf = computed(() => new Map(reviewers.value.map((r) => [r.reviewer_id, r])))
 const problemReviewers = computed(() => reviewers.value.filter((r) => !r.can_review))
@@ -95,7 +97,7 @@ function uncheck(ids: Iterable<string>) {
 async function load({ keep = false, notify = false } = {}) {
   const folder = props.folder
   if (!folder) return
-  const my = ++seq
+  const isLatest = listReq.next()
   loading.value = true
   loadError.value = null
   const want = keep ? Math.max(PAGE, items.value.length) : PAGE
@@ -110,7 +112,7 @@ async function load({ keep = false, notify = false } = {}) {
         { folder_id: folder.id, reviewer_id: filter.value, limit: Math.min(MAX_LIMIT, want - rows.length), cursor },
         HANDLE_ALL,
       )
-      if (my !== seq) return
+      if (!isLatest()) return
       for (const r of last.items) {
         if (seen.has(r.file_id)) continue
         seen.add(r.file_id)
@@ -131,10 +133,10 @@ async function load({ keep = false, notify = false } = {}) {
     // 筛选的人已经没有待审了：回到全部。
     if (filter.value && !last.reviewers.some((r) => r.reviewer_id === filter.value)) filter.value = null
   } catch (e) {
-    if (my !== seq) return
+    if (!isLatest()) return
     loadError.value = errorMessage(e)
   } finally {
-    if (my === seq) loading.value = false
+    if (isLatest()) loading.value = false
   }
 }
 
@@ -142,7 +144,7 @@ async function loadMore() {
   const folder = props.folder
   const cursor = nextCursor.value
   if (!folder || !cursor || loading.value) return
-  const my = ++seq
+  const isLatest = listReq.next()
   loading.value = true
   try {
     const res = await listOpenAssignments(
@@ -150,7 +152,7 @@ async function loadMore() {
       { folder_id: folder.id, reviewer_id: filter.value, limit: PAGE, cursor },
       HANDLE_ALL,
     )
-    if (my !== seq) return
+    if (!isLatest()) return
     // 翻页期间移动了文件可能重复（design §2.2），按 file_id 去重。
     const seen = new Set(items.value.map((r) => r.file_id))
     items.value = [...items.value, ...res.items.filter((r) => !seen.has(r.file_id))]
@@ -158,10 +160,10 @@ async function loadMore() {
     total.value = res.total
     nextCursor.value = res.next_cursor
   } catch (e) {
-    if (my !== seq) return
+    if (!isLatest()) return
     if (!handledGlobally(e)) toast.error(errorMessage(e))
   } finally {
-    if (my === seq) loading.value = false
+    if (isLatest()) loading.value = false
   }
 }
 
@@ -177,7 +179,7 @@ watch(open, (v) => {
     // 上次关闭时有筛选的，清掉筛选会触发下面的 watch 去加载，这里不重复。
     if (!wasFiltered) void load()
   } else {
-    seq++
+    listReq.cancel()
     confirmAll.value = false
   }
 })
@@ -192,7 +194,7 @@ watch(
     if (open.value && !busy.value) void load({ keep: true, notify: true })
   },
 )
-// 页面的当前文件夹变了：范围不再是标题上写的那个，关掉（审查第 1 轮）。
+// 页面的当前文件夹变了：范围不再是标题上写的那个，关掉。
 watch(
   () => props.folder?.id ?? null,
   (id, old) => {
@@ -226,7 +228,7 @@ async function reassignRow(row: OpenAssignment) {
   } catch (e) {
     toastOpError(
       e,
-      isApiError(e, 'invalid_state') ? '这一行的分配已经变了（可能刚审完或被别人改派），列表已刷新' : reviewOpErrorText(e),
+      isApiError(e, 'invalid_state') ? '这一行的分配已经变了（可能刚审完或被别人改派），列表已刷新' : assignOpErrorText(e),
     )
   } finally {
     busy.value = false
@@ -260,7 +262,7 @@ async function reassignChecked() {
   } catch (e) {
     toastOpError(
       e,
-      reviewOpErrorText(e),
+      assignOpErrorText(e),
       done
         ? `前 ${done} 个已处理（改派 ${reassigned} 个），没有处理的 ${rows.length - done} 个仍保持勾选`
         : undefined,
@@ -323,7 +325,7 @@ async function reassignAllOfFilter() {
     confirmAll.value = false
     if (res.reassigned) emit('changed', [scope.folderId], true)
   } catch (e) {
-    toastOpError(e, reviewOpErrorText(e))
+    toastOpError(e, assignOpErrorText(e))
     // 4xx（文件夹没了、超过上限、目标不合格）：前提不成立，关掉确认框；网络错误、5xx 留着可以重试。
     if (isClientError(e)) confirmAll.value = false
   } finally {

@@ -11,6 +11,7 @@ import { computed, onScopeDispose, ref } from 'vue'
 
 import { errorMessage, isApiError } from '@/api/http'
 import type { FolderChildren, FolderItem } from '@/api/types'
+import { latestOnly } from '@/lib/latest-only'
 
 import type { FolderTreeState } from './useFolderTree'
 
@@ -47,8 +48,8 @@ export function useFolderBrowser(opts: FolderBrowserOptions) {
   const error = ref<string | null>(null)
   /** 列表最近一次加载完成的时间（0 表示还没加载过）。 */
   let loadedAt = 0
-  let openSeq = 0
-  let listSeq = 0
+  const openReq = latestOnly()
+  const listReq = latestOnly()
   /** 还在（卸载后在途的回调不再导航）。 */
   let alive = true
   /** 打开文件夹的过程中（面包屑还没取到）有了改动：打开完成后补刷一次。 */
@@ -69,8 +70,8 @@ export function useFolderBrowser(opts: FolderBrowserOptions) {
 
   /** 换项目等：清空（在途的结果作废）。 */
   function reset() {
-    openSeq++
-    listSeq++
+    openReq.cancel()
+    listReq.cancel()
     folder.value = null
     children.value = null
     state.value = 'idle'
@@ -80,7 +81,7 @@ export function useFolderBrowser(opts: FolderBrowserOptions) {
 
   /** 进入一个文件夹：取它本身和祖先链（面包屑），展开树，加载列表。 */
   async function open(id: string) {
-    const my = ++openSeq
+    const isLatest = openReq.next()
     if (folder.value?.id !== id) {
       folder.value = null
       children.value = null
@@ -91,23 +92,23 @@ export function useFolderBrowser(opts: FolderBrowserOptions) {
     staleWhileOpening = false
     try {
       const detail = await opts.fetchFolder(id)
-      if (my !== openSeq) return
-      if (opts.accept && !(await opts.accept(detail, () => my === openSeq))) return
-      if (my !== openSeq) return
+      if (!isLatest()) return
+      if (opts.accept && !(await opts.accept(detail, isLatest))) return
+      if (!isLatest()) return
       folder.value = detail
       renameRoot(detail)
       void tree.revealPath(detail)
       opts.onOpened?.(detail)
       await reload()
-      if (my === openSeq && staleWhileOpening) {
+      if (isLatest() && staleWhileOpening) {
         staleWhileOpening = false
         void reload()
         void reloadCrumb()
       }
     } catch (e) {
-      if (my !== openSeq) return
+      if (!isLatest()) return
       if (opts.onOpenFailed && (await opts.onOpenFailed(e, id))) return
-      if (my !== openSeq) return
+      if (!isLatest()) return
       state.value = 'error'
       error.value = errorMessage(e)
     }
@@ -117,10 +118,10 @@ export function useFolderBrowser(opts: FolderBrowserOptions) {
   async function reload() {
     const id = folder.value?.id
     if (!id) return
-    const my = ++listSeq
+    const isLatest = listReq.next()
     try {
       const res = await tree.load(id)
-      if (my !== listSeq || folder.value?.id !== id) return
+      if (!isLatest() || folder.value?.id !== id) return
       if (!res) {
         gone(id)
         return
@@ -130,7 +131,7 @@ export function useFolderBrowser(opts: FolderBrowserOptions) {
       loadedAt = Date.now()
       opts.onListLoaded?.(id, res)
     } catch (e) {
-      if (my !== listSeq) return
+      if (!isLatest()) return
       if (children.value) state.value = 'ready'
       else {
         state.value = 'error'
@@ -186,8 +187,8 @@ export function useFolderBrowser(opts: FolderBrowserOptions) {
 
   onScopeDispose(() => {
     alive = false
-    openSeq++
-    listSeq++
+    openReq.cancel()
+    listReq.cancel()
   })
 
   return {

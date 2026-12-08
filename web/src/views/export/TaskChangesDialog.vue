@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 交付后变更（M4-5，用户决定 Q6）：`GET /api/export-tasks/{id}/changes`，按件列出导出之后的变化和原因（有页出了新版本、
+// 交付后变更（用户决定 Q6）：`GET /api/export-tasks/{id}/changes`，按件列出导出之后的变化和原因（有页出了新版本、
 // 移出、移到别的条目、页序变了、新加了页、现在不是通过、著录变了、条目已删除）。数据来自页面的缓存（useExportTasks 的
 // changes）：对话框开着时这个任务算"要用的"，项目里有 files.changed、catalog.changed 时会自动重取。
 // "只补交有变更的 n 件"：交给页面用 `resubmit_of` 新建导出（照常预检；不把 id 列表放进 scope_ids）。
@@ -17,7 +17,7 @@ import { itemStatusOf } from '@/lib/catalog'
 import { formatDateTime } from '@/lib/format'
 import { CHANGE_LABEL, CHANGE_ORDER, itemName } from '@/lib/export'
 
-import type { ChangesEntry } from './useExportTasks'
+import type { ChangesEntry } from './useChangeCounts'
 
 const props = defineProps<{
   task: ExportTask | null

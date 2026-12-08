@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 打开一个已归档的文件夹时顶部的横条（M9，requirements 5.9"界面 /catalog"、5.5"封存"，Mockup v3.1）：/catalog 左栏
+// 打开一个已归档的文件夹时顶部的横条（requirements 5.9"界面 /catalog"、5.5"封存"，Mockup v3.1）：/catalog 左栏
 // 和 /files 共用。
 // - **已封存**（浅紫，外框是 StateBanner）："已归档为 办公室 0003（未锁定），已封存"，写明不能做什么、可以重扫；有 catalog 菜单时给
 //   "解除封存去修改…"（`unseal` 事件，页面打开 UnsealDialog），没有时写"要修改请联系归类员解除封存"。
@@ -27,7 +27,7 @@ const props = defineProps<{
   /** 有 files 菜单（能去文件目录修改）。 */
   canFiles?: boolean
   itemNoWidth?: number | null
-  /** 细横条（M17-5）：一行，状态在左、按钮在右；不能做什么、三步进度收进悬停提示。 */
+  /** 细横条：一行，状态在左、按钮在右；不能做什么、三步进度收进悬停提示。 */
   thin?: boolean
 }>()
 

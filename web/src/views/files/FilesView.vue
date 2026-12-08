@@ -1,34 +1,34 @@
 <script setup lang="ts">
-// 文件目录页（M1-10：浏览和看图；整理和上传在 M1-12）。参考 plan.html 的 p-files Mockup。
+// 文件目录页。参考 plan.html 的 p-files Mockup。规则在 files-view-rules.ts，整理操作在 useFileActions，搜索在 useFileSearch，
+// 看原图和修图在 useViewerEdit；这里只接线。
 //
 // - 当前项目取自项目切换器（stores/project.ts）；当前文件夹在地址栏 `?folder=<id>`（没有就是根文件夹），
 //   前进后退能在文件夹之间切换。打开别的项目里的文件夹链接时，能进那个项目就自动切过去。
-// - 布局（M17-5b，requirements 5.13）：左边目录树（FolderTree，按需加载），右边图标或列表（FileGrid，按行虚拟化）。
+// - 布局（requirements 5.13）：左边目录树（FolderTree，按需加载），右边图标或列表（FileGrid，按行虚拟化）。
 //   工具栏：后退、前进、当前文件夹名（点开是从根到这里的路径，点一级跳过去）、页数和备注（灰字）、图标 / 列表、搜索、
 //   ⓘ（详情栏 FileDetailPanel，默认收起）、"…"（新建文件夹、转到…、当前文件夹的名称和备注、排列、只看已驳回）、
 //   蓝色"上传"（上传文件 / 上传文件夹）。选了东西底部浮出选择栏；封存、修改中是工具栏下的一条细横条。
-// - 排列（M11-4）："…"菜单里——扫描顺序（默认，children 接口的顺序 sort_no、名称）、文件名、入库时间，
-//   只在本页排，记在 localStorage。
-// - 文件名搜索（M11-4）：工具栏的搜索框（去抖 300 ms）搜当前文件夹和它的子文件夹（FileSearchResults 替换主区），点一个
+// - 排列："…"菜单里——扫描顺序（默认，children 接口的顺序 sort_no、名称）、文件名、入库时间，只在本页排，记在 localStorage。
+// - 文件名搜索：工具栏的搜索框（去抖 300 ms）搜当前文件夹和它的子文件夹（FileSearchResults 替换主区），点一个
 //   结果跳到它的文件夹并选中、滚到它；Esc 或清空回到列表。
-// - 调序（M11-4）：选中文件的"移到第…页"（右键菜单、选择栏；MoveToPositionDialog）。只在按扫描顺序排、没在搜索、
+// - 调序：选中文件的"移到第…页"（右键菜单、选择栏；MoveToPositionDialog）。只在按扫描顺序排、没在搜索、
 //   文件夹没封存时可用，否则置灰并写原因。
 // - 实时：订阅当前项目的 SSE（useProjectStream）。`folders.changed`、`files.changed` 去抖后只刷新受影响的
 //   文件夹（当前文件夹、它的子文件夹、面包屑上的、树上已加载的）；`resync` 或断线重连后整体刷新。
 //   当前文件夹被删掉时回到上一级。
-// - 整理（M1-12，useFileActions）：新建文件夹、改名、改备注、移动、复制、删除、下载原图；右键菜单包在主区外面，
+// - 整理（useFileActions）：新建文件夹、改名、改备注、移动、复制、删除、下载原图；右键菜单包在主区外面，
 //   按单元格的 data-key 定位条目（右键没选中的条目时先单选它）；浮出的选择栏放常用的（修图、移动、下载、删除，
 //   "…"里是移到第…页、复制）；F2、Delete、Ctrl/⌘+C。
-// - 上传（M1-12）：只在客户端里，调 `pick_and_enqueue_upload`（上传进度在 /scan 页看）；浏览器里提示"请在客户端中使用"。
-// - 查看原图（M2-4，Q11）：文件的右键菜单"查看原图"打开全屏的 OriginalViewerDialog（OpenSeadragon），可以在当前文件夹的
-//   文件之间切换、看版本历史（版本对比）。详情栏的"版本历史 ›"、旧版本的"和当前对比"（M22-6）直接打开它的版本对比。
-// - 修图（requirements 5.12"入口"，M17）：文件的右键菜单"修图…"、选择栏"修图"（选了一页）、看原图对话框工具栏的"修图"原地进入
+// - 上传：只在客户端里，调 `pick_and_enqueue_upload`（上传进度在 /scan 页看）；浏览器里提示"请在客户端中使用"。
+// - 查看原图（Q11）：文件的右键菜单"查看原图"打开全屏的 OriginalViewerDialog（OpenSeadragon），可以在当前文件夹的
+//   文件之间切换、看版本历史（版本对比）。详情栏的"版本历史 ›"、旧版本的"和当前对比"直接打开它的版本对比。
+// - 修图（requirements 5.12"入口"）：文件的右键菜单"修图…"、选择栏"修图"（选了一页）、看原图对话框工具栏的"修图"原地进入
 //   编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、有能力 imageops 时，否则提示"请在客户端中使用 / 请升级客户端"），
 //   工具栏的 ‹ › 在当前文件夹的文件之间换页；完成、取消后回到这里（从看原图进的回到看原图），列表、详情跟着刷新。
 // - 选了多页时选择栏"修图"（有图像处理菜单的人）跳到 /image，地址带当前文件夹，选中的页放在 history.state 里（那边预先选好）。
-// - 重扫件（M2-7）："…"菜单里的"只看已驳回"筛选（开着时工具栏上有一个可以点掉的标记）（只筛当前文件夹直接放的文件，子文件夹照常显示）；一个已驳回的
-//   文件在右键菜单和选择栏里有"上传重扫件"（RescanDialog：客户端里走 `pick_and_rescan`）。
-// - 封存（M9，requirements 5.5"封存"、5.9"/files 也显示同样的横条和状态"）：打开的文件夹已归档时顶部横条（SealBanner：
+// - 重扫件："…"菜单里的"只看已驳回"筛选（开着时工具栏上有一个可以点掉的标记）（只筛当前文件夹直接放的文件，子文件夹照常显示）；
+//   一个已驳回的文件在右键菜单和选择栏里有"上传重扫件"（RescanDialog：客户端里走 `pick_and_rescan`）。
+// - 封存（requirements 5.5"封存"、5.9"/files 也显示同样的横条和状态"）：打开的文件夹已归档时顶部横条（SealBanner：
 //   紫色已封存、青色修改中）。已封存的文件夹里新建文件夹、上传、复制、改名、移动、删除的按钮和右键菜单置灰并写原因
 //   （重扫、看图、下载、改备注照常）；子文件夹本身封存时它的改名、移动、删除置灰。有 catalog 菜单的人横条上能直接
 //   "解除封存去修改…"（UnsealDialog），修改中的给"改完了，去归类页重新归档"；没有的写"请联系归类员"。子文件夹的格子、
@@ -61,7 +61,6 @@ import {
   UploadIcon,
   XIcon,
 } from '@lucide/vue'
-import { watchDebounced } from '@vueuse/core'
 import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
@@ -76,7 +75,7 @@ import PageHeader from '@/components/app/PageHeader.vue'
 import StreamStatus from '@/components/app/StreamStatus.vue'
 import SealBanner from '@/components/catalog/SealBanner.vue'
 import UnsealDialog from '@/components/catalog/UnsealDialog.vue'
-import { type Entry, fileKey, type SortMode, sortFiles, toEntries, useSortMode, useViewMode } from '@/components/files/entries'
+import { type Entry, toEntries, useSortMode, useViewMode } from '@/components/files/entries'
 import FileGrid, { type GridCommand } from '@/components/files/FileGrid.vue'
 import FolderPicker, { type PickedFolder } from '@/components/files/FolderPicker.vue'
 import FolderGlyph from '@/components/files/FolderGlyph.vue'
@@ -111,18 +110,43 @@ import { collectEvents, RESYNC, touchedFolders } from '@/lib/project-events'
 import { useSelection } from '@/composables/useSelection'
 import { treeFolderModifying } from '@/lib/catalog'
 import type { RescanTarget } from '@/lib/rescan'
-import { HANDOFF_STATE_KEY } from '@/lib/imagebatch'
-import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
+import { HANDOFF_STATE_KEY } from '@/lib/image-batch'
+import { imageEditAvailable, imageEditUnavailableText } from '@/lib/image-edit-bridge'
 import { useImageInfoStore } from '@/stores/image-info'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
 
 import FileDetailPanel from './FileDetailPanel.vue'
 import FileSearchResults from './FileSearchResults.vue'
+import {
+  detailTouched,
+  editTargetsOf,
+  filesOf,
+  FOLDER_SEALED_REASON,
+  historyFileOf,
+  historyStaysOn,
+  isSealed,
+  locationOf,
+  type MenuKind,
+  menuKindOf,
+  moveDescriptionOf,
+  pageNumbers,
+  positionSavedText,
+  rejectedCount as countRejected,
+  reorderBlockedReason,
+  rescanFileOf,
+  rescanTargetOf,
+  SEALED_REASON,
+  sealedCommandReason,
+  SORT_MODES,
+  visibleFiles,
+} from './files-view-rules'
 import FolderFormDialog from './FolderFormDialog.vue'
 import MoveToPositionDialog from './MoveToPositionDialog.vue'
 import RenameFileDialog from './RenameFileDialog.vue'
 import { useFileActions } from './useFileActions'
+import { useFileSearch } from './useFileSearch'
+import { useViewerEdit } from './useViewerEdit'
 
 // 查看原图的对话框（带 OpenSeadragon）第一次打开时才加载。
 const OriginalViewerDialog = defineAsyncComponent(() => import('./OriginalViewerDialog.vue'))
@@ -138,21 +162,15 @@ const tree = useFolderTree()
 
 /** 视图（记在 localStorage，只是个人习惯，读写失败就用默认）。 */
 const view = useViewMode('doclite.files.view')
-/** 文件的排列（M11-4，同样记在 localStorage）。 */
+/** 文件的排列（同样记在 localStorage）。 */
 const sortMode = useSortMode('doclite.files.sort')
-const SORT_MODES: { value: SortMode; label: string }[] = [
-  { value: 'scan', label: '按扫描顺序' },
-  { value: 'name', label: '按文件名' },
-  { value: 'created', label: '按入库时间' },
-]
 /** ⓘ 详情栏（默认收起）。 */
 const inspectorOpen = ref(false)
 
 /** 后退、前进：只在文件夹之间走（上一个、下一个地址也是这一页时才能点）。 */
 function historyIsFiles(dir: 'back' | 'forward') {
   void route.fullPath
-  const to: unknown = window.history.state?.[dir]
-  return typeof to === 'string' && to.split(/[?#]/)[0] === route.path
+  return historyStaysOn(window.history.state, dir, route.path)
 }
 const canBack = computed(() => historyIsFiles('back'))
 const canForward = computed(() => historyIsFiles('forward'))
@@ -208,23 +226,15 @@ const browser = useFolderBrowser({
 })
 const { folder, children, crumbs, state: listState, error: listError } = browser
 
-/** M2-7：只看已驳回的文件（换项目时关掉，换文件夹时保留）。 */
+/** 只看已驳回的文件（换项目时关掉，换文件夹时保留）。 */
 const rejectedOnly = ref(false)
 
 const entries = computed<Entry[]>(() =>
   children.value
-    ? toEntries(
-        children.value.folders,
-        // batch 说不存在、无权访问、已删除的文件，从列表里移除（design §4.4）。
-        // M2-7："只看已驳回"时只留已驳回的文件（文件夹照常显示，可以往下走）。
-        sortFiles(children.value.files, sortMode.value).filter(
-          (f) => !images.isMissing(f.file_id) && (!rejectedOnly.value || f.review_status === 'rejected'),
-        ),
-      )
+    ? toEntries(children.value.folders, visibleFiles(children.value.files, sortMode.value, rejectedOnly.value, images.isMissing))
     : [],
 )
-// 第几页：按扫描顺序（children 接口的顺序）数，和"移到第…页"的页码一致；sort_no 删除、移出后会有空号。
-const pageOf = computed(() => new Map((children.value?.files ?? []).map((f, i) => [f.file_id, i + 1])))
+const pageOf = computed(() => pageNumbers(children.value?.files ?? []))
 const entryByKey = computed(() => new Map(entries.value.map((e) => [e.key, e])))
 const counts = computed(() => ({
   folders: children.value?.folders.length ?? 0,
@@ -240,7 +250,7 @@ const focusEntry = computed(() => {
 })
 
 /** 当前文件夹的位置（不含根）：`/2025 文书档案/盒 001`；根是 `/`。 */
-const location = computed(() => `/${crumbs.value.slice(1).map((c) => c.folder_name).join('/')}`)
+const location = computed(() => locationOf(crumbs.value))
 
 /** 详情面板重新取快照和日志的信号。 */
 const detailRefresh = ref(0)
@@ -277,7 +287,6 @@ function navigate(id: string | null, replace = false) {
   return replace ? router.replace(to) : router.push(to)
 }
 
-
 // ---------- 实时事件 ----------
 
 /** 攒着的事件（collectEvents 合成一批）。 */
@@ -287,7 +296,7 @@ const queued: ProjectEvent[] = []
 const batch = useEventBatch(applyEvents, { burstMaxWaitMs: 3000 })
 
 /**
- * M3-7：详情面板的归类信息。`catalog.changed` 不带文件（档号、题名、页序可能变了），收到就让面板重新取当前这个文件的
+ * 详情面板的归类信息。`catalog.changed` 不带文件（档号、题名、页序可能变了），收到就让面板重新取当前这个文件的
  * （面板自己去抖 150 ms）；归档、移出另有这个文件的 `files.changed`，走 detailRefresh。
  */
 const catalogRefresh = ref(0)
@@ -310,17 +319,8 @@ async function applyEvents() {
   }
   const folders = touchedFolders(c)
   const files = c.files
-
   if (files.size) images.invalidate(files)
-  // 详情面板的日志：事件带了 file_ids 时看有没有当前这个文件；一次涉及超过 500 个文件时事件只带 folder_ids
-  // （M2-1 的批量分配、改派），这时看当前文件所在的文件夹（就是正在看的文件夹）。
-  const focused = focusEntry.value
-  const cur = folder.value
-  if (
-    focused?.kind === 'file' &&
-    (files.has(focused.file.file_id) || (files.size === 0 && !!cur && folders.has(cur.id)))
-  )
-    detailRefresh.value++
+  if (detailTouched({ focused: focusEntry.value, files, folders, folderId: folder.value?.id ?? null })) detailRefresh.value++
   browser.applyChanges(folders, files)
 }
 
@@ -379,11 +379,17 @@ onMounted(() => {
   void project.ensureLoaded()
 })
 
-// ---------- 整理和上传（M1-12） ----------
+// ---------- 整理和上传 ----------
 
 /** 操作成功后立即刷新受影响的文件夹（列表、树、面包屑）；SSE 的事件随后也会到。 */
 function afterChange(ids: string[]) {
   browser.applyChanges(new Set(ids))
+}
+
+/** 刷新当前文件夹。 */
+function refreshCurrent() {
+  const cur = folder.value
+  if (cur) afterChange([cur.id])
 }
 
 const actions = useFileActions({
@@ -399,7 +405,7 @@ const actions = useFileActions({
 const modKey = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl'
 
 /** 右键菜单针对的是什么（右键时按选择算好）。 */
-const menuKind = ref<'blank' | 'file' | 'files' | 'folder' | 'folders' | 'mixed'>('blank')
+const menuKind = ref<MenuKind>('blank')
 const menuEntry = ref<Entry | null>(null)
 
 /** 右键：点在条目上时，没选中的先单选它；点在空白处取消选择。菜单按选择显示。 */
@@ -414,11 +420,16 @@ function onAreaContextMenu(ev: MouseEvent) {
     selection.clear()
     menuEntry.value = null
   }
-  menuKind.value = actions.kind.value === 'none' ? 'blank' : actions.kind.value
+  menuKind.value = menuKindOf(actions.kind.value)
 }
 
+/** 快捷键（F2、Delete、Ctrl/⌘+C）；碰到封存时提示，不发请求。 */
 function onGridCommand(cmd: GridCommand) {
-  if (sealedCommandBlocked(cmd)) return
+  const blocked = sealedCommandReason({ sealed: sealed.value, kind: actions.kind.value, folderSealed: selectedFolderSealed.value, cmd })
+  if (blocked) {
+    toast.info(blocked)
+    return
+  }
   if (cmd === 'rename') actions.renameSelected()
   else if (cmd === 'delete') actions.deleteSelected()
   else void actions.copySelected()
@@ -429,77 +440,38 @@ function onMovePicked(target: PickedFolder) {
   void actions.onMoveTarget(target)
 }
 
-const moveDescription = computed(() =>
-  actions.move.what === 'files'
-    ? '目标文件夹里有同名文件时自动改名（加 (1)），排在目标文件夹的末尾。'
-    : '文件夹连同里面的所有内容一起移动；不能移进它自己和它下面的子文件夹。',
-)
+const moveDescription = computed(() => moveDescriptionOf(actions.move.what))
 
 function editSelectedFolderRemark() {
   const f = actions.folders.value[0]
   if (f) actions.editFolder(f, 'remark')
 }
 
-// ---------- 查看原图（M2-4） ----------
+// ---------- 查看原图、修图 ----------
 
-const viewerOpen = ref(false)
-/** 第一次打开之后才渲染对话框（之后一直留着，关掉只是隐藏）。 */
-const viewerMounted = ref(false)
-const viewerFileId = ref<string | null>(null)
-/** 当前文件夹里的文件（查看器里左右切换用，顺序同列表）。 */
-const viewerFiles = computed(() =>
-  entries.value.filter((e): e is Extract<Entry, { kind: 'file' }> => e.kind === 'file').map((e) => e.file),
-)
-/** 打开时直接进版本对比（M22-6，详情栏的"版本历史 ›""和当前对比"）；null 是只看原图。 */
-const viewerComparePair = ref<readonly [string, string] | 'default' | null>(null)
+const viewer = useViewerEdit({
+  editAvailable: imageEditAvailable,
+  onEditUnavailable: () => toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' }),
+  onEdited: () => {
+    refreshCurrent()
+    detailRefresh.value++
+  },
+})
+const { viewerOpen, viewerMounted, viewerFileId, viewerComparePair, editFileId, openEdit, closeEdit } = viewer
+
+/** 当前文件夹里的文件（查看器里左右切换、编辑器的 ‹ › 用，顺序同列表）。 */
+const viewerFiles = computed(() => filesOf(entries.value))
+const editFiles = computed(() => editTargetsOf(viewerFiles.value))
+
 function viewOriginal(entry: Entry | null) {
-  if (!entry || entry.kind !== 'file') return
-  viewerFileId.value = entry.file.file_id
-  viewerComparePair.value = null
-  viewerMounted.value = true
-  viewerOpen.value = true
+  if (entry?.kind === 'file') viewer.viewOriginal(entry.file.file_id)
 }
 /** 详情栏里点"版本历史 ›"（pair 为 null，默认的两版）或旧版本的"和当前对比"：在看原图里打开版本对比。 */
 function viewCompare(file: FileEntry, pair: [string, string] | null) {
-  viewerFileId.value = file.file_id
-  viewerComparePair.value = pair ?? 'default'
-  viewerMounted.value = true
-  viewerOpen.value = true
+  viewer.viewCompare(file.file_id, pair)
 }
-
-// ---------- 修图（requirements 5.12"入口"） ----------
-
-/** 正在编辑器里修的页（null：没进编辑器）。 */
-const editFileId = ref<string | null>(null)
-/** 从看原图对话框进的：完成、取消后回到看原图。 */
-let editFromViewer = false
-/** 当前文件夹里的文件（编辑器的 ‹ › 用，顺序同列表）。 */
-const editFiles = computed<EditTarget[]>(() =>
-  viewerFiles.value.map((f) => ({ file_id: f.file_id, file_name: f.file_name, review_status: f.review_status, review_round: f.review_round })),
-)
-function openEdit(fileId: string | null | undefined) {
-  if (!fileId) return
-  if (!imageEditAvailable()) {
-    toast.info(imageEditUnavailableText(), { id: 'edit-unavailable' })
-    return
-  }
-  editFromViewer = viewerOpen.value
-  viewerOpen.value = false
-  // 从编辑器回到看原图时只看原图，不再自动进对比。
-  viewerComparePair.value = null
-  editFileId.value = fileId
-}
-function closeEdit() {
-  editFileId.value = null
-  if (editFromViewer) viewerOpen.value = true
-  editFromViewer = false
-}
-/** 出了新版本：刷新当前文件夹和详情（封面由编辑器让图片信息重取）。 */
 function onEdited(e: { fileId: string }) {
-  if (editFromViewer) viewerFileId.value = e.fileId
-  const cur = folder.value
-  if (cur) afterChange([cur.id])
-  detailRefresh.value++
+  viewer.edited(e.fileId)
 }
 
 /** 有图像处理菜单（多选后"修图"跳到 /image）。 */
@@ -521,28 +493,17 @@ function editSelected() {
   void router.push({ path: '/image', query: { folder: cur.id }, state: { [HANDOFF_STATE_KEY]: ids } })
 }
 
-// ---------- 重扫件（M2-7） ----------
+// ---------- 重扫件 ----------
 
 /** 当前文件夹里直接放的已驳回文件数（筛选按钮上的数字）。 */
-const rejectedCount = computed(
-  () => children.value?.files.filter((f) => f.review_status === 'rejected' && !images.isMissing(f.file_id)).length ?? 0,
-)
+const rejectedCount = computed(() => countRejected(children.value?.files ?? [], images.isMissing))
 watch(
   () => project.current?.id ?? null,
   () => (rejectedOnly.value = false),
 )
 
-/** 选中的是一个已驳回的文件：右键菜单和选择栏里给"上传重扫件"。 */
-const rescanFile = computed(() => {
-  const f = actions.kind.value === 'file' ? actions.files.value[0] : undefined
-  return f?.review_status === 'rejected' ? f : null
-})
-
-/** 右键"版本历史"：选中一个文件、有两个以上版本时可用。 */
-const historyFile = computed(() => {
-  const f = actions.kind.value === 'file' ? actions.files.value[0] : undefined
-  return f && f.version_no > 1 ? f : null
-})
+const rescanFile = computed(() => rescanFileOf(actions.kind.value, actions.files.value))
+const historyFile = computed(() => historyFileOf(actions.kind.value, actions.files.value))
 
 const rescanOpen = ref(false)
 const rescanTarget = ref<RescanTarget | null>(null)
@@ -550,32 +511,24 @@ const rescanTarget = ref<RescanTarget | null>(null)
 function openRescan(file: FileEntry) {
   const cur = folder.value
   if (!cur) return
-  rescanTarget.value = {
-    file_id: file.file_id,
-    file_name: file.file_name,
-    folder_id: cur.id,
-    folder_path: location.value === '/' ? '' : location.value.slice(1),
-    folder_remark: cur.remark,
-    version_no: file.version_no,
-    review_round: file.review_round,
-    // 驳回原因由对话框按所在文件夹去待重扫列表里找。
-    last_reject: undefined,
-  }
+  rescanTarget.value = rescanTargetOf(file, cur, location.value)
   rescanOpen.value = true
 }
 
-// ---------- 封存（M9） ----------
+/** 重扫结束（成功或状态已变）：刷新列表和详情（SSE 的 files.changed 随后也会到）。 */
+function onRescanFinished() {
+  refreshCurrent()
+  detailRefresh.value++
+}
+
+// ---------- 封存 ----------
 
 const canCatalog = computed(() => session.menuCodes.has('catalog'))
-/** 打开的文件夹已封存：里面不能放、拿、改文件，不能建子文件夹，自己不能改名、移动、删除。 */
-const sealed = computed(() => folder.value?.archive?.source_status === 'sealed')
-const SEALED_REASON = '这个文件夹已归档并封存：要修改先解除封存（可以重扫、看图、改备注）'
+/** 打开的文件夹已封存。 */
+const sealed = computed(() => isSealed(folder.value))
 const sealReason = computed(() => (sealed.value ? SEALED_REASON : null))
 /** 选中的子文件夹已封存（它的改名、移动、删除不能做）。 */
-const selectedFolderSealed = computed(
-  () => actions.kind.value === 'folder' && actions.folders.value[0]?.archive?.source_status === 'sealed',
-)
-const FOLDER_SEALED_REASON = '这个文件夹已归档并封存：不能改名、移动、删除（可以改备注）；要修改先解除封存'
+const selectedFolderSealed = computed(() => actions.kind.value === 'folder' && isSealed(actions.folders.value[0]))
 
 const unsealOpen = ref(false)
 const unsealItemId = ref<string | null>(null)
@@ -587,8 +540,7 @@ function askUnseal() {
 }
 function onUnsealed(_it: ArchiveItem) {
   toast.success('已解除封存：现在可以在这里修改，改完到归类页"重新归档"')
-  const cur = folder.value
-  if (cur) afterChange([cur.id])
+  refreshCurrent()
   void browser.reloadCrumb()
 }
 function openCatalog() {
@@ -598,64 +550,31 @@ function openCatalog() {
   void router.push({ path: '/catalog', query: { folder: cur.id, category: a.category_id, item: a.item_id } })
 }
 
-/** 快捷键（F2、Delete、Ctrl/⌘+C）碰到封存时提示，不发请求。 */
-function sealedCommandBlocked(cmd: GridCommand): boolean {
-  if (sealed.value && (actions.kind.value === 'file' || actions.kind.value === 'files')) {
-    toast.info(SEALED_REASON)
-    return true
-  }
-  if (cmd !== 'copy' && selectedFolderSealed.value) {
-    toast.info(FOLDER_SEALED_REASON)
-    return true
-  }
-  return false
-}
-
-// ---------- 文件名搜索（M11-4） ----------
+// ---------- 文件名搜索 ----------
 
 const grid = ref<InstanceType<typeof FileGrid> | null>(null)
-/** 搜索框里的字；去抖 300 ms 后（去掉首尾空白）成为 searchQuery，清空时立即回到列表。 */
-const searchInput = ref('')
-const searchQuery = ref('')
-watchDebounced(searchInput, (v) => (searchQuery.value = v.trim().slice(0, 100)), { debounce: 300 })
-watch(searchInput, (v) => {
-  if (!v.trim()) searchQuery.value = ''
+const search = useFileSearch({
+  folderId: () => folder.value?.id ?? null,
+  entries: () => (children.value ? entryByKey.value : null),
+  navigate: (id) => void navigate(id),
+  focus: (key) => {
+    selection.set([key])
+    void nextTick(() => grid.value?.scrollToKey(key))
+  },
 })
-const searching = computed(() => !!searchQuery.value && !!folder.value)
+const { input: searchInput, query: searchQuery, searching, clear: clearSearch } = search
 watch(searching, (v) => v && selection.clear())
-function clearSearch() {
-  searchInput.value = ''
-  searchQuery.value = ''
-}
 
 /** 点了搜索结果：跳到它的文件夹，列表出来后选中、滚到这个文件。 */
-let pendingFocus: { folderId: string; key: string } | null = null
 function onPickHit(hit: FolderSearchHit) {
-  clearSearch()
   rejectedOnly.value = false
-  pendingFocus = { folderId: hit.folder_id, key: fileKey(hit.file_id) }
-  if (folder.value?.id === hit.folder_id) applyPendingFocus()
-  else void navigate(hit.folder_id)
+  search.pick(hit)
 }
-function applyPendingFocus() {
-  const p = pendingFocus
-  if (!p || folder.value?.id !== p.folderId || !children.value) return
-  pendingFocus = null
-  if (!entryByKey.value.has(p.key)) return
-  selection.set([p.key])
-  void nextTick(() => grid.value?.scrollToKey(p.key))
-}
-watch(entries, applyPendingFocus)
 
-// ---------- 调序（M11-4） ----------
+// ---------- 调序 ----------
 
 /** "移到第…页"不能用的原因（按钮置灰并显示）。 */
-const reorderReason = computed(() => {
-  if (sealed.value) return SEALED_REASON
-  if (searching.value) return '搜索时不能调顺序'
-  if (sortMode.value !== 'scan') return '按扫描顺序排列时才能调顺序（归档按扫描顺序排页）'
-  return null
-})
+const reorderReason = computed(() => reorderBlockedReason({ sealed: sealed.value, searching: searching.value, sort: sortMode.value }))
 const positionOpen = ref(false)
 const positionFiles = ref<FileEntry[]>([])
 function openPosition() {
@@ -664,22 +583,12 @@ function openPosition() {
   positionOpen.value = true
 }
 function onPositionSaved(n: number) {
-  const k = positionFiles.value.length
-  toast.success(k === 1 ? `已把「${positionFiles.value[0]!.file_name}」移到第 ${n} 页` : `已把 ${k} 个文件移到第 ${n}–${n + k - 1} 页`)
-  const cur = folder.value
-  if (cur) afterChange([cur.id])
+  toast.success(positionSavedText(positionFiles.value, n))
+  refreshCurrent()
 }
 function onPositionConflict(message: string) {
   toast.error(message)
-  const cur = folder.value
-  if (cur) afterChange([cur.id])
-}
-
-/** 重扫结束（成功或状态已变）：刷新列表和详情（SSE 的 files.changed 随后也会到）。 */
-function onRescanFinished() {
-  const cur = folder.value
-  if (cur) afterChange([cur.id])
-  detailRefresh.value++
+  refreshCurrent()
 }
 </script>
 
@@ -743,7 +652,7 @@ function onRescanFinished() {
             <span v-if="folder.remark" class="truncate" :title="folder.remark" data-testid="folder-remark">· 原件：{{ folder.remark }}</span>
             <span v-if="sortMode !== 'scan'" class="shrink-0" data-testid="sort-note">· {{ SORT_MODES.find((m) => m.value === sortMode)?.label }}排列</span>
           </span>
-          <!-- M2-7：只看已驳回开着时的标记，点一下取消。 -->
+          <!-- 只看已驳回开着时的标记，点一下取消。 -->
           <button
             v-if="rejectedOnly"
             type="button"
@@ -760,7 +669,7 @@ function onRescanFinished() {
         <StreamStatus v-if="project.current" :state="stream.state.value" />
         <template v-if="project.current">
           <ViewModeToggle v-model="view" />
-          <!-- M11-4：在当前文件夹和它的子文件夹里按文件名搜。 -->
+          <!-- 在当前文件夹和它的子文件夹里按文件名搜。 -->
           <div class="relative w-44">
             <SearchIcon class="pointer-events-none absolute top-1/2 left-2 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
@@ -812,7 +721,7 @@ function onRescanFinished() {
                 <NotebookPenIcon />{{ folder?.parent_id ? '当前文件夹的名称和备注…' : '当前文件夹的备注…' }}
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <!-- M11-4：排列（只在本页排；归档按扫描顺序）。 -->
+              <!-- 排列（只在本页排；归档按扫描顺序）。 -->
               <DropdownMenuLabel>排列</DropdownMenuLabel>
               <DropdownMenuCheckboxItem
                 v-for="m in SORT_MODES"
@@ -824,7 +733,7 @@ function onRescanFinished() {
                 {{ m.label }}
               </DropdownMenuCheckboxItem>
               <DropdownMenuSeparator />
-              <!-- M2-7：只看已驳回（当前文件夹直接放的文件）。 -->
+              <!-- 只看已驳回（当前文件夹直接放的文件）。 -->
               <DropdownMenuCheckboxItem
                 :model-value="rejectedOnly"
                 :disabled="!folder || (rejectedCount === 0 && !rejectedOnly)"
@@ -838,7 +747,7 @@ function onRescanFinished() {
               </DropdownMenuCheckboxItem>
             </DropdownMenuContent>
           </DropdownMenu>
-          <!-- 上传（M1-12）：传到当前文件夹；封存的文件夹不能传。 -->
+          <!-- 上传：传到当前文件夹；封存的文件夹不能传。 -->
           <GuardedButton v-if="sealReason" :reason="sealReason" data-testid="upload-button">上传</GuardedButton>
           <DropdownMenu v-else>
             <DropdownMenuTrigger as-child>
@@ -883,7 +792,7 @@ function onRescanFinished() {
       </aside>
 
       <section class="relative flex min-w-0 flex-1 flex-col">
-        <!-- 封存、修改中：工具栏下的一条细横条（M9） -->
+        <!-- 封存、修改中：工具栏下的一条细横条 -->
         <SealBanner
           v-if="folder?.archive"
           :archive="folder.archive"
@@ -894,7 +803,7 @@ function onRescanFinished() {
           @open-catalog="openCatalog"
         />
 
-        <!-- M11-4：搜索结果替换文件列表。 -->
+        <!-- 搜索结果替换文件列表。 -->
         <FileSearchResults
           v-if="searching && folder"
           :folder-id="folder.id"
@@ -914,7 +823,7 @@ function onRescanFinished() {
               <div v-else-if="!children" class="flex flex-1 items-center justify-center gap-2 text-sm text-muted-foreground">
                 <LoaderCircleIcon class="size-4 animate-spin" />正在加载…
               </div>
-              <!-- M2-7：筛选已驳回、这里没有 -->
+              <!-- 筛选已驳回、这里没有 -->
               <div
                 v-else-if="rejectedOnly && entries.length === 0"
                 class="flex flex-1 flex-col items-center justify-center gap-1 text-sm text-muted-foreground"
@@ -980,11 +889,11 @@ function onRescanFinished() {
               <ContextMenuItem data-testid="menu-download" @select="actions.downloadOriginal()">
                 <DownloadIcon />下载原图
               </ContextMenuItem>
-              <!-- M22-6：原来的"查看快照历史"改成"版本历史"（只有一个版本时灰着），打开看原图的版本对比；各版本的存储信息在详情栏"技术信息"里。 -->
+              <!-- 原来的"查看快照历史"改成"版本历史"（只有一个版本时灰着），打开看原图的版本对比；各版本的存储信息在详情栏"技术信息"里。 -->
               <ContextMenuItem :disabled="!historyFile" data-testid="menu-snapshots" @select="historyFile && viewCompare(historyFile, null)">
                 <HistoryIcon />版本历史
               </ContextMenuItem>
-              <!-- M2-7：已驳回的文件上传重扫件。 -->
+              <!-- 已驳回的文件上传重扫件。 -->
               <ContextMenuItem v-if="rescanFile" data-testid="menu-rescan" @select="rescanFile && openRescan(rescanFile)">
                 <RescanIcon />上传重扫件
               </ContextMenuItem>
@@ -1170,7 +1079,7 @@ function onRescanFinished() {
       :file-name="snapshotsFile?.file_name"
     />
 
-    <!-- 整理（M1-12） -->
+    <!-- 整理 -->
     <FolderFormDialog
       v-model:open="actions.folderForm.open"
       :parent="actions.folderForm.parent"
@@ -1202,7 +1111,7 @@ function onRescanFinished() {
       @confirm="actions.confirmDelete()"
     />
 
-    <!-- 调序（M11-4） -->
+    <!-- 调序 -->
     <MoveToPositionDialog
       v-model:open="positionOpen"
       :folder-id="folder?.id ?? null"
@@ -1212,7 +1121,7 @@ function onRescanFinished() {
       @conflict="onPositionConflict"
     />
 
-    <!-- 查看原图（M2-4） -->
+    <!-- 查看原图 -->
     <OriginalViewerDialog
       v-if="viewerMounted"
       v-model:open="viewerOpen"
@@ -1226,10 +1135,10 @@ function onRescanFinished() {
     <!-- 修图：原地的编辑器 -->
     <ImageEditor v-if="editFileId" :files="editFiles" :file-id="editFileId" @close="closeEdit" @saved="onEdited" />
 
-    <!-- 解除封存（M9） -->
+    <!-- 解除封存 -->
     <UnsealDialog v-if="canCatalog" v-model:open="unsealOpen" :item-id="unsealItemId" @unsealed="onUnsealed" />
 
-    <!-- 上传重扫件（M2-7） -->
+    <!-- 上传重扫件 -->
     <RescanDialog v-model:open="rescanOpen" :target="rescanTarget" :project-id="project.currentId" @finished="onRescanFinished" />
   </div>
 </template>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 新建归类节点，或修改一个节点的类型、编码、名称（M3-5）。规则见 design §2.3"归类节点"：
+// 新建归类节点，或修改一个节点的类型、编码、名称。规则见 design §2.3"归类节点"：
 // - 类型只能是全宗、门类、年度、保管期限、机构、自定义（root 不能新建也不能改成）；同一棵树里可以有多层同类型的；
 // - 编码 1–32 个字符，不能有空白、控制字符、花括号、`\ / : * ? " < > |` 和当前档号模板的分隔符（catalog-settings 给出
 //   不能用的字符），同一层不能重复（区分大小写）；
@@ -25,7 +25,7 @@ import { Label } from '@/components/ui/label'
 import { CATEGORY_TYPES, categoryTypeLabel, checkCategoryCode, checkCategoryName } from '@/lib/catalog'
 import { HANDLE_ALL } from '@/api/http'
 
-import { categoryOpErrorText } from './catalog-errors'
+import { categoryOpErrorText } from '@/views/catalog/catalog-op-errors'
 
 const open = defineModel<boolean>('open', { required: true })
 

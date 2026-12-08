@@ -1,4 +1,4 @@
-// 列表的多选（M1-10）：单击单选、Ctrl/⌘ 单击加选或取消、Shift 单击区间选择（Ctrl+Shift 在已选的基础上加一段）、
+// 列表的多选：单击单选、Ctrl/⌘ 单击加选或取消、Shift 单击区间选择（Ctrl+Shift 在已选的基础上加一段）、
 // 全选、清空。条目用字符串键标识，顺序取自 `keys()`（列表当前的顺序）；列表变了用 `prune()` 去掉已经不在的。
 //
 //   const sel = useSelection(() => entries.value.map((e) => e.key))

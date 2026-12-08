@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 新建文件夹（名称、备注）或编辑文件夹（改名、改备注）（M1-12）。备注一般写原件位置（例如"3 号库 A 架 12 层"）。
+// 新建文件夹（名称、备注）或编辑文件夹（改名、改备注）。备注一般写原件位置（例如"3 号库 A 架 12 层"）。
 // 根文件夹只能改备注（名称跟着项目走）。名字先按 design §1.7 在本地校验；接口错误（重名、名字不合法、
 // tree_full……）显示在对话框里。
 import { computed, ref, watch } from 'vue'
@@ -21,7 +21,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { checkEntryName, checkRemark, MAX_ENTRY_NAME_CHARS } from '@/lib/validate'
 import { HANDLE_ALL } from '@/api/http'
 
-import { opErrorText } from './op-errors'
+import { fileOpErrorText } from '@/views/files/file-op-errors'
 
 export interface EditableFolder {
   id: string
@@ -29,7 +29,7 @@ export interface EditableFolder {
   remark: string | null
   /** 根文件夹（只能改备注）。 */
   isRoot: boolean
-  /** 已归档并封存（M9：只能改备注）。 */
+  /** 已归档并封存（只能改备注）。 */
   sealed?: boolean
 }
 
@@ -95,7 +95,7 @@ async function submit() {
     }
     open.value = false
   } catch (e) {
-    error.value = opErrorText(e, { kind: 'folder', name: name.value })
+    error.value = fileOpErrorText(e, { kind: 'folder', name: name.value })
   } finally {
     saving.value = false
   }

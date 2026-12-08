@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 归类页的左栏"文件目录"（M9，requirements 5.9"界面 /catalog"，Mockup v3.1 的左栏）：浏览文件目录、选文件夹拖到右边归档。
+// 归类页的左栏"文件目录"（requirements 5.9"界面 /catalog"，Mockup v3.1 的左栏）：浏览文件目录、选文件夹拖到右边归档。
 // 只读：整理（上传、删除、调顺序）在「文件目录」页做。要 files 或 scan 菜单（页面判断，没有时不挂这个组件）。
 //
 // M17-5（requirements 5.13）：顶上一行是当前文件夹的路径下拉（PathDropdown，点开是目录树），右边灰字是这一层的归档

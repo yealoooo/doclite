@@ -1,13 +1,13 @@
-// OpenSeadragon（BSD-3-Clause）的封装（M2-4）：建查看器的默认设置，以及几种图源（TileSource）。
+// OpenSeadragon（BSD-3-Clause）的封装：建查看器的默认设置，以及几种图源（TileSource）。
 //
 // - 画布：一律用 canvas 绘制器（不用 WebGL）：封面经壳的 img 协议、S3 的预签名 URL 加载时没有 CORS 头，
 //   WebGL 不能用这种"被污染"的图；canvas 画没有这个限制。对比视图同时两个查看器，也不占 WebGL 上下文。
-// - 键盘：关掉 OpenSeadragon 自带的按键（它的 r 会旋转、f 会翻转），由使用查看器的页面绑定（M2-6）。
+// - 键盘：关掉 OpenSeadragon 自带的按键（它的 r 会旋转、f 会翻转），由使用查看器的页面绑定。
 // - 鼠标：滚轮缩放、拖动平移、双击放大；单击不缩放。
 //
 // 图源（坐标都按原图转正后的宽高）：
 // - CoverTileSource：封面（长边 400）当作原图大小的一块，原图就绪前先显示，缩放和位置与原图一致；
-// - ShellTileSource：壳的分块（M2-3，DZI），按块用 fetch 取，换图时一起取消。
+// - ShellTileSource：壳的分块（DZI），按块用 fetch 取，换图时一起取消。
 
 import OpenSeadragon from 'openseadragon'
 
@@ -180,12 +180,12 @@ function wait(ms: number, signal: AbortSignal): Promise<boolean> {
 }
 
 /**
- * 壳的分块（M2-3）：描述是 DZI 的 JSON 写法，块地址 `<Image.Url><级>/<x>_<y>.<jpg|png>`。块用 fetch 取（壳的
+ * 壳的分块：描述是 DZI 的 JSON 写法，块地址 `<Image.Url><级>/<x>_<y>.<jpg|png>`。块用 fetch 取（壳的
  * 取图地址和页面同源，CSP 的 connect-src 'self' 就放行），
  * `signal` 取消时（换图、关掉）正在取的块一起取消；单个块被 OpenSeadragon 放弃时也取消它。
  *
  * 失败的块 OpenSeadragon 当作"不存在"，这张图的这一层再也不取（留下空白）。所以没拿到响应、5xx 时在这里先重试
- * （共 TILE_ATTEMPTS 次），还不行才报失败；查看器数失败的块，提示"重试"（重新加载整张，M2-4 审查第 1 轮）。
+ * （共 TILE_ATTEMPTS 次），还不行才报失败；查看器数失败的块，提示"重试"（重新加载整张）。
  */
 export class ShellTileSource extends OpenSeadragon.TileSource {
   private readonly prefix: string

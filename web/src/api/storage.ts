@@ -6,7 +6,7 @@ import type { ConnectionTestResult, StorageMigration, StorageProfileItem, Storag
 
 const BASE = '/api/system/storage-profiles'
 
-/** 状态规则被违反时的 409 错误码（invalid_state：迁移进行中，M7-2）。 */
+/** 状态规则被违反时的 409 错误码（invalid_state：迁移进行中）。 */
 export const STORAGE_CONFLICT_CODES = ['storage_not_active', 'storage_is_default', 'storage_in_use', 'invalid_state'] as const
 
 /** 全部存储配置：默认的在最前，其余按创建时间。 */
@@ -80,7 +80,7 @@ export function testStorageProfile(id: string, overrides?: UpdateStorageBody, ha
   return request<ConnectionTestResult>(`${BASE}/${id}/test`, { method: 'POST', body: overrides, handle })
 }
 
-// ---------- 存储迁移（M7-2） ----------
+// ---------- 存储迁移 ----------
 
 /**
  * 把这个存储里的原图和封面迁到目标存储（后台任务，复制 → 按 sha256 核对 → 改快照位置）。

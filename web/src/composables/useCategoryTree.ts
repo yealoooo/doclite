@@ -1,4 +1,4 @@
-// 归类树的状态（M3-5）：按需加载一层（`GET /api/projects/{pid}/archive-categories?parent_id=`，catalog 菜单），
+// 归类树的状态：按需加载一层（`GET /api/projects/{pid}/archive-categories?parent_id=`，catalog 菜单），
 // 给 `CategoryTree` 组件用。加载、去重、竞态处理和文件夹树共用 `useLazyTree`，这里只注入归类节点的数据源。
 //
 // - 根节点（`parent_id` 为空，编码是项目编码）界面上不显示（design §7），树从它的子节点开始；移到顶层用根节点的 id；
@@ -17,12 +17,13 @@ import { computed } from 'vue'
 import { listArchiveCategories } from '@/api/catalog'
 import { isApiError } from '@/api/http'
 import type { ArchiveCategory, ArchiveCategoryList } from '@/api/types'
+import { latestOnly } from '@/lib/latest-only'
 
 import { useLazyTree } from './useLazyTree'
 
 export function useCategoryTree() {
   let projectId: string | null = null
-  let initSeq = 0
+  const initReq = latestOnly()
 
   const core = useLazyTree<ArchiveCategory, ArchiveCategoryList>({
     fetch: (id) => {
@@ -51,10 +52,10 @@ export function useCategoryTree() {
 
   /** 换项目或第一次进来：取根节点和第一层。返回根节点；被更新的一次 init 取代时返回 null。 */
   async function init(pid: string): Promise<ArchiveCategory | null> {
-    const my = ++initSeq
+    const isLatest = initReq.next()
     projectId = pid
     const res = await listArchiveCategories(pid, null)
-    if (my !== initSeq) return null
+    if (!isLatest()) return null
     core.reset(res.parent)
     core.apply(res.parent.id, res.items, () => res.parent)
     return res.parent
@@ -62,7 +63,7 @@ export function useCategoryTree() {
 
   /** 清空（没有项目时）。 */
   function clear() {
-    initSeq++
+    initReq.cancel()
     projectId = null
     core.rootId.value = null
     core.nodes.clear()
@@ -115,7 +116,7 @@ export function useCategoryTree() {
 
   /**
    * 事件涉及的节点：重新加载它们自己和祖先（子树里的条目数沿祖先链变）。只为看得到的展开节点发请求，收起的丢掉
-   * 子节点、再展开时重新取（refreshShown，M3-5 审查：事件放大）。有不认识的节点时位置不明，刷新全部看得到的部分。
+   * 子节点、再展开时重新取（refreshShown，事件放大）。有不认识的节点时位置不明，刷新全部看得到的部分。
    */
   async function refreshFor(categoryIds: Iterable<string>) {
     const targets = new Set<string>()
@@ -137,7 +138,7 @@ export function useCategoryTree() {
 
   /**
    * 节点移动之后（PATCH 成功）：先用响应更新树上的这个节点（新的 parent_id、path_code），重新加载它子树里已加载的层
-   * （下级的 path_code 都变了），再刷新原来和现在的上级（M3-5 审查：移动没加载过的节点后树上找不到它）。
+   * （下级的 path_code 都变了），再刷新原来和现在的上级（移动没加载过的节点后树上找不到它）。
    */
   async function afterMove(updated: ArchiveCategory, oldPathCode: string, oldParentId: string | null) {
     core.patch(updated.id, () => ({ ...updated }))

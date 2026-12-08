@@ -1,5 +1,5 @@
-// 归类的显示文字和档号模板（M3-7）：
-// - 归类节点类型、著录项类型的中文名（条目状态的中文名见下面的 ITEM_STATUS，M3-5）；
+// 归类的显示文字和档号模板：
+// - 归类节点类型、著录项类型的中文名（条目状态的中文名见下面的 ITEM_STATUS）；
 // - 档号模板的解析和预览：server 没有预览接口（M3-1 须知），这里按 design §2.5 的规则在前端拼，规则和
 //   `doclite_domain::archive_no::ArchiveNoTemplate::parse` 一一对应（占位符、件号补零只认 `{item_no}`、
 //   `{item_no:01}`–`{item_no:09}`、`{item_no:010}`，`{item_no}` 正好一次，节点占位符各最多一次，相邻占位符之间要有
@@ -7,7 +7,7 @@
 // - 分隔符：文字部分里所有不是字母、数字的字符（Unicode，和 Rust 的 `char::is_alphanumeric` 一致）；归类编码
 //   不能含它们。
 // - 一个文件挂在哪个条目的显示（用户决定 Q10：只给档号、题名、第几页；档号为空时"第 n 件"）。
-// - M3-5：条目状态的中文名（全 web 只在这里定义一份，和 server `ItemStatus::label` 一致）、著录的前端校验（题名、
+// - 条目状态的中文名（全 web 只在这里定义一份，和 server `ItemStatus::label` 一致）、著录的前端校验（题名、
 //   每种著录项，和 `doclite_domain::archive_items::{check_title, check_value}` 一致）、归类节点编码和名称的前端校验
 //   （`doclite_domain::catalog`）、档号为空的原因的简短说明、400 `invalid_input` 的 `details.fields`。
 //
@@ -22,7 +22,7 @@ import type {
   ItemFieldType,
   ItemStatus,
 } from '@/api/types'
-import type { StatusStyle } from '@/lib/status'
+import type { StatusStyle } from '@/lib/status-style'
 
 /** 能新建、能用在模板里的归类节点类型（不含 root），按层级的常见顺序。 */
 export const CATEGORY_TYPES = ['fonds', 'category', 'year', 'retention', 'org', 'custom'] as const
@@ -315,7 +315,7 @@ export function placementNo(p: Pick<CatalogPlacement, 'archive_no' | 'item_no'>)
   return p.archive_no ?? `第 ${p.item_no} 件`
 }
 
-// ---------- 档案条目（M3-5） ----------
+// ---------- 档案条目 ----------
 
 /**
  * 归档相关状态的样式（全 web 只在这里定义，StatusBadge、横条、看板、审计都用它）：
@@ -339,7 +339,7 @@ export const ARCHIVE_STATE = {
   },
 } satisfies Record<string, StatusStyle>
 
-/** 条目状态的中文名和徽标（M9 起只有两种：draft 未锁定、locked 已锁定，用户 2026-10-19）。 */
+/** 条目状态的中文名和徽标（只有两种：draft 未锁定、locked 已锁定，用户 2026-10-19）。 */
 export const ITEM_STATUS: Record<ItemStatus, StatusStyle> = {
   draft: ARCHIVE_STATE.draft,
   locked: ARCHIVE_STATE.locked,
@@ -439,7 +439,7 @@ export function archiveNoReasonShort(r: ArchiveNoReason | null | undefined): str
   }
 }
 
-// ---------- 整个文件夹归档和封存（M9，requirements 5.5、5.9） ----------
+// ---------- 整个文件夹归档和封存（requirements 5.5、5.9） ----------
 
 /** 归档目录里一件的简称："节点名 件号"（件号按位数补零），例如"办公室 0003"。 */
 export function itemShortLabel(a: { category_names: string[]; item_no: number }, width: number): string {
@@ -469,7 +469,7 @@ export const ARCHIVE_SKIP_LABEL: Record<string, string> = {
   file_cataloged: '有文件在别的件里',
 }
 
-// ---------- 归类节点的编码和名称（M3-5，规则见 design §2.3"归类节点"） ----------
+// ---------- 归类节点的编码和名称（规则见 design §2.3"归类节点"） ----------
 
 /** 编码：1–N 个字符，不能有空白、控制字符和不能用的字符（catalog-settings 给出）。不合规则时返回说明。 */
 export function checkCategoryCode(

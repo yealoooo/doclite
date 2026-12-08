@@ -1,11 +1,11 @@
-// 上传重扫件（M2-7，design §1.5、§4.3；roadmap M2 的 Q6）：只在客户端里（能力 rescan），结果统一成 RescanOutcome。
+// 上传重扫件（design §1.5、§4.3；roadmap M2 的 Q6）：只在客户端里（能力 rescan），结果统一成 RescanOutcome。
 //
 // - `pick_and_rescan {fileId}`（Go，client/internal/shell/rescan.go、internal/upload/rescan.go）：系统对话框选一个文件 → 算 sha → 生成封面 →
 //   multipart 发到重扫接口，同步返回，不进上传队列。页面不能指定本机路径。
 // 壳里的规则：
 // - 400 `invalid_cover`：去掉封面重传一次；
 // - 409 `conflict`（版本号刚被改了）：再发一次，第二次的结果照实给出（例如别人刚重扫成功，就是 `invalid_state`）；
-// - 其余错误不重试，交给 `describeRescanError()` 写成提示：`invalid_state` 按 details 的当前版本类型（M12-1）分：rescan
+// - 其余错误不重试，交给 `describeRescanError()` 写成提示：`invalid_state` 按 details 的当前版本类型分：rescan
 //   是"上一次已经成功"（不是失败），edit、restore 是"刚被修图（或恢复）后回去审核了"；`duplicate_content` 是"可能选错了
 //   文件"，写出 details 里的位置；
 // - 401、403 `forbidden`、426 走请求封装的全局处理（跳登录页、无权提示、整页升级提示），和 `request()` 一样。
@@ -236,7 +236,7 @@ export function describeRescanError(err: unknown, fileId: string, versionNo?: nu
   }
   switch (err.code) {
     case 'invalid_state': {
-      // M12-1：details 带当前版本的类型。修图、恢复旧版本后已驳回的页回去审核了，不是"重扫成功"。
+      // details 带当前版本的类型。修图、恢复旧版本后已驳回的页回去审核了，不是"重扫成功"。
       const t = (err.details as Partial<RescanStateDetails> | undefined)?.snapshot_type
       if (t === 'edit' || t === 'restore') {
         const v = (err.details as Partial<RescanStateDetails>).version_no
@@ -317,6 +317,6 @@ export function reassignText(result: RescanResponse, lastReject: LastReject | nu
   }
   if (!lastReject) return '已自动分给审核人'
   if (result.reviewer_id === lastReject.reviewer_id) return `自动分给 ${lastReject.reviewer_name}`
-  // 重扫前这个文件已经有进行中的分配（M2-1）：回到那一行的审核人。
+  // 重扫前这个文件已经有进行中的分配：回到那一行的审核人。
   return '已分给审核人（文件原来就有进行中的分配）'
 }

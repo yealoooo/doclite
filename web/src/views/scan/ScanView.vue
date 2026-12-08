@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// 扫描上传页 /scan（M1-13；布局 M17-5b，requirements 5.13）。工具栏中间"上传 / 待重扫 n"切换（地址栏 `?tab=rescan`）。
+// 扫描上传页 /scan（布局 M17-5b，requirements 5.13）。工具栏中间"上传 / 待重扫 n"切换（地址栏 `?tab=rescan`）。
 //
 // 上传（在壳里）：
-// - 队列因 401 暂停：提示重新登录（登录成功后壳自动继续，M1-9）；因 426 暂停：显示升级提示。工具栏下的一条。
+// - 队列因 401 暂停：提示重新登录（登录成功后壳自动继续）；因 426 暂停：显示升级提示。工具栏下的一条。
 // - 顶上一条热文件夹（HotFolderCard）："监控这个文件夹 → 存到 · 监控中 · 暂停 / 开始"，下面一行灰字（原件位置、
 //   扫描参数建议、监控方式）。点"监控这个文件夹"选监控目录（系统对话框），点"存到"选目标文件夹（FolderPicker，可以新建）。
 // - 一行计数：等待写入完成、排队、上传中、已入库、内容重复已跳过、失败；点一项只看这种状态的文件，再点一次取消。
@@ -10,7 +10,7 @@
 // 数据来自壳的上传队列命令和事件（useUploadQueue）。不做：同时运行多个热文件夹。
 // 在浏览器里（只是开发工具）：只提示"请在客户端中使用"。
 //
-// 待重扫（M2-7，RescanList；壳和浏览器里都有）：驳回的页、原件位置、驳回原因，"修图"和"上传重扫件"
+// 待重扫（RescanList；壳和浏览器里都有）：驳回的页、原件位置、驳回原因，"修图"和"上传重扫件"
 // （壳里走 `pick_and_rescan`，不进上传队列）。
 import { LoaderCircleIcon, MonitorIcon } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
@@ -32,7 +32,7 @@ import { useShellStore } from '@/stores/shell'
 import HotFolderCard from './HotFolderCard.vue'
 import QueueList from './QueueList.vue'
 import RescanList from './RescanList.vue'
-import { STATUS_TILES } from './status'
+import { STATUS_TILES } from '@/views/scan/queue-text'
 
 const shell = useShellStore()
 const session = useSessionStore()
@@ -150,7 +150,7 @@ async function retryAll() {
 const filterLabel = computed(() => STATUS_TILES.find((t) => t.status === q?.filter.value)?.label ?? null)
 
 onMounted(() => {
-  // 每次进来都重新取项目列表：热文件夹上的扫描参数建议（M11-5）可能刚在项目设置里改过。
+  // 每次进来都重新取项目列表：热文件夹上的扫描参数建议可能刚在项目设置里改过。
   if (inShell) void project.refresh()
 })
 </script>
@@ -281,7 +281,7 @@ onMounted(() => {
       </template>
     </div>
 
-    <!-- ===== 待重扫（M2-7，壳和浏览器都有）：一直挂着（总数、实时刷新），切到"上传"时只是藏起来 ===== -->
+    <!-- ===== 待重扫（壳和浏览器都有）：一直挂着（总数、实时刷新），切到"上传"时只是藏起来 ===== -->
     <RescanList v-show="tab === 'rescan'" @total="rescanTotal = $event" />
   </div>
 </template>

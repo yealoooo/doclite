@@ -1,4 +1,4 @@
-// 冒烟脚本里的"壳模式"（M6-4）：让页面以为自己在 Wails 壳里，正式前端代码不用改。
+// 冒烟脚本里的"壳模式"：让页面以为自己在 Wails 壳里，正式前端代码不用改。
 //
 // 1. 地址：页面靠地址判断自己在不在壳里（web/src/lib/client.ts 的 isShell：macOS 的壳是 wails://localhost，Windows 的
 //    WebView2 是 http://wails.localhost）。脚本用 `shellOrigin(base)` = `http://wails.localhost:<端口>` 打开 devshell
@@ -29,7 +29,7 @@
 //      派给页面）。见文件末尾。
 // 3. 写法：冒烟脚本用 scripts/lib/harness.mjs 的 `t.shellPage(用户, { init })`（壳模式的地址、会话 Cookie、这里的模拟和修图桥）；
 //    init(arg) 在通用的模拟之后在页面里执行（会被序列化，不能引用外部变量），用来覆盖或补充 window.__shell.commands。
-// 以后 Windows 上（M8）照样能用：只要本机有 Chrome、node 和 devshell。
+// 以后 Windows 上照样能用：只要本机有 Chrome、node 和 devshell。
 
 /** 当前客户端的能力（同 client/internal/shell/bridge.go 的 capabilities，见 client/BRIDGE.md；2026-12-09 起不分档）。 */
 export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops']
@@ -318,7 +318,7 @@ function wailsBridgeMock(options) {
   window._wails.streamFactory = (name) => new MockSocket(name)
 }
 
-// ---------- 修图（M17）：转给 devshell 的真实现 ----------
+// ---------- 修图：转给 devshell 的真实现 ----------
 
 /** 页面之外调 devshell 的地址（换一个空的数据目录）。 */
 async function devshellPost(base, path, body) {

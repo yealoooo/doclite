@@ -1,4 +1,4 @@
-// 待重扫列表（M2-7；接口是 M2-2 的 rescans）。重扫件不从页面发文件，走壳的一次性命令 `pick_and_rescan`（lib/rescan.ts）。
+// 待重扫列表（接口是 M2-2 的 rescans）。重扫件不从页面发文件，走壳的一次性命令 `pick_and_rescan`（lib/rescan.ts）。
 
 import { type Handle, request } from './http'
 import type { RescanList } from './types'

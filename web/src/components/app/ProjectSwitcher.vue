@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 项目切换器（M1-5）：业务界面侧栏底部（M17，requirements 5.13），显示当前项目，点开后切换。
+// 项目切换器：业务界面侧栏底部（requirements 5.13），显示当前项目，点开后切换。
 // - 列表来自 `GET /api/projects`（当前用户能进的项目），每次打开时刷新，刚被授权的项目会出现；
 // - 已归档的项目默认不显示，勾选"显示已归档"后才列出（当前项目是已归档的也照常显示）；
 // - 一个能进的项目都没有时显示空状态，提示找管理员授权。
 // 当前项目放在 Pinia（stores/project.ts），业务页从那里取。
-// 侧栏收起时（M7-11，collapsed）：只显示项目编码的缩写（悬停提示项目名），点开照样是切换列表；没有项目、加载失败时
+// 侧栏收起时（collapsed）：只显示项目编码的缩写（悬停提示项目名），点开照样是切换列表；没有项目、加载失败时
 // 是一个图标，点了展开侧栏（看完整的说明）或重试。
 import { ArchiveIcon, CheckIcon, ChevronsUpDownIcon, FolderKanbanIcon, RefreshCwIcon, TriangleAlertIcon } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
@@ -15,7 +15,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { useProjectStore } from '@/stores/project'
 
 const props = defineProps<{
-  /** 侧栏收起了（M7-11）。 */
+  /** 侧栏收起了。 */
   collapsed?: boolean
 }>()
 
@@ -53,7 +53,7 @@ function onOpenChange(v: boolean) {
 async function choose(id: string) {
   open.value = false
   if (id === project.currentId) return
-  // 页面可以拦下（例如归类页有没保存的著录，M3-5）。
+  // 页面可以拦下（例如归类页有没保存的著录）。
   if (!(await project.confirmSwitch())) return
   project.select(id)
 }

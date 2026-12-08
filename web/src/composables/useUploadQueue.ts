@@ -1,9 +1,9 @@
-// /scan 页的上传队列和热文件夹状态（M1-13，只在壳里用）：先订阅壳的事件，再读一次状态和最近的文件，之后全靠事件更新。
+// /scan 页的上传队列和热文件夹状态（只在壳里用）：先订阅壳的事件，再读一次状态和最近的文件，之后全靠事件更新。
 //
 // - 列表按 id 倒序（发现的先后，新发现的在上面），一行在原地更新状态和进度，不随更新时间跳来跳去（和 p-upload
 //   Mockup 一致）；最多留 LIST_LIMIT 行，"上传中"和"失败"的行不受这个限制（积压很多时也看得到正在传的和要处理的）。
 // - `filter` 只看某一种状态（点计数格子）：重新读一次这一种状态的最近文件；之后事件里不再是这种状态的从列表里拿掉。
-// - 只显示当前服务器的项（换过服务器时，队列里还有原来服务器的项，壳不处理它们，M1-9）。
+// - 只显示当前服务器的项（换过服务器时，队列里还有原来服务器的项，壳不处理它们）。
 // - 上传进度来自 `upload:progress`（约 250 毫秒一次），离开"上传中"就清掉。
 // - **事件和读回来的快照谁新：**
 //   - 列表：读最近文件的期间，事件里收到的项记进 `touched`（被删的记 null）。快照回来后用它建新表，再把 `touched`
@@ -29,6 +29,7 @@ import {
   uploadRecent,
   uploadStatus,
 } from '@/lib/scan-queue'
+import { latestOnly } from '@/lib/latest-only'
 import { shellErrorMessage } from '@/lib/shell'
 
 /** 列表最多留多少行（"上传中""失败"的不算）。 */
@@ -99,7 +100,7 @@ export function useUploadQueue(handlers: UploadQueueHandlers = {}) {
 
   let stop: (() => void) | null = null
   let alive = true
-  let listSeq = 0
+  const listReq = latestOnly()
   /** 正在读最近文件时，事件里收到的项（null 表示删掉了）。 */
   let touched: Map<number, QueueItem | null> | null = null
   /** 收到过几次 `upload:state`、`hotfolder:state`。 */
@@ -143,13 +144,13 @@ export function useUploadQueue(handlers: UploadQueueHandlers = {}) {
 
   /** 按当前的 filter 重新读最近的文件（读的期间收到的事件盖在快照上）。 */
   async function loadList() {
-    const seq = ++listSeq
+    const isLatest = listReq.next()
     const seen = new Map<number, QueueItem | null>()
     touched = seen
     listLoading.value = true
     try {
       const list = await uploadRecent(LIST_LIMIT, filter.value ? [filter.value] : undefined)
-      if (!alive || seq !== listSeq) return
+      if (!alive || !isLatest()) return
       const map = mergeSnapshot(list, seen, belongs)
       trimItems(map)
       items.value = map
@@ -160,7 +161,7 @@ export function useUploadQueue(handlers: UploadQueueHandlers = {}) {
       if (dropped) triggerRef(progress)
     } finally {
       if (touched === seen) touched = null
-      if (seq === listSeq) listLoading.value = false
+      if (isLatest()) listLoading.value = false
     }
   }
 

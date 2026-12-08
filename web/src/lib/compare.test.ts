@@ -5,8 +5,8 @@ import {
   applyAlign,
   causeKey,
   type CompareVersion,
-  diffShapes,
   type DiffRegion,
+  diffShapes,
   focusSpan,
   invertAlign,
   manualAlign,
@@ -15,7 +15,7 @@ import {
   stepsSummary,
   stepText,
   type VersionSteps,
-} from './compare'
+} from '@/lib/compare'
 
 const step = (s: Partial<StepInfo>): StepInfo => ({ type: 'deskew', status: 'applied', change: 'added', page: true, detail: {}, extra: false, ...s })
 

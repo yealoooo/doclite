@@ -1,4 +1,4 @@
-// 图片信息（M1-10，design §4.4）：按 file_id 缓存 `POST /api/files/batch` 的结果（当前版本的规格和预签名 URL）。
+// 图片信息（design §4.4）：按 file_id 缓存 `POST /api/files/batch` 的结果（当前版本的规格和预签名 URL）。
 //
 // 列表接口不返回图片地址，所有列表都按 file_id 从这里取：
 // - 列表把"可见的 file_id"告诉 store（`setVisible`，每次可见范围变化都调）；不在可见范围里也要用的

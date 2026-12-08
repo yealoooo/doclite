@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 文件夹的归档状态徽标（M9，requirements 5.9"界面 /catalog"，Mockup v3.1 的 folderBadge）：/catalog 左栏和 /files 的
+// 文件夹的归档状态徽标（requirements 5.9"界面 /catalog"，Mockup v3.1 的 folderBadge）：/catalog 左栏和 /files 的
 // 子文件夹都用它。
 // - 已封存："🔒 办公室 0003"（浅紫；已锁定的是实心紫，见 ARCHIVE_STATE）；
 // - 修改中："✎ 修改中 · 办公室 0003"（浅青）；

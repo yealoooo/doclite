@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 往某个项目的某个文件夹里上传 N 张合成的扫描页（M1-10）。M9-3 起演示数据由 scripts/seed.mjs 建，这个脚本只在手工试
+// 往某个项目的某个文件夹里上传 N 张合成的扫描页。演示数据由 scripts/seed.mjs 建，这个脚本只在手工试
 // 功能时造一个要多少页就多少页的文件夹（冒烟脚本自己经接口造数据，不用它）。
 //
 //   npm run seed:files -- --project DEMO-A --folder "M2-5 分配演示" --count 12 \

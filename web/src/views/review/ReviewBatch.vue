@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 审核台的批量视图（M17-4，requirements 5.8"审核台"）：当前范围里的待审，排成缩略图。点一张选中或取消，Shift 点选一段；
+// 审核台的批量视图（requirements 5.8"审核台"）：当前范围里的待审，排成缩略图。点一张选中或取消，Shift 点选一段；
 // "全选""通过选中的"在页面的工具栏上（规则同批量通过，Q9）。按行虚拟滚动（几千页也行），滚到快到底时要下一页。
 // 截图脚本用的属性：data-testid=review-batch（data-count、data-selected）；一页 batch-cell（data-file-id、data-selected）。
 import { useVirtualizer } from '@tanstack/vue-virtual'

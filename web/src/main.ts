@@ -64,7 +64,7 @@ setHttpHandlers({
   onUpgradeRequired(err) {
     if (!useShellStore(pinia).requireUpgrade()) toast.error(err.message, { id: 'upgrade-required', duration: 10000 })
   },
-  // M7-1：许可证到期（或没有有效的许可证），非管理员的请求被拒：提示原因，回登录页（管理员导入新的许可证后再登录）。
+  // 许可证到期（或没有有效的许可证），非管理员的请求被拒：提示原因，回登录页（管理员导入新的许可证后再登录）。
   onLicenseBlocked(err, redirect) {
     useSessionStore(pinia).clear()
     toast.error(err.message, { id: 'license-blocked', duration: 10000 })

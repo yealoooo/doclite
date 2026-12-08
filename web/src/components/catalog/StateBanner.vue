@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 已封存、修改中横条的外框（M10-5）：SealBanner（/catalog 左栏、/files）和条目详情的横条共用。左边图标，右边正文
+// 已封存、修改中横条的外框：SealBanner（/catalog 左栏、/files）和条目详情的横条共用。左边图标，右边正文
 // （默认插槽）和按钮（actions 插槽）。颜色按 lib/catalog.ts 的 ARCHIVE_STATE：sealed 浅紫、锁，modifying 浅青、铅笔。
 // 标题写 `text-compact font-semibold text-sealed`（或 text-modifying）。data-testid 等属性落到外层的 div 上。
 import { LockIcon, PencilLineIcon } from '@lucide/vue'
 
-// `thin`（M17-5，requirements 5.13）：工具栏下面的一条细横条——一行、不带底色，图标和正文在左、按钮在右。
+// `thin`（requirements 5.13）：工具栏下面的一条细横条——一行、不带底色，图标和正文在左、按钮在右。
 const props = defineProps<{ tone: 'sealed' | 'modifying'; thin?: boolean }>()
 </script>
 

@@ -105,7 +105,7 @@ export function getFileReviews(fileId: string, handle?: Handle) {
   return request<FileReviews>(`/api/files/${fileId}/reviews`, { handle })
 }
 
-// ---------- 审核工作台（M2-6）：我的审核、提交审核、批量通过、审核设置 ----------
+// ---------- 审核工作台：我的审核、提交审核、批量通过、审核设置 ----------
 // 菜单码：我的审核、提交审核、批量通过是 review；审核设置能进项目即可。错误码（design §2.2、§7）：
 // 403 `not_assignee`（不是分给自己的 open 分配）；409 `invalid_state`（文件不是待审核）；409 `conflict`（带的
 // snapshot_id 不是当前版本）；400 `invalid_input`（原因、说明不对）；批量通过任何一个不合规则整体不做
@@ -153,7 +153,7 @@ export function submitReview(fileId: string, body: ReviewBody, handle?: Handle) 
 
 /**
  * 批量通过（Q9）：1–500 个，都要是分给自己的 open 分配，一个事务，任何一个不合规则整体不做。`snapshotIds` 是每页看到的
- * 版本（M12-1：`{file_id: snapshot_id}`，要和 file_ids 一一对应）：有页的当前版本不是看到的那一版时整批 409 `conflict`
+ * 版本（`{file_id: snapshot_id}`，要和 file_ids 一一对应）：有页的当前版本不是看到的那一版时整批 409 `conflict`
  * （details.ids，修图后待审的页内容会变）。
  */
 export function approveMany(projectId: string, fileIds: string[], snapshotIds?: Record<string, string>, handle?: Handle) {

@@ -1,4 +1,4 @@
-// /image 的文件夹自动处理（M20-2，requirements 5.14"文件夹自动处理"）：项目里各文件夹的设置（树上的"自动"、右键菜单）和
+// /image 的文件夹自动处理（requirements 5.14"文件夹自动处理"）：项目里各文件夹的设置（树上的"自动"、右键菜单）和
 // 当前文件夹的结果（左下角、缩略图上的点）。
 // - 设置：GET projects/{pid}/folder-image-flows 只给有行的文件夹；没有行 = 跟上级，根文件夹没有行 = 不自动处理。生效的 = 自己或
 //   最近的有行的上级（沿着树上的父文件夹找：树上看得到的文件夹，它的上级都加载过）。
@@ -12,6 +12,7 @@ import { computed, ref, shallowRef } from 'vue'
 import { HANDLE_ALL } from '@/api/http'
 import { type FolderFlowMode, type FolderFlowRuns, type FolderImageFlow, getFolderFlowRuns, listFolderImageFlows, setFolderImageFlow } from '@/api/image-flows'
 import type { FolderTreeState } from '@/composables/useFolderTree'
+import { latestOnly } from '@/lib/latest-only'
 
 /** 一个文件夹生效的自动处理：own 是自己设的（不是跟上级）。 */
 export interface EffectiveFlow {
@@ -20,22 +21,22 @@ export interface EffectiveFlow {
   own: boolean
 }
 
-export function useFolderFlows(tree: FolderTreeState) {
+export function useFolderFlows(tree: Pick<FolderTreeState, 'parentIdOf' | 'rootId'>) {
   /** 有设置行的文件夹（flow_id 为 null = 明确不自动处理）。 */
   const rows = shallowRef<ReadonlyMap<string, FolderImageFlow>>(new Map())
-  let rowsSeq = 0
+  const rowsReq = latestOnly()
 
   async function loadRows(projectId: string | null) {
-    const my = ++rowsSeq
+    const isLatest = rowsReq.next()
     if (!projectId) {
       rows.value = new Map()
       return
     }
     try {
       const r = await listFolderImageFlows(projectId, HANDLE_ALL)
-      if (my === rowsSeq) rows.value = new Map(r.items.map((x) => [x.folder_id, x]))
+      if (isLatest()) rows.value = new Map(r.items.map((x) => [x.folder_id, x]))
     } catch {
-      if (my === rowsSeq) rows.value = new Map()
+      if (isLatest()) rows.value = new Map()
     }
   }
 
@@ -60,7 +61,7 @@ export function useFolderFlows(tree: FolderTreeState) {
   /** 改设置（错误抛给调用方）；改好后更新这一行。 */
   async function set(folderId: string, mode: FolderFlowMode, flowId?: string) {
     const r = await setFolderImageFlow(folderId, mode === 'flow' ? { mode, flow_id: flowId } : { mode }, HANDLE_ALL)
-    rowsSeq++ // 正在取的列表作废（可能是改之前的）
+    rowsReq.cancel() // 正在取的列表作废（可能是改之前的）
     const next = new Map(rows.value)
     if (r.mode === 'inherit') next.delete(folderId)
     else next.set(folderId, { folder_id: folderId, flow_id: r.flow_id, flow_name: r.flow_name })
@@ -71,18 +72,18 @@ export function useFolderFlows(tree: FolderTreeState) {
 
   const runs = shallowRef<FolderFlowRuns | null>(null)
   const runsFolder = ref<string | null>(null)
-  let runsSeq = 0
+  const runsReq = latestOnly()
 
   async function loadRuns(folderId: string | null) {
-    const my = ++runsSeq
+    const isLatest = runsReq.next()
     if (folderId !== runsFolder.value) runs.value = null
     runsFolder.value = folderId
     if (!folderId) return
     try {
       const r = await getFolderFlowRuns(folderId, HANDLE_ALL)
-      if (my === runsSeq) runs.value = r
+      if (isLatest()) runs.value = r
     } catch {
-      if (my === runsSeq) runs.value = null
+      if (isLatest()) runs.value = null
     }
   }
 

@@ -2,7 +2,7 @@
 
 import type { ColorMode, ProjectStatus, ScanFormat, ScanHint } from '@/api/types'
 import { colorModeLabel } from '@/lib/files'
-import type { StatusStyle } from '@/lib/status'
+import type { StatusStyle } from '@/lib/status-style'
 
 import { charCount, CONTROL } from './validate'
 
@@ -44,7 +44,7 @@ export function checkProjectDescription(value: string): string {
   return ''
 }
 
-// ---------- 扫描参数建议（M11-5，settings.scan_hint） ----------
+// ---------- 扫描参数建议（settings.scan_hint） ----------
 
 export const SCAN_COLOR_MODES: ColorMode[] = ['color', 'gray', 'bw']
 export const SCAN_FORMATS: ScanFormat[] = ['jpeg', 'png', 'tiff', 'bmp', 'gif', 'webp']

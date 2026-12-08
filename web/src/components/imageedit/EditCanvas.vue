@@ -4,16 +4,16 @@
 // 截图脚本用的属性：data-testid=edit-canvas（data-state：idle、loading、ready、error；data-preview：ready、loading、error；
 // data-showing：ops、original、version；data-frame：crop、erase、area、photos、seals）；frame-bar（data-kind 同 data-frame）、frame-note、
 // frame-confirm、frame-cancel；edit-zoom-in、edit-zoom-out、edit-zoom-fit；edit-error、edit-retry。
-// 历史版本里指着一步（M22-2）：ed.versionMarks 画在图上，ed.focusRequest 放大过去（都是看到的这一版全尺寸的像素）。
-// 插槽 overlay：盖在图上的（/image 改流程时顶上的一条，M20-1）。
-// 局部处理（M22-3）：框选、改照片框、改章框时顶上一条说明（"文字增强 · 框选：在图上拖出范围…"）加"取消""好了"。
+// 历史版本里指着一步：ed.versionMarks 画在图上，ed.focusRequest 放大过去（都是看到的这一版全尺寸的像素）。
+// 插槽 overlay：盖在图上的（/image 改流程时顶上的一条）。
+// 局部处理：框选、改照片框、改章框时顶上一条说明（"文字增强 · 框选：在图上拖出范围…"）加"取消""好了"。
 // 编辑器的提示（"清理背景：做了 4 步"等）出在这块区域的底部中间、缩放条上面（lib/edit-note）：在的时候把自己的位置写进 editNoteSpot。
 import { LoaderCircleIcon, MinusIcon, PlusIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
 import { Button } from '@/components/ui/button'
 import { editNoteSpot } from '@/lib/edit-note'
-import { type AreaOpType, opTypeLabel } from '@/lib/imageedit'
+import { type AreaOpType, opTypeLabel } from '@/lib/image-edit'
 
 import EditStage from './EditStage.vue'
 import type { OpsEditor } from './useOpsEditor'
@@ -48,7 +48,7 @@ const frameTag = computed(() => {
   return after?.binarize && !after.whiten ? '照片 · 用网点' : '照片 · 不拉白'
 })
 
-/** 框选时顶上的说明条（top-3、最多两行）占的高度：图和框上的标签放在它下面（M22-4：整页的照片框的标签原来被它盖住、✕ 点不到）。 */
+/** 框选时顶上的说明条（top-3、最多两行）占的高度：图和框上的标签放在它下面（整页的照片框的标签原来被它盖住、✕ 点不到）。 */
 const FRAME_BAR_INSET = 72
 
 // 编辑器的提示跟着这块区域：大小变了（窗口、两边面板、侧栏）就重新写位置，关掉时清掉（只清自己写的）。

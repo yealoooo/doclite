@@ -1,16 +1,16 @@
-// 取原图交给 OpenSeadragon（M2-4，design §4.4 的"看原图"，用户决定 Q1）：只在客户端里，用 M2-3 的分块（img 协议的
+// 取原图交给 OpenSeadragon（design §4.4 的"看原图"，用户决定 Q1）：只在客户端里，用 M2-3 的分块（img 协议的
 // dzi 描述 + 按块取），界面只取看得到的块；第一次打开要等壳下载原图、切块。浏览器里（只是开发工具）不看原图，查看器
 // 只显示封面，提示"请在客户端中使用"（ViewerLoadError `shell_only`）。切不了块（too_large、unsupported 等）时抛
 // ViewerLoadError，查看器只显示封面并提示下载原图。`signal` 取消时（换图、关掉）请求一起停掉。
 //
 // 换文件之后先只显示封面，停留 `settleMs`（约 250 毫秒，由查看器给）再取分块描述；这段时间里又换了就不发请求
-// （M2-4 审查第 1 轮）：壳那边的下载原图、切块一旦开始，页面取消请求也会做完（M2-3 的设计），快速翻页时不停下来会越积越多。
+// ：壳那边的下载原图、切块一旦开始，页面取消请求也会做完（M2-3 的设计），快速翻页时不停下来会越积越多。
 
 import type { SnapshotImageFields } from '@/api/types'
 
 import { SHELL_ONLY, shellImages } from '../client'
 import { loadTileSource, TileSourceError } from '../image-url'
-import { ViewerLoadError } from './errors'
+import { ViewerLoadError } from '@/lib/viewer/load-error'
 import { type OpenSeadragon, ShellTileSource, type TileRequestHook } from './osd'
 
 /** 查看器用到的图片信息（batch 的一项或 snapshots 的一个版本）。 */

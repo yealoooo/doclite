@@ -34,6 +34,7 @@ import {
   checkRegion,
   checkUrlExpireHours,
 } from '@/lib/storage'
+import { latestOnly } from '@/lib/latest-only'
 // 备注同文件夹备注（去掉首尾空白后最长 500 个字符，不能有控制字符；同 server 的 names.OptionalText）。
 import { checkRemark } from '@/lib/validate'
 
@@ -91,8 +92,8 @@ const error = ref('')
 const saving = ref(false)
 const testing = ref(false)
 const testResult = ref<ConnectionTestResult | null>(null)
-/** 测试的代数：换了编辑对象（重新载入）时加一，之前发起的测试回来后发现代数不对就丢弃结果。 */
-let testSeq = 0
+/** 连接测试只认最后一次：换了编辑对象（重新载入）时作废在途的，之前发起的测试回来后丢弃结果。 */
+const testReq = latestOnly()
 
 const isEdit = computed(() => props.profile !== null)
 /** 测试结果在表单最下面，可能在可视区域外：测试开始和出结果时滚到它。 */
@@ -140,7 +141,7 @@ function loadFrom(p: StorageProfileItem | null) {
   loadedAt.value = p?.updated_at ?? null
   acknowledgedAt.value = null
   error.value = ''
-  testSeq++
+  testReq.cancel()
   testing.value = false
   testResult.value = null
 }
@@ -217,7 +218,7 @@ async function runTest() {
   error.value = validateConnection().join('\n')
   if (error.value) return
   // 结果和发起时的编辑对象绑定：中途换了编辑对象（loadFrom 让代数加一），回来的结果直接丢弃。
-  const seq = ++testSeq
+  const isLatest = testReq.next()
   testing.value = true
   testResult.value = null
   void revealResult()
@@ -226,13 +227,13 @@ async function runTest() {
     const result = props.profile
       ? await testStorageProfile(props.profile.id, fields, HANDLE_ALL)
       : await testNewStorage(fields as StorageConnectionBody, HANDLE_ALL)
-    if (seq !== testSeq) return
+    if (!isLatest()) return
     testResult.value = result
   } catch (err) {
-    if (seq !== testSeq) return
+    if (!isLatest()) return
     error.value = errorMessage(err)
   } finally {
-    if (seq === testSeq) {
+    if (isLatest()) {
       testing.value = false
       void revealResult()
     }

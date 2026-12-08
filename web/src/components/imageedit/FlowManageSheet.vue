@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// "管理流程…"（M20-1，requirements 5.14"处理流程"，Mockup doclite-image-flows.html）：每个流程一行——名字（预置的标"预置"）、
+// "管理流程…"（requirements 5.14"处理流程"，Mockup doclite-image-flows.html）：每个流程一行——名字（预置的标"预置"）、
 // "显示为按钮"开关（拨了马上 PATCH）、"改"（关掉面板，在当前这一页上进入改流程，由操作栏做）、"删除"（预置的没有；先确认）。
 // 409 conflict（别人刚改过、删了）时提示、重取列表。
-// M20-2：有文件夹用它自动处理的写"n 个文件夹在用"；删在用的流程，服务器回 409 invalid_state 带 details.folders 时确认框里改成
+// 有文件夹用它自动处理的写"n 个文件夹在用"；删在用的流程，服务器回 409 invalid_state 带 details.folders 时确认框里改成
 // 列出那些文件夹（项目名、路径）、说明先改掉再删。
 // 截图脚本用的属性：data-testid=flow-manage-sheet；flow-row（data-name、data-preset、data-flow-id）、flow-in-use（data-count）、
 // flow-switch、flow-edit、flow-delete；flow-in-use-folders（flow-in-use-folder）；flow-manage-done。
@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import { EDIT_NOTE } from '@/lib/edit-note'
-import { flowTip } from '@/lib/imageflow'
+import { flowTip } from '@/lib/image-flow'
 import { useImageFlowsStore } from '@/stores/image-flows'
 
 const props = defineProps<{
@@ -54,7 +54,7 @@ function askDelete(f: ImageFlow) {
   Object.assign(ask, { open: true, flow: f, loading: false, inUse: null })
 }
 
-/** 409 的 details.folders（有文件夹在用，M20-2）；没有为 null。 */
+/** 409 的 details.folders（有文件夹在用）；没有为 null。 */
 function inUseOf(e: unknown): FlowInUseFolder[] | null {
   if (!isApiError(e, 'invalid_state')) return null
   const list = (e.details as { folders?: unknown } | null)?.folders

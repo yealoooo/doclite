@@ -3,10 +3,10 @@
 // 放大后拖动平移。框选裁剪时在图上拖出一个框（拖角调整、拖框移动）；框选擦除时在空白处拖出新框（可以连续拖多个），拖框移动、
 // 拖角调整，框角上的 × 删掉，点一下选中（Delete / Backspace 删它，由编辑器管）。拖的时候只在这里画，松手才交出去。
 // 坐标都是预览图的像素，换算成全尺寸像素由 useOpsEditor 做。
-// 局部处理（M22-3）：框选（boxing 'area'）和擦除一样画多个框，框外压暗；改照片框、章框（'photos'、'seals'）另画现有的框（fixed，
+// 局部处理：框选（boxing 'area'）和擦除一样画多个框，框外压暗；改照片框、章框（'photos'、'seals'）另画现有的框（fixed，
 // 斜的画成斜的），框外压暗，框上的标签（"照片 · 不拉白""章"）带 ✕ 删掉，拖现有的框的角 = 删掉它、加一个新的横平竖直的框
 // （松手时交出去），空白处拖出新的框；新画的框同擦除框（拖框移动、拖角调整、标签上的 ✕ 删掉）。
-// 历史版本里指着一步（M22-2）：marks 是这一步的位置（看到的这一版全尺寸的像素，fullWidth 是它的宽），画在图上（MarksSvg）；
+// 历史版本里指着一步：marks 是这一步的位置（看到的这一版全尺寸的像素，fullWidth 是它的宽），画在图上（MarksSvg）；
 // focusRect 放大到一处（预览图的像素）。
 // 截图脚本用的属性：data-testid=edit-stage（data-cropping、data-erasing、data-boxing：area、photos、seals；data-scale）；edit-preview-img；
 // crop-box（data-x/y/w/h，预览像素）；erase-box（data-index、data-selected、data-x/y/w/h，预览像素；正在拖出的新框 data-index="new"）、
@@ -18,9 +18,9 @@ import { computed, ref, watch } from 'vue'
 import MarksSvg, { type Matrix } from '@/components/viewer/MarksSvg.vue'
 import { focusSpan, type Shape } from '@/lib/compare'
 
-import type { StageMark, StageRect } from './useOpsEditor'
+import type { StageMark, StageRect } from './stage-geometry'
 
-/** 画多个框的框选：擦除（M13）、框选（局部处理）、改照片框、改章框（M22-3）。 */
+/** 画多个框的框选：擦除、框选（局部处理）、改照片框、改章框。 */
 export type BoxingMode = 'erase' | 'area' | 'photos' | 'seals'
 
 const props = defineProps<{
@@ -32,7 +32,7 @@ const props = defineProps<{
   cropping: boolean
   /** 裁剪框（预览图的像素）；cropping 时才显示。 */
   crop: StageRect | null
-  /** 正在画多个框（和框选裁剪互斥）：擦除（M13）、框选、改照片框、改章框（M22-3）。 */
+  /** 正在画多个框（和框选裁剪互斥）：擦除、框选、改照片框、改章框。 */
   boxing?: BoxingMode | null
   /** 画的框（预览图的像素）；boxing 时才显示。 */
   boxes?: StageRect[]
@@ -42,12 +42,12 @@ const props = defineProps<{
   fixed?: readonly StageMark[]
   /** 照片框、章框上的标签（"照片 · 不拉白""章"）。 */
   tag?: string
-  /** 历史版本里指着的一步的位置（M22-2；看到的这一版全尺寸的像素）。 */
+  /** 历史版本里指着的一步的位置（看到的这一版全尺寸的像素）。 */
   marks?: readonly Shape[] | null
   /** 看到的这一版全尺寸的宽高（marks 的坐标系）。 */
   fullWidth?: number
   fullHeight?: number
-  /** 顶上留出这么多屏幕像素（框选时的说明条盖在上面，图和框上的标签放在它下面；M22-4）。 */
+  /** 顶上留出这么多屏幕像素（框选时的说明条盖在上面，图和框上的标签放在它下面）。 */
   topInset?: number
 }>()
 
@@ -61,9 +61,9 @@ const emit = defineEmits<{
   'remove-box': [index: number]
   /** 点了第 index 个框（null：点在空白处）。 */
   select: [index: number | null]
-  /** 删掉第 index 个现有的框（M22-3）。 */
+  /** 删掉第 index 个现有的框。 */
   'remove-fixed': [index: number]
-  /** 拖了第 index 个现有的框的角（M22-3）：rect 是拖成的新框。 */
+  /** 拖了第 index 个现有的框的角：rect 是拖成的新框。 */
   'resize-fixed': [index: number, rect: StageRect]
   /** 缩放比例（屏幕像素 / 预览图像素）。 */
   scale: [s: number]

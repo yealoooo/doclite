@@ -1,4 +1,4 @@
-// 项目编辑对话框里"著录项和档号"的草稿（M3-7）：从项目详情的 settings 读出来，编辑，写回 settings。
+// 项目编辑对话框里"著录项和档号"的草稿：从项目详情的 settings 读出来，编辑，写回 settings。
 // - 读：`GET /api/system/projects/{id}` 的 settings（补上了默认值）。不用 catalog-settings：那个接口要求能进项目，
 //   持 system.projects 的人不一定能进（403 会走全局的无权处理）。item_fields 按 catalog-settings 的格式补齐
 //   （`normalizeItemFields`），所以写回去的格式和 catalog-settings 读出来的一样（M3-1 验收过能原样写回）。
@@ -91,7 +91,7 @@ export function newField(): DraftField {
 
 /**
  * enum 选项：一行一个，去掉首尾空白，空行不要。发给 server 的就是这个结果：首尾带空白的选项永远选不上（提交的
- * 著录值会去掉首尾空白再比较），M3-2 起 server 也拒绝首尾带空白的选项和空选项。
+ * 著录值会去掉首尾空白再比较），server 也拒绝首尾带空白的选项和空选项。
  */
 export function optionLines(text: string): string[] {
   return text
@@ -137,7 +137,7 @@ export function fieldProblems(f: DraftField, all: DraftField[]): string[] {
   const out: string[] = []
   const key = f.key.trim()
   if (!key) out.push('key 不能为空')
-  // M3-2 起 server 拒绝 key 为 title（题名是条目的固定列）；M3-2 合入前前端先提示。
+  // server 拒绝 key 为 title（题名是条目的固定列）；M3-2 合入前前端先提示。
   else if (key === 'title') out.push('title 是题名的固定 key，不能用作著录项')
   else if (all.some((o) => o !== f && o.key.trim() === key)) out.push(`key「${key}」重复`)
   if (!f.label.trim()) out.push('名称不能为空')

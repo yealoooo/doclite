@@ -1,4 +1,4 @@
-// 项目（M1-5）：
+// 项目：
 // - 系统管理里的项目和项目授权（菜单码 system.projects）；
 // - `GET /api/projects`：当前用户能进的项目（登录即可），给项目切换器用。
 // 每个函数的最后一个参数可以传 `handle`，声明调用方自己显示哪些错误（见 http.ts）。
@@ -54,10 +54,10 @@ export interface UpdateProjectBody {
   /** 空字符串表示清空。 */
   description?: string
   status?: ProjectStatus
-  /** 整体替换 settings（M3-7 起项目编辑对话框的"著录项和档号"）。 */
+  /** 整体替换 settings（项目编辑对话框的"著录项和档号"）。 */
   settings?: Record<string, unknown>
   /**
-   * 版本检查（M4-4）：打开编辑时读到的 `updated_at`，**原样**传回（字符串带微秒，不要经过 `Date`，会截成毫秒）。
+   * 版本检查：打开编辑时读到的 `updated_at`，**原样**传回（字符串带微秒，不要经过 `Date`，会截成毫秒）。
    * 和库里的不一样时 409 `conflict`，什么都不改；不传时不检查。
    */
   expected_updated_at?: string

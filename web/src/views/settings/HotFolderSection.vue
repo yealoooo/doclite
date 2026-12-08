@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 设置页的"热文件夹"（M7-11，能力 upload）：当前监控的目录、上传到哪个文件夹、运行状态、最近的问题。
+// 设置页的"热文件夹"（能力 upload）：当前监控的目录、上传到哪个文件夹、运行状态、最近的问题。
 // 在这里只看；选目录、选目标、开始和暂停在扫描上传页（/scan），按钮跳过去。
 import { ArrowRightIcon } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'

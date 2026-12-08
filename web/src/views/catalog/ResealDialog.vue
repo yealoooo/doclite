@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 重新归档（M9，requirements 5.9"重新归档"，Mockup v3.1 的 askReseal）：先给对比再确认。
+// 重新归档（requirements 5.9"重新归档"，Mockup v3.1 的 askReseal）：先给对比再确认。
 // - 打开时取 `reseal-preview`：原来 n 页 → 现在 m 页，新增（在第几页）、去掉、顺序变了的页分别列出；没有变化也可以确认
 //   （等于"没改，恢复封存"）。
 // - `problem`（文件夹被删了、有了子文件夹、空了、超过 2000 页、新增的文件已在别的条目里）：写明原因，确认按钮置灰；

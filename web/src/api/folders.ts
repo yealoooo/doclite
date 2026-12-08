@@ -1,6 +1,6 @@
-// 文件目录的文件夹（M1-6）：读文件夹（面包屑）、列子项、新建（菜单码 scan 或 files）；
-// 改名、改备注、移动、删除（菜单码 files，M1-12）。每个函数的最后一个参数可以传 `handle`（见 http.ts）。
-// M9：响应里带文件夹的归档信息（`archive`）；封存的文件夹（requirements 5.5）里建子文件夹、文件夹本身改名、移动、删除
+// 文件目录的文件夹：读文件夹（面包屑）、列子项、新建（菜单码 scan 或 files）；
+// 改名、改备注、移动、删除（菜单码 files）。每个函数的最后一个参数可以传 `handle`（见 http.ts）。
+// 响应里带文件夹的归档信息（`archive`）；封存的文件夹（requirements 5.5）里建子文件夹、文件夹本身改名、移动、删除
 // 一律 409 `folder_archived`（details 见 FolderArchivedDetails），改备注照常。
 // M11-4（用户 2026-10-25）：文件夹内调序（菜单码 files）、子树里按文件名搜（scan 或 files）。
 

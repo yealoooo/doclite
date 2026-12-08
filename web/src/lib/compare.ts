@@ -1,18 +1,16 @@
-// 处理记录和版本对比（requirements 5.12"处理记录和版本对比"，M22-2；约定见 client/BRIDGE.md 的"版本对比"）。
+// 处理记录和版本对比（requirements 5.12"处理记录和版本对比"；约定见 client/BRIDGE.md 的"版本对比"）。
 // 只在客户端里（能力 imageops）可用；浏览器里对比只有并排和同位切换（CompareViewer 的老样子）。
 //
 // - `imageops_history {fileId}`：每一版做了哪几步（不带位置）。编辑器的历史版本、审核台小条的"比上一版"用。
 // - `imageops_compare {fileId, left, right}`：两版怎么对齐（transform：左边那版的像素 → 右边那版的像素，只有转角和平移），
 //   中间每一版的几步和位置（marks：那一版全尺寸图上的像素）。
 // - `imageops_diff {fileId, left, right}`：两版对齐、都转成黑白后比出的差异（右边那版的像素）；壳在本机算，算过的记住。
-// 这里还有：几步的中文写法（"自动纠斜 −3.0°""去装订孔 2 个""去掉擦除 1 处"；M22-3 起"文字增强 框选 2 处""照片框 加 1 个 · 去掉 1 个"）、
-// 画在图上的形状（Shape）、对齐的换算（Align）。
+// 这里还有：几步的中文写法（"自动纠斜 −3.0°""去装订孔 2 个""去掉擦除 1 处"；"文字增强 框选 2 处""照片框 加 1 个 · 去掉 1 个"）、
+// 画在图上的形状（Shape）、对齐的换算（Align）。这个文件是纯的（测试不用假的壳）；调壳的三个命令在 lib/compare-bridge.ts。
 
-import { shellHas } from '@/lib/client'
 import { snapshotLabel } from '@/lib/files'
-import { LEVEL_LABEL, type Level, opTypeLabel, signedText } from '@/lib/imageedit'
-import { isShellError } from '@/lib/shell'
-import { invoke } from '@/lib/wails'
+import { LEVEL_LABEL, type Level, opTypeLabel, signedText } from '@/lib/image-edit'
+import { isShellError } from '@/lib/shell-error'
 
 // ---------- 结果的类型（同 client/BRIDGE.md） ----------
 
@@ -37,7 +35,7 @@ export interface StepInfo {
   page: boolean
   detail: StepDetail
   extra: boolean
-  /** 记下的这一步测不出（自动摆正、自动纠斜 nothing，M22-5）；以前存的没有这个键。 */
+  /** 记下的这一步测不出（自动摆正、自动纠斜 nothing）；以前存的没有这个键。 */
   undetected?: boolean
 }
 
@@ -127,24 +125,7 @@ export interface CompareDiff {
   cached: boolean
 }
 
-// ---------- 能不能用、桥 ----------
-
-/** 有版本对比的三个命令（M22-2）：在客户端里（能力 imageops）。浏览器里为 false。 */
-export function versionCompareAvailable(): boolean {
-  return shellHas('imageops')
-}
-
-export function fetchHistory(fileId: string) {
-  return invoke<VersionHistory>('imageops_history', { fileId })
-}
-
-export function fetchCompare(fileId: string, left: string, right: string) {
-  return invoke<CompareInfo>('imageops_compare', { fileId, left, right })
-}
-
-export function fetchDiff(fileId: string, left: string, right: string) {
-  return invoke<CompareDiff>('imageops_diff', { fileId, left, right })
-}
+// ---------- 壳的错误 ----------
 
 /** 壳的错误码（cause.code）。 */
 function codeOf(e: unknown): string | null {
@@ -160,23 +141,6 @@ export function compareErrorText(e: unknown): string {
   if (code === 'source_unavailable') return `取不到图：${isShellError(e) ? e.message : String(e)}`
   if (isShellError(e)) return e.message
   return e instanceof Error ? e.message : String(e)
-}
-
-/** 同一个文件同一个当前版本的处理记录，这次会话里记住（审核台翻页时不重复问）。 */
-const historyCache = new Map<string, Promise<VersionHistory>>()
-const HISTORY_CACHE_MAX = 200
-
-/** 取处理记录（按 fileId + 当前版本记住；失败的不记）。 */
-export function cachedHistory(fileId: string, currentSnapshotId: string): Promise<VersionHistory> {
-  const key = `${fileId}|${currentSnapshotId}`
-  let p = historyCache.get(key)
-  if (!p) {
-    if (historyCache.size >= HISTORY_CACHE_MAX) historyCache.delete(historyCache.keys().next().value!)
-    p = fetchHistory(fileId)
-    p.catch(() => historyCache.delete(key))
-    historyCache.set(key, p)
-  }
-  return p
 }
 
 // ---------- 几步的写法 ----------
@@ -209,7 +173,7 @@ const NOTHING_TEXT: Record<string, string> = {
   spine: '没找到书脊阴影',
 }
 
-/** 测不出（undetected）时的写法（M22-5）；以前存的没有 undetected，照旧用 NOTHING_TEXT。 */
+/** 测不出（undetected）时的写法；以前存的没有 undetected，照旧用 NOTHING_TEXT。 */
 const UNDETECTED_TEXT: Record<string, string> = {
   orient: '测不出方向',
   deskew: '测不出倾斜',
@@ -225,7 +189,7 @@ function boxes(d: StepDetail, unit: string): { value: string; removedOnly: boole
 }
 
 /**
- * 局部处理的框（M22-3：文字增强、去噪、锐化、亮度对比度 areas 那一组加的、去掉的）："框选 2 处""框选 加 1 处 · 去掉 1 处"
+ * 局部处理的框（文字增强、去噪、锐化、亮度对比度 areas 那一组加的、去掉的）："框选 2 处""框选 加 1 处 · 去掉 1 处"
  * "去掉框选 1 处"；没有为空。
  */
 function areaText(d: StepDetail): string {
@@ -294,14 +258,14 @@ export function stepText(s: StepInfo): StepText {
     }
     case 'photo_boxes':
     case 'seal_boxes': {
-      // 手画、删的照片框、章框（M22-3）。
+      // 手画、删的照片框、章框。
       const b = boxes(d, '个')
       out.value = b.value
       if (b.removedOnly) out.removed = true
       break
     }
     case 'adjust': {
-      // 只改了框选的（page 是 false，M22-3）不写整页的值。
+      // 只改了框选的（page 是 false）不写整页的值。
       const values = [d.brightness ? `亮度 ${signedText(d.brightness)}` : '', d.contrast ? `对比度 ${signedText(d.contrast)}` : '']
       out.value = (s.page ? [...values, areaText(d)] : [areaText(d) || values.join(' · ')]).filter(Boolean).join(' · ')
       break

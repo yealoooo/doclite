@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 侧栏的一项（M7-11；M17 按 requirements 5.13 改）：线性图标（强调色）+ 名字 + 可选的数（灰色，靠右）。侧栏收起时
+// 侧栏的一项（M17 按 requirements 5.13 改）：线性图标（强调色）+ 名字 + 可选的数（灰色，靠右）。侧栏收起时
 // 只显示图标，悬停在右边提示名字（有数时一起提示）。给了 `to` 是路由链接，没给是按钮（点了发 click）。
 import type { Component } from 'vue'
 import { computed } from 'vue'

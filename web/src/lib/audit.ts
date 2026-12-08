@@ -1,4 +1,4 @@
-// 审计日志页（M7-3）的显示文字：对象类型、操作的中文名，对象名、一句话说明，展开后的前后差异。
+// 审计日志页的显示文字：对象类型、操作的中文名，对象名、一句话说明，展开后的前后差异。
 //
 // 现在 server 会写的审计（server/internal 里各模块调 audit.Write 的地方，和存储迁移逐个快照写的 storage_migrate）都在
 // AUDIT_ACTIONS 里；不认识的类型、动作、字段原样显示（以后新加的审计不用先改这里也能看）。detail 一般是
@@ -6,10 +6,10 @@
 
 import type { AuditLog } from '@/api/types'
 import { ARCHIVE_STATE, CATEGORY_TYPE_LABEL } from '@/lib/catalog'
-import type { StatusStyle } from '@/lib/status'
+import type { StatusStyle } from '@/lib/status-style'
 import { formatDateTime } from '@/lib/format'
-import type { Op } from '@/lib/imageedit'
-import { stepLabel, stepValue } from '@/lib/imageflow'
+import type { Op } from '@/lib/image-edit'
+import { stepLabel, stepValue } from '@/lib/image-flow'
 
 /** 对象类型的中文名。 */
 export const TARGET_LABELS: Record<string, string> = {
@@ -358,7 +358,7 @@ export function formatValue(key: string, v: unknown): string {
     if (key.endsWith('_at') && !Number.isNaN(Date.parse(v))) return formatAuditTime(v)
     return v
   }
-  // 处理流程的步骤（M20-1）：按先后写操作的名字和参数（去噪（重）），改了档也看得出来。
+  // 处理流程的步骤：按先后写操作的名字和参数（去噪（重）），改了档也看得出来。
   if (key === 'steps' && Array.isArray(v) && v.every((x) => isObj(x) && typeof x.type === 'string')) {
     return (v as Op[])
       .map((op) => {
@@ -383,7 +383,7 @@ export interface DetailRow {
   after: string
 }
 
-/** 文件夹的自动处理设置（M20-2，folder/image_flow 的 before、after：{mode, flow_id?, flow_name?}）：流程名、跟上级、不自动处理。 */
+/** 文件夹的自动处理设置（folder/image_flow 的 before、after：{mode, flow_id?, flow_name?}）：流程名、跟上级、不自动处理。 */
 function folderFlowText(v: Obj): string {
   if (v.mode === 'flow') return str(v.flow_name) ?? '（流程）'
   if (v.mode === 'inherit') return '跟上级'

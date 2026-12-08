@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 导出明细（M4-5）：`GET /api/export-tasks/{id}/files`，建任务时冻结的每一页（件号、档号、题名、快照的 id、版本号、
+// 导出明细：`GET /api/export-tasks/{id}/files`，建任务时冻结的每一页（件号、档号、题名、快照的 id、版本号、
 // sha256、大小、原文件名，和文件现在的名字）。
 // - 按件：每件一行（序号、档号、题名、页数、大小、用到的版本）；点一行跳到"按页"里这一件的第一页。
 // - 按页：每页一行（档号、页号、文件名、版本、snapshot_id、sha256、大小）。两种都用虚拟滚动。
@@ -18,6 +18,9 @@ import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { formatBytes } from '@/lib/files'
 import { formatLabel, itemName } from '@/lib/export'
+import { latestOnly } from '@/lib/latest-only'
+
+import { type ItemRow, itemRowsOf } from './task-file-rows'
 
 const props = defineProps<{
   task: ExportTask | null
@@ -36,15 +39,17 @@ const cursor = ref<string | null>(null)
 const state = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
 const error = ref('')
 const view = ref<'items' | 'pages'>('items')
-let seq = 0
+/** 换任务、关掉时之前在途的作废（"继续加载"跟着打开时的那一次）。 */
+const openReq = latestOnly()
+let openIsCurrent = openReq.next()
 
-async function loadFrom(taskId: string, my: number, limitPages: number) {
+async function loadFrom(taskId: string, isCurrent: () => boolean, limitPages: number) {
   state.value = 'loading'
   try {
     let loadedThisRound = 0
     do {
       const res = await listExportTaskFiles(taskId, { limit: MAX_FILES_PAGE, cursor: cursor.value }, HANDLE_ALL)
-      if (my !== seq) return
+      if (!isCurrent()) return
       files.value = files.value.concat(res.items)
       total.value = res.page_count
       totalItems.value = res.item_count
@@ -53,7 +58,7 @@ async function loadFrom(taskId: string, my: number, limitPages: number) {
     } while (cursor.value && loadedThisRound < limitPages)
     state.value = 'ready'
   } catch (e) {
-    if (my !== seq) return
+    if (!isCurrent()) return
     state.value = 'error'
     error.value = errorMessage(e)
   }
@@ -62,61 +67,26 @@ async function loadFrom(taskId: string, my: number, limitPages: number) {
 watch(
   [open, () => props.task?.id],
   ([v, id]) => {
-    const my = ++seq
+    const isCurrent = (openIsCurrent = openReq.next())
     if (!v || !id) return
     files.value = []
     cursor.value = null
     total.value = props.task?.page_count ?? 0
     totalItems.value = props.task?.item_count ?? 0
     view.value = 'items'
-    void loadFrom(id, my, AUTO_LOAD_PAGES)
+    void loadFrom(id, isCurrent, AUTO_LOAD_PAGES)
   },
   { immediate: true },
 )
 
 function loadRest() {
   const id = props.task?.id
-  if (id && cursor.value) void loadFrom(id, seq, AUTO_LOAD_PAGES)
+  if (id && cursor.value) void loadFrom(id, openIsCurrent, AUTO_LOAD_PAGES)
 }
 
 // ---------- 按件 ----------
 
-interface ItemRow {
-  seq: number
-  item_id: string
-  item_no: number
-  archive_no: string | null
-  title: string
-  pages: number
-  bytes: number
-  versions: string
-  firstIndex: number
-  partial: boolean
-}
-
-const itemRows = computed<ItemRow[]>(() => {
-  const rows: ItemRow[] = []
-  const versions = new Map<number, Map<number, number>>()
-  files.value.forEach((f, i) => {
-    let r = rows[rows.length - 1]
-    if (!r || r.seq !== f.seq) {
-      r = { seq: f.seq, item_id: f.item_id, item_no: f.item_no, archive_no: f.archive_no, title: f.title, pages: 0, bytes: 0, versions: '', firstIndex: i, partial: false }
-      rows.push(r)
-      versions.set(f.seq, new Map())
-    }
-    r.pages++
-    r.bytes += f.file_size
-    const v = versions.get(f.seq)!
-    v.set(f.version_no, (v.get(f.version_no) ?? 0) + 1)
-  })
-  for (const r of rows) {
-    const v = versions.get(r.seq)!
-    r.versions = [...v.entries()].sort((a, b) => a[0] - b[0]).map(([no, n]) => (v.size === 1 ? `v${no}` : `v${no}×${n}`)).join(' ')
-  }
-  const last = rows[rows.length - 1]
-  if (last && cursor.value) last.partial = true
-  return rows
-})
+const itemRows = computed<ItemRow[]>(() => itemRowsOf(files.value, !!cursor.value))
 
 const itemsEl = ref<HTMLElement | null>(null)
 const itemsVirtual = useVirtualizer(

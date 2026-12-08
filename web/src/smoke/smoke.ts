@@ -14,25 +14,25 @@
 //   menus   GET /api/me/menus
 //   stream  用 api_stream（Wails 的流逐块推送）再取一次 /api/me/menus，结果和 menus 一致
 //   sse     GET /api/projects 取第一个能进的项目，经 api_stream 订阅 /api/projects/{pid}/stream，
-//           收到 server 的保活心跳（`:` 注释）就断开（M1-3）。server 每 15 秒发一次心跳，第一次在连上后约
+//           收到 server 的保活心跳（`:` 注释）就断开。server 每 15 秒发一次心跳，第一次在连上后约
 //           15 秒，所以这一步最多等 25 秒。Windows 上它同时验证 UU 端口映射能不能传 SSE。
 //           这一步失败时照样跑完后面各步（最后按 failed 结束）；426 和连不上除外，立即停止。
 //   img     加载 img 协议的测试图
-//   img_cache  本机图片缓存（M1-11）：用 batch 取 N 个文件（项目、文件夹、N 由环境变量指定，见 smoke.go；默认从根起按层
+//   img_cache  本机图片缓存：用 batch 取 N 个文件（项目、文件夹、N 由环境变量指定，见 smoke.go；默认从根起按层
 //           找第一个有封面的文件夹，演示数据的「格式样本」没有封面），
 //           按 imageSrc 加载封面（壳的 img 协议），每张 naturalWidth > 0；比较这一步前后的缓存计数：
 //           cold（默认，先清空自检目录的缓存）要求全部未命中、每张下载一次；warm 要求全部命中、下载 0 次
 //           （跑过一次 cold 之后再跑，可以先停掉 S3）。最后请求一张不在记录里的图，要求被拒绝（404）。
 //           这一步失败时也照样跑完后面各步（最后按 failed 结束）。
-//   img_direct  （壳还没有取图协议时，M6-1）看图退回到预签名 URL 直连存储：取第一个有封面的文件夹的前几个文件，
+//   img_direct  （壳还没有取图协议时）看图退回到预签名 URL 直连存储：取第一个有封面的文件夹的前几个文件，
 //           <img> 加载封面，再像浏览器的原图查看器一样用 fetch（CORS）下载一张原图，核对大小。没有文件时跳过
-//   tiles   原图分块（M2-3）：找一张 CCITT G4 和一张 LZW 的 TIFF（文件名含 g4、lzw；文件夹由环境变量指定，
+//   tiles   原图分块：找一张 CCITT G4 和一张 LZW 的 TIFF（文件名含 g4、lzw；文件夹由环境变量指定，
 //           默认按层找），经 batch 记下来源后，用 XHR 取分块描述（和 OpenSeadragon 一样，验证 CSP 的 connect-src 和
 //           CORS），核对格式（G4 是 png、LZW 是 jpg）、宽高和 batch 一致；再用 <img> 加载最高一级的第一块和最后一块、
 //           第 8 级的 0_0，核对尺寸；最后请求一块超出范围的，要求被拒绝。cold 要求这次切的，warm 要求命中。
 //           实测时可以用 DOCLITE_SMOKE_TILES_FILES 指定文件夹里的几个文件（例如 200 MB 的 TIFF），改为切这几个。
 //           失败时也照样跑完后面各步。
-//   viewer  原图查看器（M2-4）：在页面角落的隐藏容器（800×600，visibility:hidden）里挂一个真正的 ImageViewer
+//   viewer  原图查看器：在页面角落的隐藏容器（800×600，visibility:hidden）里挂一个真正的 ImageViewer
 //           （OpenSeadragon），看 tiles 一步用过的那张 G4（指定了 DOCLITE_SMOKE_TILES_FILES 时用第一个），图片信息照常经
 //           request() 调 batch 取。等它 ready，要求：mode 是 tiles；请求过的块数 > 0 且少于描述里的总块数；OpenSeadragon
 //           画过块（tile-drawn）；这一步没有新的 CSP 违规。另外：再挂一次不带封面的（封面经 img 协议加载、没有 CORS 头，
@@ -42,7 +42,7 @@
 //           （OpenSeadragon 靠它取块、画块）并大幅放慢定时器，这一步会一直等下去。所以先看 visibilityState，不是 visible
 //           就等 visibilitychange（最多约 20 秒），还看不见就直接失败并说明原因（把 Doclite 的窗口放到最前面再跑）。
 //           失败时也照样跑完后面各步。
-//   tray    托盘（M1-13）：已创建、关窗会缩到托盘，提示文字里有排队、上传中、已入库、重复、失败的数量，
+//   tray    托盘：已创建、关窗会缩到托盘，提示文字里有排队、上传中、已入库、重复、失败的数量，
 //           并且和 upload_status 的统计一致（自检用 smoke/ 下的队列，一般都是 0）；壳启动后模拟过一次关窗
 //           （close_check），窗口只是隐藏、壳没有退出。失败时照样跑完后面各步。
 //   ui      挂载真正的界面，等业务布局（侧栏导航）出现
@@ -50,18 +50,18 @@
 //           没有出错提示（toast）和未处理的异常。壳还不支持的功能（"还不支持"）、server 还没有的接口（"接口不存在"，
 //           服务端并行开发时会有）的提示单独记下，不算失败
 //   nav_guard  导航保护：让主页面跳到服务器的网页，要求被壳拦下（页面还在 wails 的地址上）。壳没装上导航保护时跳过
-//   runtime_guard  桥的白名单（M7-6）：页面自己发几种不在白名单里的 /wails/runtime 调用（带查询串的 GET、text/plain、
+//   runtime_guard  桥的白名单：页面自己发几种不在白名单里的 /wails/runtime 调用（带查询串的 GET、text/plain、
 //           System.Environment、别的绑定方法），都要 403。失败时照样跑完后面各步
-//   scan_page  打开 /scan（M1-13）：经真实的壳命令和事件读出上传队列、热文件夹。账号没有"扫描上传"
+//   scan_page  打开 /scan：经真实的壳命令和事件读出上传队列、热文件夹。账号没有"扫描上传"
 //           菜单时跳过（detail 里 skipped）。失败时照样跑完后面各步。
-//   settings_page  打开客户端的设置页 /settings（M7-11）：连接状态正常（经壳调 /api/health）、服务端版本；有 settings
+//   settings_page  打开客户端的设置页 /settings：连接状态正常（经壳调 /api/health）、服务端版本；有 settings
 //           能力时 local_dirs 的数据目录和 shell_info 一致、页面上的日志目录和 local_dirs 一致，open_local_dir 认 logs
 //           （自检里不打开文件管理器、不抢焦点），不认别的名字（invalid_request）；有 images 时读出缓存占用，有 upload 时
 //           读出上传队列的计数。失败时照样跑完后面各步。
-//   rescan  重扫件（M2-7，smoke/smoke-rescan.ts）：设置了 DOCLITE_SMOKE_RESCAN_PATH 才跑，否则跳过。经真实的
+//   rescan  重扫件（smoke/smoke-rescan.ts）：设置了 DOCLITE_SMOKE_RESCAN_PATH 才跑，否则跳过。经真实的
 //           pick_and_rescan（自检里用那个本机文件，不弹对话框）重扫一页已驳回的文件，用接口核对新版本、封面、
 //           自动再分配和 rescan 日志。失败时照样跑完后面各步。
-//   flow_upload、flow_hotfolder、flow_review、flow_catalog、flow_export  主流程（M6-4，smoke/smoke-flow.ts）：设置了
+//   flow_upload、flow_hotfolder、flow_review、flow_catalog、flow_export  主流程（smoke/smoke-flow.ts）：设置了
 //           DOCLITE_SMOKE_FLOW_SAMPLES 才跑，否则跳过。壳里上传、热文件夹（都不弹系统对话框）→ 分给自己、在查看器里看原图、
 //           逐页通过 → 新建条目挂上、定稿 → 导出、经 open_external 拿到下载地址（自检里不打开系统浏览器），壳用 HTTP
 //           下载核对 zip。每一步失败时照样跑完后面各步。
@@ -88,9 +88,9 @@ import {
 import { trayStatus, uploadStatus, type QueueStatus } from '@/lib/scan-queue'
 import type { ViewerStatus } from '@/components/viewer/ImageViewer.vue'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
-// M2-7：重扫一步。
+// 重扫一步。
 import { checkRescan } from './smoke-rescan'
-// M6-4：主流程几步。
+// 主流程几步。
 import {
   checkFlowCatalog,
   checkFlowExport,
@@ -151,7 +151,7 @@ const TILES_TIMEOUT_MS = 120_000
 const VIEWER_TIMEOUT_MS = 60_000
 /** 等一个查看器 ready 的时限。 */
 const VIEWER_READY_MS = 25_000
-/** rescan 一步的时限（M2-7）：算 sha、生成封面（debug 壳也优化了图像依赖）、上传一页。 */
+/** rescan 一步的时限：算 sha、生成封面（debug 壳也优化了图像依赖）、上传一页。 */
 const RESCAN_TIMEOUT_MS = 60_000
 /** 主流程各步的时限（上传等入库、导出等执行完，见 smoke/smoke-flow.ts）。 */
 const FLOW_STEP_TIMEOUT_MS = 120_000
@@ -374,7 +374,7 @@ async function findFiles(
   throw new Error('项目里没找到有封面的文件夹（先用 npm run seed 造演示数据，或用 DOCLITE_SMOKE_IMG_FOLDER 指定）')
 }
 
-/** img_cache 一步（M1-11，见文件开头）。 */
+/** img_cache 一步（见文件开头）。 */
 async function checkImageCache(opts: SmokeConfig['image_cache']) {
   if (opts.mode === 'cold') {
     await cacheClear(null)
@@ -551,7 +551,7 @@ function tileSize(d: TileSourceDescriptor, level: number, x: number, y: number) 
 /** tiles 一步用过的 G4（viewer 一步接着用它；指定了文件时是第一个）。 */
 let viewerTarget: FileEntry | null = null
 
-/** tiles 一步（M2-3，见文件开头）。 */
+/** tiles 一步（见文件开头）。 */
 async function checkTiles(cfg: SmokeConfig) {
   const projects = await request<MyProject[]>('/api/projects', { handle: HANDLE_ALL })
   const code = cfg.tiles.project ?? cfg.image_cache.project
@@ -655,7 +655,7 @@ async function checkTiles(cfg: SmokeConfig) {
   }
 }
 
-// ---------- viewer（M2-4） ----------
+// ---------- viewer ----------
 
 interface MountedViewer {
   status: ViewerStatus
@@ -772,7 +772,7 @@ function canvasInk(canvas: HTMLCanvasElement): { width: number; height: number; 
   return { width: canvas.width, height: canvas.height, opaque, dark }
 }
 
-/** viewer 一步（M2-4，见文件开头）。 */
+/** viewer 一步（见文件开头）。 */
 async function checkViewer() {
   const entry = viewerTarget
   if (!entry) throw new Error('tiles 一步没有找到要看的 TIFF（这一步用它）')
@@ -851,7 +851,7 @@ async function checkViewer() {
   }
 }
 
-/** tray 一步（M1-13，见文件开头）。 */
+/** tray 一步（见文件开头）。 */
 async function checkTray() {
   /** 托盘提示里应该有的几段（队列打不开时托盘写"上传队列不可用"）。 */
   const expectedOf = (queue: QueueStatus | null) =>
@@ -897,7 +897,7 @@ async function checkTray() {
   }
 }
 
-/** scan_page 一步（M1-13）：打开 /scan，等上传队列、热文件夹、缓存摘要都读出来。 */
+/** scan_page 一步：打开 /scan，等上传队列、热文件夹、缓存摘要都读出来。 */
 async function checkScanPage() {
   if (!useSessionStore().canAccess('/scan')) return { skipped: '这个账号没有「扫描上传」菜单' }
   await router.push('/scan')
@@ -919,7 +919,7 @@ async function checkScanPage() {
   }
 }
 
-/** settings_page 一步（M7-11，见文件开头）。 */
+/** settings_page 一步（见文件开头）。 */
 async function checkSettingsPage() {
   const info = useShellStore().info
   await router.push('/settings')
@@ -972,7 +972,7 @@ async function checkSettingsPage() {
   return result
 }
 
-/** img_direct 一步（M6-1，见文件开头）。 */
+/** img_direct 一步（见文件开头）。 */
 async function checkImageDirect(opts: SmokeConfig['image_cache']) {
   const projects = await request<MyProject[]>('/api/projects', { handle: HANDLE_ALL })
   const project = projects.find((p) => p.status === 'active') ?? projects[0]
@@ -1005,7 +1005,7 @@ async function checkImageDirect(opts: SmokeConfig['image_cache']) {
   }
 }
 
-/** pages 一步（M6-1，见文件开头）。 */
+/** pages 一步（见文件开头）。 */
 async function checkPages() {
   const session = useSessionStore()
   const paths = session.navMenus.map((m) => m.route_path).filter((p): p is string => !!p)
@@ -1049,7 +1049,7 @@ async function checkPages() {
   return { count: pages.length, pages }
 }
 
-/** nav_guard 一步（M6-1，见文件开头）。 */
+/** nav_guard 一步（见文件开头）。 */
 async function checkNavGuard(serverUrl: string) {
   const target = `${serverUrl}/`
   const before = window.location.href
@@ -1060,7 +1060,7 @@ async function checkNavGuard(serverUrl: string) {
 }
 
 /**
- * runtime_guard 一步（M7-8）：桥的入口 /wails/runtime 只放行 Bridge.Invoke 和取消调用（client/BRIDGE.md 的"桥的白名单"）。
+ * runtime_guard 一步：桥的入口 /wails/runtime 只放行 Bridge.Invoke 和取消调用（client/BRIDGE.md 的"桥的白名单"）。
  * 页面自己发几种不在白名单里的调用，都要 403（壳的日志里各记一条"拦下了不在白名单里的运行时调用"）。挑的都是即使放过去
  * 也无害的调用：System.Environment（只读）和一个不存在的绑定方法。
  */
@@ -1250,7 +1250,7 @@ export async function runSmoke(hooks: SmokeHooks) {
 
     if (!caps.images) {
       for (const name of ['img', 'img_cache', 'tiles', 'viewer']) skip(name, '壳还没有取图协议、本机缓存和切块（M6-3）')
-      // 壳还没有取图协议时，看图和浏览器一样直连存储（M6-1）：确认在壳的页面里也能用。失败时接着跑后面各步。
+      // 壳还没有取图协议时，看图和浏览器一样直连存储：确认在壳的页面里也能用。失败时接着跑后面各步。
       try {
         await step('img_direct', () => checkImageDirect(cfg.image_cache), IMG_CACHE_TIMEOUT_MS)
       } catch (e) {
@@ -1265,7 +1265,7 @@ export async function runSmoke(hooks: SmokeHooks) {
         return { src, width: img.naturalWidth, height: img.naturalHeight }
       })
 
-      // 本机图片缓存（M1-11）。失败时同样接着跑后面各步；426 和连不上除外。
+      // 本机图片缓存。失败时同样接着跑后面各步；426 和连不上除外。
       try {
         await step('img_cache', () => checkImageCache(cfg.image_cache), IMG_CACHE_TIMEOUT_MS)
       } catch (e) {
@@ -1273,7 +1273,7 @@ export async function runSmoke(hooks: SmokeHooks) {
         deferred.push({ name: 'img_cache', error: e })
       }
 
-      // 原图分块（M2-3）。失败时同样接着跑后面各步。
+      // 原图分块。失败时同样接着跑后面各步。
       try {
         await step('tiles', () => checkTiles(cfg), TILES_TIMEOUT_MS)
       } catch (e) {
@@ -1281,7 +1281,7 @@ export async function runSmoke(hooks: SmokeHooks) {
         deferred.push({ name: 'tiles', error: e })
       }
 
-      // 原图查看器（M2-4）。失败时同样接着跑后面各步。
+      // 原图查看器。失败时同样接着跑后面各步。
       try {
         await step('viewer', checkViewer, VIEWER_TIMEOUT_MS)
       } catch (e) {
@@ -1291,7 +1291,7 @@ export async function runSmoke(hooks: SmokeHooks) {
 
     }
 
-    // 托盘（M1-13）。失败时同样接着跑后面各步。
+    // 托盘。失败时同样接着跑后面各步。
     try {
       await step('tray', checkTray)
     } catch (e) {
@@ -1319,7 +1319,7 @@ export async function runSmoke(hooks: SmokeHooks) {
       skip('scan_page', '壳还没有上传队列和热文件夹（M6-2）')
       skip('rescan', '壳还没有重扫件上传（M6-2）')
     } else {
-      // /scan 页（M1-13）。失败时同样接着跑后面各步。
+      // /scan 页。失败时同样接着跑后面各步。
       try {
         await step('scan_page', checkScanPage)
       } catch (e) {
@@ -1327,7 +1327,7 @@ export async function runSmoke(hooks: SmokeHooks) {
         deferred.push({ name: 'scan_page', error: e })
       }
 
-      // 重扫件（M2-7）。没设置 DOCLITE_SMOKE_RESCAN_PATH 时跳过；失败时同样接着跑后面各步。
+      // 重扫件。没设置 DOCLITE_SMOKE_RESCAN_PATH 时跳过；失败时同样接着跑后面各步。
       try {
         await step('rescan', () => checkRescan(cfg.rescan), RESCAN_TIMEOUT_MS)
       } catch (e) {
@@ -1336,7 +1336,7 @@ export async function runSmoke(hooks: SmokeHooks) {
       }
     }
 
-    // 客户端的设置页（M7-11）。失败时同样接着跑后面各步。
+    // 客户端的设置页。失败时同样接着跑后面各步。
     try {
       await step('settings_page', checkSettingsPage)
     } catch (e) {
@@ -1344,7 +1344,7 @@ export async function runSmoke(hooks: SmokeHooks) {
       deferred.push({ name: 'settings_page', error: e })
     }
 
-    // 主流程（M6-4）。没设置 DOCLITE_SMOKE_FLOW_SAMPLES 时跳过；每一步失败时同样接着跑后面各步。
+    // 主流程。没设置 DOCLITE_SMOKE_FLOW_SAMPLES 时跳过；每一步失败时同样接着跑后面各步。
     const flowSteps: [string, (st: ReturnType<typeof newFlowState>) => Promise<unknown>, number][] = [
       ['flow_upload', checkFlowUpload, FLOW_STEP_TIMEOUT_MS],
       ['flow_hotfolder', checkFlowHotfolder, FLOW_STEP_TIMEOUT_MS],
@@ -1367,7 +1367,7 @@ export async function runSmoke(hooks: SmokeHooks) {
       }
     }
 
-    // 导航保护（M6-1）。失败时同样接着跑后面各步（导航真的跳走了的话页面已经不在，自检会超时失败）。
+    // 导航保护。失败时同样接着跑后面各步（导航真的跳走了的话页面已经不在，自检会超时失败）。
     if (!caps.nav_guard) {
       skip('nav_guard', '壳在这个平台上还没有导航保护')
     } else {

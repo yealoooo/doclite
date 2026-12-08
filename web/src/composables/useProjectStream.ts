@@ -1,4 +1,4 @@
-// 订阅当前项目的实时事件（M1-10）：`GET /api/projects/{pid}/stream`，经 `openStream()`（浏览器是 fetch 流，
+// 订阅当前项目的实时事件：`GET /api/projects/{pid}/stream`，经 `openStream()`（浏览器是 fetch 流，
 // 壳里走壳的 api_stream）。
 //
 // - 断线（网络错误、server 结束流、5xx）后按指数退避重连：1、2、4、8、16、30 秒（封顶 30 秒，±20% 抖动）；

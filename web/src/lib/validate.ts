@@ -74,7 +74,7 @@ export function checkKeyword(value: string): string {
   return ''
 }
 
-// ---------- 文件名和文件夹名（design §1.7，和 server 的 doclite_domain::tree::validate_name 一致；M1-12） ----------
+// ---------- 文件名和文件夹名（design §1.7，和 server 的 doclite_domain::tree::validate_name 一致） ----------
 
 export const MAX_ENTRY_NAME_CHARS = 255
 export const MAX_REMARK_CHARS = 500

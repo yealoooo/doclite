@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// "修改中 n 件"的清单（M9，requirements 5.9"不让人忘"，Mockup v3.1 的 askModList）：点归类页顶部的青色提醒打开。
+// "修改中 n 件"的清单（requirements 5.9"不让人忘"，Mockup v3.1 的 askModList）：点归类页顶部的青色提醒打开。
 // 每行：件（节点名 件号、题名）、来源文件夹、谁 / 何时 / 原因；"去文件目录修改"（/files 打开那个文件夹）、"打开"（右边
 // 打开这一件）、"重新归档…"（页面打开 ResealDialog）。
 // 截图脚本用的属性：data-testid=modifying-dialog（data-count）；每行 modifying-row（data-item-id）；按钮 modifying-reseal。

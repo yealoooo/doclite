@@ -20,6 +20,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { latestOnly } from '@/lib/latest-only'
 import { ADMIN_ROLE_CODE } from '@/lib/privilege'
 
 const open = defineModel<boolean>('open', { required: true })
@@ -37,24 +38,24 @@ const loadError = ref('')
 const error = ref('')
 const saving = ref(false)
 /** 只采用最后一次打开时的加载结果。 */
-let loadSeq = 0
+const loadReq = latestOnly()
 
 async function load() {
   const p = props.project
   if (!p) return
-  const seq = ++loadSeq
+  const isLatest = loadReq.next()
   candidates.value = null
   original.value = null
   loadError.value = ''
   try {
     const [c, a] = await Promise.all([getAccessCandidates(HANDLE_ALL), getProjectAccess(p.id, HANDLE_ALL)])
-    if (seq !== loadSeq) return
+    if (!isLatest()) return
     candidates.value = c
     original.value = a
     userIds.value = a.users.map((u) => u.id)
     roleIds.value = a.roles.map((r) => r.id)
   } catch (err) {
-    if (seq !== loadSeq) return
+    if (!isLatest()) return
     loadError.value = errorMessage(err)
   }
 }

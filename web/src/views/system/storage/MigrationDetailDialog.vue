@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 存储迁移（M7-2）：最近一次迁移的详情（`GET …/{id}/migrate`）：状态、数量、源存储里还剩的快照、失败原因，和核对不一致
+// 存储迁移：最近一次迁移的详情（`GET …/{id}/migrate`）：状态、数量、源存储里还剩的快照、失败原因，和核对不一致
 // 没有迁的清单（按对象：原因、源存储里的 key、引用它的快照——项目、文件夹、文件名、版本、file_id）。
 // 截图脚本用的属性：data-testid=migration-detail（data-state、data-remaining、data-failures）、migration-failure
 // （data-reason、data-snapshots）。

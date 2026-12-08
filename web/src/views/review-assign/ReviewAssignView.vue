@@ -1,14 +1,14 @@
 <script setup lang="ts">
-// 审核分配页 /review-assign（M2-5，参考 plan.html 的 p-assign Mockup；菜单码 review_assign）。
+// 审核分配页 /review-assign（参考 plan.html 的 p-assign Mockup；菜单码 review_assign）。
 //
 // - M17-5 改版（requirements 5.13）：和文件目录同一个布局——左边目录树（FolderTree，按需加载）带每个文件夹整棵子树的
 //   待分配数（review-summary：每加载一层树调一次），右边当前文件夹里直接放的文件（FileGrid，图标和列表两种视图）。
 //   工具栏：当前文件夹和它的待分配数、整个项目的四个计数（一行灰字）、视图切换、ⓘ 详情栏（默认收起：选中文件的
 //   分配记录和操作日志，AssignPanel）、"…"菜单（改派…、按状态筛选）、蓝色的"分配给…"（点开是可分配的人和各自
 //   待办数，不能再审的人标红写原因；点一个人就分配）。选了文件底部浮出选择栏：改派给…、撤回通过。
-// - 分配（M2-1，Q5）：没选文件时把整个文件夹（含子文件夹）分给一个人，先确认"含子文件夹，共 n 个待分配"；
+// - 分配（Q5）：没选文件时把整个文件夹（含子文件夹）分给一个人，先确认"含子文件夹，共 n 个待分配"；
 //   选了文件时按选中的分配，不是待分配的由 server 跳过，提示"跳过了 n 个"。选中的超过 500 个时分批发。
-// - 改派（Q5）：选择栏的"改派给…"把选中的待审文件改派给点的那个人（已经是他在审的不算，M2-8；只选了一个时走单个改派）；"改派…"对话框（ReassignDialog）列出子树里
+// - 改派（Q5）：选择栏的"改派给…"把选中的待审文件改派给点的那个人（已经是他在审的不算；只选了一个时走单个改派）；"改派…"对话框（ReassignDialog）列出子树里
 //   全部 open 分配，已不能再审的人（停用、没有审核菜单、失去项目授权）的行高亮并写明原因。不做取消分配。
 // - 撤回通过（Q8）：选中一个已通过的文件，负责人可以撤回；回到待审、重新分给通过它的人（他不能再审时改为待分配）。
 // - 当前文件夹在地址栏 `?folder=<id>`（没有就是根文件夹）；链接里的文件夹不在当前项目里时回到根文件夹。
@@ -33,7 +33,6 @@ import {
   getReviewSummary,
   listOpenAssignments,
   listReviewers,
-  MAX_REVIEW_FILE_IDS,
   MAX_REVIEW_FOLDER_FILES,
   reassignMany,
   reassignOne,
@@ -69,7 +68,7 @@ import { useFolderBrowser } from '@/composables/useFolderBrowser'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { latestOnly } from '@/lib/latest-only'
-import { collectEvents, RESYNC, touchedFolders } from '@/lib/project-events'
+import { collectEvents, RESYNC } from '@/lib/project-events'
 import { useSelection } from '@/composables/useSelection'
 import { REVIEW_STATUS } from '@/lib/files'
 import { formatCount } from '@/lib/format'
@@ -80,13 +79,27 @@ import { useSessionStore } from '@/stores/session'
 import { type Entry, toEntries, useViewMode } from '@/components/files/entries'
 import ViewModeToggle from '@/components/files/ViewModeToggle.vue'
 import FileGrid from '@/components/files/FileGrid.vue'
-import { chunk } from '@/lib/utils'
 import { useFolderSummaries } from '@/composables/useFolderSummaries'
 
 import AssignPanel from './AssignPanel.vue'
 import ReviewerPicker from './ReviewerPicker.vue'
 import ReassignDialog from './ReassignDialog.vue'
-import { reviewOpErrorText } from './review-errors'
+import { assignOpErrorText } from './assign-op-errors'
+import {
+  assignRefreshOf,
+  assignScope,
+  type BulkKind,
+  bulkDoneText,
+  bulkFailedText,
+  countByStatus,
+  folderOpenReviewers,
+  inChunks,
+  type OpenReviewer,
+  reassignableFor,
+  reopenableOf,
+  type StatusFilter,
+  type Tally,
+} from './assign-rules'
 
 const project = useProjectStore()
 const session = useSessionStore()
@@ -96,7 +109,7 @@ const router = useRouter()
 const tree = useFolderTree()
 /** 浏览目录树和文件（children 接口）要 files 或 scan 菜单。 */
 const canBrowse = computed(() => session.menuCodes.has('files') || session.menuCodes.has('scan'))
-/** 按文件夹的子树计数（review-summary，M2-5；树每加载一层取一次）。 */
+/** 按文件夹的子树计数（review-summary；树每加载一层取一次）。 */
 const counts = useFolderSummaries<ReviewStatusCounts, ReviewSummary>(() => project.currentId, getReviewSummary, {
   canLookup: () => canBrowse.value,
 })
@@ -108,7 +121,6 @@ const view = useViewMode('doclite.review-assign.view')
 
 // ---------- 状态筛选 ----------
 
-type StatusFilter = 'all' | ReviewStatus
 const STATUS_ORDER: ReviewStatus[] = ['unassigned', 'pending', 'approved', 'rejected']
 const statusFilter = ref<StatusFilter>('all')
 
@@ -158,14 +170,7 @@ const files = computed(() => browser.children.value?.files ?? null)
 
 /** batch 说不存在、无权访问、已删除的文件从列表里移除（design §4.4）。 */
 const presentFiles = computed(() => (files.value ?? []).filter((f) => !images.isMissing(f.file_id)))
-const statusCounts = computed(() => {
-  const c: Record<StatusFilter, number> = { all: 0, unassigned: 0, pending: 0, approved: 0, rejected: 0 }
-  for (const f of presentFiles.value) {
-    c.all++
-    c[f.review_status]++
-  }
-  return c
-})
+const statusCounts = computed(() => countByStatus(presentFiles.value))
 const entries = computed<Entry[]>(() =>
   toEntries(
     [],
@@ -183,24 +188,16 @@ const selectedFiles = computed(() =>
  * 当前文件夹里直接放的文件各自的 open 分配（file_id → 审核人和分配行，loadOpenReviewers）；null：还没取到或取失败。
  * 给"改派给 X"去掉已经是 X 在审的（M2-8 验收：原来这些也算进个数，点了 server 只是跳过），单个改派用分配行的 id。
  */
-const openReviewers = ref<Map<string, { reviewerId: string; assignmentId: string }> | null>(null)
+const openReviewers = ref<Map<string, OpenReviewer> | null>(null)
 const openReviewersReq = latestOnly()
 /** 选中的各状态个数。 */
-const selectedBy = computed(() => {
-  const c = { unassigned: 0, pending: 0, approved: 0, rejected: 0 }
-  for (const f of selectedFiles.value) c[f.review_status]++
-  return c
-})
-/** 选中的里能改派给这个人的：待审、而且现在不是他在审（不知道审核人的照样算，server 会跳过已经分给他的）。 */
-function reassignableFor(reviewerId: string): FileEntry[] {
-  const map = openReviewers.value
-  return selectedFiles.value.filter((f) => f.review_status === 'pending' && map?.get(f.file_id)?.reviewerId !== reviewerId)
+const selectedBy = computed(() => countByStatus(selectedFiles.value))
+/** 选中的里能改派给这个人的（规则见 assign-rules）。 */
+function reassignable(reviewerId: string): FileEntry[] {
+  return reassignableFor(selectedFiles.value, openReviewers.value, reviewerId)
 }
 /** 只选了一个已通过的文件：可以撤回通过。 */
-const reopenable = computed(() => {
-  const f = selectedFiles.value.length === 1 ? selectedFiles.value[0]! : null
-  return f?.review_status === 'approved' ? f : null
-})
+const reopenable = computed(() => reopenableOf(selectedFiles.value))
 
 const rootId = computed(() => project.current?.root_folder_id ?? null)
 /** 当前文件夹的名字（根文件夹的名字就是项目名）。 */
@@ -267,32 +264,14 @@ watch(
   { immediate: true },
 )
 
-/**
- * 取当前文件夹里直接放的文件的 open 分配（审核人）。review-assignments 按所在文件夹的 path_code 排，文件夹自己的编码
- * 排在它的子文件夹前面，所以翻到出现别的文件夹就停，不把整棵子树翻完。取不到时为 null（按钮按全部待审计数）。
- */
+/** 取当前文件夹里直接放的文件的 open 分配（审核人，见 assign-rules 的 folderOpenReviewers）。取不到时为 null（按钮按全部待审计数）。 */
 async function loadOpenReviewers(id: string) {
   const pid = project.currentId
   if (!pid) return
   const isLatest = openReviewersReq.next()
   try {
-    const map = new Map<string, { reviewerId: string; assignmentId: string }>()
-    let cursor: string | null = null
-    for (;;) {
-      const res = await listOpenAssignments(pid, { folder_id: id, limit: 2000, cursor }, HANDLE_ALL)
-      if (!isLatest() || folder.value?.id !== id) return
-      let passed = false
-      for (const it of res.items) {
-        if (it.folder_id !== id) {
-          passed = true
-          break
-        }
-        map.set(it.file_id, { reviewerId: it.reviewer_id, assignmentId: it.assignment_id })
-      }
-      if (passed || !res.next_cursor) break
-      cursor = res.next_cursor
-    }
-    openReviewers.value = map
+    const map = await folderOpenReviewers(pid, id, () => isLatest() && folder.value?.id === id)
+    if (map) openReviewers.value = map
   } catch {
     if (isLatest()) openReviewers.value = null
   }
@@ -419,7 +398,7 @@ async function doAssignFolder() {
     toast.success(`已分配 ${res.assigned} 个给 ${reviewer}`)
     afterChange([folderId], { subtree: true })
   } catch (e) {
-    toastOpError(e, reviewOpErrorText(e))
+    toastOpError(e, assignOpErrorText(e))
     // 400（计数过时、实际超过 1 万个，或审核人刚变得不合格）、404（文件夹没了）：前提已经不成立，
     // 关掉确认框、刷新计数；网络错误、5xx 留着确认框可以重试。
     if (isClientError(e)) {
@@ -431,75 +410,27 @@ async function doAssignFolder() {
   }
 }
 
-/** 按 500 个一批依次调用；中途出错时抛出（已经完成的批次由 onDone 记下）。 */
-async function inChunks<T>(ids: string[], call: (chunk: string[]) => Promise<T>, onDone: (r: T, n: number) => void) {
-  for (const part of chunk(ids, MAX_REVIEW_FILE_IDS)) onDone(await call(part), part.length)
-}
-
-async function assignSelected(to: ProjectReviewer) {
+/** 分批分配、改派选中的（每 500 个一批；中途失败时提示已经做了多少）。 */
+async function runBulk(kind: BulkKind, to: ProjectReviewer, ids: string[]) {
   const pid = project.currentId
   const cur = folder.value
-  const ids = selectedFiles.value.map((f) => f.file_id)
   if (!pid || !cur || !ids.length || busy.value) return
   busy.value = true
-  let assigned = 0
-  let skipped = 0
-  let done = 0
+  const tally: Tally = { done: 0, changed: 0, skipped: 0 }
   try {
-    await inChunks(
-      ids,
-      (chunk) => assignReviews(pid, { reviewer_id: to.id, file_ids: chunk }, HANDLE_ALL),
-      (r, n) => {
-        assigned += r.assigned
-        skipped += r.skipped
-        done += n
-      },
-    )
-    lastResult.value = `已分配 ${assigned} 个给 ${to.display_name}${skipped ? `，跳过了 ${skipped} 个（不是待分配的）` : ''}`
-    toast.success(
-      `已分配 ${assigned} 个给 ${to.display_name}${skipped ? `，跳过了 ${skipped} 个` : ''}`,
-      skipped ? { description: '跳过的不是待分配的文件（已分配、已审，或刚被别人分配）；已分配的要改派' } : undefined,
-    )
-    selection.clear()
+    if (kind === 'assign') {
+      await inChunks(ids, (part) => assignReviews(pid, { reviewer_id: to.id, file_ids: part }, HANDLE_ALL), (r) => ({ changed: r.assigned, skipped: r.skipped }), tally)
+    } else {
+      await inChunks(ids, (part) => reassignMany(pid, { to_reviewer_id: to.id, file_ids: part }, HANDLE_ALL), (r) => ({ changed: r.reassigned, skipped: r.skipped }), tally)
+    }
+    const t = bulkDoneText(kind, to.display_name, tally)
+    lastResult.value = t.result
+    toast.success(t.toast, t.description ? { description: t.description } : undefined)
+    if (kind === 'assign') selection.clear()
   } catch (e) {
-    const partial = done ? `前 ${done} 个已处理（分配 ${assigned} 个、跳过 ${skipped} 个），后面的没有分配` : undefined
-    lastResult.value = done
-      ? `已处理 ${done} 个（分配给 ${to.display_name} ${assigned} 个、跳过 ${skipped} 个），之后失败：${reviewOpErrorText(e)}`
-      : null
-    toastOpError(e, reviewOpErrorText(e), partial)
-  } finally {
-    busy.value = false
-    afterChange([cur.id])
-  }
-}
-
-async function reassignSelected(to: ProjectReviewer) {
-  const pid = project.currentId
-  const cur = folder.value
-  const ids = reassignableFor(to.id).map((f) => f.file_id)
-  if (!pid || !cur || !ids.length || busy.value) return
-  busy.value = true
-  let reassigned = 0
-  let skipped = 0
-  let done = 0
-  try {
-    await inChunks(
-      ids,
-      (chunk) => reassignMany(pid, { to_reviewer_id: to.id, file_ids: chunk }, HANDLE_ALL),
-      (r, n) => {
-        reassigned += r.reassigned
-        skipped += r.skipped
-        done += n
-      },
-    )
-    lastResult.value = `已改派 ${reassigned} 个给 ${to.display_name}${skipped ? `，跳过了 ${skipped} 个（已经分给他的，或刚被审完、改派）` : ''}`
-    toast.success(`已改派 ${reassigned} 个给 ${to.display_name}${skipped ? `，跳过了 ${skipped} 个` : ''}`)
-  } catch (e) {
-    const partial = done ? `前 ${done} 个已处理（改派 ${reassigned} 个），后面的没有改派` : undefined
-    lastResult.value = done
-      ? `已处理 ${done} 个（改派给 ${to.display_name} ${reassigned} 个、跳过 ${skipped} 个），之后失败：${reviewOpErrorText(e)}`
-      : null
-    toastOpError(e, reviewOpErrorText(e), partial)
+    const t = bulkFailedText(kind, to.display_name, tally, assignOpErrorText(e))
+    lastResult.value = t.result
+    toastOpError(e, assignOpErrorText(e), t.partial)
   } finally {
     busy.value = false
     afterChange([cur.id])
@@ -519,7 +450,7 @@ async function reassignSingle(assignmentId: string, file: FileEntry, to: Project
   } catch (e) {
     toastOpError(
       e,
-      isApiError(e, 'invalid_state') ? '这个文件的分配刚刚变了（可能已审完或被改派），已刷新' : reviewOpErrorText(e),
+      isApiError(e, 'invalid_state') ? '这个文件的分配刚刚变了（可能已审完或被改派），已刷新' : assignOpErrorText(e),
     )
   } finally {
     busy.value = false
@@ -563,7 +494,7 @@ async function doReopen() {
   } catch (e) {
     toastOpError(
       e,
-      isApiError(e, 'invalid_state') ? '这个文件已经不是"通过"了（可能刚被撤回），已刷新' : reviewOpErrorText(e),
+      isApiError(e, 'invalid_state') ? '这个文件已经不是"通过"了（可能刚被撤回），已刷新' : assignOpErrorText(e),
     )
     // 409（已经不是通过）、404（文件没了）：关掉确认框；网络错误、5xx 留着可以重试。
     if (isClientError(e)) confirmReopen.open = false
@@ -590,32 +521,29 @@ const reassignOpen = ref(false)
 
 const assignPop = ref(false)
 const reassignPop = ref(false)
-const assignMode = computed(() => (selectedFiles.value.length ? 'files' : 'folder'))
-/** 这次分配的个数：选了文件按选中的，没选是整个文件夹（含子文件夹）的待分配。 */
-const assignCount = computed(() =>
-  assignMode.value === 'files' ? selectedFiles.value.length : (folderCounts.value?.unassigned ?? 0),
-)
-const folderTooMany = computed(
-  () => assignMode.value === 'folder' && (folderCounts.value?.unassigned ?? 0) > MAX_REVIEW_FOLDER_FILES,
-)
+/** 按文件夹还是按选中的分配、分几个、是不是超过了按文件夹分配的上限（见 assign-rules 的 assignScope）。 */
+const scope = computed(() => assignScope(selectedFiles.value.length, folderCounts.value?.unassigned))
+const assignMode = computed(() => scope.value.mode)
+const assignCount = computed(() => scope.value.count)
+const folderTooMany = computed(() => scope.value.tooMany)
 
 function pickAssign(to: ProjectReviewer) {
   assignPop.value = false
   if (assignMode.value === 'folder') askAssignFolder(to)
-  else void assignSelected(to)
+  else void runBulk('assign', to, selectedFiles.value.map((f) => f.file_id))
 }
 
 function reassignDisabledReason(r: ProjectReviewer): string | null {
-  return reassignableFor(r.id).length === 0 ? '已在审' : null
+  return reassignable(r.id).length === 0 ? '已在审' : null
 }
 
 function pickReassign(to: ProjectReviewer) {
   reassignPop.value = false
-  const list = reassignableFor(to.id)
+  const list = reassignable(to.id)
   const only = selectedFiles.value.length === 1 ? list[0] : undefined
   const assignmentId = only ? openReviewers.value?.get(only.file_id)?.assignmentId : undefined
   if (only && assignmentId) void reassignSingle(assignmentId, only, to)
-  else void reassignSelected(to)
+  else void runBulk('reassign', to, list.map((f) => f.file_id))
 }
 
 const FILTERS: StatusFilter[] = ['all', ...STATUS_ORDER]
@@ -642,35 +570,33 @@ async function applyEvents() {
     await refreshAll()
     return
   }
-  const folders = touchedFolders(c)
-  const fileIds = c.files
-  /** folders.changed 带的文件夹（树要刷新）。 */
-  const treeFolders = c.structureFolders
-
   if (!canBrowse.value) {
     // 只有页头的计数（没有 files、scan 菜单）。
     void counts.refreshAll()
     return
   }
-  if (fileIds.size) images.invalidate(fileIds)
+  const cur = folder.value
+  const single = selectedFiles.value.length === 1 ? selectedFiles.value[0]! : null
+  const r = assignRefreshOf(c, {
+    folderId: cur?.id ?? null,
+    fileIds: files.value?.map((f) => f.file_id) ?? [],
+    detailFileId: single?.file_id ?? null,
+  })
+  if (r.invalidate.size) images.invalidate(r.invalidate)
   // 计数：文件夹结构变了（移动、删除文件夹）时丢掉可能过时的 parent 记录、整体刷新已加载的；否则沿路径刷新祖先。
-  if (treeFolders.size) {
+  if (r.structure) {
     counts.forgetUnloadedParents()
     void counts.refreshAll()
-  } else void counts.refreshForFolders(folders)
+  } else void counts.refreshForFolders(r.folders)
   void loadReviewers()
   void loadProblems()
   reassignRefresh.value++
 
-  const cur = folder.value
-  const listAffected =
-    !!cur && (folders.has(cur.id) || !!files.value?.some((f) => fileIds.has(f.file_id)))
-  if (treeFolders.size) void tree.refresh(treeFolders, listAffected ? cur?.id : null)
+  if (r.structure) void tree.refresh(r.treeFolders, r.list ? cur?.id : null)
   if (!cur) return
-  if (listAffected) void browser.reload()
+  if (r.list) void browser.reload()
   // 详情栏：事件带了 file_ids 时看有没有选中的那个文件；超过 500 个时只带 folder_ids，看当前文件夹。
-  const single = selectedFiles.value.length === 1 ? selectedFiles.value[0]! : null
-  if (single && (fileIds.has(single.file_id) || (fileIds.size === 0 && folders.has(cur.id)))) detailRefresh.value++
+  if (r.detail) detailRefresh.value++
 }
 
 /** 整体刷新：resync、断线重连之后（断开期间的事件不会补发）。 */

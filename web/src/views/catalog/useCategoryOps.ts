@@ -1,4 +1,4 @@
-// 归类页左栏归类树上的节点操作（M3-5，从 CatalogView 拆出来）：新建、修改（CategoryFormDialog）、右键菜单针对的节点、
+// 归类页左栏归类树上的节点操作（从 CatalogView 拆出来）：新建、修改（CategoryFormDialog）、右键菜单针对的节点、
 // 移动（CategoryPicker）、删除、按新模板重新生成档号。对话框的状态在这里，组件在页面的模板里。操作之后刷新树，
 // 再调 `afterChange`（页面重取件列表和打开的件：档号可能都变了）。
 
@@ -12,7 +12,7 @@ import type { PickedCategory } from '@/components/catalog/CategoryPicker.vue'
 import type { CategoryTreeState } from '@/composables/useCategoryTree'
 import { CATEGORY_TYPES, categoryTypeLabel } from '@/lib/catalog'
 
-import { categoryOpErrorText } from './catalog-errors'
+import { categoryOpErrorText } from '@/views/catalog/catalog-op-errors'
 
 /** 新建节点时默认的类型：上级的下一级（全宗 → 门类 → 年度 → 保管期限 → 机构 → 自定义）。 */
 function nextType(parent: ArchiveCategory | null): string {

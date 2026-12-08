@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 文件列表（M1-13；M17-5b 起一行一个文件，不要表头和状态图标）：文件名、大小，右边是进度条（上传中）或状态文字
+// 文件列表（一行一个文件，不要表头和状态图标）：文件名、大小，右边是进度条（上传中）或状态文字
 // （已入库灰字、失败红字和"重试"、等重试橙字）。
 // - 低 DPI（server 的 warnings 里有 low_dpi）橙字；没带封面的标"无封面"（悬停看原因）；
 // - 内容重复的写出已有文件的位置；server 自动改了名的写出入库后的名字；
@@ -18,7 +18,7 @@ import {
   missingCover,
   progressPercent,
   statusText,
-} from './status'
+} from '@/views/scan/queue-text'
 
 const props = defineProps<{
   rows: QueueItem[]

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 规格的一排小标签（M22-6，设计稿 doclite-compare-sidebar.html）：尺寸、dpi、色彩、格式 · 大小。dpi 低于 lowDpi 时那一个标橙色，
+// 规格的一排小标签（设计稿 doclite-compare-sidebar.html）：尺寸、dpi、色彩、格式 · 大小。dpi 低于 lowDpi 时那一个标橙色，
 // 后面写"不足"，悬停提示"分辨率不足（低于 n dpi）"。审核台详情栏、文件目录 ⓘ 详情栏用。
 // 截图脚本用的属性：data-testid=spec-chips；dpi 不足的那一个是 lowTestid（审核台 review-low-dpi）。
 import { computed } from 'vue'

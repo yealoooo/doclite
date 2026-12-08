@@ -27,8 +27,9 @@ import {
 } from '@/components/ui/table'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { formatDateTime } from '@/lib/format'
+import { latestOnly } from '@/lib/latest-only'
 import { manageUserBlock } from '@/lib/privilege'
-import { USER_STATUS } from '@/lib/status'
+import { USER_STATUS } from '@/lib/status-style'
 import { checkKeyword, MAX_KEYWORD_CHARS } from '@/lib/validate'
 import { useSessionStore } from '@/stores/session'
 
@@ -56,10 +57,10 @@ const totalPages = computed(() => (data.value ? Math.max(1, Math.ceil(data.value
 const keywordError = computed(() => checkKeyword(keyword.value))
 
 /** 只采用最后一次请求的结果（输入很快时，先发的请求可能后回来）。 */
-let listSeq = 0
+const listReq = latestOnly()
 
 async function loadUsers() {
-  const seq = ++listSeq
+  const isLatest = listReq.next()
   if (keywordError.value) {
     data.value = null
     listError.value = keywordError.value
@@ -69,7 +70,7 @@ async function loadUsers() {
   loading.value = true
   try {
     const result = await listUsers({ keyword: keyword.value.trim(), page: page.value, page_size: PAGE_SIZE })
-    if (seq !== listSeq) return
+    if (!isLatest()) return
     data.value = result
     listError.value = ''
     // 列表里有角色列表里没有的角色（别人刚建的）：重新拉角色，否则防提权预判会把它当成未知。
@@ -77,12 +78,12 @@ async function loadUsers() {
       void loadRoles()
     }
   } catch (err) {
-    if (seq !== listSeq) return
+    if (!isLatest()) return
     // 错误已由请求封装提示；不再显示和条件不符的旧结果。
     data.value = null
     listError.value = err instanceof Error ? err.message : String(err)
   } finally {
-    if (seq === listSeq) loading.value = false
+    if (isLatest()) loading.value = false
   }
 }
 

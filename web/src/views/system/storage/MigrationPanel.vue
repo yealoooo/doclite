@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 存储迁移（M7-2）：源存储卡片上最近一次迁移的进度和结果。
+// 存储迁移：源存储卡片上最近一次迁移的进度和结果。
 // - 排队中（失败过的显示"等待重试"和原因）；迁移中：进度条、已迁 / 总数 / 失败，可以取消；正在取消；
 // - 完成：已迁、失败（有失败时"查看失败清单"），源存储没有文件了就提示可以停用；失败：原因；已取消：迁了多少。
 // 截图脚本用的属性：data-testid=storage-migration（data-status、data-cancel-requested、data-migrated、data-total、

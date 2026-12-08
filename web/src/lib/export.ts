@@ -1,8 +1,8 @@
-// 导出页（M4-5）用的名称、颜色和小工具：任务状态、格式、预检的不就绪原因、交付后变更的原因、范围的显示，以及
+// 导出页用的名称、颜色和小工具：任务状态、格式、预检的不就绪原因、交付后变更的原因、范围的显示，以及
 // "新建导出"的地址约定（/catalog 的入口带着范围跳过来）。
 
 import type { ExportFormat, ExportTask } from '@/api/types'
-import { type StatusStyle, unknownStatus } from '@/lib/status'
+import { type StatusStyle, unknownStatus } from '@/lib/status-style'
 
 // ---------- 任务状态 ----------
 

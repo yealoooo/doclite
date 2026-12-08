@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 导出任务列表的一行（M4-5；M17-5 改成一行：左边范围和一行灰字"格式 · 件数 · 页数 · 时间"，右边进度或"下载"）。
+// 导出任务列表的一行（M17-5 改成一行：左边范围和一行灰字"格式 · 件数 · 页数 · 时间"，右边进度或"下载"）。
 // 点一行看明细；"交付后有 n 件变更"是行里可点的字；明细、交付后变更、按原来的范围重新导出、取消在行尾的"…"菜单里
 // （生成中、排队中的另有一个"取消"按钮）。发起人、"只导出审核通过的"、"按条目"在灰字的提示和"…"菜单的第一行。
 //
@@ -37,7 +37,7 @@ import {
   taskStatusOf,
 } from '@/lib/export'
 
-import type { ChangesEntry } from './useExportTasks'
+import type { ChangesEntry } from './useChangeCounts'
 
 const props = defineProps<{
   task: ExportTask
@@ -100,7 +100,7 @@ const changesState = computed(() => {
 
 /** 可以按原来的范围重新导出：过期了的、失败的、取消的。 */
 const canReexport = computed(() => expired.value || t.value.status === 'failed' || (t.value.status === 'canceled' && !t.value.cleaning_up))
-/** 补交的条目超过手选范围的上限（5000 件）：不能按条目重新导出，要在原任务里重新补交（审查第 1 轮）。 */
+/** 补交的条目超过手选范围的上限（5000 件）：不能按条目重新导出，要在原任务里重新补交。 */
 const tooManyToReexport = computed(() => t.value.scope_ids.length > MAX_SCOPE_IDS)
 
 const resubmitText = computed(() => `补交自${props.resubmitSource ? `「${props.resubmitSource}」` : '一个已完成的导出'}`)

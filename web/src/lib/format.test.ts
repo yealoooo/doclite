@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { formatClock, formatCount, formatDateTime, formatShortDateTime } from './format'
-import { batchTime } from './imagebatch'
+import { batchTime } from '@/lib/image-batch'
 
 // 本地时间构造（测试不依赖时区）。
 const at = (y: number, mo: number, d: number, h = 9, mi = 5, s = 7) => new Date(y, mo - 1, d, h, mi, s)

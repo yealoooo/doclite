@@ -1,4 +1,4 @@
-// 审计日志（M7-3，菜单 system.audit）：只读的列表和筛选栏的选项。
+// 审计日志（菜单 system.audit）：只读的列表和筛选栏的选项。
 
 import { type Handle, request } from './http'
 import type { AuditFilterOptions, AuditLogList } from './types'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 审核台图下方的操作区（M2-6；M17-4 改版，requirements 5.8"审核台"）：位置固定的两个按钮"驳回 R""通过 A"，点"驳回"
+// 审核台图下方的操作区（M17-4 改版，requirements 5.8"审核台"）：位置固定的两个按钮"驳回 R""通过 A"，点"驳回"
 // 在按钮上方弹出原因列表；不是待审时同一个位置显示状态（已通过 + 撤回通过、已驳回 + 原因、历史）。
 //
 // - 驳回原因只能从项目的原因列表（review-settings）里选（Q4）：内置的 8 个是代码，显示中文；项目自定义的原样显示。
@@ -35,7 +35,7 @@ const props = defineProps<{
   busy: boolean
   /** server 返回的驳回错误（400 invalid_input 等），显示在面板里。 */
   serverError: string | null
-  /** 这一行审的是哪一版（M12-3：通过后被修图、恢复过，审的不是当前版本）；不知道时 null。 */
+  /** 这一行审的是哪一版（通过后被修图、恢复过，审的不是当前版本）；不知道时 null。 */
   reviewedVersion?: number | null
   /** 这一行驳回时选的原因（已驳回的显示）；不知道时 null。 */
   rejectedReasons?: string[] | null

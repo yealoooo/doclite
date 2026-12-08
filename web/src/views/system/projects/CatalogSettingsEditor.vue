@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 项目编辑对话框的"著录项和档号"（M3-7，用户决定 Q1、Q2、Q5）：
+// 项目编辑对话框的"著录项和档号"（用户决定 Q1、Q2、Q5）：
 // - 档号模板：输入框、插入占位符的按钮、实时预览（按 design §2.5 的规则在前端拼，用示例编码，lib/catalog.ts）、
 //   用到的层级和分隔符；改模板后提示"已有条目的档号不会自动改"。
 // - 改模板时检查已有的归类编码里有没有新模板的分隔符（M3-1 遗留的存疑：编码只在新建、修改时按当时的模板校验，
@@ -36,6 +36,7 @@ import {
   SAMPLE_CODES,
   separatorsIn,
 } from '@/lib/catalog'
+import { latestOnly } from '@/lib/latest-only'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
 import { HANDLE_ALL } from '@/api/http'
@@ -98,7 +99,7 @@ interface CodeRow {
 const MAX_CODES = 2000
 const codes = ref<CodeRow[] | null>(null)
 const codesState = ref<'idle' | 'loading' | 'ready' | 'partial' | 'unavailable' | 'error'>('idle')
-let codesSeq = 0
+const codesReq = latestOnly()
 
 async function canReadCategories(): Promise<boolean> {
   if (!session.menuCodes.has('catalog')) return false
@@ -109,10 +110,10 @@ async function canReadCategories(): Promise<boolean> {
 }
 
 async function loadCodes() {
-  const my = ++codesSeq
+  const isLatest = codesReq.next()
   codesState.value = 'loading'
   const allowed = await canReadCategories()
-  if (my !== codesSeq) return
+  if (!isLatest()) return
   if (!allowed) {
     codesState.value = 'unavailable'
     return
@@ -128,7 +129,7 @@ async function loadCodes() {
       }
       const batch = queue.splice(0, 4)
       const lists = await Promise.all(batch.map((id) => listArchiveCategories(props.projectId, id, HANDLE_ALL)))
-      if (my !== codesSeq) return
+      if (!isLatest()) return
       for (const l of lists) {
         for (const c of l.items) {
           out.push({ code: c.category_code, name: c.category_name, type: c.category_type })
@@ -139,14 +140,14 @@ async function loadCodes() {
     codes.value = out
     codesState.value = partial ? 'partial' : 'ready'
   } catch {
-    if (my === codesSeq) codesState.value = 'error'
+    if (isLatest()) codesState.value = 'error'
   }
 }
 
-// 卸载（关掉对话框）后不再发请求：逐层取的循环每一批回来都核对 codesSeq（审查第 1 轮：原来卸载时不递增，
-// 关掉对话框后还在接着取）。对话框里切标签页不卸载编辑器（v-show），所以一个对话框里最多取一遍。
+// 卸载（关掉对话框）后不再发请求：逐层取的循环每一批回来都核对是不是最新的一次（卸载时作废，
+// 不然关掉对话框后还在接着取）。对话框里切标签页不卸载编辑器（v-show），所以一个对话框里最多取一遍。
 onBeforeUnmount(() => {
-  codesSeq++
+  codesReq.cancel()
 })
 
 // 第一次改模板（而且能解析）时取一次；同一个对话框里不重复取。

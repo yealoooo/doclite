@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 各版本的存储信息（M1-10 的快照历史，M22-6 改名；文件目录详情栏"技术信息"里的链接、右键菜单原来的"查看快照历史"M22-6 起改成"版本历史"、打开看原图的版本对比）：
+// 各版本的存储信息（原来的"快照历史"；文件目录详情栏"技术信息"里的链接、右键菜单原来的"查看快照历史"改成"版本历史"、打开看原图的版本对比）：
 // `GET /api/files/{fid}/snapshots`，按版本显示封面、类型、时间、创建人，以及规格和存储。
 // 快照只追加（硬性规则 2），最大的版本号就是当前版本。封面地址同样经 imageSrc() 取。
 import { LoaderCircleIcon } from '@lucide/vue'
@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/dialog'
 import { formatDateTime } from '@/lib/format'
 import { formatBytes, formatSpec, isLowDpi, snapshotLabel } from '@/lib/files'
+import { latestOnly } from '@/lib/latest-only'
 
 const props = defineProps<{
   fileId: string | null
@@ -28,23 +29,23 @@ const open = defineModel<boolean>('open', { required: true })
 const snapshots = ref<SnapshotItem[]>([])
 const loading = ref(false)
 const error = ref<string | null>(null)
-let seq = 0
+const historyReq = latestOnly()
 
 /** 新的版本在上面。 */
 const ordered = computed(() => [...snapshots.value].reverse())
 const latest = computed(() => snapshots.value[snapshots.value.length - 1]?.version_no)
 
 async function load(fileId: string) {
-  const my = ++seq
+  const isLatest = historyReq.next()
   loading.value = true
   error.value = null
   try {
     const res = await getFileSnapshots(fileId, HANDLE_ALL)
-    if (my === seq) snapshots.value = res.snapshots
+    if (isLatest()) snapshots.value = res.snapshots
   } catch (e) {
-    if (my === seq) error.value = errorMessage(e)
+    if (isLatest()) error.value = errorMessage(e)
   } finally {
-    if (my === seq) loading.value = false
+    if (isLatest()) loading.value = false
   }
 }
 

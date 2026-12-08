@@ -7,7 +7,7 @@
 //   沿 parent 链（来自接口的 parent_id 和 children）找到全部祖先，重新加载其中已加载过的；链不完整的
 //   （这个文件夹所在的那一层还没加载过）用 `GET /api/folders/{id}` 的祖先链补上（要 files 或 scan 菜单，
 //   `canLookup()` 为 false 时改为刷新全部已加载的）。
-// - 文件夹移动后 parent 关系会变（M2-5 审查第 1 轮）：一个文件夹的结果回来时，去掉"父文件夹是它、但已经不在它的
+// - 文件夹移动后 parent 关系会变：一个文件夹的结果回来时，去掉"父文件夹是它、但已经不在它的
 //   children 里"的记录；收到 `folders.changed` 时用 `forgetUnloadedParents()` 丢掉没加载过的文件夹的记录（它们的
 //   parent 只能从祖先链补，可能已经过时），下次按需重新查。
 // - `refreshSubtree(ids)`：除了祖先，还刷新这些文件夹下面已加载的文件夹（自己按文件夹操作之后）。
@@ -144,7 +144,7 @@ export function useFolderSummaries<C, S extends FolderSummaryShape<C>>(
   }
 
   /**
-   * 不再跟踪这些文件夹（看板收起时，M3-7 审查第 1 轮）：从"已加载"里去掉，丢掉它们自己的结果和直接放的计数，
+   * 不再跟踪这些文件夹（看板收起时）：从"已加载"里去掉，丢掉它们自己的结果和直接放的计数，
    * 在途的结果回来也不再采用；以后的 refreshAll、按路径刷新都不再取它们，要用时重新 load。子树计数（父文件夹的
    * children 也会给）和 parent 记录保留。根文件夹不受影响。审核分配页不调用它。
    */

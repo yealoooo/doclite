@@ -1,15 +1,15 @@
 <script setup lang="ts">
-// 原地的编辑器（requirements 5.12"编辑器""入口"，M17，Mockup doclite-image-review-redesign.html）：/files 的"修图…"、看原图的
+// 原地的编辑器（requirements 5.12"编辑器""入口"，Mockup doclite-image-review-redesign.html）：/files 的"修图…"、看原图的
 // "修图"、/scan 待重扫的"修图"、/review 的"修图"和键 E 进的都是它。不是弹窗：盖住所在页的内容区（挂到外壳的 #page-main 上），
 // 工具栏"取消 · 文件名 · 撤销 重做 · 原图 · 完成"，中间大图，右边操作栏（OpsPanel）。调用方 v-if 着用，只在客户端里、有能力
-// imageops 时进（入口先判断，lib/imageedit.ts 的 imageEditAvailable）。
+// imageops 时进（入口先判断，lib/image-edit-bridge.ts 的 imageEditAvailable）。
 //
 // - 打开看到的是这一页现在的样子；操作只记在"本次操作"里，点"完成"（Ctrl/⌘+S）才存成新版本（imageops_save，expectedVersionNo
 //   是打开时读到的版本号）。没有操作时"完成"等于取消。完成、取消后发 close，回到进来的地方。
 // - 409 conflict："这一页已经有新版本（vN），请重新打开再修"，什么都不存，要"重新打开"才能接着修；too_large 等照常提示。
 // - files 不止一页时（/files）工具栏有 ‹ ›：换一页接着修；有没保存的操作先确认放弃。离开页面（点别的菜单）同样先确认。
 // - 历史版本里恢复了旧版本也发 saved（kind: restore），留在编辑器里。
-// - 历史版本里的"对比"（M22-2）：盖住编辑器打开版本对比（VersionCompare，同审核台、看原图的），返回按钮
+// - 历史版本里的"对比"：盖住编辑器打开版本对比（VersionCompare，同审核台、看原图的），返回按钮
 //   "‹ 编辑器"（或 Esc）回到历史版本；对比开着时编辑器的键不管。
 // 截图脚本用的属性：data-testid=image-editor（data-file-id、data-version（打开时的版本号）、data-dirty、data-save：idle、saving、
 // conflict）；edit-cancel、edit-prev、edit-next、edit-title、edit-undo、edit-redo、edit-hold-original、edit-done、edit-progress、
@@ -28,7 +28,8 @@ import VersionCompare from '@/components/viewer/VersionCompare.vue'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { openOriginal } from '@/lib/original'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
-import { EDIT_PHASE_LABEL, type EditPhase, type EditTarget, editShellErrorText, saveOps } from '@/lib/imageedit'
+import { EDIT_PHASE_LABEL, type EditPhase, editShellErrorText, type EditTarget } from '@/lib/image-edit'
+import { saveOps } from '@/lib/image-edit-bridge'
 import { useImageInfoStore } from '@/stores/image-info'
 
 import EditCanvas from './EditCanvas.vue'
@@ -192,7 +193,7 @@ onBeforeRouteLeave(async () => {
   return confirmDiscard('放弃这次的操作？')
 })
 
-// ---------- 对比（M22-2） ----------
+// ---------- 对比 ----------
 
 const cmp = useSnapshotCompare({
   refetch: (fid) => getFileSnapshots(fid, HANDLE_ALL).then((r) => r.snapshots, () => null),

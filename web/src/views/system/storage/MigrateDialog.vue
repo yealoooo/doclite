@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 存储迁移（M7-2）："迁移到…"对话框：选目标存储（别的、可读写的、不是同一个位置、不在迁出的），说明迁移会做什么，
+// 存储迁移："迁移到…"对话框：选目标存储（别的、可读写的、不是同一个位置、不在迁出的），说明迁移会做什么，
 // 确认后 `POST …/{id}/migrate`。建不了（409、400）时在对话框里显示后端的说明，不弹提示。
 // 截图脚本用的属性：data-testid=migrate-dialog（data-source）、migrate-target（data-profile-name、data-selected）、
 // migrate-start、migrate-error。

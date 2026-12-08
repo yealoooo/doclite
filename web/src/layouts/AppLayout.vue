@@ -5,9 +5,9 @@
 //   待审数、待分配数（composables/useNavCounts.ts）；有任意 system.* 菜单时，下面显示"系统管理"入口。
 // - /system 下：侧栏换成 system.* 菜单，顶部提供"← 返回业务界面"。
 // - 侧栏底部：项目切换器（业务界面）、当前用户、设置（只在客户端里）、退出。
-// 侧栏能收起（M7-11）：收起是一条窄栏，只有菜单图标（悬停提示名字），项目切换器只显示项目编码，用户区只剩头像
+// 侧栏能收起：收起是一条窄栏，只有菜单图标（悬停提示名字），项目切换器只显示项目编码，用户区只剩头像
 // （点开是用户菜单）；顶部的按钮或 ⌘B / Ctrl+B 切换，按本机记住（composables/useSidebarCollapse.ts）。
-// 用户区的"设置"（M7-11，只在客户端里）：客户端的设置页 /settings，取代原来的"关于""本机图片缓存"两个对话框。
+// 用户区的"设置"（只在客户端里）：客户端的设置页 /settings，取代原来的"关于""本机图片缓存"两个对话框。
 import {
   ArrowLeftIcon,
   LogOutIcon,
@@ -30,9 +30,9 @@ import { SETTINGS_PATH } from '@/composables/useTraySettings'
 import { groupMenus, menuIcon, menuName } from '@/lib/menu-icons'
 import { useSessionStore } from '@/stores/session'
 import { useShellStore } from '@/stores/shell'
-// M1-13：托盘菜单"继续热文件夹"失败时（tray:error），在任何页面都弹出原因（只在壳里订阅）。
+// 托盘菜单"继续热文件夹"失败时（tray:error），在任何页面都弹出原因（只在壳里订阅）。
 import { useTrayErrors } from '@/composables/useTrayErrors'
-// M7-1：许可证提醒条（只给管理员）。
+// 许可证提醒条（只给管理员）。
 import LicenseBanner from '@/components/app/LicenseBanner.vue'
 
 const session = useSessionStore()
@@ -79,7 +79,7 @@ function logoutFromMenu() {
   void logout()
 }
 
-// M1-13：托盘的出错提示。
+// 托盘的出错提示。
 useTrayErrors()
 </script>
 
@@ -156,7 +156,7 @@ useTrayErrors()
         data-testid="nav-system"
       />
 
-      <!-- 底部：项目切换器（M1-5，当前项目在 stores/project.ts；没有业务菜单的用户不显示）和当前用户。
+      <!-- 底部：项目切换器（当前项目在 stores/project.ts；没有业务菜单的用户不显示）和当前用户。
            展开时用户一行是姓名和角色、设置（只在客户端里）、退出；收起时只有头像，点开是用户菜单。 -->
       <div class="flex shrink-0 flex-col gap-1 border-t border-sidebar-border pt-2">
         <ProjectSwitcher

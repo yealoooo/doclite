@@ -11,7 +11,7 @@ import type {
   StorageStatus,
 } from '@/api/types'
 
-import type { StatusStyle } from './status'
+import type { StatusStyle } from '@/lib/status-style'
 import { charCount } from './validate'
 
 export const STATUS_LABEL: Record<StorageStatus, string> = {
@@ -82,7 +82,7 @@ export function deleteBlock(p: StorageProfileItem): string | null {
   return null
 }
 
-// ---------- 存储迁移（M7-2） ----------
+// ---------- 存储迁移 ----------
 
 /** 迁移排队中或执行中。 */
 export function migrationActive(m: StorageMigration | null | undefined): m is StorageMigration {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 设置页的一组（M7-11）：标题行（图标、标题、说明、右侧操作）+ 内容。
+// 设置页的一组：标题行（图标、标题、说明、右侧操作）+ 内容。
 import type { Component } from 'vue'
 
 const props = defineProps<{

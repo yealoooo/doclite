@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 待重扫列表（M2-7；M17-5b 起是 /scan 页"待重扫"那一格的内容，壳和浏览器里都显示。切到"上传"时只是藏起来，
+// 待重扫列表（M2-7；是 /scan 页"待重扫"那一格的内容，壳和浏览器里都显示。切到"上传"时只是藏起来，
 // 数据和实时刷新照常，`total` 事件把总数报给页面，显示在切换上）。
 //
 // - 数据来自 `GET /api/projects/{pid}/rescans`（当前项目，按文件夹 path_code、sort_no 排序），`total` 做角标；
@@ -23,7 +23,8 @@ import FileCover from '@/components/files/FileCover.vue'
 import RescanDialog from '@/components/files/RescanDialog.vue'
 import { Button } from '@/components/ui/button'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
-import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
+import { type EditTarget } from '@/lib/image-edit'
+import { imageEditAvailable, imageEditUnavailableText } from '@/lib/image-edit-bridge'
 import { type RescanTarget, targetOfRescan, withinProject } from '@/lib/rescan'
 import { rejectReasonLabel } from '@/lib/reviews'
 import { useImageInfoStore } from '@/stores/image-info'

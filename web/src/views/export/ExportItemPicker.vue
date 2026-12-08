@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 导出范围选条目（M4-5）：左边归类树（CategoryTree，按需加载，和 CategoryPicker 同一套），右边选中节点里直接放的条目
+// 导出范围选条目：左边归类树（CategoryTree，按需加载，和 CategoryPicker 同一套），右边选中节点里直接放的条目
 // （按件号，每页 500，滚到底加载更多），勾选；换节点时已勾的保留，确认时一起加进导出范围。
 // 每次打开都重新加载（不和页面共用状态）。要 catalog 菜单（导出页只在有这个菜单时打开它）。
 //
@@ -20,6 +20,7 @@ import { useCategoryTree } from '@/composables/useCategoryTree'
 import { StatusBadge } from '@/components/ui/status-badge'
 import { itemStatusOf } from '@/lib/catalog'
 import { itemName } from '@/lib/export'
+import { latestOnly } from '@/lib/latest-only'
 
 export interface PickedItem {
   id: string
@@ -50,10 +51,10 @@ const listError = ref('')
 const picked = ref(new Map<string, PickedItem>())
 const chosenSet = computed(() => new Set(props.chosen))
 
-let openSeq = 0
+const treeReq = latestOnly()
 /** 打开时（和失败后重试）从头加载归类树。 */
 async function load() {
-  const my = ++openSeq
+  const isLatest = treeReq.next()
   treeState.value = 'loading'
   settled.value = false
   categoryId.value = null
@@ -62,11 +63,11 @@ async function load() {
   picked.value = new Map()
   try {
     const root = await tree.init(props.projectId)
-    if (my !== openSeq || !root) return
+    if (!isLatest() || !root) return
     treeState.value = 'ready'
     settled.value = true
   } catch {
-    if (my === openSeq) treeState.value = 'error'
+    if (isLatest()) treeState.value = 'error'
   }
 }
 watch(
@@ -77,21 +78,23 @@ watch(
   { immediate: true },
 )
 
-let listSeq = 0
+/** 条目列表：换节点时之前在途的作废（"加载更多"跟着发出时的那一次）。 */
+const listReq = latestOnly()
+let listIsCurrent = listReq.next()
 async function selectCategory(id: string) {
   categoryId.value = id
-  const my = ++listSeq
+  const isLatest = (listIsCurrent = listReq.next())
   items.value = []
   nextCursor.value = null
   listState.value = 'loading'
   try {
     const res = await listArchiveItems(id, { limit: 500 }, HANDLE_ALL)
-    if (my !== listSeq) return
+    if (!isLatest()) return
     items.value = res.items
     nextCursor.value = res.next_cursor
     listState.value = 'ready'
   } catch (e) {
-    if (my !== listSeq) return
+    if (!isLatest()) return
     listState.value = 'error'
     listError.value = errorMessage(e)
   }
@@ -101,10 +104,10 @@ async function loadMore() {
   const id = categoryId.value
   const cursor = nextCursor.value
   if (!id || !cursor) return
-  const my = listSeq
+  const isCurrent = listIsCurrent
   try {
     const res = await listArchiveItems(id, { limit: 500, cursor }, HANDLE_ALL)
-    if (my !== listSeq) return
+    if (!isCurrent()) return
     items.value = [...items.value, ...res.items]
     nextCursor.value = res.next_cursor
   } catch (e) {

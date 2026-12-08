@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 重命名文件（M1-12，F2）：`PATCH /api/folder-files/{id}`。只改 folder_files 的名字（硬性规则 3），
+// 重命名文件（F2）：`PATCH /api/folder-files/{id}`。只改 folder_files 的名字（硬性规则 3），
 // S3 对象、快照、审核、归类都不动。撞名返回 409 `conflict`（明确的改名操作不自动改名，design §1.7）。
 import { ref, watch } from 'vue'
 
@@ -19,7 +19,7 @@ import { Label } from '@/components/ui/label'
 import { checkEntryName, MAX_ENTRY_NAME_CHARS } from '@/lib/validate'
 import { HANDLE_ALL } from '@/api/http'
 
-import { opErrorText } from './op-errors'
+import { fileOpErrorText } from '@/views/files/file-op-errors'
 
 const open = defineModel<boolean>('open', { required: true })
 
@@ -62,7 +62,7 @@ async function submit() {
     emit('saved', saved)
     open.value = false
   } catch (e) {
-    error.value = opErrorText(e, { kind: 'file', name: name.value })
+    error.value = fileOpErrorText(e, { kind: 'file', name: name.value })
   } finally {
     saving.value = false
   }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 热文件夹的设置和开关（M1-13；M17-5b 起是 /scan 顶上的一条："监控这个文件夹 → 存到 · 监控中 · 暂停 / 开始"，
+// 热文件夹的设置和开关（M1-13；是 /scan 顶上的一条："监控这个文件夹 → 存到 · 监控中 · 暂停 / 开始"，
 // 点"监控这个文件夹""存到"那一块就是修改；下面一行灰字是原件位置、扫描参数建议、监控方式）。
 //
 // - 监控目录用系统对话框选（`hotfolder_pick_dir`，壳记住选中的目录，页面不能随便指定本机路径）；
@@ -8,7 +8,7 @@
 //   还没设置：两样都选好后，"开始监听"先保存再开始。
 // - 开始、暂停：`hotfolder_start`、`hotfolder_pause`（暂停 = 停止监控 + 不再开始热文件夹的项，正在传的传完）。
 // - 配置里的服务器和当前服务器不一样（换过服务器）：提示重新选目标文件夹，不能开始。
-// - M11-5：显示当前项目的扫描参数建议（项目设置里的；都没设时不显示），只是提示。
+// - 显示当前项目的扫描参数建议（项目设置里的；都没设时不显示），只是提示。
 import { ChevronRightIcon, LoaderCircleIcon } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
@@ -27,6 +27,7 @@ import {
   type QueueStatus,
 } from '@/lib/scan-queue'
 import { formatClock } from '@/lib/format'
+import { latestOnly } from '@/lib/latest-only'
 import { formatScanHint } from '@/lib/project'
 import { shellErrorMessage } from '@/lib/shell'
 import { useProjectStore } from '@/stores/project'
@@ -68,7 +69,7 @@ interface TargetInfo {
 /** null：还没加载；'missing'：已删除或进不去。 */
 const target = ref<TargetInfo | 'missing' | null>(null)
 const targetError = ref('')
-let targetSeq = 0
+const targetReq = latestOnly()
 
 function toTarget(f: FolderItem): TargetInfo {
   const names = [...f.ancestors.slice(1).map((a) => a.folder_name), ...(f.parent_id ? [f.folder_name] : [])]
@@ -82,7 +83,7 @@ function toTarget(f: FolderItem): TargetInfo {
 }
 
 async function loadTarget(id: string | null) {
-  const seq = ++targetSeq
+  const isLatest = targetReq.next()
   targetError.value = ''
   if (!id || otherServer.value) {
     target.value = null
@@ -90,9 +91,9 @@ async function loadTarget(id: string | null) {
   }
   try {
     const f = await getFolder(id, HANDLE_ALL)
-    if (seq === targetSeq) target.value = toTarget(f)
+    if (isLatest()) target.value = toTarget(f)
   } catch (e) {
-    if (seq !== targetSeq) return
+    if (!isLatest()) return
     target.value = 'missing'
     targetError.value =
       isApiError(e) && e.status === 404
@@ -133,7 +134,7 @@ const shownTarget = computed<{ projectName: string; path: string; remark: string
   return target.value && target.value !== 'missing' ? target.value : null
 })
 
-/** 扫描参数建议的文字（M11-5）：当前项目的；都没设时为空串。 */
+/** 扫描参数建议的文字：当前项目的；都没设时为空串。 */
 const scanHint = computed(() => formatScanHint(project.current?.scan_hint))
 
 const busy = ref<'' | 'dir' | 'target' | 'start' | 'pause'>('')

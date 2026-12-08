@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 条目详情的著录表单（M3-5，从 ItemDetail 拆出来）：题名和按 catalog-settings 的 item_fields 动态生成的各项（text，长的用
+// 条目详情的著录表单（从 ItemDetail 拆出来）：题名和按 catalog-settings 的 item_fields 动态生成的各项（text，长的用
 // 多行框；date；enum 下拉），旧值的提示，设置里已经删掉的著录项（只能保留或清空），收起（只留题名，记在 localStorage）。
 // 状态（表单值、错误、别人改成的值）都在 ItemDetail 里，这里只显示，改动都发事件（题名用 v-model:title）。
 import { ChevronDownIcon, ChevronUpIcon } from '@lucide/vue'

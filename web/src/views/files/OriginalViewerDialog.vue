@@ -1,14 +1,14 @@
 <script setup lang="ts">
-// /files 右键"查看原图"（M2-4，用户决定 Q11）：全屏层里用 ImageViewer 看原图。
+// /files 右键"查看原图"（用户决定 Q11）：全屏层里用 ImageViewer 看原图。
 // - 打开时看右键的那个文件；左右两个按钮在当前文件夹的文件之间切换（换图时上一张的请求一起取消）。
 // - 图片信息经 image-info store 取（batch，壳里因此记下来源）；当前这张和前后各一张一起取。
-// - 版本号大于 1 时工具栏有"版本历史"（M22-6 起的名字，原来叫"对比上一版"；CompareViewer，useSnapshotCompare）：两侧取自 snapshots
+// - 版本号大于 1 时工具栏有"版本历史"（的名字，原来叫"对比上一版"；CompareViewer，useSnapshotCompare）：两侧取自 snapshots
 //   接口；默认左边是最近一次被驳回的版本（文件日志里最近一条 reject 的 version_no，比当前小），没有驳回记录时取前一个版本；两侧的
 //   驳回原因也取自文件日志。角标是"v<n> · 类型"，当前版本加"· 当前"。
-// - comparePair（M22-6）：打开时直接进对比（文件目录详情栏的"版本历史 ›"传 'default'，"和当前对比"传那两版）。
+// - comparePair：打开时直接进对比（文件目录详情栏的"版本历史 ›"传 'default'，"和当前对比"传那两版）。
 // - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、版本历史、修图（editable 时，发 edit，调用方进编辑器）、
 //   下载原图。键盘只有 Esc 关闭（审核台的键位在 M2-6）。
-// - 版本对比（M22-2，在客户端里时）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置，在它上面一行选两版；
+// - 版本对比（在客户端里时）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置，在它上面一行选两版；
 //   V 在洋葱皮里切换），工具栏只留"退出对比"。
 import {
   ChevronLeftIcon,
@@ -25,18 +25,19 @@ import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRo
 import { computed, ref, watch } from 'vue'
 
 import { getFileLogs, getFileSnapshots } from '@/api/files'
-import type { FileEntry, FileLog, SnapshotItem } from '@/api/types'
-import CompareViewer, { type CompareSide, type CompareSideKey } from '@/components/viewer/CompareViewer.vue'
+import type { FileEntry, FileLog } from '@/api/types'
+import CompareViewer, { type CompareSideKey } from '@/components/viewer/CompareViewer.vue'
 import VersionCompare from '@/components/viewer/VersionCompare.vue'
 import ImageViewer, { type ViewerStatus, type ViewerView } from '@/components/viewer/ImageViewer.vue'
 import { staleInfo, viewerModeLabel, viewerStatusText } from '@/components/viewer/viewer-status'
 import ViewerToolbar from '@/components/viewer/ViewerToolbar.vue'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
-import { formatSpec, snapshotLabel } from '@/lib/files'
+import { formatSpec } from '@/lib/files'
 import { currentOriginalUrl, openOriginal } from '@/lib/original'
-import type { ViewerImageInfo } from '@/lib/viewer/load-original'
 import { useImageInfoStore } from '@/stores/image-info'
 import { HANDLE_ALL } from '@/api/http'
+
+import { neighbourIds, versionPair } from './version-pair'
 
 // 布尔型的 prop 不传时 Vue 按 false 处理，canReadLogs 的默认值要显式写成 true（M5-3：原来 /files 的对比一直不取日志，
 // 左侧只显示"上一版"、没有驳回原因）。
@@ -46,13 +47,13 @@ const props = withDefaults(defineProps<{
   /** 打开时看哪个文件。 */
   fileId: string | null
   /**
-   * 能读文件日志（files 菜单）：对比时用它找"上一轮"和驳回原因。默认 true（/files 本身要 files 菜单）；归类页（M3-6）
+   * 能读文件日志（files 菜单）：对比时用它找"上一轮"和驳回原因。默认 true（/files 本身要 files 菜单）；归类页
    * 没有 files 菜单的人传 false，不调 `/logs`（403 forbidden 会走全局处理、跳无权提示页），按前一版对比、不显示原因。
    */
   canReadLogs?: boolean
-  /** 工具栏上有"修图"（M12-3，/files）。 */
+  /** 工具栏上有"修图"（/files）。 */
   editable?: boolean
-  /** 打开时直接进对比（M22-6）：'default' 是默认的两版，给两个 snapshot_id 是这两版（左旧右新）。 */
+  /** 打开时直接进对比：'default' 是默认的两版，给两个 snapshot_id 是这两版（左旧右新）。 */
   comparePair?: readonly [string, string] | 'default' | null
 }>(), { canReadLogs: true, editable: false, comparePair: null })
 const open = defineModel<boolean>('open', { required: true })
@@ -93,10 +94,7 @@ watch(
   () => [open.value, currentId.value, index.value] as const,
   ([isOpen, id, i]) => {
     if (!isOpen || !id) return
-    const ids = [id]
-    if (i > 0) ids.push(props.files[i - 1]!.file_id)
-    if (i >= 0 && i < props.files.length - 1) ids.push(props.files[i + 1]!.file_id)
-    images.request(ids)
+    images.request(neighbourIds(props.files, id, i))
   },
   { immediate: true },
 )
@@ -136,15 +134,7 @@ const modeLabel = computed(() => viewerModeLabel(status.value))
 
 // ---------- 版本历史（对比） ----------
 
-function sideOf(s: SnapshotItem, label: string, logs: FileLog[]): CompareSide {
-  // 日志新的在前：同一个版本被驳回多次（撤回通过后再驳回）时取最近一次。
-  const r = logs.find((l) => l.action === 'reject' && l.detail.version_no === s.version_no)
-  const reasons = Array.isArray(r?.detail.reasons) ? (r.detail.reasons as unknown[]).map(String) : null
-  const comment = typeof r?.detail.comment === 'string' ? r.detail.comment : null
-  return { info: s as ViewerImageInfo, versionNo: s.version_no, label, rejectReasons: reasons, rejectComment: comment }
-}
-
-/** 打开对比：不给 pair 时左边是上一轮被驳回的版本（没有时前一版），右边是当前版本；给了是选的两版（M22-2）。 */
+/** 打开对比：不给 pair 时左边是上一轮被驳回的版本（没有时前一版），右边是当前版本；给了是选的两版（规则在 version-pair.ts）。 */
 function openCompare(pair?: [string, string]) {
   const fid = currentId.value
   if (!fid) return
@@ -160,22 +150,8 @@ function openCompare(pair?: [string, string]) {
           ),
     ])
     const list = snaps.snapshots
-    const cur = list[list.length - 1]
-    if (!cur || list.length < 2) return '这个文件只有一个版本，没有可以对比的'
-    // 角标："v<n> · 类型"，当前版本加"· 当前"（M22-6）。
-    const label = (s: SnapshotItem) => `${snapshotLabel(s)}${s.snapshot_id === cur.snapshot_id ? ' · 当前' : ''}`
-    if (pair) {
-      const l = list.find((s) => s.snapshot_id === pair[0])
-      const r = list.find((s) => s.snapshot_id === pair[1])
-      if (!l || !r) return '取不到选的版本，请重新打开对比'
-      return { fileId: fid, left: sideOf(l, label(l), logs), right: sideOf(r, label(r), logs), snapshots: list }
-    }
-    const lastReject = logs.find(
-      (l) => l.action === 'reject' && typeof l.detail.version_no === 'number' && l.detail.version_no < cur.version_no,
-    )
-    const prevNo = (lastReject?.detail.version_no as number | undefined) ?? cur.version_no - 1
-    const prev = list.find((s) => s.version_no === prevNo) ?? list[list.length - 2]!
-    return { fileId: fid, left: sideOf(prev, label(prev), logs), right: sideOf(cur, label(cur), logs), snapshots: list }
+    const sides = versionPair(list, logs, pair)
+    return typeof sides === 'string' ? sides : { fileId: fid, ...sides, snapshots: list }
   })
 }
 

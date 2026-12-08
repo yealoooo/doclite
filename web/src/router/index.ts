@@ -56,73 +56,73 @@ const router = createRouter({
           component: () => import('@/views/system/StorageView.vue'),
           meta: { requiresMenu: true },
         },
-        // M1-5：项目和项目授权。
+        // 项目和项目授权。
         {
           path: 'system/projects',
           component: () => import('@/views/system/ProjectsView.vue'),
           meta: { requiresMenu: true },
         },
-        // M1-10：文件目录（当前文件夹在 ?folder=<id>）。
+        // 文件目录（当前文件夹在 ?folder=<id>）。
         {
           path: 'files',
           component: () => import('@/views/files/FilesView.vue'),
           meta: { requiresMenu: true },
         },
-        // M1-13：扫描上传（热文件夹和上传队列只在壳里；浏览器里只提示"请在客户端中使用"）。
+        // 扫描上传（热文件夹和上传队列只在壳里；浏览器里只提示"请在客户端中使用"）。
         {
           path: 'scan',
           component: () => import('@/views/scan/ScanView.vue'),
           meta: { requiresMenu: true },
         },
-        // M2-5：审核分配（当前文件夹在 ?folder=<id>）。
+        // 审核分配（当前文件夹在 ?folder=<id>）。
         {
           path: 'review-assign',
           component: () => import('@/views/review-assign/ReviewAssignView.vue'),
           meta: { requiresMenu: true },
         },
-        // M2-6：审核工作台（范围缩到某个文件夹子树时在 ?folder=<id>）。
+        // 审核工作台（范围缩到某个文件夹子树时在 ?folder=<id>）。
         {
           path: 'review',
           component: () => import('@/views/review/ReviewView.vue'),
           meta: { requiresMenu: true },
         },
-        // M12-4：图像处理（按文件夹批量修图；只在客户端里。当前文件夹在 ?folder=<id>，从 /files 带过来的页在 history.state）。
+        // 图像处理（按文件夹批量修图；只在客户端里。当前文件夹在 ?folder=<id>，从 /files 带过来的页在 history.state）。
         {
           path: 'image',
           component: () => import('@/views/image/ImageView.vue'),
           meta: { requiresMenu: true },
         },
-        // M3-5：归类（归类树和条目著录；当前节点、条目在 ?category=<id>&item=<id>）。
+        // 归类（归类树和条目著录；当前节点、条目在 ?category=<id>&item=<id>）。
         {
           path: 'catalog',
           component: () => import('@/views/catalog/CatalogView.vue'),
           meta: { requiresMenu: true },
         },
-        // M3-7：项目看板（审核状态 × 归类状态的矩阵、KPI、文件夹进度表）。
+        // 项目看板（审核状态 × 归类状态的矩阵、KPI、文件夹进度表）。
         {
           path: 'dashboard',
           component: () => import('@/views/dashboard/DashboardView.vue'),
           meta: { requiresMenu: true },
         },
-        // M4-5：导出交付（任务列表、新建导出和预检、明细、交付后变更；带范围进来见 lib/export.ts 的地址约定）。
+        // 导出交付（任务列表、新建导出和预检、明细、交付后变更；带范围进来见 lib/export.ts 的地址约定）。
         {
           path: 'export',
           component: () => import('@/views/export/ExportView.vue'),
           meta: { requiresMenu: true },
         },
-        // M7-1：许可证（状态、install_id、导入）。
+        // 许可证（状态、install_id、导入）。
         {
           path: 'system/license',
           component: () => import('@/views/system/LicenseView.vue'),
           meta: { requiresMenu: true },
         },
-        // M7-3：审计日志（只读列表，按时间、操作人、项目、对象、操作筛选）。
+        // 审计日志（只读列表，按时间、操作人、项目、对象、操作筛选）。
         {
           path: 'system/audit',
           component: () => import('@/views/system/AuditView.vue'),
           meta: { requiresMenu: true },
         },
-        // M7-11：客户端的设置页（服务器、账号、本机存储、热文件夹、关于）。不是菜单，登录了就能进；只在客户端里有
+        // 客户端的设置页（服务器、账号、本机存储、热文件夹、关于）。不是菜单，登录了就能进；只在客户端里有
         // 入口，浏览器里打开只显示一句说明。
         {
           path: 'settings',

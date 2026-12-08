@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 画在图上的位置（M22-2，requirements 5.12"图上画什么"）：几步的框（加的、改的蓝色，去掉的橙色）、裁剪留下的部分（外面画斜线）、
+// 画在图上的位置（requirements 5.12"图上画什么"）：几步的框（加的、改的蓝色，去掉的橙色）、裁剪留下的部分（外面画斜线）、
 // 展平的网格点、差异的编号框（多了蓝、少了红）。形状的坐标是那一版全尺寸图上的像素，matrix 把它换到这一层的像素
 // （看图控件按视口算，编辑器按缩放和平移算）；都在屏幕坐标里画，线宽、点、编号的大小不随缩放变。只画、不接鼠标。
 // 截图脚本用的属性：data-testid=marks-layer（data-count）；mark-shape（data-kind、data-tone、data-emphasis）；diff-box（data-index、

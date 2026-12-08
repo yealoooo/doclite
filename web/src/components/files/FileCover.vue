@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 封面（M1-10）：按固定比例（A4 竖版）占位，图片按比例缩放居中。地址一律通过 imageSrc() 取。
+// 封面：按固定比例（A4 竖版）占位，图片按比例缩放居中。地址一律通过 imageSrc() 取。
 // 状态（data-cover-state，截图脚本用）：
 // - loading：图片信息还没取到；
 // - none：没有封面（cover_url 为 null），显示"无封面"占位；

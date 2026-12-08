@@ -1,4 +1,4 @@
-// 托盘菜单的"设置…"（M7-11）：壳显示主窗口并发 `tray:open-settings`，页面跳到设置页（没登录时路由守卫先带到登录页，
+// 托盘菜单的"设置…"：壳显示主窗口并发 `tray:open-settings`，页面跳到设置页（没登录时路由守卫先带到登录页，
 // 登录后回来）。在根组件（App.vue）里订阅，登录页上也收得到；客户端没有 settings 能力（比网页旧）时不订阅。
 
 import { onBeforeUnmount, onMounted } from 'vue'

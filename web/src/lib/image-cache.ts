@@ -1,4 +1,4 @@
-// 本机图片缓存（M1-11，design §4.5）的管理命令，只在 isShell() 时调用。Wails 壳的实现在 client/internal/imagecache（M6-3）。
+// 本机图片缓存（design §4.5）的管理命令，只在 isShell() 时调用。Wails 壳的实现在 client/internal/imagecache。
 //
 // - 图片本身不经过这里：页面照常用 `imageSrc()`（壳里是同源的取图地址），壳先查本机缓存，没有再用预签名 URL 下载。
 // - 缓存放在本机数据目录的 `image-cache/` 下，按 file_id、snapshot_id 存；默认上限 2 GB，超出后按最近访问淘汰。
@@ -19,7 +19,7 @@ export interface CacheCounters {
   rejected: number
   /** 其他失败（存储连不上、sha 不一致、读写文件出错）。 */
   errors: number
-  /** 完成的切块次数（M2-3；同一张图的并发请求只算一次）。 */
+  /** 完成的切块次数（同一张图的并发请求只算一次）。 */
   tilings: number
   /** 切块失败的次数。 */
   tiling_failures: number
@@ -31,7 +31,7 @@ export interface CacheProjectUsage {
   file_count: number
   cover_count: number
   original_count: number
-  /** 原图分块（一套算一项，M2-3）。 */
+  /** 原图分块（一套算一项）。 */
   tiles_count: number
 }
 
@@ -84,7 +84,7 @@ export interface PrepareTilesResult {
   message: string | null
 }
 
-/** 提前给一张图切块（M2-3）：页面看当前这张时给下一张切，马上返回。只在壳里调用；info 要来自 batch 或
+/** 提前给一张图切块：页面看当前这张时给下一张切，马上返回。只在壳里调用；info 要来自 batch 或
  * snapshots 接口（不在壳的来源记录里的 reject `invalid_request`）。 */
 export function prepareTiles(info: { file_id: string; snapshot_id: string }) {
   return invoke<PrepareTilesResult>('prepare_tiles', { fileId: info.file_id, snapshotId: info.snapshot_id })

@@ -1,11 +1,11 @@
 <script setup lang="ts">
-// 文件夹树（M1-10）：reka-ui 的 Tree，按需加载子文件夹。文件目录页的左侧树和 FolderPicker 共用。
+// 文件夹树：reka-ui 的 Tree，按需加载子文件夹。文件目录页的左侧树和 FolderPicker 共用。
 // - 状态在 `useFolderTree()`（每个使用方一个实例）；
 // - 点一行：选中（`select` 事件），没展开的顺便展开；点前面的箭头只展开、收起，不选中；
 // - 双击一行：`activate` 事件（例如 FolderPicker 用来直接确认）；双击箭头、双击禁用的行不发；
 // - 键盘：上下移动，左右收起、展开，Enter / 空格选中（reka-ui 自带）；
 // - `isDisabled`：不能选的文件夹（例如移动文件夹时，它自己和它的子树），显示为灰色。
-// - 插槽 `suffix`（`{folder, selected}`）：行尾的附加信息，例如审核分配页的待分配计数（M2-5）。
+// - 插槽 `suffix`（`{folder, selected}`）：行尾的附加信息，例如审核分配页的待分配计数。
 import { ChevronRightIcon, LoaderCircleIcon } from '@lucide/vue'
 import FolderGlyph from '@/components/files/FolderGlyph.vue'
 import { TreeItem, TreeRoot } from 'reka-ui'
@@ -129,7 +129,7 @@ function onToggle(ev: CustomEvent<TreeEventDetail>) {
       >
         {{ item.value.folder_name }}
       </span>
-      <!-- 行尾的附加信息（M2-5：审核分配页的待分配计数）。 -->
+      <!-- 行尾的附加信息（审核分配页的待分配计数）。 -->
       <slot name="suffix" :folder="item.value" :selected="item.value.id === props.selectedId" />
     </TreeItem>
   </TreeRoot>

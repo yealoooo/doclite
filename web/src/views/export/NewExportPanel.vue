@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 新建导出（M4-5；M17-5 起是从工具栏落下的面板）：选范围 → 选格式和选项 → 预检 → 显示结果 → 建任务。
-// 页面用 v-if 和 key 控制它在不在，面板关掉（取消、点外面、Esc）就 emit close。
+// 新建导出（从工具栏落下的面板）：选范围 → 选格式和选项 → 预检 → 显示结果 → 建任务。规则在 new-export-rules.ts，
+// 预检的时机在 usePrecheck.ts。页面用 v-if 和 key 控制它在不在，面板关掉（取消、点外面、Esc）就 emit close。
 //
 // - **范围**（硬性规则 6：只能从归类树选节点或条目）：
 //   - 归类节点：CategoryPicker 选（可以选"顶层"＝整个项目），可以加几个；
@@ -19,35 +19,33 @@
 //   （建任务之前别人改了数据）；其他错误在按钮上方显示。
 import { LoaderCircleIcon, RefreshCwIcon, XIcon } from '@lucide/vue'
 import { useDocumentVisibility } from '@vueuse/core'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, ref } from 'vue'
 
 import { probeArchiveItem } from '@/api/catalog'
-import { createExportTask, MAX_SCOPE_IDS, precheckExport } from '@/api/export'
+import { createExportTask, precheckExport } from '@/api/export'
 import { ApiError, errorMessage, HANDLE_ALL, isApiError } from '@/api/http'
-import type { ExportFormat, ExportNotReadyItem, ExportPrecheck, ExportPrecheckBody, ExportTask } from '@/api/types'
+import type { ExportFormat, ExportTask } from '@/api/types'
 import CategoryPicker, { type PickedCategory } from '@/components/catalog/CategoryPicker.vue'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useCategoryTree } from '@/composables/useCategoryTree'
-import {
-  FORMAT_OPTIONS,
-  itemName,
-  NOT_READY_LABEL,
-  NOT_READY_ORDER,
-  type NewExportDraft,
-} from '@/lib/export'
-import { reviewStatusOf } from '@/lib/files'
+import { FORMAT_OPTIONS, itemName, type NewExportDraft } from '@/lib/export'
+import { latestOnly } from '@/lib/latest-only'
 
 import ExportItemPicker, { type PickedItem } from './ExportItemPicker.vue'
-
-export interface ScopeEntry {
-  id: string
-  /** 节点：从顶层起的名称路径（根节点是"整个项目"）；条目：档号或"第 n 件"。还没取到时为 null。 */
-  label: string | null
-  /** 条目的题名和所在节点。 */
-  sub?: string
-}
+import {
+  addItems,
+  looksLikePrecheck,
+  manualScopeFrom,
+  precheckBody,
+  reasonSummary as summarizeReasons,
+  type ScopeEntry,
+  shortIssue,
+  submitState,
+  withPlaceholders,
+} from './new-export-rules'
+import { usePrecheck } from './usePrecheck'
 
 const props = defineProps<{
   projectId: string
@@ -82,55 +80,44 @@ const creating = ref(false)
 const createError = ref('')
 /** 范围的提示（补交改手选时截断到 5000 件）。 */
 const scopeNotice = ref('')
+/** 组件还在（卸载后建任务的响应不再 emit）。 */
+let alive = true
 
 const entries = computed(() => (mode.value === 'item' ? items.value : categories.value))
 
-const body = computed<ExportPrecheckBody | null>(() => {
-  if (mode.value === 'resubmit') {
-    return resubmitOf.value ? { resubmit_of: resubmitOf.value, export_format: format.value, only_approved: onlyApproved.value } : null
-  }
-  const ids = entries.value.map((e) => e.id)
-  if (!ids.length) return null
-  return { scope_type: mode.value, scope_ids: ids, export_format: format.value, only_approved: onlyApproved.value }
-})
-const bodyKey = computed(() => (body.value ? JSON.stringify(body.value) : ''))
+const body = computed(() =>
+  precheckBody({ mode: mode.value, resubmitOf: resubmitOf.value, entries: entries.value, format: format.value, onlyApproved: onlyApproved.value }),
+)
 
 // ---------- 名称（地址栏、重新导出带进来的范围） ----------
 
 const tree = useCategoryTree()
-let alive = true
-let labelSeq = 0
-/** 逐个取名称最多取这么多个（每个一两次请求）；更多的只显示 id 的前几位，预检照常按全部的 id。 */
-const MAX_LABEL_LOOKUPS = 30
-
-function placeholder(list: ScopeEntry[], what: string): ScopeEntry[] {
-  return list.map((e, i) => (e.label === null && (i >= MAX_LABEL_LOOKUPS || !props.canPickScope) ? { ...e, label: `${what} ${e.id.slice(0, 8)}…` } : e))
-}
+const labelReq = latestOnly()
 
 async function resolveLabels() {
-  const my = ++labelSeq
+  const isLatest = labelReq.next()
   if (mode.value === 'category') {
-    categories.value = placeholder(categories.value, '归类节点')
+    categories.value = withPlaceholders(categories.value, '归类节点', props.canPickScope)
     const todo = categories.value.filter((e) => e.label === null)
     if (!todo.length) return
     try {
       const root = await tree.init(props.projectId)
-      if (!root || my !== labelSeq || !alive) return
+      if (!root || !isLatest()) return
       for (const e of todo) {
         const node = e.id === root.id ? root : await tree.reveal(e.id).catch(() => null)
-        if (my !== labelSeq || !alive) return
+        if (!isLatest()) return
         const label = !node ? '（不存在或已删除）' : node.id === root.id ? '整个项目（全部）' : tree.pathText(node.id)
         categories.value = categories.value.map((x) => (x.id === e.id ? { ...x, label } : x))
         if (!node) missing.value = new Set([...missing.value, e.id])
       }
     } catch {
       // 取不到名称不影响预检和导出：显示 id 的前几位。
-      if (my === labelSeq && alive) {
+      if (isLatest()) {
         categories.value = categories.value.map((e) => (e.label === null ? { ...e, label: `归类节点 ${e.id.slice(0, 8)}…` } : e))
       }
     }
   } else if (mode.value === 'item') {
-    items.value = placeholder(items.value, '条目')
+    items.value = withPlaceholders(items.value, '条目', props.canPickScope)
     const todo = items.value.filter((e) => e.label === null)
     for (const e of todo) {
       let label = '（不存在或已删除）'
@@ -144,7 +131,7 @@ async function resolveLabels() {
       } catch {
         // 不存在、进不了：当作没有这个条目，预检会报 404。
       }
-      if (my !== labelSeq || !alive) return
+      if (!isLatest()) return
       items.value = items.value.map((x) => (x.id === e.id ? { ...x, label, sub } : x))
     }
   }
@@ -169,9 +156,7 @@ function onPickCategory(t: PickedCategory) {
 }
 
 function onPickItems(picked: PickedItem[]) {
-  const have = new Set(items.value.map((e) => e.id))
-  const add = picked.filter((p) => !have.has(p.id)).map((p) => ({ id: p.id, label: p.label, sub: p.sub }))
-  items.value = [...items.value, ...add].slice(0, MAX_SCOPE_IDS)
+  items.value = addItems(items.value, picked)
 }
 
 function removeEntry(id: string) {
@@ -193,79 +178,37 @@ function removeMissing() {
 
 /** 补交改为手选范围：用预检算出来的条目（有的话）作为起点。 */
 function toManual() {
-  const ids = precheck.value?.resubmit_of ? precheck.value.scope_ids : []
+  const m = manualScopeFrom(precheck.value)
   mode.value = 'item'
   resubmitOf.value = null
-  items.value = ids.slice(0, MAX_SCOPE_IDS).map((id) => ({ id, label: null }))
-  scopeNotice.value =
-    ids.length > MAX_SCOPE_IDS
-      ? `补交的条目有 ${ids.length.toLocaleString()} 件，手选范围最多 ${MAX_SCOPE_IDS.toLocaleString()} 件，只带上了前 ${MAX_SCOPE_IDS.toLocaleString()} 件；全部补交请关掉面板，在原任务的交付后变更里点"只补交有变更的"。`
-      : ''
+  items.value = m.items
+  scopeNotice.value = m.notice
   void resolveLabels()
 }
 
 // ---------- 预检 ----------
 
-const precheck = ref<ExportPrecheck | null>(null)
-/** 预检结果对应的输入（和 bodyKey 不一样说明输入变了，要重新预检）。 */
-const precheckKey = ref('')
-const precheckState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-const precheckError = ref('')
-let precheckSeq = 0
-let precheckTimer: ReturnType<typeof setTimeout> | null = null
-/** 上一次发出预检的时间（事件触发的重跑按它限流）。 */
-let lastPrecheckAt = 0
-/** 静默重跑在路上（结果照常显示）。 */
-const refreshing = ref(false)
-/** 静默重跑失败的说明（结果保留）。 */
-const refreshError = ref('')
+const visibility = useDocumentVisibility()
+const pre = usePrecheck({
+  body: () => body.value,
+  fetch: (b) => precheckExport(props.projectId, b, HANDLE_ALL),
+  pageVisible: () => visibility.value !== 'hidden',
+  refreshToken: () => props.refreshToken,
+  onInputChange: () => (createError.value = ''),
+  onSuccess: () => (missing.value = new Set()),
+  errorText: precheckErrorText,
+})
+const {
+  bodyKey,
+  precheck,
+  state: precheckState,
+  error: precheckError,
+  refreshing,
+  refreshError,
+  fresh,
+  run: runPrecheck,
+} = pre
 const showAll = ref(false)
-
-/**
- * 跑一次预检。`quiet`：只是项目里有了变化、输入没变的重跑（审查第 1 轮）：期间保留上一次的结果，"开始导出"照常可用、
- * 结果区不闪；失败也保留上一次的结果，只在旁边标一句。输入变了的（或者还没有能用的结果时）照常跑。
- */
-async function runPrecheck(opts: { quiet?: boolean } = {}) {
-  precheckTimer = null
-  lastPrecheckAt = Date.now()
-  eventDirty = false
-  const b = body.value
-  const key = bodyKey.value
-  const my = ++precheckSeq
-  if (!b) {
-    precheck.value = null
-    precheckKey.value = ''
-    precheckState.value = 'idle'
-    return
-  }
-  const quiet = !!opts.quiet && fresh.value
-  if (quiet) refreshing.value = true
-  else {
-    precheckState.value = 'loading'
-    precheckError.value = ''
-  }
-  refreshError.value = ''
-  try {
-    const res = await precheckExport(props.projectId, b, HANDLE_ALL)
-    if (my !== precheckSeq || !alive) return
-    precheck.value = res
-    precheckKey.value = key
-    precheckState.value = 'ready'
-    missing.value = new Set()
-  } catch (e) {
-    if (my !== precheckSeq || !alive) return
-    if (quiet) {
-      refreshError.value = errorMessage(e)
-      return
-    }
-    precheckState.value = 'error'
-    precheckError.value = precheckErrorText(e)
-    precheck.value = null
-    precheckKey.value = ''
-  } finally {
-    if (my === precheckSeq) refreshing.value = false
-  }
-}
 
 function precheckErrorText(e: unknown): string {
   if (isApiError(e, 'not_found')) {
@@ -279,71 +222,7 @@ function precheckErrorText(e: unknown): string {
   return errorMessage(e)
 }
 
-function schedulePrecheck(delay = 250) {
-  if (precheckTimer) clearTimeout(precheckTimer)
-  precheckTimer = setTimeout(() => void runPrecheck(), delay)
-}
-
-watch(bodyKey, () => {
-  createError.value = ''
-  schedulePrecheck()
-}, { immediate: true })
-
-// 项目里的审核、挂接、著录变了：预检结果可能过时，静默重跑一次（只在已经有结果时；审查第 1 轮）。事件很密时两次之间
-// 至少隔 20 秒；标签页在后台时不跑，回到前台时补跑一次。建任务时数据又变了的，server 409 带回最新的预检。
-const EVENT_PRECHECK_MIN_INTERVAL_MS = 20_000
-let eventTimer: ReturnType<typeof setTimeout> | null = null
-/** 上次预检之后项目里有了变化。 */
-let eventDirty = false
-const visibility = useDocumentVisibility()
-const pageVisible = computed(() => visibility.value !== 'hidden')
-
-function scheduleEventPrecheck() {
-  if (eventTimer || !eventDirty || !pageVisible.value) return
-  const wait = Math.max(300, lastPrecheckAt + EVENT_PRECHECK_MIN_INTERVAL_MS - Date.now())
-  eventTimer = setTimeout(() => {
-    eventTimer = null
-    if (!eventDirty || !pageVisible.value) return
-    if (precheckState.value === 'ready' || precheckState.value === 'error') void runPrecheck({ quiet: true })
-  }, wait)
-}
-
-watch(
-  () => props.refreshToken,
-  () => {
-    eventDirty = true
-    scheduleEventPrecheck()
-  },
-)
-
-watch(pageVisible, (v) => {
-  if (eventTimer) clearTimeout(eventTimer)
-  eventTimer = null
-  if (!v || !eventDirty) return
-  // 回到前台：后台期间有过变化，补跑一次（不受 20 秒限制）。
-  if (precheckState.value === 'ready' || precheckState.value === 'error') void runPrecheck({ quiet: true })
-})
-
-const fresh = computed(() => precheckState.value === 'ready' && !!precheck.value && precheckKey.value === bodyKey.value)
-
-const reasonSummary = computed(() => {
-  const p = precheck.value
-  if (!p) return []
-  return NOT_READY_ORDER.filter((k) => p.reason_counts[k] > 0).map((k) => ({ code: k, text: `${p.reason_counts[k]} 件${NOT_READY_LABEL[k]}` }))
-})
-
-/** 一件的问题写成一行（Mockup 的"0012 第 3 页：待审 · 第 5 页：驳回"）。 */
-function shortIssue(it: ExportNotReadyItem): string {
-  const parts = it.reasons.map((r) => {
-    if (r.code === 'pages_not_approved' && r.pages?.length) {
-      const shown = r.pages.slice(0, 5).map((p) => `第 ${p.page_no} 页：${reviewStatusOf(p.review_status).label}`)
-      const more = (r.count ?? 0) > shown.length ? ` 等 ${r.count} 页` : ''
-      return shown.join(' · ') + more
-    }
-    return NOT_READY_LABEL[r.code] ?? r.message
-  })
-  return parts.join(' · ')
-}
+const reasonSummary = computed(() => summarizeReasons(precheck.value))
 
 const shownIssues = computed(() => {
   const list = precheck.value?.not_ready ?? []
@@ -352,19 +231,7 @@ const shownIssues = computed(() => {
 
 // ---------- 建任务 ----------
 
-const submit = computed(() => {
-  const p = precheck.value
-  if (!fresh.value || !p) return { label: precheckState.value === 'loading' ? '正在预检…' : '导出', disabled: true, onlyReady: false }
-  if (p.item_count === 0) return { label: '范围里没有条目', disabled: true, onlyReady: false }
-  if (p.ready_item_count === 0) return { label: '没有可以导出的条目', disabled: true, onlyReady: false }
-  if (p.page_limit_exceeded) return { label: '超过单个任务的页数上限', disabled: true, onlyReady: false }
-  if (p.not_ready_count > 0) return { label: `只导出就绪的 ${p.ready_item_count.toLocaleString()} 件`, disabled: false, onlyReady: true }
-  return { label: `导出 ${p.ready_item_count.toLocaleString()} 件 · ${p.ready_page_count.toLocaleString()} 页`, disabled: false, onlyReady: false }
-})
-
-function looksLikePrecheck(d: unknown): d is ExportPrecheck {
-  return !!d && typeof d === 'object' && 'ready_item_count' in d && 'not_ready' in d
-}
+const submit = computed(() => submitState(precheck.value, fresh.value, precheckState.value === 'loading'))
 
 async function create() {
   const b = body.value
@@ -380,11 +247,7 @@ async function create() {
     if (!alive) return
     if (e instanceof ApiError && e.code === 'invalid_state' && looksLikePrecheck(e.details)) {
       // 建任务之前数据变了：用 details（同预检）更新结果，让用户看到现在的情况再决定。
-      if (key === bodyKey.value) {
-        precheck.value = e.details
-        precheckKey.value = key
-        precheckState.value = 'ready'
-      }
+      pre.accept(e.details, key)
       createError.value = `没有建任务：${e.message}`
     } else {
       createError.value = `没有建任务：${errorMessage(e)}`
@@ -396,11 +259,7 @@ async function create() {
 
 onBeforeUnmount(() => {
   alive = false
-  precheckSeq++
-  labelSeq++
-  if (precheckTimer) clearTimeout(precheckTimer)
-  if (eventTimer) clearTimeout(eventTimer)
-  eventTimer = null
+  labelReq.cancel()
 })
 
 const realFormats = FORMAT_OPTIONS.filter((f) => !f.future)

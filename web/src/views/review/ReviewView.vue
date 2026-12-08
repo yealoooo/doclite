@@ -1,10 +1,10 @@
 <script setup lang="ts">
-// 审核台 /review（M2-6；M17-4 改版，requirements 5.8"审核台"、Mockup doclite-image-review-redesign.html；菜单码 review）。
+// 审核台 /review（M17-4 改版，requirements 5.8"审核台"、Mockup doclite-image-review-redesign.html；菜单码 review）。
 // 审核员只做一件事：看图 → 通过 / 驳回 → 下一张。
 //
 // 布局：
 // - 中间是图，占满（M2-4 的 ImageViewer；按 C 换成 CompareViewer：左边是上一轮被驳回的版本，标出原因）。客户端里看当前
-//   这张时给下一张提前切块（prepareTiles，M2-3）。图上方的小条只放状态：第 2 轮起"上次驳回 <原因>"和"对比"、"DPI 不足（n）"、
+//   这张时给下一张提前切块（prepareTiles）。图上方的小条只放状态：第 2 轮起"上次驳回 <原因>"和"对比"、"DPI 不足（n）"、
 //   "只看了封面"、不能审的原因、对比时的"并排 / 切换 / 退出对比"。
 // - 图正下方（位置不变）："驳回 R""通过 A"；点"驳回"在按钮上方弹出原因列表；不是待审时同一个位置显示状态（ReviewActions）。
 // - 最下面一排缩略图（ReviewStrip）：当前范围里分给我的页（`GET /api/me/reviews`，useMyReviews，不带状态筛选），按原来的
@@ -18,7 +18,7 @@
 //   "通过选中的"（Q9：最多 500 个，确认框写明个数）。
 // is_current 为 false 的页（后来被撤回或改派，只是历史）只显示状态、不给撤回。
 //
-// 修图（requirements 5.12"入口"，M17）：工具栏"修图"和键 E 原地进入编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、
+// 修图（requirements 5.12"入口"）：工具栏"修图"和键 E 原地进入编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、
 // 有能力 imageops 时，否则提示"请在客户端中使用 / 请升级客户端"）；完成、取消后回到这一页，出了新版本（完成、恢复旧版本）时
 // 这里重取图片信息、版本和审核记录，看的是新版本，可以直接按 A。编辑器开着时这一页的键盘不管。工具栏原来的 ⟲ ⟳ 只转视图、不保存，不变。
 // 批量通过带上每页看到的版本（snapshot_ids，M12-1：图片信息里的当前版本，没取过的先取）；409 conflict（有页刚有了新版本）
@@ -34,7 +34,7 @@
 // 审的必须是看到的那一版（验收第 1 轮，用户决定；design §4.4）：原图和封面都没显示出来时不能审；原图加载失败、
 // 只显示了封面时先确认再审；原图太大或看不了、只显示了封面时可以审，画面上醒目标出"只看了封面"；对比时右边不是
 // 当前版本、同位切换正在看左边（上一轮）时不能审（并排时第一次按 V 直接显示左边）。见下面的 seen、canAct。
-// 版本对比（M22-2，在客户端里时，cmp.rich）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置），
+// 版本对比（在客户端里时，cmp.rich）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置），
 // 当前版在两边之一就能审（不在时照旧不能审）；在滑动、洋葱皮、差异里按通过（A 或按钮）先切回并排、提示"再按一次 A"，不提交；V 交给它
 // （洋葱皮里两版之间切换）。已修图的页（edited）图上方的小条写"修过 比上一版：<几步>"（imageops_history，按版本记住）和"对比"。
 //
@@ -70,19 +70,17 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowReactive, w
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
-import { batchFiles, getFileSnapshots } from '@/api/files'
 import { getFolder } from '@/api/folders'
-import { errorMessage, HANDLE_ALL, isApiError, toastOpError } from '@/api/http'
+import { errorMessage, HANDLE_ALL, isApiError, isClientError, toastOpError } from '@/api/http'
 import {
   approveMany,
-  getFileReviews,
   getReviewSettings,
   listMyReviews,
   MAX_APPROVE_FILE_IDS,
   reopenFile,
   submitReview,
 } from '@/api/reviews'
-import type { FileReviews, MyReviewFolder, MyReviewItem, ProjectEvent, ReviewSettings, SnapshotItem } from '@/api/types'
+import type { MyReviewFolder, MyReviewItem, ProjectEvent, ReviewSettings, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import ImageEditor from '@/components/imageedit/ImageEditor.vue'
 import { Button } from '@/components/ui/button'
@@ -106,9 +104,10 @@ import { collectEvents, RESYNC } from '@/lib/project-events'
 import { useSelection } from '@/composables/useSelection'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { shellImages } from '@/lib/client'
-import { cachedHistory, stepsSummary } from '@/lib/compare'
+import { cachedHistory } from '@/lib/compare-bridge'
 import { isEdited, snapshotLabel } from '@/lib/files'
-import { type EditTarget, imageEditAvailable, imageEditUnavailableText } from '@/lib/imageedit'
+import { type EditTarget } from '@/lib/image-edit'
+import { imageEditAvailable, imageEditUnavailableText } from '@/lib/image-edit-bridge'
 import { prepareTiles } from '@/lib/image-cache'
 import { currentOriginalUrl, openOriginal, urlFresh } from '@/lib/original'
 import { rejectReasonsText } from '@/lib/reject-reasons'
@@ -121,9 +120,16 @@ import ReviewActions from './ReviewActions.vue'
 import ReviewBatch from './ReviewBatch.vue'
 import ReviewDetail from './ReviewDetail.vue'
 import ReviewStrip from './ReviewStrip.vue'
+import { applyReviewEvents } from './review-events'
 import { defaultComparePair, previousRejection, rejectionForSnapshot } from './review-file'
-import { actionHint as gateHint, canAct as gateCanAct, type CompareState, compareNotSide as notSide, type GateInput, nextPendingAfter as nextPending, seenOf } from './review-gate'
-import { REFRESH_FILES_MAX, useMyReviews } from './useMyReviews'
+import { actionHint as gateHint, canAct as gateCanAct, type CompareState, compareNotSide as notSide, type GateInput, seenOf } from './review-gate'
+import { batchFailure, reopenErrorText, reviewFailure, seenSnapshots } from './review-ops'
+import { useCoverConfirm } from './useCoverConfirm'
+import { useEditedSteps } from './useEditedSteps'
+import { useMyReviews } from './useMyReviews'
+import { usePrepareNext } from './usePrepareNext'
+import { useReviewCurrent } from './useReviewCurrent'
+import { DETAIL_SETTLE_MS, useReviewDetail } from './useReviewDetail'
 import { useReviewKeys } from './useReviewKeys'
 
 const project = useProjectStore()
@@ -137,9 +143,11 @@ const router = useRouter()
 const folderScope = computed(() => (typeof route.query.folder === 'string' && route.query.folder ? route.query.folder : null))
 /**
  * 刚在切换器里换了项目、地址栏里还是原来项目的文件夹（正在 router.replace 清掉）：这期间范围按整个项目算，免得拿
- * 新项目配旧文件夹去取，得到 404 和"文件夹不在当前项目里"的提示（审查第 1 轮）。
+ * 新项目配旧文件夹去取，得到 404 和"文件夹不在当前项目里"的提示。
  */
 const switchingProject = ref(false)
+/** 正在看的文件。 */
+const currentId = ref<string | null>(null)
 
 const list = useMyReviews(
   () =>
@@ -156,8 +164,6 @@ const list = useMyReviews(
   () => currentId.value,
 )
 
-/** 换了范围之后的第一批数据：当前文件不在里面时选第一个待审的（而不是"原来位置上的那个"）。 */
-let pickFresh = true
 let lastProjectId: string | null = null
 
 // 范围里的文件夹不在这个项目里或已删除（404），或者地址栏里的 id 本身不对（400 invalid_input，验收第 1 轮）：
@@ -230,125 +236,21 @@ function scopeTo(folderId: string | null) {
   void router.push({ query: folderId ? { folder: folderId } : {} })
 }
 
-// ---------- 当前文件 ----------
+// ---------- 当前文件（选哪张、翻页、审完跳到哪，见 useReviewCurrent） ----------
 
-const currentId = ref<string | null>(null)
-/** 页面还在（卸载后在途的回调不再发请求）。 */
+/** 页面还在（卸载后攒着的事件不再处理）。 */
 let alive = true
 /** 审核请求在途的文件（同一张图的请求在途时不接受新的操作）。 */
 const busyIds = shallowReactive(new Set<string>())
-/** 当前文件在列表里的位置（它被拿掉时，选同一个位置上的那个，即原来的下一个）。 */
-let lastIndex = 0
-const current = computed(() => list.get(currentId.value) ?? null)
-const currentIndex = computed(() => (currentId.value ? (list.indexOf.value.get(currentId.value) ?? -1) : -1))
+const nav = useReviewCurrent(list, currentId, busyIds)
+const { current, currentIndex, goTo, step, nextTarget } = nav
 
-watch(
-  () => [items.value, list.state.value] as const,
-  ([list_, state]) => {
-    if (state !== 'ready') return
-    const id = currentId.value
-    const i = id ? list.indexOf.value.get(id) : undefined
-    if (i !== undefined) {
-      lastIndex = i
-      pickFresh = false
-      return
-    }
-    if (!list_.length) {
-      currentId.value = null
-      return
-    }
-    if (pickFresh || !id) {
-      pickFresh = false
-      const first = list_.find((it) => it.status === 'open')
-      goTo((first ?? list_[0]!).file_id)
-      // 已加载的都审过了、后面还有没加载的待审：接着往后取，找到第一张待审。
-      if (!first) void seekFirstPending()
-      return
-    }
-    // 当前文件不在了（改派走了、删了）：看原来位置上的那个。
-    goTo(list_[Math.min(lastIndex, list_.length - 1)]!.file_id)
-  },
-)
-
-/** 看这一页（缩略图那一排自己跟着滚到它）。 */
-function goTo(fileId: string) {
-  currentId.value = fileId
-  const i = list.indexOf.value.get(fileId)
-  if (i !== undefined) lastIndex = i
-}
-
-/** 打开时已加载的那些都审过了：往后一页一页取，直到出现待审的（最多 SEEK_PAGES 页），跳过去。用户自己换了页就停。 */
-const SEEK_PAGES = 20
-async function seekFirstPending() {
-  const from = currentId.value
-  for (let n = 0; n < SEEK_PAGES; n++) {
-    if (!alive || currentId.value !== from || !list.hasMore.value || !(list.counts.value?.open ?? 0)) return
-    const progressed = await list.loadMore()
-    if (currentId.value !== from) return
-    const first = items.value.find((it) => it.status === 'open')
-    if (first) {
-      goTo(first.file_id)
-      return
-    }
-    if (!progressed) return
-  }
-}
-
-/** 上一张、下一张（到底了先加载下一页）。 */
-async function step(delta: number) {
-  const n = items.value.length
-  if (!n) return
-  let i = currentIndex.value
-  if (i < 0) {
-    goTo(items.value[0]!.file_id)
-    return
-  }
-  let j = i + delta
-  if (j >= n && list.hasMore.value) {
-    const from = currentId.value
-    await list.loadMore()
-    if (currentId.value !== from) return
-    i = currentIndex.value
-    j = i + delta
-  }
-  j = Math.max(0, Math.min(items.value.length - 1, j))
-  if (j !== i) goTo(items.value[j]!.file_id)
-}
-
-function isPending(it: MyReviewItem) {
-  return it.status === 'open'
-}
-
-/** 下一张待审（规则见 review-gate 的 nextPendingAfter；后面还有页没加载时 null，由 jumpAfterReview 先加载）。 */
-function nextPendingAfter(fileId: string): string | null {
-  return nextPending(items.value, list.indexOf.value.get(fileId) ?? -1, list.hasMore.value, busyIds)
-}
-
-/**
- * 通过、驳回之后跳到下一张待审；已加载的都审完了而后面还有页，先加载（没有进展——失败、正在整体重拉——就停下，
- * 不空转，审查第 1 轮）。
- */
+/** 通过、驳回之后跳到下一张待审；没有了就提示。 */
 async function jumpAfterReview(fileId: string) {
-  if (currentId.value !== fileId) return
-  let next = nextPendingAfter(fileId)
-  while (!next && list.hasMore.value) {
-    const progressed = await list.loadMore()
-    if (currentId.value !== fileId) return
-    next = nextPendingAfter(fileId)
-    if (!progressed) break
-  }
-  if (next) goTo(next)
-  else if (list.hasMore.value) toast.info('后面还有没加载出来的页', { id: 'all-done' })
-  else toast.success(folderScope.value ? '这个文件夹里分给你的都审完了' : '分给你的都审完了', { id: 'all-done' })
+  const r = await nav.jumpAfterReview(fileId)
+  if (r === 'unloaded') toast.info('后面还有没加载出来的页', { id: 'all-done' })
+  else if (r === 'done') toast.success(folderScope.value ? '这个文件夹里分给你的都审完了' : '分给你的都审完了', { id: 'all-done' })
 }
-
-/** 预取：当前这张的下一张（A 会跳到的那张；当前不是待审时是列表里的下一个）。 */
-const nextTarget = computed(() => {
-  const cur = current.value
-  if (!cur) return null
-  if (isPending(cur)) return nextPendingAfter(cur.file_id)
-  return items.value[currentIndex.value + 1]?.file_id ?? null
-})
 
 // 当前这张和下一张的图片信息：登记成一个可见范围（和缩略图的可见范围分开），所以缩略图里这一张滚出视野之后，事件
 // invalidate 时照样重取（重扫出新版本时查看器跟着换）、快过期时照样续、缓存满了也不淘汰（验收第 1 轮）。
@@ -390,92 +292,22 @@ async function loadSettings(pid: string) {
   }
 }
 
-// ---------- 当前文件的版本和审核记录 ----------
+// ---------- 当前文件的版本和审核记录（见 useReviewDetail） ----------
 
-const detail = reactive({
-  fileId: null as string | null,
-  snapshots: null as SnapshotItem[] | null,
-  reviews: null as FileReviews | null,
-  state: 'idle' as 'idle' | 'loading' | 'ready' | 'error',
-  error: null as string | null,
-})
-const detailReq = latestOnly()
-let detailTimer: ReturnType<typeof setTimeout> | null = null
-let detailPromise: Promise<void> | null = null
-/** 换文件之后停多久再取（快速翻页时中间那几张不取）。 */
-const DETAIL_SETTLE_MS = 120
+const details = useReviewDetail(currentId, (fid) => void list.refreshFiles([fid]))
+const { detail, forCurrent: detailForCurrent, load: loadDetail } = details
 
-function loadDetail(fileId: string, quiet = false): Promise<void> {
-  if (!alive) return Promise.resolve()
-  const isLatest = detailReq.next()
-  if (!quiet || detail.fileId !== fileId) {
-    detail.fileId = fileId
-    detail.snapshots = null
-    detail.reviews = null
-    detail.state = 'loading'
-    detail.error = null
-  }
-  detailPromise = (async () => {
-    try {
-      const [snaps, revs] = await Promise.all([getFileSnapshots(fileId, HANDLE_ALL), getFileReviews(fileId, HANDLE_ALL)])
-      if (!isLatest()) return
-      detail.snapshots = snaps.snapshots
-      detail.reviews = revs
-      detail.state = 'ready'
-      detail.error = null
-    } catch (e) {
-      if (!isLatest()) return
-      if (detail.state !== 'ready') {
-        detail.state = 'error'
-        detail.error = errorMessage(e)
-      }
-      // 文件没了、不能看了：列表也刷新这个文件。
-      if (isApiError(e) && (e.status === 404 || e.status === 403)) void list.refreshFiles([fileId])
-    }
-  })()
-  return detailPromise
-}
-
-watch(currentId, (fid) => {
-  if (detailTimer) clearTimeout(detailTimer)
-  detailTimer = null
-  detailReq.cancel()
-  detail.fileId = fid
-  detail.snapshots = null
-  detail.reviews = null
-  detail.state = fid ? 'loading' : 'idle'
-  detail.error = null
-  detailPromise = null
-  if (!fid) return
-  detailTimer = setTimeout(() => {
-    detailTimer = null
-    void loadDetail(fid)
-  }, DETAIL_SETTLE_MS)
-})
-
-/** 等当前文件的详情取好（按 C 时还没取到就马上取）。 */
-async function ensureDetail(fileId: string) {
-  if (detail.fileId === fileId && detail.state === 'ready') return
-  if (detailTimer) {
-    clearTimeout(detailTimer)
-    detailTimer = null
-    await loadDetail(fileId)
-    return
-  }
-  if (detailPromise) await detailPromise
-  if (detail.fileId === fileId && detail.state !== 'ready') await loadDetail(fileId)
-}
-
-const detailForCurrent = computed(() => detail.fileId === currentId.value)
 const currentSnapshotId = computed(
   () => info.value?.snapshot_id ?? detail.snapshots?.[detail.snapshots.length - 1]?.snapshot_id ?? null,
 )
-/** 当前这一行审的是哪一版（files/{fid}/reviews 里同一行分配的 version_no）。 */
-const reviewedVersion = computed(() => {
+/** 当前这一行在 files/{fid}/reviews 里的那一行（同一个分配）。 */
+const currentRow = computed(() => {
   const it = current.value
   if (!it || !detailForCurrent.value || !detail.reviews) return null
-  return detail.reviews.reviews.find((r) => r.assignment_id === it.assignment_id)?.version_no ?? null
+  return detail.reviews.reviews.find((r) => r.assignment_id === it.assignment_id) ?? null
 })
+/** 当前这一行审的是哪一版。 */
+const reviewedVersion = computed(() => currentRow.value?.version_no ?? null)
 const prevReject = computed(() =>
   detailForCurrent.value && detail.reviews ? previousRejection(detail.reviews.reviews, currentSnapshotId.value) : null,
 )
@@ -484,7 +316,7 @@ const prevReject = computed(() =>
 
 const viewerRef = ref<InstanceType<typeof ImageViewer> | null>(null)
 const compareRef = ref<InstanceType<typeof CompareViewer> | null>(null)
-/** M22-2 的版本对比（在客户端里时代替 compareRef）。 */
+/** 版本对比（在客户端里时代替 compareRef）。 */
 const richRef = ref<InstanceType<typeof VersionCompare> | null>(null)
 const view = ref<ViewerView | null>(null)
 /** 当前文件的原图状态（对比时取右侧，即当前版本那一侧）。 */
@@ -506,8 +338,9 @@ function onViewerStatus(s: ViewerStatus) {
   if (staleInfo(s)) images.reportBroken(fid)
 }
 
-const phase = computed(() => (viewerStatus.value && viewerStatus.value.fileId === currentId.value ? viewerStatus.value.status.phase : null))
-const loadStep = computed(() => (viewerStatus.value && viewerStatus.value.fileId === currentId.value ? viewerStatus.value.status.step : null))
+/** 当前文件的原图状态（别的文件的、还没到时 null）。 */
+const currentStatus = computed(() => (viewerStatus.value && viewerStatus.value.fileId === currentId.value ? viewerStatus.value.status : null))
+const phase = computed(() => currentStatus.value?.phase ?? null)
 
 /** 工具栏的操作发给当前显示的查看器。 */
 function target() {
@@ -525,7 +358,7 @@ const cmp = useSnapshotCompare({
   onStale: (fid) => images.reportBroken(fid),
 })
 const { pair: compare, mode: compareMode, showing: compareShowing, loading: compareLoading } = cmp
-/** M22-2：对比是新的那一种（四种看法）。 */
+/** 对比是新的那一种（四种看法）。 */
 const rich = cmp.rich
 /** 对比的两个版本（左、右）。 */
 const compareSids = computed(() => {
@@ -549,7 +382,7 @@ function openCompare(pair?: [string, string]) {
   const fid = currentId.value
   if (!fid) return
   void cmp.open(async () => {
-    await ensureDetail(fid)
+    await details.ensure(fid)
     if (currentId.value !== fid) return null
     // 地址快过期了（页面开了很久）：重取一次版本（壳因此重新记下来源）。
     if (detail.snapshots?.some((s) => !urlFresh(s.url_expires_at))) await loadDetail(fid, true)
@@ -574,7 +407,7 @@ function openCompare(pair?: [string, string]) {
       return null
     }
     const latest = snaps[snaps.length - 1]!
-    // 角标是"v<n> · 类型"，当前版本再加"· 当前"（M22-6）；上一轮被驳回的看红色的"驳回 · 原因"。
+    // 角标是"v<n> · 类型"，当前版本再加"· 当前"；上一轮被驳回的看红色的"驳回 · 原因"。
     const labelOf = (s: SnapshotItem) => `${snapshotLabel(s)}${s.snapshot_id === latest.snapshot_id ? ' · 当前' : ''}`
     viewerStatus.value = null
     return {
@@ -587,7 +420,7 @@ function openCompare(pair?: [string, string]) {
 }
 
 /**
- * 对比时详情栏自动收起（M22-6：三栏太挤），点 ⓘ 还能打开；退出对比恢复进对比之前的样子。对比里换两版不算退出（active 一直是 true）。
+ * 对比时详情栏自动收起（三栏太挤），点 ⓘ 还能打开；退出对比恢复进对比之前的样子。对比里换两版不算退出（active 一直是 true）。
  */
 let infoBeforeCompare: boolean | null = null
 watch(cmp.active, (on) => {
@@ -614,7 +447,7 @@ function toggleCompare() {
 watch(currentId, () => closeCompare())
 
 /**
- * 对比时某一侧的状态：当前版本那一侧（老样子是右侧；M22-2 起当前版在左边时是左侧）算作当前文件的原图状态；地址过期时重取版本
+ * 对比时某一侧的状态：当前版本那一侧（老样子是右侧；版本对比里当前版在左边时是左侧）算作当前文件的原图状态；地址过期时重取版本
  * （30 秒内最多一次）。
  */
 function onCompareStatus(side: CompareSideKey, s: ViewerStatus) {
@@ -626,30 +459,21 @@ function onCompareStatus(side: CompareSideKey, s: ViewerStatus) {
   cmp.onSideStatus(s)
 }
 
-// ---------- 壳里提前切块（M2-3） ----------
+// ---------- 壳里提前切块（见 usePrepareNext） ----------
 
-const prepared = new Set<string>()
-const lastPrepared = ref<string | null>(null)
-
-watch(
-  () => [currentId.value, phase.value, loadStep.value, nextTarget.value, nextTarget.value ? images.get(nextTarget.value) : undefined] as const,
-  ([cur, ph, st, next, nextInfo]) => {
-    if (!shellImages() || !cur || !next) return
-    // 当前这张的分块描述取到了（开始画块，或已经画完）再给下一张切，不和当前这张抢切块名额。
-    if (ph !== 'ready' && !(ph === 'loading' && st === 'render')) return
-    if (!nextInfo) return
-    if (!nextInfo.original_url || prepared.has(nextInfo.snapshot_id)) return
-    if (prepared.size > 1000) prepared.clear()
-    prepared.add(nextInfo.snapshot_id)
-    prepareTiles({ file_id: next, snapshot_id: nextInfo.snapshot_id })
-      .then(() => {
-        lastPrepared.value = next
-      })
-      .catch(() => {
-        // 不在来源记录里（换了用户、信息过期）之类：只是提前切块，看到它时照常切。
-        prepared.delete(nextInfo.snapshot_id)
-      })
+const lastPrepared = usePrepareNext(
+  () => {
+    const next = nextTarget.value
+    return {
+      current: currentId.value,
+      phase: phase.value,
+      step: currentStatus.value?.step ?? null,
+      next,
+      nextInfo: next ? images.get(next) : undefined,
+    }
   },
+  shellImages,
+  prepareTiles,
 )
 
 // ---------- 通过、驳回、撤回通过、批量通过 ----------
@@ -668,13 +492,10 @@ const compareState = computed<CompareState>(() => ({
   mode: compareMode.value,
   showing: compareShowing.value,
 }))
-/** M22-2：在滑动、洋葱皮、差异里（当前版没有完整显示）。 */
+/** 在滑动、洋葱皮、差异里（当前版没有完整显示）。 */
 const compareNotSide = computed(() => notSide(compareState.value))
 /** 当前这一版看到了什么（见 review-gate 的 Seen）。 */
-const seen = computed(() => {
-  const vs = viewerStatus.value
-  return seenOf(vs && vs.fileId === currentId.value ? vs.status : null)
-})
+const seen = computed(() => seenOf(currentStatus.value))
 const gate = computed<GateInput>(() => {
   const it = current.value
   return { item: it, busy: !!it && busyIds.has(it.file_id), info: info.value, compare: compareState.value, seen: seen.value }
@@ -684,26 +505,24 @@ const canAct = computed(() => gateCanAct(gate.value))
 /** 图上方小条里的一句：现在为什么不能审。 */
 const actionHint = computed(() => gateHint(gate.value))
 
-// 只看了封面（原图没显示出来）时，审之前先确认；同一个文件的同一版确认过一次就不再问。
-const coverConfirm = reactive({ open: false, action: 'approve' as 'approve' | 'reject', key: '' })
-let coverConfirmedKey = ''
-const currentKey = () => `${currentId.value ?? ''}|${info.value?.snapshot_id ?? ''}`
-
-function needCoverConfirm(): boolean {
-  return seen.value === 'cover-confirm' && coverConfirmedKey !== currentKey()
-}
+// 只看了封面（原图没显示出来）时，审之前先确认（见 useCoverConfirm）。
+const cover = useCoverConfirm(
+  () => seen.value,
+  () => `${currentId.value ?? ''}|${info.value?.snapshot_id ?? ''}`,
+)
+const coverConfirm = cover.dialog
 
 /** A、"通过"按钮。 */
 function requestApprove() {
   if (!canAct.value) return
-  // M22-2：滑动、洋葱皮、差异里当前版没有完整显示，先切回并排，再按一次才通过。
+  // 滑动、洋葱皮、差异里当前版没有完整显示，先切回并排，再按一次才通过。
   if (compareNotSide.value) {
     compareMode.value = 'side'
-    toast.info('当前版完整显示时才能通过，再按一次 A', { id: 'compare-approve', position: 'bottom-center' }) // 放在下面、一行：顶上中间是对比的几种看法，两行时会压住"驳回""通过"（M22-4）
+    toast.info('当前版完整显示时才能通过，再按一次 A', { id: 'compare-approve', position: 'bottom-center' }) // 放在下面、一行：顶上中间是对比的几种看法，两行时会压住"驳回""通过"
     return
   }
-  if (needCoverConfirm()) {
-    Object.assign(coverConfirm, { open: true, action: 'approve', key: currentKey() })
+  if (cover.needed()) {
+    cover.ask('approve')
     return
   }
   void approve()
@@ -712,26 +531,18 @@ function requestApprove() {
 /** R、"驳回"按钮。 */
 function requestReject() {
   if (!canAct.value) return
-  if (needCoverConfirm()) {
-    Object.assign(coverConfirm, { open: true, action: 'reject', key: currentKey() })
+  if (cover.needed()) {
+    cover.ask('reject')
     return
   }
   openRejectPanel()
 }
 
 function onCoverConfirmed() {
-  const { action, key } = coverConfirm
-  coverConfirm.open = false
-  // 确认框开着的时候换了文件或版本：不做。
-  if (key !== currentKey()) return
-  coverConfirmedKey = key
+  const action = cover.confirm()
   if (action === 'approve') void approve()
-  else openRejectPanel()
+  else if (action === 'reject') openRejectPanel()
 }
-
-watch(currentKey, () => {
-  if (coverConfirm.open) coverConfirm.open = false
-})
 
 // 对比期间当前版本变了（重扫出了新版本）：退出对比，看新版本。
 watch(
@@ -746,22 +557,20 @@ watch(
   },
 )
 
-/** 审核错误：not_assignee、invalid_state、conflict 提示后刷新这个文件和整个列表。 */
+/** 审核错误：not_assignee、invalid_state、conflict 提示后刷新这个文件和整个列表（规则见 review-ops）。 */
 async function onReviewError(e: unknown, it: MyReviewItem) {
-  const name = `「${it.file_name}」`
-  if (isApiError(e, 'not_assignee')) toast.error(`${name}已经不是分给你的了（可能刚被改派给别人），列表已刷新`, { id: `review-err-${it.file_id}` })
-  else if (isApiError(e, 'invalid_state')) toast.error(`${name}的审核状态刚刚变了（可能已被审过、撤回或删除），列表已刷新`, { id: `review-err-${it.file_id}` })
-  else if (isApiError(e, 'conflict')) {
-    toast.error(`${name}刚有了新版本（重扫或修图），请看过新版本再审`, { id: `review-err-${it.file_id}` })
-    images.invalidate([it.file_id])
-  } else if (isApiError(e, 'invalid_input')) {
-    rejectError.value = e.message
-    toast.error(e.message)
-    return
-  } else {
-    toastOpError(e, errorMessage(e))
+  const f = reviewFailure(e, it.file_name)
+  if (f.kind === 'input') {
+    rejectError.value = f.text
+    toast.error(f.text)
     return
   }
+  if (f.kind === 'other') {
+    toastOpError(e, f.text)
+    return
+  }
+  toast.error(f.text, { id: `review-err-${it.file_id}` })
+  if (f.newVersion) images.invalidate([it.file_id])
   await list.refreshFiles([it.file_id])
   await list.reload()
   if (currentId.value === it.file_id) void loadDetail(it.file_id, true)
@@ -770,7 +579,7 @@ async function onReviewError(e: unknown, it: MyReviewItem) {
 async function approve() {
   const it = current.value
   const sid = info.value?.snapshot_id
-  if (!it || !sid || !canAct.value || needCoverConfirm() || compareNotSide.value) return
+  if (!it || !sid || !canAct.value || cover.needed() || compareNotSide.value) return
   const fid = it.file_id
   busyIds.add(fid)
   try {
@@ -788,7 +597,7 @@ async function approve() {
 async function reject(payload: { reasons: string[]; comment: string | null }) {
   const it = current.value
   const sid = info.value?.snapshot_id
-  if (!it || !sid || !canAct.value || needCoverConfirm()) return
+  if (!it || !sid || !canAct.value || cover.needed()) return
   const fid = it.file_id
   busyIds.add(fid)
   rejectError.value = null
@@ -837,15 +646,8 @@ async function doReopen() {
     if (res.reviewer_id === session.me?.id) toast.success(`已撤回「${it.file_name}」的通过，回到你的待审`)
     else toast.success(`已撤回「${it.file_name}」的通过`)
   } catch (e) {
-    toastOpError(
-      e,
-      isApiError(e, 'invalid_state')
-        ? '这个文件已经不是"通过"了（可能刚被撤回），已刷新'
-        : isApiError(e, 'not_assignee')
-          ? '只能撤回自己通过的'
-          : errorMessage(e),
-    )
-    if (isApiError(e) && e.status >= 400 && e.status < 500) confirmReopen.open = false
+    toastOpError(e, reopenErrorText(e))
+    if (isClientError(e)) confirmReopen.open = false
   } finally {
     confirmReopen.loading = false
     busyIds.delete(it.file_id)
@@ -896,12 +698,6 @@ function askBatch() {
   confirmBatch.open = true
 }
 
-const BATCH_REASONS: Record<string, string> = {
-  not_found: '已不存在（可能刚被删除或移走）',
-  invalid_state: '已经不是待审了（可能刚被审过、改派或撤回）',
-  not_assignee: '已经不是分给你的了（可能刚被改派）',
-}
-
 async function doBatch() {
   const pid = project.currentId
   const ids = confirmBatch.ids
@@ -909,7 +705,7 @@ async function doBatch() {
   confirmBatch.loading = true
   for (const id of ids) busyIds.add(id)
   try {
-    const res = await approveMany(pid, ids, await seenSnapshots(ids), HANDLE_ALL)
+    const res = await approveMany(pid, ids, await seenSnapshots(ids, (id) => images.get(id)?.snapshot_id), HANDLE_ALL)
     for (const r of res.items) list.applyReviewed(r)
     confirmBatch.open = false
     selection.clear()
@@ -920,46 +716,23 @@ async function doBatch() {
     // 这个范围里的待审都通过了：回去看图。
     if (!pendingItems.value.length && !list.hasMore.value) closeBatch()
   } catch (e) {
-    if (isApiError(e, 'conflict')) {
-      // M12-1：有页的当前版本不是看到的那一版（刚被修图、恢复或重扫）。
-      const bad = (e.details as { ids?: string[] } | undefined)?.ids ?? []
-      toast.error(`有 ${bad.length || '几'} 页刚有了新版本，请看过再通过（整批没有通过，列表已刷新）`)
+    const f = batchFailure(e)
+    if (f) {
+      toast.error(f.text)
       confirmBatch.open = false
-      images.invalidate(bad.length ? bad : ids)
-      for (const id of ids) busyIds.delete(id)
-      await list.reload()
-    } else if (isApiError(e) && BATCH_REASONS[e.code]) {
-      const bad = (e.details as { ids?: string[] } | undefined)?.ids ?? []
-      toast.error(`有 ${bad.length || '几'} 个文件${BATCH_REASONS[e.code]}，整批没有通过，列表已刷新`)
-      confirmBatch.open = false
+      if (f.kind === 'conflict') {
+        images.invalidate(f.ids.length ? f.ids : ids)
+        for (const id of ids) busyIds.delete(id)
+      }
       await list.reload()
     } else {
       toastOpError(e, errorMessage(e))
-      if (isApiError(e) && e.status >= 400 && e.status < 500) confirmBatch.open = false
+      if (isClientError(e)) confirmBatch.open = false
     }
   } finally {
     confirmBatch.loading = false
     for (const id of ids) busyIds.delete(id)
   }
-}
-
-/**
- * 每页看到的版本（批量通过的 snapshot_ids）：图片信息里的当前版本（缩略图的封面、查看器用的就是它）；没取过的（没滚到过）
- * 现在取一次。有页已经取不到（刚被删除）时不带 snapshot_ids（server 要求一一对应），让 server 照旧报 404。
- */
-async function seenSnapshots(ids: string[]): Promise<Record<string, string> | undefined> {
-  const out: Record<string, string> = {}
-  const missing: string[] = []
-  for (const id of ids) {
-    const sid = images.get(id)?.snapshot_id
-    if (sid) out[id] = sid
-    else missing.push(id)
-  }
-  if (missing.length) {
-    const res = await batchFiles(missing, HANDLE_ALL)
-    for (const it of res.items) out[it.file_id] = it.snapshot_id
-  }
-  return ids.every((id) => out[id]) ? out : undefined
 }
 
 // ---------- 修图（requirements 5.12"入口"） ----------
@@ -1018,7 +791,7 @@ useReviewKeys({
   // 并排时第一次按 V：切到同位切换，直接显示左边（上一轮）；之后在两边之间切换（验收第 1 轮）。
   toggleSide: () => {
     if (!compare.value) return
-    // M22-2：洋葱皮里两版之间切换（别的看法先换成洋葱皮、显示左边那版）。
+    // 版本对比：洋葱皮里两版之间切换（别的看法先换成洋葱皮、显示左边那版）。
     if (rich) {
       richRef.value?.pressV()
       return
@@ -1035,11 +808,11 @@ useReviewKeys({
   },
 })
 
-// ---------- 实时事件 ----------
+// ---------- 实时事件（刷新规则见 review-events.ts） ----------
 
 /** 攒着的事件（collectEvents 合成一批）。 */
 const queued: ProjectEvent[] = []
-/** M3-7：详情栏"归类信息"的刷新令牌（`catalog.changed`：档号、题名、页序可能变了）。 */
+/** 详情栏"归类信息"的刷新令牌（`catalog.changed`：档号、题名、页序可能变了）。 */
 const catalogRefresh = ref(0)
 const batch = useEventBatch(applyEvents)
 const EVENT_TYPES = new Set(['resync', 'files.changed', 'folders.changed', 'catalog.changed'])
@@ -1052,49 +825,14 @@ function onEvent(e: ProjectEvent) {
 
 async function applyEvents() {
   if (!alive) return
-  const c = collectEvents(queued.splice(0))
-  // 文件夹结构变了：整体重拉。没带 file_ids 的 files.changed（超过 500 个文件）只有文件夹（folderOnly）。
-  const full = c.full || c.structure
-  const fileIds = [...c.files]
-  const folderOnly = [...c.folderOnly]
-  const cur = currentId.value
-  // 归类信息（详情栏）：catalog.changed 不带文件，任何一条都重新取当前这张的（一次 1 ms 左右）；当前这张的 files.changed
-  // （挂接、移出）在下面和版本、审核记录一起刷新。
-  if (c.catalog || full) catalogRefresh.value++
-
-  if (full) {
-    images.invalidate()
-    await list.reload()
-    if (cur && currentId.value === cur) void loadDetail(cur, true)
-    return
-  }
-
-  if (fileIds.length) images.invalidate(fileIds)
-  const inList = fileIds.filter((id) => list.indexOf.value.has(id))
-  if (inList.length > REFRESH_FILES_MAX) {
-    await list.reload()
-  } else if (inList.length) {
-    const before = new Map(inList.map((id) => [id, list.get(id)!]))
-    const need = await list.refreshFiles(inList)
-    const gone = [...before.values()].filter((it) => it.status === 'open' && !list.indexOf.value.has(it.file_id))
-    if (gone.length === 1) toast.info(`「${gone[0]!.file_name}」已不再分给你（改派给别人或被删除），已从待办里移除`)
-    else if (gone.length > 1) toast.info(`${gone.length} 页待审已不再分给你（改派给别人或被删除），已从待办里移除`)
-    if (need) await list.reload()
-  }
-  // 不在列表里的文件、只带文件夹的事件：可能有新分给我的，或者被筛掉的那几种变了。
-  const myFolders = new Set(items.value.map((i) => i.folder_id))
-  if (folderOnly.some((id) => myFolders.has(id))) {
-    // 超过 500 个文件的事件没有 file_ids：按文件夹整体重拉。
-    if (cur) images.invalidate(items.value.filter((i) => folderOnly.includes(i.folder_id)).map((i) => i.file_id))
-    await list.reload()
-  } else if (fileIds.length > inList.length || folderOnly.length) {
-    list.checkCounts()
-  }
-  const curItem = cur ? list.get(cur) : null
-  if (cur && currentId.value === cur && (fileIds.includes(cur) || (curItem && folderOnly.includes(curItem.folder_id)))) {
-    void loadDetail(cur, true)
-    catalogRefresh.value++
-  }
+  await applyReviewEvents(collectEvents(queued.splice(0)), {
+    list,
+    invalidate: (ids) => images.invalidate(ids),
+    currentId: () => currentId.value,
+    reloadDetail: (fid) => void loadDetail(fid, true),
+    refreshCatalog: () => catalogRefresh.value++,
+    notify: (text) => toast.info(text),
+  })
 }
 
 const stream = useProjectStream(() => project.currentId, {
@@ -1132,14 +870,14 @@ watch(
           } finally {
             switchingProject.value = false
           }
-          pickFresh = true
+          nav.rescope()
           await list.reset()
           return
         }
       }
     }
     if (switchingProject.value) return
-    pickFresh = true
+    nav.rescope()
     await list.reset()
   },
   { immediate: true },
@@ -1158,8 +896,8 @@ onBeforeUnmount(() => {
   alive = false
   images.clearVisible(CURRENT_OWNER)
   list.dispose()
-  if (detailTimer) clearTimeout(detailTimer)
-  detailReq.cancel()
+  nav.dispose()
+  details.dispose()
 })
 
 // ---------- 显示 ----------
@@ -1204,52 +942,23 @@ const currentLowDpi = computed(() => {
   return dpi != null && dpi < list.lowDpiThreshold.value ? dpi : null
 })
 /** 这一行驳回时选的原因（已驳回的页在按钮的位置显示）。 */
-const rejectedReasons = computed(() => {
-  const it = current.value
-  if (!it || it.result !== 'rejected' || !detailForCurrent.value || !detail.reviews) return null
-  return detail.reviews.reviews.find((r) => r.assignment_id === it.assignment_id)?.reject_reasons ?? null
-})
+const rejectedReasons = computed(() => (current.value?.result === 'rejected' ? (currentRow.value?.reject_reasons ?? null) : null))
 const zoomText = computed(() => {
   if (!view.value || view.value.zoom == null || view.value.fitted) return '适合'
   return `${Math.round(view.value.zoom * 100)}%`
 })
 const showPrevReject = computed(() => !!prevReject.value && (current.value?.review_round ?? 1) > 1)
 
-// ---------- 修过的页：比上一版做了什么（M22-2） ----------
+// ---------- 修过的页：比上一版做了什么（见 useEditedSteps） ----------
 
 /** 当前这一页是修过的（edited），客户端有版本对比。 */
 const showEdited = computed(() => rich && !!currentId.value && isEdited(info.value))
-const editedSteps = ref<{ key: string; text: string } | null>(null)
-let editedTimer: ReturnType<typeof setTimeout> | null = null
-watch(
-  () => [currentId.value, info.value?.snapshot_id ?? null, showEdited.value] as const,
-  ([fid, sid, on]) => {
-    if (editedTimer) clearTimeout(editedTimer)
-    editedTimer = null
-    if (!on || !fid || !sid) return
-    const key = `${fid}|${sid}`
-    if (editedSteps.value?.key === key) return
-    // 停一下再问（快速翻页时中间那几张不问）。
-    editedTimer = setTimeout(() => {
-      editedTimer = null
-      cachedHistory(fid, sid).then(
-        (h) => {
-          const v = h.versions.find((x) => x.snapshot_id === sid)
-          if (v) editedSteps.value = { key, text: stepsSummary(v) }
-        },
-        () => {
-          // 取不到就只写"修过"。
-        },
-      )
-    }, DETAIL_SETTLE_MS)
-  },
-  { immediate: true },
-)
 /** "比上一版：<几步>"（还没取到、取不到时为 null）。 */
-const editedText = computed(() => {
-  const e = editedSteps.value
-  return e && e.key === `${currentId.value}|${info.value?.snapshot_id}` ? e.text : null
-})
+const editedText = useEditedSteps(
+  () => ({ fileId: currentId.value, snapshotId: info.value?.snapshot_id ?? null, on: showEdited.value }),
+  cachedHistory,
+  DETAIL_SETTLE_MS,
+)
 const coverOnly = computed(() => seen.value === 'cover' || seen.value === 'cover-confirm')
 const reloadFailed = computed(() => list.state.value === 'ready' && !!list.error.value)
 /** 图上方的小条有没有东西可放。 */
@@ -1520,7 +1229,7 @@ const hintVisible = computed(
                   退出对比<kbd class="font-sans text-2xs opacity-55">C</kbd>
                 </button>
               </template>
-              <!-- 修过的页（M22-2）：比上一版做了什么；第 2 轮起：上次因为什么被驳回（Q2）。点"对比"或按 C -->
+              <!-- 修过的页：比上一版做了什么；第 2 轮起：上次因为什么被驳回（Q2）。点"对比"或按 C -->
               <template v-else-if="!compare && ((showPrevReject && prevReject) || showEdited)">
                 <span v-if="showEdited" class="min-w-0 truncate" data-testid="review-edited">
                   <b class="font-medium text-foreground">修过</b>

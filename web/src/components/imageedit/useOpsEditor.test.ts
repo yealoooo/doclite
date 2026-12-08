@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { Op, OpStatus, OpsPreview } from '@/lib/imageedit'
+import type { Op, OpsPreview, OpStatus } from '@/lib/image-edit'
 import { shell } from '@/test/wails'
 import { toast } from '@/test/toast'
 
-import { type FlowStep, useOpsEditor } from './useOpsEditor'
+import type { FlowStep } from './ops-rules'
+import { useOpsEditor } from './useOpsEditor'
 
 vi.mock('vue-sonner', () => import('@/test/toast'))
 vi.mock('@/lib/wails', () => import('@/test/wails'))

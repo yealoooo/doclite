@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 审核台最下面的一排缩略图（M17-4，requirements 5.8"审核台"）：当前范围里分给我的页，按原来的顺序横着排，可以左右滚
+// 审核台最下面的一排缩略图（requirements 5.8"审核台"）：当前范围里分给我的页，按原来的顺序横着排，可以左右滚
 // （@tanstack/vue-virtual，只渲染看得见的，几千页也行）。审过的变淡、留在原位；点一张就看它。
 // - 可见范围（含预渲染的几格）告诉 image-info store，封面经 FileCover → imageSrc()。
 // - 滚到离末尾不到 LOAD_MORE_CELLS 格时要下一页（`loadMore`）；加载下一页失败时末尾给"重试"。

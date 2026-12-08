@@ -18,7 +18,7 @@ const route = useRoute()
 const username = ref('')
 const password = ref('')
 const error = ref('')
-/** 错误码（M7-1：许可证的三种错误给专门的说明）。 */
+/** 错误码（许可证的三种错误给专门的说明）。 */
 const errorCode = ref('')
 const submitting = ref(false)
 

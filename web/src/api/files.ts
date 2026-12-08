@@ -1,4 +1,4 @@
-// 按 file_id 访问的文件接口（M1-8，design §4.4）：看图（batch、snapshots）和文件日志。
+// 按 file_id 访问的文件接口（design §4.4）：看图（batch、snapshots）和文件日志。
 // 图片地址一律经 `lib/image-url.ts` 的 `imageSrc()` 使用，不直接放进 <img>。
 
 import { type Handle, request } from './http'
@@ -30,7 +30,7 @@ export function getFileLogs(fileId: string, handle?: Handle) {
 }
 
 /**
- * 恢复旧版本（M12-1，requirements 5.12）：追加一个 restore 版本，内容和 snapshot_id 那一版一样（不复制图片）。
+ * 恢复旧版本（requirements 5.12）：追加一个 restore 版本，内容和 snapshot_id 那一版一样（不复制图片）。
  * `expected_version_no` 是打开时的当前版本号。错误：404（文件、或不是这个文件的版本）；409 `invalid_state`（已经是
  * 当前版本）、`conflict`（这一页已经有新版本）、`storage_unavailable`（那一版所在的存储停用了）。
  */

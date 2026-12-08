@@ -60,7 +60,7 @@ export function compareShowsOld(c: CompareState): boolean {
   return !!c.sides && c.mode === 'toggle' && c.showing === 'left'
 }
 
-/** M22-2：在滑动、洋葱皮、差异里（当前版没有完整显示），按通过先切回并排。 */
+/** 在滑动、洋葱皮、差异里（当前版没有完整显示），按通过先切回并排。 */
 export function compareNotSide(c: CompareState): boolean {
   return c.rich && !!c.sides && c.mode !== 'side'
 }

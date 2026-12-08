@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 解除封存（M9，requirements 5.9"解除封存"，Mockup v3.1 的 askUnseal）：/catalog（左栏横条、条目详情）和 /files（横条）
+// 解除封存（requirements 5.9"解除封存"，Mockup v3.1 的 askUnseal）：/catalog（左栏横条、条目详情）和 /files（横条）
 // 共用，只有 catalog 菜单的人能打开。
 // - 打开时取一次条目（要 row_version、状态）；写明后果：件号、档号、题名和著录都保留，文件夹可以加页、删页、调顺序，
 //   这一件变成"修改中"、不能锁定导出，改完要"重新归档"。原因选填（漏扫了页 / 多扫了页 / 页的顺序不对 / 其他 / 不填）。

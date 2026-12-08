@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 查看器的工具栏（M2-4）：适合窗口、100%、缩小、放大、当前比例、向左转、向右转。参考 plan.html p-review 的 .tools。
+// 查看器的工具栏：适合窗口、100%、缩小、放大、当前比例、向左转、向右转。参考 plan.html p-review 的 .tools。
 // 只发事件，不直接操作查看器：页面把事件接到 ImageViewer / CompareViewer 暴露的方法上（键盘也由页面绑定）。
 // 两个插槽：start（最前面）、end（最后面，例如对比、下载原图）。
 import { MinusIcon, PlusIcon, RotateCcwIcon, RotateCwIcon } from '@lucide/vue'

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 图像处理页 /image（requirements 5.12"图像处理页 /image"，M17，Mockup doclite-image-review-redesign.html）：一个图片编辑器，
+// 图像处理页 /image（requirements 5.12"图像处理页 /image"，Mockup doclite-image-review-redesign.html）：一个图片编辑器，
 // 在一页上做好，再决定用到哪些页、存到哪里。只在客户端里、有能力 imageops 时可用：浏览器里提示"请在客户端中使用"，客户端
 // 没有这项能力提示升级。
 //
@@ -8,22 +8,23 @@
 //   imageops_pick_local），读不了的列出来写原因。栏底是保存到原位置的最近一次批量和"撤销"。
 // - 中：大图（EditCanvas）和下面一排缩略图（FilmStrip）。点一页 = 看它、对它做操作；Ctrl/⌘、Shift 多选，"全选"。操作只在
 //   当前这一页上预览；换一页时这一串操作留着（在新的一页上预览），手画的框和手拖的角度只用于画它的那一页，换页前先确认去掉。
-// - 右：编辑器的操作栏（OpsPanel，和原地编辑器同一个）。有菜单 image.flows 时操作栏有"···"（存为流程、管理流程，M20-1）；
+// - 右：编辑器的操作栏（OpsPanel，和原地编辑器同一个）。有菜单 image.flows 时操作栏有"···"（存为流程、管理流程）；
 //   改流程时大图顶上一条（FlowEditBanner），工具栏的"保存…"不能点。
 // - 工具栏：收起来源、标题、来源名和页数、撤销、重做、原图、"保存…"（落下 SaveSheet：范围、保存到）。保存 = 开始一批
 //   （imageops_batch_start，状态在 useImageBatch）：按钮变成"12 / 38"，可以暂停、继续；缩略图上打 ✓、失败的标红；做完后
-//   一排缩略图上面写完成、跳过、失败各几页，失败的可以重试，"详情"里列出跳过的原因和失败的错误；某页找不了印章（M19-6）时
+//   一排缩略图上面写完成、跳过、失败各几页，失败的可以重试，"详情"里列出跳过的原因和失败的错误；某页找不了印章时
 //   这一页照常做完、印章增强那一步跳过，写"印章增强没做 n 页"，"详情"里写原因。
 //   保存到原位置的一批开始后这一串操作就算用掉了：当前页处理完（或整批做完、换了页）时重新读这一页、清空操作。
 // - 从 /files 多选后"修图"过来（history.state 带着选中的页）时预先选好那几页。
 // - 换文件夹、换来源、离开页面：有操作先确认放弃；本机的图离开、换来源时清掉（imageops_local_clear）。
 // - 实时：订阅项目的 SSE（folders.changed、files.changed）：去抖后重取受影响的文件夹和图片信息，刷新树。
-// - 文件夹自动处理（M20-2，requirements 5.14"文件夹自动处理"，状态在 useFolderFlows）：有菜单 image.flows 时树上的文件夹右键
+// - 文件夹自动处理（requirements 5.14"文件夹自动处理"，状态在 useFolderFlows）：有菜单 image.flows 时树上的文件夹右键
 //   （或选中后按 Shift+F10、菜单键）"自动处理 ▸ 不自动处理 / 跟上级（上级生效的）/ 各个流程"，勾着现在的（根文件夹没有"跟上级"）；
 //   没有这个菜单的人树上没有右键菜单。设了自己的流程的文件夹行尾标"自动"（跟上级的淡一些），气泡写流程名。选中的文件夹有生效的
 //   流程或有处理记录时，左下角（最近一次批量的上面）写"自动处理 · 流程名"和直接放着的页最近一次处理的统计，点"n 页有没做的步骤"
 //   跳到第一页；有没做的步骤、跳过、失败的页缩略图上标橙色的点（气泡写原因）。这个文件夹的页有变化（files.changed）时重取。
 //   当前页出了新版本（自动处理完）、又没有操作时重新读它（newerVersion）。退回用历史版本的"恢复"。
+// 规则（一排页、保存范围、批次显示和详情、右键菜单、新版本）在 image-view-rules，这里只接线。
 // 截图脚本用的属性：data-testid=image-page（data-mode：browser、old-client、shell；data-source：project、local；data-list：idle、
 // loading、ready、error；data-count；data-batch：批次的 state）；image-browser-notice、image-client-old；image-source-toggle、
 // image-source-panel、image-source-kind（data-kind）；tree-folder-count（data-folder-id）；local-pick-files、local-pick-folder、
@@ -42,7 +43,7 @@ import { toast } from 'vue-sonner'
 import { getFolder } from '@/api/folders'
 import { errorMessage, handledGlobally, isApiError } from '@/api/http'
 import type { FolderFlowMode } from '@/api/image-flows'
-import type { EditResponse, FolderItem, ProjectEvent, ReviewStatus } from '@/api/types'
+import type { EditResponse, FolderItem, ProjectEvent } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import FolderTree from '@/components/files/FolderTree.vue'
 import EditCanvas from '@/components/imageedit/EditCanvas.vue'
@@ -69,47 +70,46 @@ import { useSelection } from '@/composables/useSelection'
 import { latestOnly } from '@/lib/latest-only'
 import { collectEvents, RESYNC, touchedFolders } from '@/lib/project-events'
 import { CLIENT_TOO_OLD, isShell, SHELL_ONLY } from '@/lib/client'
-import {
-  type BatchSource,
-  type Dest,
-  batchErrorText,
-  batchPageKey,
-  batchTime,
-  HANDOFF_STATE_KEY,
-  pausedReasonText,
-  skipReasonText,
-  unavailableSummary,
-  unavailableText,
-} from '@/lib/imagebatch'
-import {
-  clearLocal,
-  type EditTarget,
-  editShellErrorText,
-  imageEditAvailable,
-  isManualOp,
-  LOCAL_SKIP_LABEL,
-  type LocalPick,
-  onLocalDrop,
-  pickLocal,
-  takeDrop,
-  type Source,
-} from '@/lib/imageedit'
+import { batchErrorText, batchPageKey, batchTime, type Dest, pausedReasonText, unavailableSummary } from '@/lib/image-batch'
+import { clearLocal, imageEditAvailable, onLocalDrop, pickLocal, takeDrop } from '@/lib/image-edit-bridge'
+import { editShellErrorText, isManualOp, LOCAL_SKIP_LABEL, type LocalPick } from '@/lib/image-edit'
 import { EDIT_NOTE } from '@/lib/edit-note'
-import { flowRunParts, flowRunTip } from '@/lib/imageflow'
+import { flowRunParts, flowRunTip } from '@/lib/image-flow'
 import { useImageFlowsStore } from '@/stores/image-flows'
 import { useImageInfoStore } from '@/stores/image-info'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
 
-import FilmStrip, { type FilmItem, type FilmMark } from './FilmStrip.vue'
-import SaveSheet, { type ScopeKey, type ScopeOption } from './SaveSheet.vue'
+import FilmStrip, { type FilmMark } from './FilmStrip.vue'
+import {
+  batchActive,
+  batchDetailRows,
+  batchSourcesOf,
+  type DetailRow,
+  editTargetOf,
+  filmMark,
+  folderPathLabel,
+  handoffOf,
+  isSelfOrAncestor,
+  liveDestText as liveDestTextOf,
+  menuChoiceOf,
+  newerVersionOf,
+  type PageItem,
+  progressText,
+  recentCanUndo as canUndoBatch,
+  saveScopes,
+  shouldAdopt,
+  sourceOf,
+  visibleLive,
+} from './image-view-rules'
+import SaveSheet, { type ScopeKey } from './SaveSheet.vue'
 import { useFolderFlows } from './useFolderFlows'
 import { useImageBatch } from './useImageBatch'
 import { LOAD_CAP, useSubtreePages } from './useSubtreePages'
 
 const project = useProjectStore()
 const session = useSessionStore()
-/** 能存、管理、改处理流程（M20-1）。 */
+/** 能存、管理、改处理流程。 */
 const manageFlows = computed(() => session.menuCodes.has('image.flows'))
 const images = useImageInfoStore()
 const route = useRoute()
@@ -204,7 +204,7 @@ async function pickLocalImages(pickMode: 'files' | 'folder') {
   }
 }
 
-/** 从系统拖进来的图片、文件夹（M17-10）：同"选择文件…"，换成这一组。批量进行中不收。 */
+/** 从系统拖进来的图片、文件夹：同"选择文件…"，换成这一组。批量进行中不收。 */
 async function takeDropped() {
   if (picking.value) return
   if (liveActive.value) {
@@ -227,6 +227,8 @@ async function takeDropped() {
   }
 }
 let stopDrop: (() => void) | null = null
+/** 页面还在（离开后才回来的拖放订阅马上退掉）。 */
+let alive = true
 if (mode === 'shell') {
   void onLocalDrop(() => void takeDropped())
     .then((stop) => {
@@ -243,15 +245,13 @@ const detail = ref<FolderItem | null>(null)
 let lastProjectId: string | null = null
 let adopting = false
 const openReq = latestOnly()
-let alive = true
 let folderConfirmed = false
 
 /** /files 多选后"修图"带过来的页：那个文件夹列出来后选好。 */
 let handoff: { folderId: string; ids: string[] } | null = null
 
 function readHandoff(folderId: string) {
-  const ids = (window.history.state as Record<string, unknown> | null)?.[HANDOFF_STATE_KEY]
-  handoff = Array.isArray(ids) && ids.every((x) => typeof x === 'string') ? { folderId, ids: ids as string[] } : null
+  handoff = handoffOf(window.history.state, folderId)
 }
 
 async function openFolder(id: string | null) {
@@ -269,7 +269,7 @@ async function openFolder(id: string | null) {
   void auto.loadRuns(id)
   try {
     const d = await getFolder(id, ['not_found', 'forbidden'])
-    if (!isLatest() || !alive) return
+    if (!isLatest()) return
     if (d.project_id !== project.current?.id) {
       // 别的项目里的文件夹（例如从别处带过来的链接）：能进就切过去。
       const other = project.projects.find((x) => x.id === d.project_id)
@@ -285,7 +285,7 @@ async function openFolder(id: string | null) {
       if (isLatest() && !tree.expanded.value.includes(d.id)) tree.expanded.value = [...tree.expanded.value, d.id]
     })
   } catch (e) {
-    if (!isLatest() || !alive) return
+    if (!isLatest()) return
     if (isApiError(e, 'not_found')) toast.error('文件夹不存在或已被删除')
     await router.replace({ query: {} })
   }
@@ -299,20 +299,9 @@ async function selectFolder(id: string) {
 }
 
 /** 文件夹的路径（批次的说明）：根下面的各级，用 / 连接；根是项目名。最多 200 字（太长保留后面的）。 */
-const folderLabel = computed(() => {
-  const d = detail.value
-  const p = project.current
-  if (!d || !p) return ''
-  const s = d.parent_id ? [...d.ancestors.slice(1).map((a) => a.folder_name), d.folder_name].join('/') : p.project_name
-  return s.length > 200 ? `…${s.slice(-199)}` : s
-})
+const folderLabel = computed(() => folderPathLabel(detail.value, project.current?.project_name ?? null))
 
 // ---------- 一排页、当前页、选择 ----------
-
-interface PageItem extends FilmItem {
-  review_status?: ReviewStatus
-  review_round?: number
-}
 
 const items = computed<PageItem[]>(() => {
   if (srcKind.value === 'local') return (local.value?.items ?? []).map((it) => ({ key: it.local_id, name: it.name, localId: it.local_id }))
@@ -359,10 +348,6 @@ watch([items, listState], ([list, st]) => {
  */
 const opsUsed = ref(false)
 
-function sourceOf(it: PageItem | null): Source | null {
-  return it ? (it.fileId ? { fileId: it.fileId } : { localId: it.localId! }) : null
-}
-
 function reopenCurrent() {
   opsUsed.value = false
   void ed.open(sourceOf(current.value))
@@ -399,10 +384,7 @@ function selectAll() {
 }
 
 /** 操作栏要的"正在修的页"（本机图片没有）。 */
-const editTarget = computed<EditTarget | null>(() => {
-  const it = current.value
-  return it?.fileId ? { file_id: it.fileId, file_name: it.name, review_status: it.review_status, review_round: it.review_round } : null
-})
+const editTarget = computed(() => editTargetOf(current.value))
 
 function onRestored(e: { fileId: string; result: EditResponse }) {
   const f = sub.folderOf.value.get(e.fileId)
@@ -429,17 +411,11 @@ const batch = useImageBatch({
 
 /** 这一次进页面开始的那一批。 */
 const sessionBatchId = ref<string | null>(null)
-const live = computed(() => {
-  const s = batch.live.status.value
-  if (!s) return null
-  // 以前留下的一批只在没做完时显示（可以继续）；接上的见下面。
-  return s.batch_id === sessionBatchId.value || s.state === 'running' || s.state === 'paused' ? s : null
-})
-const liveActive = computed(() => live.value?.state === 'running' || live.value?.state === 'paused')
+// 以前留下的一批只在没做完时显示（可以继续）；接上的见下面。
+const live = computed(() => visibleLive(batch.live.status.value, sessionBatchId.value))
+const liveActive = computed(() => batchActive(live.value))
 
-// 不是这一次进页面开始的一批（关掉客户端再打开后继续的、离开页面时还在跑的）也接上，做完后标记和详情还在：还在进行的
-// 直接接上；刚做完的（10 分钟内）要有页在现在这一排里。
-const ADOPT_FINISHED_MS = 10 * 60_000
+// 不是这一次进页面开始的一批也接上（规则见 shouldAdopt）。
 const livePagesHere = computed(() => {
   for (const k of batch.live.pages.keys()) if (itemByKey.value.has(k)) return true
   return false
@@ -447,24 +423,14 @@ const livePagesHere = computed(() => {
 watch(
   [() => batch.live.status.value, livePagesHere],
   ([s, here]) => {
-    if (!s || s.batch_id === sessionBatchId.value) return
-    const active = s.state === 'running' || s.state === 'paused'
-    const fresh = s.state === 'finished' && here && s.finished_at !== null && Date.now() - s.finished_at < ADOPT_FINISHED_MS
-    if (active || fresh) sessionBatchId.value = s.batch_id
+    if (s && shouldAdopt(s, sessionBatchId.value, here, Date.now())) sessionBatchId.value = s.batch_id
   },
   { immediate: true },
 )
-const liveProgress = computed(() => {
-  const c = live.value?.counts
-  return c ? `${c.done + c.skipped + c.failed} / ${c.total}` : ''
-})
+const liveProgress = computed(() => progressText(live.value?.counts))
 
 function mark(key: string): FilmMark | null {
-  const s = live.value
-  if (!s || s.state === 'undoing' || s.state === 'undo_paused' || s.state === 'undone') return null
-  const p = batch.live.pages.get(key)
-  if (!p || p.state === 'pending') return null
-  return p.state
+  return filmMark(live.value, batch.live.pages.get(key))
 }
 
 // 整批做完了：保存到原位置的，当前页还没重新读就现在读。
@@ -476,16 +442,7 @@ watch(
 )
 
 const saveOpen = ref(false)
-const scopes = computed<ScopeOption[]>(() => {
-  const cur = current.value
-  if (!cur) return []
-  const rejected = (list: PageItem[]) => list.filter((it) => it.review_status === 'rejected').length
-  const out: ScopeOption[] = [{ key: 'one', label: `这一${unit.value}`, count: 1, rejected: rejected([cur]) }]
-  const sel = selectedItems.value
-  if (sel.length > 1) out.push({ key: 'selected', label: `选中的 ${sel.length} ${unit.value}`, count: sel.length, rejected: rejected(sel) })
-  if (items.value.length > 1) out.push({ key: 'all', label: `全部 ${items.value.length} ${unit.value}`, count: items.value.length, rejected: rejected(items.value) })
-  return out
-})
+const scopes = computed(() => saveScopes(current.value, selectedItems.value, items.value, unit.value))
 const hasManual = computed(() => ed.rows.value.some((r) => isManualOp(r.op)))
 const canSave = computed(() => !!current.value && ed.ready.value && !ed.busy.value && !ed.frame.value && !liveActive.value && !opsUsed.value && !ed.flowEdit.value)
 
@@ -498,7 +455,7 @@ async function startBatch(choice: { scope: ScopeKey; dest: Dest }) {
   const cur = current.value
   if (!p || !cur || batch.acting.value) return
   const list = choice.scope === 'one' ? [cur] : choice.scope === 'selected' ? selectedItems.value : items.value
-  const sources: BatchSource[] = list.map((it) => (it.fileId ? { fileId: it.fileId, name: it.name } : { localId: it.localId! }))
+  const sources = batchSourcesOf(list)
   const at = list.findIndex((it) => it.key === cur.key)
   const label = srcKind.value === 'project' ? folderLabel.value || p.project_name : `本机图片 ${items.value.length} 张`
   try {
@@ -525,10 +482,7 @@ async function batchAct(run: () => Promise<unknown>) {
 
 // 最近一次批量（保存到原位置的）和撤销。
 const recent = computed(() => batch.recent.status.value)
-const recentCanUndo = computed(() => {
-  const r = recent.value
-  return !!r && (r.state === 'finished' || r.state === 'paused') && r.counts.processing === 0 && r.counts.done > 0
-})
+const recentCanUndo = computed(() => canUndoBatch(recent.value))
 
 async function undoRecent() {
   const r = recent.value
@@ -537,48 +491,20 @@ async function undoRecent() {
   if (ok) await batchAct(batch.undo)
 }
 
-// 详情：跳过的原因、失败的错误、测不了跳过的操作（M19-6：找不了印章时的印章增强）、撤销时没动的页。
+// 详情：跳过的原因、失败的错误、测不了跳过的操作（找不了印章时的印章增强）、撤销时没动的页。
 const details = reactive({ open: false, which: 'live' as 'live' | 'recent' })
-interface DetailRow {
-  key: string
-  name: string
-  kind: 'failed' | 'skipped' | 'unavailable' | 'undo_skipped' | 'undo_failed'
-  text: string
-}
-const detailRows = computed<DetailRow[]>(() => {
-  const t = details.which === 'live' ? batch.live : batch.recent
-  const out: DetailRow[] = []
-  let i = 0
-  for (const [key, p] of t.pages) {
-    i++
-    const name = p.name ?? itemByKey.value.get(key)?.name ?? `第 ${i} 页`
-    if (details.which === 'recent') {
-      if (p.undo === 'skipped') out.push({ key, name, kind: 'undo_skipped', text: '之后又改过，没动' })
-      else if (p.undo === 'failed') out.push({ key, name, kind: 'undo_failed', text: p.error?.message ?? '撤销失败' })
-    } else if (p.state === 'failed') out.push({ key, name, kind: 'failed', text: p.error?.message ?? '失败' })
-    else if (p.state === 'skipped') {
-      const note = unavailableText(p)
-      out.push({ key, name, kind: 'skipped', text: note ? `${skipReasonText(p.reason)}（${note}）` : skipReasonText(p.reason) })
-    } else if (p.state === 'done' && p.unavailable?.length) out.push({ key, name, kind: 'unavailable', text: unavailableText(p) })
-  }
-  return out.sort((a, b) => (a.kind === b.kind ? 0 : a.kind.endsWith('failed') ? -1 : 1))
-})
-/** 这一批里测不了、跳过了操作的页（M19-6）。 */
+const detailRows = computed<DetailRow[]>(() =>
+  batchDetailRows((details.which === 'live' ? batch.live : batch.recent).pages, details.which, (key) => itemByKey.value.get(key)?.name),
+)
+/** 这一批里测不了、跳过了操作的页。 */
 const liveUnavailable = computed(() => unavailableSummary(batch.live.pages.values()))
 function showDetails(which: 'live' | 'recent') {
   Object.assign(details, { open: true, which })
 }
 /** 下载到本机的一批写到了哪个文件夹。 */
-const liveDestText = computed(() => {
-  const s = live.value
-  if (!s || s.state !== 'finished') return ''
-  if (!s.counts.done) return ''
-  if (s.dest.type === 'local') return `已存到 ${s.dest.path}`
-  if (s.dest.type === 'folder') return '已存到项目文件夹'
-  return ''
-})
+const liveDestText = computed(() => liveDestTextOf(live.value))
 
-// ---------- 文件夹自动处理（M20-2） ----------
+// ---------- 文件夹自动处理 ----------
 
 /** 能设自动处理：有菜单 image.flows、服务器有流程接口（旧服务器没有）。 */
 const canSetAuto = computed(() => manageFlows.value && flowStore.ready)
@@ -621,12 +547,7 @@ function onTreeKeydown(ev: KeyboardEvent) {
 }
 
 /** 菜单里现在勾着的：none、inherit、flow:<id>。 */
-const menuChoice = computed(() => {
-  const f = menuFolder.value
-  if (!f) return ''
-  const m = auto.modeOf(f.id)
-  return m.mode === 'flow' ? `flow:${m.flow_id}` : m.mode
-})
+const menuChoice = computed(() => (menuFolder.value ? menuChoiceOf(auto.modeOf(menuFolder.value.id)) : ''))
 /** "跟上级"后面括号里的：上级生效的流程名，或"不自动处理"。 */
 const parentFlowText = computed(() => {
   const f = menuFolder.value
@@ -647,13 +568,8 @@ async function setAuto(mode: FolderFlowMode, flowId?: string) {
     return
   }
   // 选中的文件夹生效的流程可能变了：改的是它自己或它的上级时重取结果。
-  if (isSelfOrAncestor(f.id, folderQuery.value)) auto.refreshRuns()
+  if (isSelfOrAncestor(f.id, folderQuery.value, tree.parentIdOf)) auto.refreshRuns()
   void flowStore.load() // 管理面板里的"n 个文件夹在用"
-}
-
-function isSelfOrAncestor(id: string, of: string | null): boolean {
-  for (let cur: string | undefined = of ?? undefined; cur; cur = tree.parentIdOf(cur)) if (cur === id) return true
-  return false
 }
 
 const autoRuns = computed(() => (auto.showRuns.value && auto.runsFolder.value === folderQuery.value && srcKind.value === 'project' ? auto.runs.value : null))
@@ -705,19 +621,20 @@ async function applyEvents() {
   await Promise.all([sub.refresh(folders), tree.refresh(folders)])
 }
 
-// 当前页在别处出了新版本（文件夹自动处理完、别人修过，M20-2）：图片信息里的版本比编辑器打开的新时——
+// 当前页在别处出了新版本（文件夹自动处理完、别人修过）：图片信息里的版本比编辑器打开的新时——
 // - 没有操作、没有能重做的：重新读（fresh：壳把读到的版本留 10 秒），看到的是新版本；
 // - 有操作（含改流程）、有能重做的：不动，提示一次（大图还是原来那一版，保存时按新版本做）；
 // - 编辑器在读、在算、正看着历史版本、批量刚用掉了这一串操作（opsUsed）、批量在跑：等它们完了再看。
 // 只比版本号：图片信息还是旧的（刚换页）、编辑器自己刚读到更新的（恢复、批量处理完）都不动；同一个版本只重新读一次。
 const newerVersion = computed(() => {
   const fid = current.value?.fileId
-  const have = ed.original.value
-  if (!fid || !have || have.version_no === null || !ed.ready.value || ed.busy.value || ed.versionView.value || opsUsed.value || liveActive.value) return null
-  const src = ed.source.value
-  if (!src || !('fileId' in src) || src.fileId !== fid) return null
-  const now = images.get(fid)
-  return now && now.version_no > have.version_no ? { fid, version: now.version_no, key: `${fid}:${now.version_no}` } : null
+  return newerVersionOf({
+    fileId: fid,
+    have: ed.original.value?.version_no,
+    source: ed.source.value,
+    now: fid ? images.get(fid)?.version_no : undefined,
+    waiting: !ed.ready.value || ed.busy.value || !!ed.versionView.value || opsUsed.value || liveActive.value,
+  })
 })
 const handledVersions = new Set<string>()
 watch(
@@ -783,11 +700,12 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   alive = false
+  openReq.cancel()
   stopDrop?.()
   dropLocal()
 })
 
-// 开着对话框、菜单时编辑器的键不管（操作栏里存为流程、管理流程的面板和删除确认、"···"菜单也是：空格是点开关、按钮，M20-1）。
+// 开着对话框、菜单时编辑器的键不管（操作栏里存为流程、管理流程的面板和删除确认、"···"菜单也是：空格是点开关、按钮）。
 function modalOpen(): boolean {
   return !!document.querySelector('[role=dialog], [role=alertdialog], [role=menu]')
 }
@@ -950,7 +868,7 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
           </template>
         </div>
 
-        <!-- 文件夹自动处理的结果（M20-2） -->
+        <!-- 文件夹自动处理的结果 -->
         <div
           v-if="autoRuns"
           class="shrink-0 border-t px-3 py-2.5 text-xs"

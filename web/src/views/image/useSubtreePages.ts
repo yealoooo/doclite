@@ -10,7 +10,7 @@ import { computed, ref, shallowReactive } from 'vue'
 import { listChildren } from '@/api/folders'
 import { errorMessage, isApiError } from '@/api/http'
 import type { FileEntry } from '@/api/types'
-import { MAX_BATCH_PAGES } from '@/lib/imagebatch'
+import { MAX_BATCH_PAGES } from '@/lib/image-batch'
 
 /** 最多放这么多页（一批的上限）。 */
 export const LOAD_CAP = MAX_BATCH_PAGES

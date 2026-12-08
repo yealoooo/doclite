@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 新建项目（编码、名称、说明）或编辑项目（名称、说明、状态）。编码建好后不能改。
 // 接口错误（编码重复、校验失败……）显示在对话框里。
-// M3-7：编辑时多一个"著录项和档号"标签页（CatalogSettingsEditor）：档号模板和预览、定稿前要求全部页审核通过、
+// 编辑时多一个"著录项和档号"标签页（CatalogSettingsEditor）：档号模板和预览、定稿前要求全部页审核通过、
 // 著录项。打开时取项目详情（settings 补上了默认值），保存时和基本信息一起发一次 PATCH；只有这部分改了才带 settings
 // （在详情的 settings 上只换这三处，其余原样，见 catalog-draft.ts）。server 的校验错误（400，message 以
 // "settings 不对："开头）显示在这个标签页里，指向第几个著录项时标出那一行、指向模板时标出模板输入框。
@@ -11,7 +11,7 @@
 // 而且改得和别人不一样的，算我的修改没有保存；别人没动的部分保留我的修改；提示别人改了哪些、放弃了我的哪些，核对后
 // 再保存。别人只改了对话框里看不到的东西（授权、settings 里的其他键）时不提示，用新版本直接重发一次。替换了 M3-7 的
 // "保存前重读比对"。
-// M11-5：基本信息里多一组"扫描参数建议"（settings.scan_hint：颜色、DPI、格式，都可以不填），只在编辑时、取到详情后
+// 基本信息里多一组"扫描参数建议"（settings.scan_hint：颜色、DPI、格式，都可以不填），只在编辑时、取到详情后
 // 能改；保存时和著录项一样在详情的 settings 上只换 scan_hint，其余原样。409 时同样三方合并。server 指向 scan_hint 的
 // 校验错误显示在基本信息里。
 // 截图脚本用的属性：project-form（data-tab、data-settings：loading、ready、error）、project-form-tab（data-tab）、
@@ -35,6 +35,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { colorModeLabel } from '@/lib/files'
+import { latestOnly } from '@/lib/latest-only'
 import {
   checkProjectCode,
   checkProjectDescription,
@@ -88,13 +89,13 @@ const detailError = ref('')
 const draft = ref<CatalogDraft | null>(null)
 let initialSignature = ''
 const settingsError = ref('')
-/** 保存时 409（打开之后别人改过这个项目）、已换成最新内容时的提示（M4-4）。 */
+/** 保存时 409（打开之后别人改过这个项目）、已换成最新内容时的提示。 */
 const conflictNotice = ref('')
 const highlightIndex = ref<number | null>(null)
 const templateHighlight = ref(false)
-let detailSeq = 0
+const detailReq = latestOnly()
 
-// ---------- 扫描参数建议（M11-5，只在编辑时） ----------
+// ---------- 扫描参数建议（只在编辑时） ----------
 
 interface ScanDraft {
   colorMode: ColorMode | ''
@@ -131,7 +132,7 @@ function resetScan(settings: Record<string, unknown>) {
 
 const scanDirty = computed(() => !!detail.value && scanSignature(scan.value) !== initialScanSignature)
 
-// ---------- 版本（M4-4） ----------
+// ---------- 版本 ----------
 
 /** 编辑的基准：对话框里"改了什么"跟它比，保存时它的 `updated_at` 就是 `expected_updated_at`。 */
 type Base = Pick<ProjectDetail, 'project_name' | 'description' | 'status' | 'updated_at'>
@@ -139,7 +140,7 @@ type Base = Pick<ProjectDetail, 'project_name' | 'description' | 'status' | 'upd
 const base = computed<Base | null>(() => detail.value ?? props.project)
 
 /**
- * 编辑时正在取详情：名称、说明、状态和保存按钮禁用（M4-4 审查）。列表那一行可能很旧（改授权后不更新
+ * 编辑时正在取详情：名称、说明、状态和保存按钮禁用。列表那一行可能很旧（改授权后不更新
  * `updated_at`，也不随别人的修改刷新），详情到达时基准整体换成详情；这期间要是能改，改过的字段会带着新版本
  * 悄悄盖掉别人的修改。新建项目不受影响。
  */
@@ -182,12 +183,12 @@ function mergeBasic(old: Base, fresh: Base): { changed: string[]; dropped: strin
 }
 
 async function loadDetail(id: string) {
-  const my = ++detailSeq
+  const isLatest = detailReq.next()
   detailState.value = 'loading'
   detailError.value = ''
   try {
     const d = await getProject(id, HANDLE_ALL)
-    if (my !== detailSeq) return
+    if (!isLatest()) return
     // 第一次取到：基准从列表那一行换成详情。正常打开时取详情期间输入是禁用的，基本信息直接换成详情里的；只有
     // 取详情失败后改过、再点"重试"时才可能有我的修改，和 409 一样按字段合并并提示。
     if (!detail.value && props.project) {
@@ -202,7 +203,7 @@ async function loadDetail(id: string) {
     resetScan(d.settings)
     detailState.value = 'ready'
   } catch (e) {
-    if (my !== detailSeq) return
+    if (!isLatest()) return
     detailState.value = 'error'
     detailError.value = errorMessage(e)
   }
@@ -216,7 +217,7 @@ const savedTemplate = computed(() => {
 
 watch(open, (v) => {
   if (!v) {
-    detailSeq++
+    detailReq.cancel()
     return
   }
   code.value = props.project?.project_code ?? ''
@@ -279,7 +280,7 @@ function changesAgainst(b: Base): UpdateProjectBody {
   if (status.value !== b.status) body.status = status.value
   // 著录项和档号：在详情的 settings 上只换三处，其余原样（catalog-draft.ts）。settings 是整体替换，有版本检查才不会
   // 把别人在这期间的修改盖掉。
-  // 扫描参数建议（M11-5）同样只换 scan_hint。
+  // 扫描参数建议同样只换 scan_hint。
   if (detail.value && ((settingsDirty.value && draft.value) || scanDirty.value)) {
     let settings = detail.value.settings
     if (settingsDirty.value && draft.value) settings = settingsWithDraft(settings, draft.value)
@@ -306,7 +307,7 @@ async function mergeAfterConflict(id: string, old: Base, err: unknown): Promise<
   const before = detail.value
   if (!before) {
     // 详情没取到（取详情失败，保存的只是基本信息）：直接用新取到的。
-    detailSeq++
+    detailReq.cancel()
     draft.value = draftFromSettings(fresh.settings)
     initialSignature = draftSignature(draft.value)
     resetScan(fresh.settings)
@@ -440,7 +441,7 @@ async function submit() {
         </button>
       </div>
 
-      <!-- 保存时 409（M4-4）：两个标签页都看得到。 -->
+      <!-- 保存时 409：两个标签页都看得到。 -->
       <p
         v-if="conflictNotice"
         class="shrink-0 rounded-md bg-warn-soft px-3 py-2 text-sm text-foreground"
@@ -575,7 +576,7 @@ async function submit() {
       </form>
 
       <!-- 著录项和档号（不放在 form 里：在这里按 Enter 不提交整个对话框）。用 v-show：切标签页时编辑器不卸载，
-           它取到的已有归类编码在这个对话框里只取一遍（审查第 1 轮）。 -->
+           它取到的已有归类编码在这个对话框里只取一遍。 -->
       <div v-if="isEdit" v-show="tab === 'catalog'" class="-mx-6 min-h-0 flex-1 overflow-y-auto px-6 py-1">
         <div v-if="detailState === 'loading' || detailState === 'idle'" class="flex items-center gap-2 py-10 text-sm text-muted-foreground">
           <LoaderCircleIcon class="size-4 animate-spin" />正在读项目设置…

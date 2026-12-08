@@ -1,7 +1,7 @@
 // 文件目录里的文件（folder_files 的一行，id 是 folder_file_id）：改名、移动、复制、删除、批量移动和删除（M1-8，
 // 菜单码 files）。上传只在客户端里（壳的上传队列）。每个函数的最后一个参数可以传 `handle`（见 http.ts）。
 // 只改位置和名字（硬性规则 3）：S3 对象、快照、审核、归类都不动。
-// M9：封存的文件夹（requirements 5.5）里上传、复制进去、移入移出、删除、改名一律 409 `folder_archived`；重扫照常。
+// 封存的文件夹（requirements 5.5）里上传、复制进去、移入移出、删除、改名一律 409 `folder_archived`；重扫照常。
 
 import { type Handle, request } from './http'
 import type { FolderFileCopied, FolderFilesMoved, FolderFileUpdated } from './types'

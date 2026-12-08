@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 审核分配页的 ⓘ 详情栏（M17-5，requirements 5.13；默认收起）：选中一个文件时显示它现在的状态、审核人、每一轮的分配
+// 审核分配页的 ⓘ 详情栏（requirements 5.13；默认收起）：选中一个文件时显示它现在的状态、审核人、每一轮的分配
 // （`GET /api/files/{fid}/reviews`，含已取消的）和操作日志。分配、改派、撤回通过在工具栏和选择栏（ReviewAssignView）。
 import { LoaderCircleIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -11,6 +11,7 @@ import FileCover from '@/components/files/FileCover.vue'
 import FileLogList from '@/components/files/FileLogList.vue'
 import { reviewStatusOf } from '@/lib/files'
 import { formatDateTime } from '@/lib/format'
+import { latestOnly } from '@/lib/latest-only'
 import { rejectReasonLabel, reviewRowLabel } from '@/lib/reviews'
 import { useImageInfoStore } from '@/stores/image-info'
 
@@ -31,24 +32,24 @@ const reviewsFor = ref<string | null>(null)
 const reviewsLoading = ref(false)
 const reviewsError = ref<string | null>(null)
 let timer: ReturnType<typeof setTimeout> | null = null
-let seq = 0
+const reviewsReq = latestOnly()
 
 async function loadReviews(fileId: string) {
-  const my = ++seq
+  const isLatest = reviewsReq.next()
   reviewsLoading.value = true
   reviewsError.value = null
   try {
     const res = await getFileReviews(fileId, HANDLE_ALL)
-    if (my !== seq || single.value?.file_id !== fileId) return
+    if (!isLatest() || single.value?.file_id !== fileId) return
     reviews.value = res
     reviewsFor.value = fileId
   } catch (e) {
-    if (my !== seq || single.value?.file_id !== fileId) return
+    if (!isLatest() || single.value?.file_id !== fileId) return
     reviews.value = null
     reviewsFor.value = null
     reviewsError.value = errorMessage(e)
   } finally {
-    if (my === seq) reviewsLoading.value = false
+    if (isLatest()) reviewsLoading.value = false
   }
 }
 
@@ -57,7 +58,7 @@ watch(
   ([fileId], old) => {
     if (timer) clearTimeout(timer)
     if (!fileId || old?.[0] !== fileId) {
-      seq++
+      reviewsReq.cancel()
       reviews.value = null
       reviewsFor.value = null
       reviewsError.value = null
@@ -72,7 +73,7 @@ watch(
 )
 onBeforeUnmount(() => {
   if (timer) clearTimeout(timer)
-  seq++
+  reviewsReq.cancel()
 })
 
 const current = computed(() => (reviews.value && reviewsFor.value === single.value?.file_id ? reviews.value : null))

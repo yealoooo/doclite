@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 归类页 /catalog（M3-5；M9-2 按 requirements 5.9"界面 /catalog"重写；M17-5 按 5.13 重新布局；菜单码 catalog）：左边
-// 文件目录、右边归档目录，中间一个"归档"按钮（这一页唯一的蓝色按钮）。只能整个文件夹归档。
+// 归类页 /catalog（requirements 5.9"界面 /catalog"，5.13 的布局；菜单码 catalog）：左边文件目录、右边归档目录，中间
+// 一个"归档"按钮（这一页唯一的蓝色按钮）。只能整个文件夹归档。
 //
 // - **左：文件目录**（FolderPane，要 files 或 scan 菜单，没有时写原因）：顶上是当前文件夹的路径下拉（里面是目录树，地址栏
 //   `?folder=`）；子文件夹一行一个、右边灰字是归档状态；打开已归档的文件夹时路径下面一条细横条（已封存 / 修改中）。选中的
@@ -12,19 +12,14 @@
 //   归类树浮层里单列一行。
 // - **解除封存**（components/catalog/UnsealDialog）、**重新归档**（ResealDialog，先给对比）从左栏横条、件详情、
 //   "修改中 n 件"清单打开。
-// - **不让人忘**：工具栏右边"修改中 n 件"（橙字；`GET archive-items:modifying`），点开列出件、文件夹、谁、原因
-//   （ModifyingDialog）。
-// - 导出入口（M4-5）：节点（"…"菜单、右键）和件详情上的"导出"，带着范围跳到 /export；只有 export 菜单的人看得到。
+// - **不让人忘**：工具栏右边"修改中 n 件"（橙字；useModifying），点开列出件、文件夹、谁、原因（ModifyingDialog）。
+// - 导出入口：节点（"…"菜单、右键）和件详情上的"导出"，带着范围跳到 /export；只有 export 菜单的人看得到。
 // - **地址栏**：`?folder=<左栏的文件夹>&category=<节点>&item=<件>`。
-// - 著录表单有未保存的修改时，换件、换节点、离开页面、在切换器里换项目都先确认。著录设置改了不发事件：进入页面、切换
-//   节点、写操作失败（4xx）时重取 catalog-settings。
-// - **实时**（useProjectStream，去抖：最后一条事件后 300 ms、最多等 1 秒；同时最多跑一轮）：
-//   - `catalog.changed {category_ids?, item_ids?}`：树按节点刷新它自己和祖先；item_ids 非空时当前节点在 category_ids 里或
-//     列表里有这些件就重取列表，打开的件在里面就重取详情；空数组只有节点变了；没带时把 category_ids 当子树的根。
-//   - `files.changed`：打开的件的页在里面就重取详情；列表里有页的件可能变了（"n 待审"）；左栏按 folder_ids 刷新。
-//   - `folders.changed`：左栏（归档状态、名字、文件夹没了）；打开的件的来源路径可能变了。
-//   - `resync`、断线重连：整体刷新。
-//   catalog.changed、folders.changed 之后重取"修改中 n 件"（modifying.ts，专门的接口）。
+// - 著录表单有未保存的修改时，换件、换节点、离开页面、在切换器里换项目都先确认（useDiscardConfirm）。著录设置改了不发
+//   事件：进入页面、切换节点、写操作失败（4xx）时重取 catalog-settings。
+// - **实时**（useProjectStream，去抖：最后一条事件后 300 ms、最多等 1 秒；同时最多跑一轮）：事件攒起来用
+//   collectCatalogEvents 合成一批，planCatalogRefresh 决定刷新什么（规则写在 catalog-refresh.ts）；`resync`、断线重连
+//   整体刷新。
 import {
   ArrowRightIcon,
   ArrowRightLeftIcon,
@@ -42,21 +37,10 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, reactive, re
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
-import {
-  getCatalogPlacements,
-  getCatalogSettings,
-  listArchiveItems,
-  listModifyingItems,
-  lockArchiveItems,
-  MAX_ARCHIVE_FOLDERS,
-  MAX_ITEMS_PAGE,
-  MAX_LOCK_ITEMS,
-} from '@/api/catalog'
+import { getCatalogPlacements, getCatalogSettings, lockArchiveItems, MAX_LOCK_ITEMS } from '@/api/catalog'
 import { ApiError, errorMessage, HANDLE_ALL, handledGlobally, isApiError } from '@/api/http'
 import type {
-  ArchiveCategory,
   ArchiveItem,
-  ArchiveItemSummary,
   ArchiveResult,
   CatalogSettings,
   FileEntry,
@@ -65,11 +49,10 @@ import type {
   MyProject,
   ProjectEvent,
   SubfolderEntry,
-  UpdatedArchiveCategory,
 } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import ErrorState from '@/components/app/ErrorState.vue'
-import CategoryPicker, { type PickedCategory } from '@/components/catalog/CategoryPicker.vue'
+import CategoryPicker from '@/components/catalog/CategoryPicker.vue'
 import CategoryTree from '@/components/catalog/CategoryTree.vue'
 import UnsealDialog from '@/components/catalog/UnsealDialog.vue'
 import { Button } from '@/components/ui/button'
@@ -92,27 +75,34 @@ import StreamStatus from '@/components/app/StreamStatus.vue'
 import { useCategoryTree } from '@/composables/useCategoryTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { useSelection } from '@/composables/useSelection'
-import {
-  SAMPLE_CODES,
-  describeArchiveNoTemplate,
-  formatItemNo,
-  itemShortLabel,
-  parseArchiveNoTemplate,
-  renderArchiveNo,
-} from '@/lib/catalog'
+import { itemShortLabel, parseArchiveNoTemplate } from '@/lib/catalog'
 import { newExportQuery } from '@/lib/export'
+import { latestOnly } from '@/lib/latest-only'
+import { collectCatalogEvents, RESYNC } from '@/lib/project-events'
 import { useImageInfoStore } from '@/stores/image-info'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
 import { chunk } from '@/lib/utils'
 
 import ArchiveDialog from './ArchiveDialog.vue'
+import { planCatalogRefresh } from './catalog-refresh'
+import {
+  archiveTargetProblem,
+  itemLabel as itemLabelOf,
+  modifyingResealLabel,
+  patchQuery,
+  templateHint as templateHintOf,
+  templateLabel as templateLabelOf,
+} from './catalog-rules'
 import CategoryFormDialog from './CategoryFormDialog.vue'
 import { folderDrag, isFolderDrag } from './drag'
 import FolderPane from './FolderPane.vue'
 import ItemDetail from './ItemDetail.vue'
 import ItemList from './ItemList.vue'
 import { useCategoryOps } from './useCategoryOps'
+import { useDiscardConfirm } from './useDiscardConfirm'
+import { useItemList } from './useItemList'
+import { useModifying } from './useModifying'
 import ModifyingDialog from './ModifyingDialog.vue'
 import PathDropdown from './PathDropdown.vue'
 import ResealDialog from './ResealDialog.vue'
@@ -128,37 +118,38 @@ const tree = useCategoryTree()
 
 const categoryQuery = computed(() => (typeof route.query.category === 'string' ? route.query.category : null))
 const itemQuery = computed(() => (typeof route.query.item === 'string' ? route.query.item : null))
-/** 左栏的文件夹（M9）。 */
+/** 左栏的文件夹。 */
 const folderQuery = computed(() => (typeof route.query.folder === 'string' ? route.query.folder : null))
 /** 浏览文件目录（左栏用 children 接口）要 files 或 scan 菜单（内置归类员有 files）。 */
 const canBrowse = computed(() => session.menuCodes.has('files') || session.menuCodes.has('scan'))
 /** 能去「文件目录」页修改（files 菜单）。 */
 const canFiles = computed(() => session.menuCodes.has('files'))
-/** 导出入口（M4-5）：只有 export 菜单的人看得到（内置负责人和 admin）。 */
+/** 导出入口：只有 export 菜单的人看得到（内置负责人和 admin）。 */
 const canExport = computed(() => session.menuCodes.has('export'))
 
-/** 带着范围跳到导出页的新建导出（M4-5）；有未保存的修改时由路由守卫先确认。 */
+/** 带着范围跳到导出页的新建导出；有未保存的修改时由路由守卫先确认。 */
 function goExport(mode: 'category' | 'item', id: string) {
   void router.push({ path: '/export', query: newExportQuery({ mode, ids: [id] }) })
 }
 
+/** 页面还在（卸载后不再改地址栏）。 */
 let alive = true
 
 // ---------- 著录设置 ----------
 
 const settings = ref<CatalogSettings | null>(null)
-let settingsSeq = 0
+const settingsReq = latestOnly()
 
 async function loadSettings() {
   const pid = project.currentId
   if (!pid) return
-  const my = ++settingsSeq
+  const isLatest = settingsReq.next()
   try {
     const s = await getCatalogSettings(pid, HANDLE_ALL)
-    if (my !== settingsSeq || project.currentId !== pid) return
+    if (!isLatest() || project.currentId !== pid) return
     settings.value = s
   } catch (e) {
-    if (my === settingsSeq && !settings.value && !handledGlobally(e)) toast.error(`取不到著录设置：${errorMessage(e)}`)
+    if (isLatest() && !settings.value && !handledGlobally(e)) toast.error(`取不到著录设置：${errorMessage(e)}`)
   }
 }
 
@@ -176,49 +167,43 @@ const atRoot = computed(() => !!categoryQuery.value && categoryQuery.value === t
 const opNode = computed(() => (atRoot.value ? null : category.value))
 
 let lastProjectId: string | null = null
-let projectSeq = 0
+const projectReq = latestOnly()
 
 async function resetForProject(p: MyProject) {
-  const my = ++projectSeq
+  const isLatest = projectReq.next()
   settings.value = null
-  items.value = []
-  listState.value = 'idle'
+  list.clear()
   selection.clear()
   blockedIds.value = new Set()
-  modifyingItems.value = []
-  modifyingTotal.value = 0
+  modifying.clear()
   treeState.value = 'loading'
   void loadSettings()
   try {
     await tree.init(p.id)
-    if (my !== projectSeq) return
+    if (!isLatest()) return
     treeState.value = 'ready'
     void loadModifying()
   } catch (e) {
-    if (my !== projectSeq) return
+    if (!isLatest()) return
     treeState.value = 'error'
     treeError.value = errorMessage(e)
   }
 }
 
-let openSeq = 0
+const openReq = latestOnly()
 /** 进入一个节点：在树上展开到它，加载它的件。 */
 async function openCategory(id: string | null) {
-  const my = ++openSeq
+  const isLatest = openReq.next()
   selection.clear()
   blockedIds.value = new Set()
   if (!id) {
-    items.value = []
-    listState.value = 'idle'
+    list.clear()
     return
   }
   if (treeState.value !== 'ready') return
-  if (listCategoryId !== id) {
-    items.value = []
-    listState.value = 'loading'
-  }
+  list.prepare(id)
   const node = await tree.reveal(id).catch(() => null)
-  if (my !== openSeq) return
+  if (!isLatest()) return
   if (!node) {
     toast.error('归类节点不存在或已被删除')
     await setQuery({ category: null, item: null }, true)
@@ -230,13 +215,7 @@ async function openCategory(id: string | null) {
 /** 改地址栏的一部分（其余的保留）。 */
 function setQuery(patch: Record<string, string | null>, replace = false) {
   if (!alive) return Promise.resolve()
-  const query: Record<string, string> = {}
-  for (const [k, v] of Object.entries(route.query)) if (typeof v === 'string') query[k] = v
-  for (const [k, v] of Object.entries(patch)) {
-    if (v) query[k] = v
-    else delete query[k]
-  }
-  if (!query.category) delete query.item
+  const query = patchQuery(route.query, patch)
   return replace ? router.replace({ query }) : router.push({ query })
 }
 
@@ -253,89 +232,17 @@ function selectCategory(id: string) {
   void go(id)
 }
 
-// ---------- 件列表 ----------
+// ---------- 件列表（useItemList） ----------
 
-const PAGE = 500
-const items = ref<ArchiveItemSummary[]>([])
-const listTotal = ref(0)
-const listCounts = ref({ draft: 0, locked: 0, modifying: 0 })
-const nextCursor = ref<string | null>(null)
-const listState = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
-const listError = ref('')
-const loadingMore = ref(false)
-const loadMoreError = ref<string | null>(null)
-/** 列表属于哪个节点。 */
-let listCategoryId: string | null = null
-let listSeq = 0
-let listLoadedAt = 0
+const list = useItemList({ categoryId: () => categoryQuery.value, onGone: categoryGone })
+const { items, listTotal, listCounts, nextCursor, listState, listError, loadingMore, loadMoreError, loadList, loadMore, patchRow } =
+  list
 
 const selection = useSelection(() => items.value.map((i) => i.id))
 watch(items, () => selection.prune())
 /** 批量锁定时不满足条件的件（409 的 details.ids）。 */
 const blockedIds = ref<ReadonlySet<string>>(new Set())
 const itemListRef = ref<InstanceType<typeof ItemList> | null>(null)
-
-/** 重新取列表；已经往下翻过的，取回同样多（滚动位置不变）。 */
-async function loadList() {
-  const cid = categoryQuery.value
-  if (!cid) return
-  const my = ++listSeq
-  const want = listCategoryId === cid ? Math.max(PAGE, items.value.length) : PAGE
-  try {
-    const collected: ArchiveItemSummary[] = []
-    let cursor: string | null = null
-    let total = 0
-    let counts = { draft: 0, locked: 0, modifying: 0 }
-    for (;;) {
-      const res = await listArchiveItems(cid, { limit: Math.min(MAX_ITEMS_PAGE, Math.max(PAGE, want - collected.length)), cursor }, ['not_found'])
-      if (my !== listSeq || categoryQuery.value !== cid) return
-      collected.push(...res.items)
-      total = res.total
-      counts = res.counts
-      cursor = res.next_cursor
-      if (!cursor || collected.length >= want) break
-    }
-    listCategoryId = cid
-    items.value = collected
-    listTotal.value = total
-    listCounts.value = counts
-    nextCursor.value = cursor
-    listState.value = 'ready'
-    loadMoreError.value = null
-    listLoadedAt = Date.now()
-  } catch (e) {
-    if (my !== listSeq) return
-    if (isApiError(e, 'not_found')) {
-      categoryGone(cid)
-      return
-    }
-    if (listCategoryId === cid && items.value.length) return
-    listState.value = 'error'
-    listError.value = errorMessage(e)
-  }
-}
-
-async function loadMore() {
-  const cid = categoryQuery.value
-  const cursor = nextCursor.value
-  if (!cid || !cursor || loadingMore.value || listCategoryId !== cid) return
-  const my = listSeq
-  loadingMore.value = true
-  try {
-    const res = await listArchiveItems(cid, { limit: PAGE, cursor }, HANDLE_ALL)
-    if (my !== listSeq || categoryQuery.value !== cid) return
-    const have = new Set(items.value.map((i) => i.id))
-    items.value = [...items.value, ...res.items.filter((i) => !have.has(i.id))]
-    nextCursor.value = res.next_cursor
-    listTotal.value = res.total
-    listCounts.value = res.counts
-    loadMoreError.value = null
-  } catch (e) {
-    if (my === listSeq) loadMoreError.value = errorMessage(e)
-  } finally {
-    loadingMore.value = false
-  }
-}
 
 let goneHandled: string | null = null
 function categoryGone(id: string) {
@@ -345,34 +252,6 @@ function categoryGone(id: string) {
   toast.info('当前归类节点已被删除，已回到上一级')
   void tree.refreshShown()
   void go(parent && parent !== tree.rootId.value ? parent : null, null, true)
-}
-
-/** 用详情更新列表里的这一行（计数跟着改）；不在这个节点里了就去掉。 */
-function patchRow(it: ArchiveItem) {
-  const i = items.value.findIndex((x) => x.id === it.id)
-  if (i < 0) return
-  const old = items.value[i]!
-  if (it.category_id !== listCategoryId) {
-    items.value = items.value.filter((x) => x.id !== it.id)
-    void loadList()
-    return
-  }
-  // 详情是摘要的超集：按列表行有的字段从详情里取。
-  const row: Record<string, unknown> = { ...old }
-  for (const k of Object.keys(old)) row[k] = it[k as keyof ArchiveItem]
-  const next = [...items.value]
-  next[i] = row as unknown as ArchiveItemSummary
-  // 改了件号：按件号重新排。
-  if (old.item_no !== it.item_no) next.sort((a, b) => a.item_no - b.item_no || (a.id < b.id ? -1 : 1))
-  items.value = next
-  if (old.status !== it.status || old.source_status !== it.source_status) {
-    const c = { ...listCounts.value }
-    c[old.status] = Math.max(0, c[old.status] - 1)
-    c[it.status] += 1
-    if (old.source_status === 'modifying') c.modifying = Math.max(0, c.modifying - 1)
-    if (it.source_status === 'modifying') c.modifying += 1
-    listCounts.value = c
-  }
 }
 
 // ---------- 打开的件 ----------
@@ -439,7 +318,7 @@ function onDetailMoved(it: ArchiveItem, from: string) {
 }
 
 function onDetailGone(id: string) {
-  items.value = items.value.filter((x) => x.id !== id)
+  list.removeRow(id)
   if (itemQuery.value === id) {
     toast.info('这一件已不存在（可能刚被撤销归档），已刷新')
     void go(categoryQuery.value, null, true)
@@ -449,7 +328,7 @@ function onDetailGone(id: string) {
 
 /** 自己撤销了归档：从列表里去掉，回到节点，刷新树上的件数和左栏（文件夹回到未归档）。 */
 function onDetailDeleted(it: ArchiveItem) {
-  items.value = items.value.filter((x) => x.id !== it.id)
+  list.removeRow(it.id)
   toast.success(`已撤销归档 ${it.archive_no ?? `第 ${it.item_no} 件`}`, {
     description: `文件夹「${it.source_folder_name}」回到"未归档"`,
   })
@@ -474,7 +353,7 @@ function openViewer(files: FileEntry[], fileId: string) {
   viewer.open = true
 }
 
-// ---------- 左栏和归档（M9） ----------
+// ---------- 左栏和归档 ----------
 
 const paneRef = ref<InstanceType<typeof FolderPane> | null>(null)
 /** 左栏选中的子文件夹。 */
@@ -494,12 +373,9 @@ const archive = reactive({ open: false, categoryId: null as string | null, label
 
 function openArchive(categoryId: string, folderIds: string[]) {
   if (!folderIds.length) return
-  if (categoryId === tree.rootId.value) {
-    toast.info('不能归档到顶层，请放到一个归类节点上')
-    return
-  }
-  if (folderIds.length > MAX_ARCHIVE_FOLDERS) {
-    toast.error(`一次最多归档 ${MAX_ARCHIVE_FOLDERS} 个文件夹，选中了 ${folderIds.length} 个`)
+  const problem = archiveTargetProblem(categoryId, tree.rootId.value, folderIds.length)
+  if (problem) {
+    toast[problem.level](problem.text)
     return
   }
   archive.categoryId = categoryId
@@ -567,7 +443,7 @@ useEventListener(window, 'dragend', () => {
   dropOnList.value = false
 })
 
-// ---------- 解除封存、重新归档（M9） ----------
+// ---------- 解除封存、重新归档 ----------
 
 const unseal = reactive({ open: false, itemId: null as string | null, label: '' })
 const reseal = reactive({ open: false, itemId: null as string | null, label: '' })
@@ -576,9 +452,8 @@ function folderArchiveLabel(a: FolderArchive) {
   return itemShortLabel(a, itemNoWidth.value)
 }
 function itemLabel(it: { category_id: string; item_no: number }) {
-  const node = tree.nodes.get(it.category_id)
-  const no = formatItemNo(it.item_no, itemNoWidth.value)
-  return node && it.category_id !== tree.rootId.value ? `${node.category_name} ${no}` : `第 ${no} 件`
+  const node = it.category_id !== tree.rootId.value ? tree.nodes.get(it.category_id) : undefined
+  return itemLabelOf(node?.category_name ?? null, it.item_no, itemNoWidth.value)
 }
 
 function askUnseal(itemId: string, label: string) {
@@ -608,70 +483,29 @@ function onUnsealed(it: ArchiveItem) {
 }
 function onResealed(it: ArchiveItem) {
   afterSealChange(it)
-  toast.success(`${unsealLabelOf(it)} 已重新归档并封存`, { description: `现在 ${it.page_count} 页` })
-}
-function unsealLabelOf(it: ArchiveItem) {
-  return reseal.label || itemLabel(it)
+  toast.success(`${reseal.label || itemLabel(it)} 已重新归档并封存`, { description: `现在 ${it.page_count} 页` })
 }
 
 function openFiles(folderId: string) {
   void router.push({ path: '/files', query: { folder: folderId } })
 }
 
-// "修改中 n 件"（GET archive-items:modifying，最多 500 件，按解除封存的时间倒序）：进入页面、catalog.changed /
-// folders.changed（去抖后）、自己解除封存、重新归档、撤销归档之后重取。
-const modifyingItems = ref<ModifyingItem[]>([])
-/** 修改中的真实件数（清单最多 500 件）。 */
-const modifyingTotal = ref(0)
+// "修改中 n 件"（useModifying）
+const modifying = useModifying(() => project.currentId)
+const { modifyingItems, modifyingTotal, loadModifying } = modifying
 const modifyingOpen = ref(false)
-let modifyingSeq = 0
-async function loadModifying() {
-  const pid = project.currentId
-  if (!pid) return
-  const my = ++modifyingSeq
-  try {
-    const list = await listModifyingItems(pid, HANDLE_ALL)
-    if (my === modifyingSeq && project.currentId === pid) {
-      modifyingItems.value = list.items
-      modifyingTotal.value = list.total
-    }
-  } catch {
-    // 取不到就保留上一次的。
-  }
-}
 function onModifyingOpenItem(it: ModifyingItem) {
   modifyingOpen.value = false
   void go(it.category_id, it.item_id)
 }
 function onModifyingReseal(it: ModifyingItem) {
-  const node = it.category_names[it.category_names.length - 1]
-  askReseal(it.item_id, node ? `${node} ${formatItemNo(it.item_no, itemNoWidth.value)}` : `第 ${it.item_no} 件`)
+  askReseal(it.item_id, modifyingResealLabel(it, itemNoWidth.value))
 }
 
 // ---------- 有未保存的修改时先确认 ----------
 
-const discardAsk = reactive({ open: false, resolve: null as ((ok: boolean) => void) | null })
-
-function confirmDiscard(): Promise<boolean> {
-  if (!detailRef.value?.isDirty()) return Promise.resolve(true)
-  return new Promise((resolve) => {
-    discardAsk.resolve?.(false)
-    discardAsk.resolve = resolve
-    discardAsk.open = true
-  })
-}
-function resolveDiscard(ok: boolean) {
-  const r = discardAsk.resolve
-  discardAsk.resolve = null
-  discardAsk.open = false
-  r?.(ok)
-}
-watch(
-  () => discardAsk.open,
-  (v) => {
-    if (!v) resolveDiscard(false)
-  },
-)
+const discard = useDiscardConfirm(() => !!detailRef.value?.isDirty())
+const { ask: discardAsk, confirm: confirmDiscard, resolve: resolveDiscard } = discard
 
 // 在切换器里换项目：有没保存的著录时先确认（确认放弃就先清掉，换项目之后不再问一次）。
 const removeSwitchGuard = project.addSwitchGuard(async () => {
@@ -803,134 +637,66 @@ watch(
 
 // ---------- 实时事件 ----------
 
-const pendingCategories = new Set<string>()
-/** 带了非空 item_ids 的事件涉及的节点。 */
-const pendingItemCategories = new Set<string>()
-/** 没带 item_ids 的事件：category_ids 当作子树的根。 */
-const pendingSubtrees = new Set<string>()
-const pendingItems = new Set<string>()
-const pendingFiles = new Set<string>()
-let pendingFilesAll = false
-let pendingFolders = false
-let pendingCatalog = false
-let pendingFull = false
-const pendingFileFolders = new Set<string>()
-let pendingFileFoldersUnknown = false
-const pendingFolderIds = new Set<string>()
-let pendingFolderIdsUnknown = false
-/** item_ids 为空或没带的事件（只有节点变了）里的 category_ids。 */
-const pendingStructCats = new Set<string>()
+/** 攒着的事件（collectCatalogEvents 合成一批；断线重连补一条 RESYNC）。 */
+const queued: ProjectEvent[] = []
+const RELEVANT = new Set(['resync', 'catalog.changed', 'files.changed', 'folders.changed'])
 /**
  * 同时最多跑一轮；跑的过程中新来的事件并到下一轮（useEventBatch）。连续不断（上传、批量审核期间）时最多等 3 秒，
  * 和 /files、/review-assign 一样。
  */
-const batch = useEventBatch(applyOnce, { burstMaxWaitMs: 3000 })
+const batch = useEventBatch(applyEvents, { burstMaxWaitMs: 3000 })
 
 function onEvent(e: ProjectEvent) {
-  if (e.type === 'resync') pendingFull = true
-  else if (e.type === 'catalog.changed') {
-    pendingCatalog = true
-    const cats = e.category_ids ?? []
-    cats.forEach((id) => pendingCategories.add(id))
-    if (e.item_ids === undefined) cats.forEach((id) => pendingSubtrees.add(id))
-    else if (e.item_ids.length) {
-      e.item_ids.forEach((id) => pendingItems.add(id))
-      cats.forEach((id) => pendingItemCategories.add(id))
-    }
-    if (!e.item_ids?.length) cats.forEach((id) => pendingStructCats.add(id))
-  } else if (e.type === 'files.changed') {
-    if (e.file_ids?.length) e.file_ids.forEach((id) => pendingFiles.add(id))
-    else pendingFilesAll = true
-    if (e.folder_ids?.length) e.folder_ids.forEach((id) => pendingFileFolders.add(id))
-    else pendingFileFoldersUnknown = true
-  } else if (e.type === 'folders.changed') {
-    pendingFolders = true
-    if (e.folder_ids?.length) e.folder_ids.forEach((id) => pendingFolderIds.add(id))
-    else pendingFolderIdsUnknown = true
-  } else return
+  if (!RELEVANT.has(e.type)) return
+  queued.push(e)
   batch.schedule()
 }
 
-async function applyOnce() {
-  if (pendingFull) {
-    pendingFull = false
-    clearPending()
+async function applyEvents() {
+  const c = collectCatalogEvents(queued.splice(0))
+  if (c.full) {
     await refreshAll()
     return
   }
-  const cats = new Set(pendingCategories)
-  const itemCats = new Set(pendingItemCategories)
-  const subtrees = new Set(pendingSubtrees)
-  const itemIds = new Set(pendingItems)
-  const fileIds = new Set(pendingFiles)
-  const filesAll = pendingFilesAll
-  const folders = pendingFolders
-  const catalog = pendingCatalog
-  const fileFolders = pendingFileFoldersUnknown ? null : new Set(pendingFileFolders)
-  const fileEvents = filesAll || fileIds.size > 0 || pendingFileFolders.size > 0
-  const folderIds = pendingFolderIdsUnknown ? null : new Set(pendingFolderIds)
-  const structCats = new Set(pendingStructCats)
-  clearPending()
+  const plan = planCatalogRefresh(c, {
+    category: categoryQuery.value,
+    item: itemQuery.value,
+    detail: detailItem.value,
+    rows: items.value,
+    ancestorsOf: tree.ancestorsOf,
+    isUnder: tree.isUnder,
+  })
 
   const tasks: Promise<unknown>[] = []
-  // 路径过期：节点改名、移动、改编码而档号没变时 item_ids 是 []，打开的件的 category_path 却变了（M3-5 遗留）。
+  // 路径过期：节点改名、移动、改编码而档号没变时 item_ids 是 []，打开的件的 category_path 却变了。
   const own = detailItem.value?.category_id ?? null
   const pathBefore = own ? tree.pathText(own) : null
-  let detailQueued = false
-  if (own && itemQuery.value && (tree.ancestorsOf(own).some((a) => cats.has(a)) || structCats.has(own))) {
-    detailQueued = true
-    if (detailRef.value) tasks.push(detailRef.value.refresh())
-  }
-  // "修改中 n 件"：解除封存、重新归档、撤销归档都发 folders.changed 和 catalog.changed。
-  if (catalog || folders) void loadModifying()
-  if (catalog) {
+  let detailQueued = plan.detailForPath
+  if (plan.detailForPath && detailRef.value) tasks.push(detailRef.value.refresh())
+  if (plan.modifying) void loadModifying()
+  if (plan.tree) {
     tasks.push(
-      tree.refreshFor(cats).then(() => {
+      tree.refreshFor(c.categories).then(() => {
+        // 树刷新完名称链变了（事件里没点到打开的件）：再取一次详情。
         if (!own || detailQueued || detailItem.value?.category_id !== own) return
         if (tree.pathText(own) !== pathBefore) return detailRef.value?.refresh()
       }),
     )
   }
-  if (fileIds.size) images.invalidate(fileIds)
+  if (c.files.size) images.invalidate(c.files)
 
-  // 左栏（M9）。
   const pane = paneRef.value
   if (pane) {
-    if (folders) pane.onFoldersChanged(folderIds)
-    if (fileEvents) pane.onFilesChanged(fileFolders)
+    if (plan.paneFolders !== undefined) pane.onFoldersChanged(plan.paneFolders)
+    if (plan.paneFiles !== undefined) pane.onFilesChanged(plan.paneFiles)
   }
 
-  const cur = categoryQuery.value
-  const selected = itemQuery.value
-  let listAffected = false
-  let detailAffected = false
-  if (cur) {
-    if (itemCats.has(cur)) listAffected = true
-    if (items.value.some((i) => itemIds.has(i.id))) listAffected = true
-    for (const root of subtrees) {
-      if (root === cur || tree.isUnder(cur, root) === true) {
-        listAffected = true
-        detailAffected = true
-      }
-    }
-  }
-  if (selected && itemIds.has(selected)) detailAffected = true
-  const detailFiles = new Set(detailItem.value?.pages.map((p) => p.file_id) ?? [])
-  if (selected && detailItem.value) {
-    if (filesAll || [...fileIds].some((f) => detailFiles.has(f))) detailAffected = true
-    // 来源文件夹改名、移动：路径显示变了。
-    if (folders && (!folderIds || folderIds.has(detailItem.value.source_folder_id))) detailAffected = true
-  }
-  if (cur && folders && (!folderIds || items.value.some((i) => folderIds.has(i.source_folder_id)))) listAffected = true
-  if (cur && filesAll && items.value.some((i) => i.page_count > 0)) listAffected = true
-  if (detailAffected && detailRef.value && !detailQueued) {
+  if (plan.detail && detailRef.value) {
     detailQueued = true
     tasks.push(detailRef.value.refresh())
   }
-  if (listAffected) tasks.push(loadList())
-  else if (cur && fileIds.size && items.value.some((i) => i.page_count > 0 && (!fileFolders || fileFolders.has(i.source_folder_id))))
-    // 件的文件都在它的来源文件夹里：事件带了文件夹时，只在列表里有件来自这些文件夹时才去查。
-    tasks.push(refreshListIfFilesShown(fileIds))
+  if (plan.list === 'reload') tasks.push(loadList())
+  else if (plan.list === 'placements') tasks.push(refreshListIfFilesShown(c.files))
   await Promise.all(tasks)
 }
 
@@ -951,22 +717,6 @@ async function refreshListIfFilesShown(fileIds: Set<string>) {
   } catch {
     // 查不到就算了：列表的"n 待审"等下一次刷新。
   }
-}
-
-function clearPending() {
-  pendingCategories.clear()
-  pendingItemCategories.clear()
-  pendingSubtrees.clear()
-  pendingItems.clear()
-  pendingFiles.clear()
-  pendingFilesAll = false
-  pendingFolders = false
-  pendingCatalog = false
-  pendingFileFolders.clear()
-  pendingFileFoldersUnknown = false
-  pendingFolderIds.clear()
-  pendingFolderIdsUnknown = false
-  pendingStructCats.clear()
 }
 
 /** 整体刷新：resync、断线重连之后（断开期间的事件不会补发）。树只刷新看得到的部分，收起的再展开时重新取。 */
@@ -994,9 +744,9 @@ const stream = useProjectStream(() => project.currentId, {
   onEvent,
   onOpen: (first) => {
     if (!first) {
-      pendingFull = true
+      queued.push(RESYNC)
       batch.schedule()
-    } else if (listLoadedAt > 0) {
+    } else if (list.loadedOnce()) {
       // 第一次连上时页面已经加载好了：补刷一次（加载和连接建立之间可能漏了事件）。
       void tree.refreshShown()
       void loadList()
@@ -1011,32 +761,17 @@ void project.ensureLoaded()
 onBeforeUnmount(() => {
   removeSwitchGuard()
   alive = false
-  openSeq++
-  listSeq++
-  projectSeq++
-  modifyingSeq++
-  discardAsk.resolve?.(false)
+  openReq.cancel()
+  list.cancel()
+  projectReq.cancel()
+  modifying.cancel()
+  discard.dispose()
 })
 
 const templateError = computed(() => settings.value?.archive_no_template_error ?? null)
-// 顶栏的档号规则：模板的中文写法，悬停看示例和原始模板。解析不了时原样显示（下面另有错误提示）。
-const templateLabel = computed(() =>
-  parsedTemplate.value?.ok ? describeArchiveNoTemplate(parsedTemplate.value.template) : settings.value?.archive_no_template ?? '',
-)
-const templateHint = computed(() => {
-  const st = settings.value
-  if (!st) return ''
-  const lines: string[] = []
-  const p = parsedTemplate.value
-  if (p?.ok) {
-    lines.push(`档号规则：${describeArchiveNoTemplate(p.template)}`)
-    lines.push(`例如：${renderArchiveNo(p.template, SAMPLE_CODES, 1).value}`)
-    if (p.template.itemNoWidth) lines.push(`件号 ${p.template.itemNoWidth} 位，不足补 0`)
-  }
-  lines.push(`项目设置里的档号模板：${st.archive_no_template}`)
-  if (st.lock_requires_approved) lines.push('锁定要求全部页审核通过')
-  return lines.join('\n')
-})
+// 顶栏的档号规则：模板的中文写法，悬停看示例和原始模板。
+const templateLabel = computed(() => templateLabelOf(settings.value, parsedTemplate.value))
+const templateHint = computed(() => templateHintOf(settings.value, parsedTemplate.value))
 </script>
 
 <template>

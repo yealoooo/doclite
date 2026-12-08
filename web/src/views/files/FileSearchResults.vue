@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 文件目录的文件名搜索结果（M11-4，用户 2026-10-25）：在当前文件夹和它的全部子文件夹里搜（`GET /api/folders/{id}/search`），
+// 文件目录的文件名搜索结果（用户 2026-10-25）：在当前文件夹和它的全部子文件夹里搜（`GET /api/folders/{id}/search`），
 // 结果替换主区的文件列表：每行文件名和所在位置，点一行跳到那个文件夹并选中这个文件（由页面处理 `pick`）。
 // 关键字由页面去抖后传进来；只显示最后一次请求的结果。
 import { FileIcon, LoaderCircleIcon } from '@lucide/vue'
@@ -8,6 +8,7 @@ import { ref, watch } from 'vue'
 import { searchFolderFiles } from '@/api/folders'
 import { errorMessage, HANDLE_ALL } from '@/api/http'
 import type { FolderSearchHit, FolderSearchResult } from '@/api/types'
+import { latestOnly } from '@/lib/latest-only'
 
 const props = defineProps<{ folderId: string; folderName: string; query: string }>()
 
@@ -19,24 +20,24 @@ const LIMIT = 100
 const result = ref<FolderSearchResult | null>(null)
 const loading = ref(false)
 const error = ref('')
-let seq = 0
+const searchReq = latestOnly()
 
 watch(
   () => [props.folderId, props.query] as const,
   async ([id, q]) => {
-    const mine = ++seq
+    const isLatest = searchReq.next()
     loading.value = true
     error.value = ''
     try {
       const r = await searchFolderFiles(id, q, LIMIT, HANDLE_ALL)
-      if (mine === seq) result.value = r
+      if (isLatest()) result.value = r
     } catch (e) {
-      if (mine === seq) {
+      if (isLatest()) {
         result.value = null
         error.value = errorMessage(e)
       }
     } finally {
-      if (mine === seq) loading.value = false
+      if (isLatest()) loading.value = false
     }
   },
   { immediate: true },

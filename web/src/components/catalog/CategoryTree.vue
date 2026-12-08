@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 归类树（M3-5）：reka-ui 的 Tree，按需加载一层，样式和 FolderTree（文件夹树）一致。归类页的左栏和
+// 归类树：reka-ui 的 Tree，按需加载一层，样式和 FolderTree（文件夹树）一致。归类页的左栏和
 // CategoryPicker（移动节点、移动条目时选目标）共用。
 // - 状态在 `useCategoryTree()`（每个使用方一个实例）；根节点不显示，从第一层开始；
 // - 每行：类型图标、名称、编码（等宽）、子树里的条目数（"· 48 件"）；悬停看类型和完整路径；
@@ -26,7 +26,7 @@ const props = withDefaults(
     isDisabled?: (node: ArchiveCategory) => boolean
     /** 显示子树里的条目数（默认显示）。 */
     showCounts?: boolean
-    /** 拖动文件夹经过的节点（M9：归类页把文件夹拖到节点上归档），画虚线框。 */
+    /** 拖动文件夹经过的节点（归类页把文件夹拖到节点上归档），画虚线框。 */
     dropTargetId?: string | null
   }>(),
   { isDisabled: undefined, showCounts: true, dropTargetId: null },

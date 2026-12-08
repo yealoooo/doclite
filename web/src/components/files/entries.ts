@@ -28,7 +28,7 @@ export function useViewMode(key: string) {
   })
 }
 
-/** 文件的排列（M11-4）：扫描顺序（sort_no，纸张顺序，归档按它排页）、文件名、入库时间（放进文件夹的时间）。 */
+/** 文件的排列：扫描顺序（sort_no，纸张顺序，归档按它排页）、文件名、入库时间（放进文件夹的时间）。 */
 export type SortMode = 'scan' | 'name' | 'created'
 
 /** 排列方式（记在 localStorage 的 `key` 下，只是个人习惯，读写失败就用扫描顺序）。 */

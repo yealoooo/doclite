@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 版本对比（M22-2，在客户端里时；requirements 5.12"处理记录和版本对比"，Mockup doclite-version-compare.html 第 2 版）：
+// 版本对比（在客户端里时；requirements 5.12"处理记录和版本对比"，Mockup doclite-version-compare.html 第 2 版）：
 // 审核台（C）、文件目录"看原图"、编辑器的历史版本共用这一个。浏览器里页面照旧用 CompareViewer 的并排和同位切换。
 //
 // - 上面一行：返回（backLabel，例如"‹ 编辑器"）、标题、四种看法（并排、滑动、洋葱皮、差异）、选两版（v3 → v4；pick 事件，页面重新打开）。
@@ -193,7 +193,7 @@ async function focusStep(v: CompareVersion, index: number) {
   else if (left) viewerRef.value?.focus('left', left)
 }
 
-// ---------- 处理记录：小卡片和时间线（M22-6） ----------
+// ---------- 处理记录：小卡片和时间线 ----------
 
 const loNo = computed(() => Math.min(leftNo.value, rightNo.value))
 const hiNo = computed(() => Math.max(leftNo.value, rightNo.value))

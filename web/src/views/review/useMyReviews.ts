@@ -1,4 +1,4 @@
-// 审核工作台的待办列表（M2-6）：`GET /api/me/reviews`（M2-2）的 keyset 分页，加上实时事件之后的局部更新。
+// 审核工作台的待办列表：`GET /api/me/reviews`的 keyset 分页，加上实时事件之后的局部更新。
 //
 // - 范围：当前项目（跟随侧栏底部的项目切换，Q12）、可选的文件夹子树（地址栏 `?folder=`）、状态（全部 / 待审 / 通过 /
 //   驳回）、"DPI 不足"。范围一变就重新从第一页取。
@@ -37,6 +37,7 @@ import type {
   OtherProjectOpen,
   ReviewedFile,
 } from '@/api/types'
+import { latestOnly } from '@/lib/latest-only'
 
 /** 每页多少个（M2-2 的默认值）。 */
 export const PAGE_SIZE = 500
@@ -127,8 +128,10 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
   const loadMoreError = ref<unknown>(null)
   /** 当前列表是按哪个文件夹取成功的（说明这个文件夹在当前项目里、能进；没有范围或还没取成功时为 null）。 */
   const loadedFolderId = ref<string | null>(null)
-  /** 每次整体重拉、换范围加一（丢弃旧请求的结果）。 */
-  let seq = 0
+  /** 整体重拉、换范围只认最后一次（丢弃旧请求的结果）。 */
+  const listReq = latestOnly()
+  /** 当前这一轮列表还是不是最新的（加载下一页、逐个刷新、核对计数发出时记下，回来时整体重拉过、换过范围就丢掉）。 */
+  let isCurrentList = listReq.next()
   /** 当前列表对应的范围（判断换没换）。 */
   let loadedScope: string | null = null
   /** 页面卸载后不再发请求、不再改状态。 */
@@ -177,7 +180,7 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
     if (disposed) return
     const s = scope()
     loadedScope = scopeKey(s)
-    seq++
+    isCurrentList = listReq.next()
     items.value = []
     counts.value = null
     folders.value = []
@@ -204,24 +207,25 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
 
   /**
    * 取第一页（整体替换列表）。keepId 不在第一页里而后面还有页时接着往后取（最多取到 RELOAD_MAX 行之后再加 5 页），
-   * 免得整体重拉之后正在看的文件不见了（审查第 1 轮）。全部取完才替换列表。失败时记下错误（列表已经有内容时
+   * 免得整体重拉之后正在看的文件不见了。全部取完才替换列表。失败时记下错误（列表已经有内容时
    * 保留原来的），不抛出。
    */
   async function fetchFirst(s: ReviewScope, limit: number, keepId: string | null) {
-    const my = ++seq
+    const isLatest = listReq.next()
+    isCurrentList = isLatest
     const requestedAt = Date.now()
     fetching = true
     try {
       const q = { project_id: s.projectId, folder_id: s.folderId, state: s.state, low_dpi: s.lowDpi }
       let res = await listMyReviews({ ...q, limit }, HANDLE_ALL)
-      if (my !== seq || disposed) return
+      if (!isLatest() || disposed) return
       const list = [...res.items]
       const seen = new Set(list.map((i) => i.file_id))
       let pages = 0
       while (keepId && !seen.has(keepId) && res.next_cursor && pages < 5) {
         pages++
         res = await listMyReviews({ ...q, limit: PAGE_SIZE, cursor: res.next_cursor }, HANDLE_ALL)
-        if (my !== seq || disposed) return
+        if (!isLatest() || disposed) return
         for (const it of res.items) {
           if (seen.has(it.file_id)) continue
           seen.add(it.file_id)
@@ -250,12 +254,12 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
       }
       if (redo.length) void refreshFiles(redo)
     } catch (e) {
-      if (my !== seq || disposed) return
+      if (!isLatest() || disposed) return
       error.value = e
       if (state.value !== 'ready') state.value = 'error'
       else scheduleRetry()
     } finally {
-      if (my === seq) fetching = false
+      if (isLatest()) fetching = false
     }
   }
 
@@ -302,7 +306,7 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
     const s = scope()
     const cursor = nextCursor.value
     if (disposed || !s || !cursor || fetching || state.value !== 'ready') return Promise.resolve(false)
-    const my = seq
+    const isLatest = isCurrentList
     loadingMore.value = true
     moreInFlight = (async () => {
       try {
@@ -311,7 +315,7 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
           HANDLE_ALL,
         )
         // 期间整体重拉过、或者 cursor 已经变了：这一页接不上现在的列表，丢掉。
-        if (my !== seq || disposed || nextCursor.value !== cursor) return false
+        if (!isLatest() || disposed || nextCursor.value !== cursor) return false
         take(res)
         const seen = new Set(items.value.map((i) => i.file_id))
         items.value = [...items.value, ...res.items.filter((i) => !seen.has(i.file_id))]
@@ -320,7 +324,7 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
         loadMoreFailedAt = 0
         return true
       } catch (e) {
-        if (my === seq && !disposed) {
+        if (isLatest() && !disposed) {
           loadMoreError.value = e
           loadMoreFailedAt = Date.now()
         }
@@ -427,7 +431,7 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
     const me = meId()
     const ids = [...new Set(fileIds)].filter((id) => indexOf.value.has(id))
     if (disposed || !me || !ids.length) return null
-    const my = seq
+    const isLatest = isCurrentList
     let need: 'moved' | 'stale' | 'failed' | null = null
     let next = 0
     const worker = async () => {
@@ -442,7 +446,7 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
           if (isApiError(e) && (e.status === 404 || e.status === 403)) gone = true
           else need ??= 'failed'
         }
-        if (my !== seq || disposed) return
+        if (!isLatest() || disposed) return
         const base = get(fid)
         if (!base) continue
         if (gone || res) {
@@ -463,7 +467,7 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
       }
     }
     await Promise.all(Array.from({ length: Math.min(REFRESH_CONCURRENCY, ids.length) }, worker))
-    return my === seq ? need : null
+    return isLatest() ? need : null
   }
 
   // ---------- 核对计数（节流） ----------
@@ -491,14 +495,14 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
   async function runCheck() {
     const s = scope()
     if (!s || scopeKey(s) !== loadedScope || state.value !== 'ready') return
-    const my = seq
+    const isLatest = isCurrentList
     let res: MyReviews
     try {
       res = await listMyReviews({ project_id: s.projectId, folder_id: s.folderId, state: s.state, low_dpi: s.lowDpi, limit: 1 }, HANDLE_ALL)
     } catch {
       return
     }
-    if (my !== seq || disposed) return
+    if (!isLatest() || disposed) return
     otherOpen.value = res.other_projects_open
     otherProjects.value = res.other_projects
     if (!counts.value || !sameCounts(counts.value, res.counts) || !sameFolders(folders.value, res.folders)) {
@@ -509,7 +513,7 @@ export function useMyReviews(scope: () => ReviewScope | null, meId: () => string
   /** 页面卸载：之后的调用都不做（在途的请求回来也不改状态、不再发新的）。 */
   function dispose() {
     disposed = true
-    seq++
+    listReq.cancel()
     if (checkTimer) clearTimeout(checkTimer)
     checkTimer = null
     if (retryTimer) clearTimeout(retryTimer)

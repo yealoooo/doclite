@@ -8,7 +8,7 @@
 // 所以 info 必须来自这两个接口；不在记录里的图片返回 404（<img> 的 error），存储连不上返回 502。
 // 缓存管理见 lib/image-cache.ts。测试图（SHELL_TEST_IMAGE_PATH）给 --smoke 的 img 一步用。
 //
-// 原图分块（只在壳里有，M6-3）：`tileSourceSrc()` 是分块描述的地址，OpenSeadragon 直接当 tile source 用
+// 原图分块（只在壳里有）：`tileSourceSrc()` 是分块描述的地址，OpenSeadragon 直接当 tile source 用
 // （DZI 的 JSON 写法）。壳从本机缓存的原图切块（还没切就先切，第一次打开大图要等），块地址在描述的 Image.Url 里。
 // 来源和封面、原图一样：info 必须来自 batch 或 snapshots 接口。用法：
 //   OpenSeadragon({ tileSources: tileSourceSrc(info), crossOriginPolicy: 'Anonymous', ... })
@@ -19,7 +19,7 @@
 import { shellImages } from './client'
 
 /**
- * 壳里取图的地址前缀（M6-3）：壳的资产服务器在界面的文件之前处理这个路径——和页面同源，不需要 CORS，
+ * 壳里取图的地址前缀：壳的资产服务器在界面的文件之前处理这个路径——和页面同源，不需要 CORS，
  * CSP 用 'self' 就够；图片是完整的响应，Windows 上资产服务器整块交给 WebView2 也没问题。
  * 地址：`cover|original|dzi/<file_id>/<snapshot_id>`、`tile/<file_id>/<snapshot_id>/<级>/<x>_<y>.<jpg|png>`、
  * `test/probe.png`；失败时响应头带 `X-Doclite-Error`，分块描述的响应体是 `{code, message}`。
@@ -57,7 +57,7 @@ export function shellTestImageSrc(): string {
   return shellImageUrl(SHELL_TEST_IMAGE_PATH)
 }
 
-/** 分块描述的地址（M2-3）：壳里是取图地址下的 `dzi/<file_id>/<snapshot_id>`；浏览器里、没有原图地址（存储不可用）
+/** 分块描述的地址：壳里是取图地址下的 `dzi/<file_id>/<snapshot_id>`；浏览器里、没有原图地址（存储不可用）
  * 时返回 null。 */
 export function tileSourceSrc(info: ImageInfo): string | null {
   if (!shellImages() || !info.original_url) return null

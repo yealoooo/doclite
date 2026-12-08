@@ -1,7 +1,8 @@
 <script setup lang="ts">
-// 导出页 /export（M4-5，参考 plan.html 的 p-export Mockup；菜单码 export，内置只有负责人和 admin）。
+// 导出页 /export（参考 plan.html 的 p-export Mockup；菜单码 export，内置只有负责人和 admin）。规则在 export-view-rules.ts，
+// 数据在 useExportTasks。
 //
-// M17-5（requirements 5.13）：整页就是任务列表，工具栏右边一个蓝色"新建导出"，点开是从工具栏落下的面板。
+// requirements 5.13：整页就是任务列表，工具栏右边一个蓝色"新建导出"，点开是从工具栏落下的面板。
 // - **任务列表**（ExportTaskRow）：一行是范围和一行灰字（格式、件数页数、时间），右边进度或"下载"、"交付后有 n 件变更"；
 //   点一行看明细，取消、按原来的范围重新导出在行尾的"…"菜单。最新的在前，滚到底加载更多。
 // - **新建导出**（落下的面板，NewExportPanel）：选范围 → 选格式和选项 → 预检 → 建任务。地址栏带着范围进来（/catalog 的入口）：
@@ -15,16 +16,16 @@
 //   - `export.changed {task_ids}`：只重拉这些任务（在途合并，同一个任务一秒最多一次，失败退避重试；见
 //     useExportTasks），这些任务的交付后变更按对话框的速度重取；
 //   - `files.changed`、`catalog.changed`：交付后变更标成"可能过时"（对话框开着的那个去抖后重取，列表行至少隔 20 秒），
-//     新建导出的预检静默重跑（至少隔 20 秒）；标签页在后台时都暂停，回到前台补取一次（审查第 1 轮）；
+//     新建导出的预检静默重跑（至少隔 20 秒）；标签页在后台时都暂停，回到前台补取一次；
 //   - `resync`、断线重连：整页重新加载。
 import { LoaderCircleIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
-import { cancelExportTask, getExportDownload, MAX_SCOPE_IDS, probeExportTask } from '@/api/export'
+import { cancelExportTask, getExportDownload, probeExportTask } from '@/api/export'
 import { ApiError, HANDLE_ALL, isApiError } from '@/api/http'
-import type { ExportFormat, ExportTask, ProjectEvent } from '@/api/types'
+import type { ExportTask, ProjectEvent } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import ErrorState from '@/components/app/ErrorState.vue'
 import { Button } from '@/components/ui/button'
@@ -38,6 +39,7 @@ import { type NewExportDraft, parseNewExportQuery, scopeTitle } from '@/lib/expo
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
 
+import { cancelText as cancelTextOf, reexportDraft, resubmitDraft, rowWants, taskCounts, withSourceOptions } from './export-view-rules'
 import ExportTaskRow from './ExportTaskRow.vue'
 import NewExportPanel from './NewExportPanel.vue'
 import TaskChangesDialog from './TaskChangesDialog.vue'
@@ -76,20 +78,13 @@ function onRowVisible(id: string, v: boolean) {
 }
 
 function syncWants() {
-  const map = byId.value
-  for (const [id, release] of releases) {
-    const t = map.get(id)
-    if (!t || t.status !== 'done' || !visibleIds.has(id)) {
-      release()
-      releases.delete(id)
-    }
+  const plan = rowWants(byId.value, visibleIds, releases.keys())
+  for (const id of plan.release) {
+    releases.get(id)?.()
+    releases.delete(id)
   }
-  for (const id of visibleIds) {
-    const t = map.get(id)
-    if (!t) continue
-    if (t.status === 'done' && !releases.has(id)) releases.set(id, changes.want(id, 'row'))
-    if (t.scope_type === 'item' && !t.resubmit_of) labels.request(id)
-  }
+  for (const id of plan.want) releases.set(id, changes.want(id, 'row'))
+  for (const id of plan.labels) labels.request(id)
 }
 
 // 任务状态变了（例如变成 done）、列表重新加载之后，按可视区重新登记。
@@ -131,7 +126,8 @@ watch(
  * `?resubmit=<任务>`：格式和"只导出审核通过的"沿用源任务（审查第 1 轮：冷启动时列表还没加载，先取源任务再打开）。
  * 取不到（不存在、属于别的项目）时按地址栏的参数打开，预检会报 404。
  */
-async function openResubmitFromQuery(draft: NewExportDraft) {
+async function openResubmitFromQuery(fromQuery: NewExportDraft) {
+  let draft = fromQuery
   const id = draft.resubmitOf!
   await project.ensureLoaded()
   let src: ExportTask | null = byId.value.get(id) ?? null
@@ -143,8 +139,7 @@ async function openResubmitFromQuery(draft: NewExportDraft) {
     }
   }
   if (src && src.project_id === project.currentId) {
-    draft.format = src.export_format === 'images' ? 'images' : 'pdf'
-    draft.onlyApproved = src.only_approved
+    draft = withSourceOptions(draft, src)
     resubmitSources.set(src.id, src)
   }
   openNew(draft)
@@ -170,27 +165,15 @@ function onCreated(task: ExportTask) {
 
 /** 按原来的范围重新导出（过期、失败、取消的）。 */
 function reexport(t: ExportTask) {
-  if (t.scope_ids.length > MAX_SCOPE_IDS) {
-    // 只有补交的任务会超过（server 按交付后变更算，不受 5000 个的限制）；行上的按钮已禁用，这里兜底。
-    toast.error(`这次补交有 ${t.scope_ids.length.toLocaleString()} 件，超过手选范围的上限 ${MAX_SCOPE_IDS.toLocaleString()} 件`, {
-      description: '请在原任务的交付后变更里点"只补交有变更的"重新补交。',
-    })
-    return
-  }
-  const format: ExportFormat = t.export_format === 'images' ? 'images' : 'pdf'
-  if (t.scope_type === 'category') {
-    const names: Record<string, string> = {}
-    for (const c of t.scope_categories) names[c.id] = c.category_names.length ? c.category_names.join(' / ') : '整个项目（全部）'
-    openNew({ mode: 'category', ids: t.scope_ids, resubmitOf: null, format, onlyApproved: t.only_approved }, names)
-  } else {
-    openNew({ mode: 'item', ids: t.scope_ids, resubmitOf: null, format, onlyApproved: t.only_approved })
-  }
+  const r = reexportDraft(t)
+  // 超过上限的行上的按钮已禁用，这里兜底。
+  if ('error' in r) toast.error(r.error, { description: r.hint })
+  else openNew(r.draft, r.labels)
 }
 
 function resubmit(t: ExportTask) {
   changesDialog.open = false
-  const format: ExportFormat = t.export_format === 'images' ? 'images' : 'pdf'
-  openNew({ mode: 'resubmit', ids: [], resubmitOf: t.id, format, onlyApproved: t.only_approved })
+  openNew(resubmitDraft(t))
 }
 
 // ---------- 明细、交付后变更 ----------
@@ -257,13 +240,7 @@ function askCancel(t: ExportTask) {
   cancelAsk.open = true
 }
 
-const cancelText = computed(() => {
-  const t = cancelAsk.task
-  if (!t) return ''
-  return t.status === 'running'
-    ? '正在生成，取消后会停下并删掉已生成的部分（清理要几秒，期间显示"正在清理"）。'
-    : '还没开始执行，取消后不会生成导出物。任务和明细会保留。'
-})
+const cancelText = computed(() => cancelTextOf(cancelAsk.task))
 
 async function doCancel() {
   const t = cancelAsk.task
@@ -358,14 +335,7 @@ function onListScroll() {
   if (el.scrollTop + el.clientHeight >= el.scrollHeight - 200) void list.loadMore()
 }
 
-const counts = computed(() => {
-  const c = { running: 0, queued: 0 }
-  for (const t of tasks.value) {
-    if (t.status === 'running') c.running++
-    else if (t.status === 'queued') c.queued++
-  }
-  return c
-})
+const counts = computed(() => taskCounts(tasks.value))
 </script>
 
 <template>

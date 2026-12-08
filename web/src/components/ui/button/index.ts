@@ -3,7 +3,7 @@ import { cva } from 'class-variance-authority'
 
 export { default as Button } from './Button.vue'
 
-// 按钮（M17，requirements 5.13）：一套样子——高 28px、圆角 7px、没有边框和阴影。
+// 按钮（requirements 5.13）：一套样子——高 28px、圆角 7px、没有边框和阴影。
 // - default：蓝色的主按钮（一页最多一个）；success、modify 是以前的语义色按钮，现在和主按钮同色。
 // - outline、secondary：浅灰底的普通按钮；ghost：没有底色（悬停才有），图标按钮用它；link：蓝色文字。
 // - destructive：浅灰底红字（工具栏、行内的删除、驳回）；确认框里的实心红按钮见 ConfirmDialog。

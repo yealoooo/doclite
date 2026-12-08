@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 版本和审核（M22-6，requirements 5.8"审核台"、5.12；设计稿 doclite-compare-sidebar.html）：审核台详情栏（ReviewDetail）、文件目录 ⓘ
+// 版本和审核（requirements 5.8"审核台"、5.12；设计稿 doclite-compare-sidebar.html）：审核台详情栏（ReviewDetail）、文件目录 ⓘ
 // 详情栏（FileDetailPanel）共用。一个文件的各个版本竖排成时间线，新的在上，每版挂它的审核结果：
 // - 每版：圆点（当前蓝、驳回红、通过绿、其余灰）、"v3 修图"、当前版本蓝色"当前"，右边状态小标签（红"驳回 · 原因"、绿"通过"、
 //   当前版本待审橙"待审"、待分配灰"待分配"），下面"人 · 时间"；驳回有说明时一个红边引用框（说明 + "审核人 审 · 时间"），没有说明时

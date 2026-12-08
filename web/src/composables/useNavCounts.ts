@@ -1,4 +1,4 @@
-// 侧栏菜单后面的两个数（M17，requirements 5.13"外壳"）：
+// 侧栏菜单后面的两个数（requirements 5.13"外壳"）：
 // - "审核"后面：当前项目里我的待审数（`GET /api/me/reviews?project_id=&limit=1` 的 counts.open，有 review 菜单才取）；
 // - "审核分配"后面：当前项目的待分配数（`GET /api/projects/{pid}/review-summary` 的 counts.unassigned，有
 //   review_assign 菜单才取）。

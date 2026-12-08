@@ -1,4 +1,4 @@
-// `--smoke` 自检的主流程（M6-4，见 smoke/smoke.ts 和 client/internal/shell/smokeflow.go）：用打包的壳把一批新页从上传
+// `--smoke` 自检的主流程（见 smoke/smoke.ts 和 client/internal/shell/smokeflow.go）：用打包的壳把一批新页从上传
 // 走到导出下载。只在设置了 DOCLITE_SMOKE_FLOW_SAMPLES 时跑；账号要有扫描、审核分配、审核、归类、导出这几个菜单（admin）。
 //   flow_upload     壳里上传：壳把样本复制一份（每个文件写进本次独有的注释，内容不重复），页面经真实的
 //                   pick_and_enqueue_upload（自检里用复制好的「壳里上传」文件夹代替系统对话框）加入上传队列，等全部入库；
@@ -9,7 +9,7 @@
 //   flow_review     审核看大图：把这两批页分给自己，第一页在真正的查看器（ImageViewer，壳的分块）里看到原图，再逐页带
 //                   看到的 snapshot_id 通过。
 //   flow_catalog    归类：按档号模板用到的层级找或建一条节点链（全宗「客户端自检」，编码见 LEVEL_CODES），把这两批页
-//                   所在的两个文件夹整个归档（M9：每个文件夹一件），补上必填著录项、锁定；要求档号不空。
+//                   所在的两个文件夹整个归档（每个文件夹一件），补上必填著录项、锁定；要求档号不空。
 //   flow_export     导出下载：按条目建导出任务（DOCLITE_SMOKE_FLOW_FORMAT，默认 pdf），等 server 执行完；取下载地址后
 //                   走导出页的同一段代码（lib/download.ts 的 openDownload → 壳的 open_external）。自检里壳不打开系统浏览器，
 //                   只记下地址；smoke_external_check 用 HTTP 下载这个地址，核对文件名、大小、zip 的目录（目录.xlsx、

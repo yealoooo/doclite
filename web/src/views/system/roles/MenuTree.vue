@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 角色的菜单勾选树：按 GET /api/system/menus 的 parent_code 分组，分组本身不能单独勾选，
 // 它的勾选框是"全选/半选"。`locked` 时全部只读；否则按防提权规则逐项禁用。
-// 普通菜单下面也可以挂子项（M20-1："图像处理"下的"管理处理流程"，没有路由），缩进显示、可以勾：勾子项时上级一起勾上，
+// 普通菜单下面也可以挂子项（"图像处理"下的"管理处理流程"，没有路由），缩进显示、可以勾：勾子项时上级一起勾上，
 // 取消上级时子项一起取消（没有上级，子项用不上）。
 import { CheckIcon, LockIcon, MinusIcon } from '@lucide/vue'
 import { computed } from 'vue'

@@ -1,16 +1,16 @@
 <script setup lang="ts">
-// 文件目录的主区（M1-10）：图标视图和列表视图，用 @tanstack/vue-virtual 按行虚拟化。
+// 文件目录的主区：图标视图和列表视图，用 @tanstack/vue-virtual 按行虚拟化。
 // - 图标视图：列数随容器宽度变化，每格大小固定，封面按 A4 比例占位；列表视图每行一条。
 // - 只按 children 返回的条目渲染；图片信息（封面、规格）从 image-info store 按 file_id 取，
 //   可见范围（含预渲染的几行）变化时告诉 store，由它去抖、合批、缓存。
 // - 选择：单击单选、Ctrl/⌘ 加选、Shift 区间、Ctrl/⌘+A 全选、Esc 取消、方向键移动（带 Shift 扩展选择）；
 //   双击或 Enter 打开（文件夹：进入；文件：由页面决定）。点空白处取消选择。
-// - 整理的快捷键（M1-12）交给页面：F2 重命名、Delete（或 Backspace）删除、Ctrl/⌘+C 复制（`command` 事件）。
+// - 整理的快捷键交给页面：F2 重命名、Delete（或 Backspace）删除、Ctrl/⌘+C 复制（`command` 事件）。
 //   右键菜单由页面包在外面（按单元格上的 data-key 定位条目）。
 // - 归类页另用两个可选的 props（不给时和原来完全一样）：`dense`（窄格子、小封面，名字前加显示位置"#n"——区间选择
 //   按显示位置，用户决定 Q4）、`visibleOwner`（在 image-info store 里登记可见范围用的名字）。
-// - M9：子文件夹的格子、行上显示归档状态（FolderArchiveBadge：🔒 节点名 件号 / ✎ 修改中）。
-// - M12-3：当前版本的内容和原图不一样（batch 的 edited；恢复成原始扫描件的不算，M12-4c）标"已修图"（testid file-edited）。
+// - 子文件夹的格子、行上显示归档状态（FolderArchiveBadge：🔒 节点名 件号 / ✎ 修改中）。
+// - 当前版本的内容和原图不一样（batch 的 edited；恢复成原始扫描件的不算）标"已修图"（testid file-edited）。
 import { useResizeObserver } from '@vueuse/core'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 
@@ -39,7 +39,7 @@ const props = defineProps<{
   pageOf?: Map<string, number>
 }>()
 
-/** 整理的快捷键（M1-12）：F2 重命名、Delete 删除、Ctrl/⌘+C 复制。 */
+/** 整理的快捷键：F2 重命名、Delete 删除、Ctrl/⌘+C 复制。 */
 export type GridCommand = 'rename' | 'delete' | 'copy'
 
 const emit = defineEmits<{

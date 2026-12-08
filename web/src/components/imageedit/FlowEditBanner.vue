@@ -1,7 +1,7 @@
 <script setup lang="ts">
-// 改流程时大图顶上的一条（M20-1，requirements 5.14"处理流程"，Mockup doclite-image-flows.html）："改流程 · 名字"（名字可以改）、
+// 改流程时大图顶上的一条（requirements 5.14"处理流程"，Mockup doclite-image-flows.html）："改流程 · 名字"（名字可以改）、
 // "取消""保存流程"。操作行就是流程的几步（useOpsEditor 的 startFlowEdit，操作栏里改）。
-// - 保存流程：能存的几步（lib/imageflow 的 flowSteps：校正几步按现在的先后，清理和调颜色按固定顺序）和名字 PATCH 回去，带读到的
+// - 保存流程：能存的几步（lib/image-flow 的 flowSteps：校正几步按现在的先后，清理和调颜色按固定顺序）和名字 PATCH 回去，带读到的
 //   updated_at；一步都没有时不能存。存好后回到进来之前这一页的操作，重取流程列表；要在图上画的行没存，提示里说一句。
 // - 409：重名写在这一条下面，接着改；别人刚改过（或删了）提示没存、重取列表、退出改流程（重新"改"再来）。
 // - 取消：回到进来之前这一页的操作。
@@ -14,7 +14,7 @@ import { errorMessage, HANDLE_ALL, handledGlobally, isApiError } from '@/api/htt
 import { updateImageFlow } from '@/api/image-flows'
 import { Button } from '@/components/ui/button'
 import { EDIT_NOTE } from '@/lib/edit-note'
-import { FLOW_NAME_MAX, flowNameError, flowSteps } from '@/lib/imageflow'
+import { FLOW_NAME_MAX, flowNameError, flowSteps } from '@/lib/image-flow'
 import { isComposingKey } from '@/lib/utils'
 import { useImageFlowsStore } from '@/stores/image-flows'
 

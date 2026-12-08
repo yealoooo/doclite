@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 系统管理 · 项目（M1-5）：列表（搜索、状态筛选、分页）、新建、编辑、删除、授权。
+// 系统管理 · 项目：列表（搜索、状态筛选、分页）、新建、编辑、删除、授权。
 // - 编码建好后不能改；改名时根文件夹一起改名；已归档只是标记。
 // - 删除是软删除，项目里还有文件时不能删（409 project_not_empty，在确认框里提示）。
 // - 授权：勾选人和角色（整体替换），见 projects/ProjectAccessDialog.vue。
@@ -25,6 +25,7 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { formatDateTime } from '@/lib/format'
+import { latestOnly } from '@/lib/latest-only'
 import { PROJECT_STATUS, PROJECT_STATUS_LABEL } from '@/lib/project'
 import { checkKeyword, MAX_KEYWORD_CHARS } from '@/lib/validate'
 import { useProjectStore } from '@/stores/project'
@@ -52,10 +53,10 @@ const STATUS_FILTERS: { value: ProjectStatus | ''; label: string }[] = [
 ]
 
 /** 只采用最后一次请求的结果。 */
-let listSeq = 0
+const listReq = latestOnly()
 
 async function load() {
-  const seq = ++listSeq
+  const isLatest = listReq.next()
   if (keywordError.value) {
     data.value = null
     listError.value = keywordError.value
@@ -70,7 +71,7 @@ async function load() {
       page: page.value,
       page_size: PAGE_SIZE,
     })
-    if (seq !== listSeq) return
+    if (!isLatest()) return
     // 当前页已经没有数据了（例如删掉了最后一页的最后一项）：退到最后一页再取一次。
     const lastPage = Math.max(1, Math.ceil(result.total / result.page_size))
     if (result.items.length === 0 && result.total > 0 && page.value > lastPage) {
@@ -81,11 +82,11 @@ async function load() {
     data.value = result
     listError.value = ''
   } catch (err) {
-    if (seq !== listSeq) return
+    if (!isLatest()) return
     data.value = null
     listError.value = errorMessage(err)
   } finally {
-    if (seq === listSeq) loading.value = false
+    if (isLatest()) loading.value = false
   }
 }
 

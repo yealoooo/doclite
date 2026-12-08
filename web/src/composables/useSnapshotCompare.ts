@@ -1,11 +1,11 @@
-// 对比两个版本（/files 的查看原图、审核台、M22-2 起编辑器的历史版本共用，M2-4、M2-6）：对比的状态（两侧、看法、正在取、出错）、
+// 对比两个版本（/files 的查看原图、审核台、编辑器的历史版本共用）：对比的状态（两侧、看法、正在取、出错）、
 // 地址过期时重取两侧、下载某一侧的原图。两侧怎么选（上一轮被驳回的版本、自选的两个版本）、驳回原因从哪来由页面在
 // `open(build)` 里决定。
 //
 //   const cmp = useSnapshotCompare({ refetch: (fid) => …, onStale: (fid) => images.reportBroken(fid) })
 //   void cmp.open(async () => ({ fileId, left, right }))   // 返回字符串是错误（显示在对比区），null 是不对比
 //
-// 版本对比（M22-2，在客户端里时，`rich`）：打开后问客户端两版怎么对齐、中间几版做了哪几步（imageops_compare，
+// 版本对比（在客户端里时，`rich`）：打开后问客户端两版怎么对齐、中间几版做了哪几步（imageops_compare，
 // `geo`）；看法换成"差异"时算差异（imageops_diff，`diff`，同一对只算一次）。命令出错时对比照常（没有位置、差异，写原因）。
 // 浏览器里这两样一直是 off，看法只有 side、toggle（老样子）。
 
@@ -16,7 +16,8 @@ import type { SnapshotItem } from '@/api/types'
 import type { CompareMode, CompareSide, CompareSideKey } from '@/components/viewer/CompareViewer.vue'
 import type { ViewerStatus } from '@/components/viewer/ImageViewer.vue'
 import { staleInfo } from '@/components/viewer/viewer-status'
-import { type CompareDiff, compareErrorText, type CompareInfo, fetchCompare, fetchDiff, versionCompareAvailable } from '@/lib/compare'
+import { type CompareDiff, compareErrorText, type CompareInfo } from '@/lib/compare'
+import { fetchCompare, fetchDiff, versionCompareAvailable } from '@/lib/compare-bridge'
 import { type OriginalUrl, urlFresh } from '@/lib/original'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
 
@@ -24,7 +25,7 @@ export interface ComparePair {
   fileId: string
   left: CompareSide
   right: CompareSide
-  /** 这个文件的全部版本（M22-2：选两版、写每版是谁什么时候存的）；不给就不能在对比里换版本。 */
+  /** 这个文件的全部版本（选两版、写每版是谁什么时候存的）；不给就不能在对比里换版本。 */
   snapshots?: SnapshotItem[]
 }
 
@@ -61,7 +62,7 @@ export function useSnapshotCompare(opts: {
   const error = ref<string | null>(null)
   /** 正在对比（含正在取、出错）。 */
   const active = computed(() => loading.value || !!error.value || !!pair.value)
-  /** 客户端有版本对比（M22-2）：四种看法、几步、位置、差异。 */
+  /** 客户端有版本对比：四种看法、几步、位置、差异。 */
   const rich = versionCompareAvailable()
   const geo = shallowRef<CompareGeo>(GEO_OFF)
   const diff = shallowRef<CompareDiffState>(DIFF_IDLE)

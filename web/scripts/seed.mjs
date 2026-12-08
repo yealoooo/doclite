@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 演示数据（M9-3，取代原来的 seed:demo、M3/M4 的演示数据和 seed:files 造的大数据）：在一个刚迁移好的空库上，只经接口
+// 演示数据（取代原来的 seed:demo、M3/M4 的演示数据和 seed:files 造的大数据）：在一个刚迁移好的空库上，只经接口
 // 建好演示账号、两个项目和够功能测试用的约 40 页。可以重跑：已有的跳过（按名字找），状态已经到位的不再动。
 //
 //   INIT_ADMIN_PASSWORD=<管理员密码> npm run seed -- [--base http://127.0.0.1:9080] [--admin 登录名:密码] [--password demo123456]
