@@ -87,6 +87,9 @@ client/                 Go 模块 doclite/client，Wails 桌面客户端（M6）
                           WEB_VERSION 是嵌入的界面（web 产物包）的版本；cmd/webartifact 是打包前取产物包的工具，
                           cmd/devshell 是截图脚本用的开发服务器（都不打包）；internal/shellpages 是客户端自带的页面；
                           internal/editenv 是进程级的修图环境（内存预算、模型、imageedit.Env）和引擎错误的客户端说法；
+                          internal/shell 是壳（窗口、托盘、桥的命令表，每个命令一个薄适配）；internal/editsvc 是修图服务（预览、保存、
+                          本机图片、版本对比）；internal/editbatch 是批量处理的执行器；internal/serverapi 是连 server 的客户端
+                          （会话、唯一的 Transport 工厂、上传、修图上传）；internal/bridge 是给页面的错误和 id；shell/smoke 是 --smoke 自检；
                           testdata/samples/ 是客户端测试的样本
 imaging/                Go 模块 doclite/imaging，共用的纯库（M19-1；server、client 都可以引用）
   raster/                 基础类型（Raster、Box、TextBox、版面检测的类型）和公共算法（亮度、连通域、直方图和分位、缩小）；模型包只引用它

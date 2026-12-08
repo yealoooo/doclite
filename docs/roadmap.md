@@ -1591,7 +1591,7 @@
 - **没做（留给 M24-7）**：亮度、连通域、TIFF 标签、JPEG 段的合并（公式不全一样或要新导出）；`docmodel.ReasonLoadFailed` 还是中文句子；
   server 测试里按"没有这个系统"跳过的两处；serverapi、editsvc 抽取。
 
-### [~] M24-7 结构调整（分四块：7b imaging ∥ 7c web ∥ 7d server → 7a client）
+### [x] M24-7 结构调整（分四块：7b imaging ∥ 7c web ∥ 7d server → 7a client）（2026-12-09）
 - 7b imaging：基础类型和公共算法挪到叶子包、编码独立成包、只给客户端的版本对比放一起；合并逐字节相同的重复算法；统一命名和错误；测试按单元重组。
 - 7c web：大页面（CatalogView、ImageView、OpsPanel、ReviewAssignView、ItemDetail、FilesView）抽逻辑并测；文件命名统一；compare.ts、imageedit.ts 纯逻辑和桥分开；api/types.ts 按领域拆。
 - 7d server：剩下的长函数、参数多的函数；internal/imaging 和 imaging 模块同名；config 不引用 imaging/layout；注释里的里程碑编号。
@@ -1615,3 +1615,12 @@
   cutsGlyph 9 → 4 个参数。注释里的里程碑编号全部去掉。测试按单元归位、助手进 testkit、墙钟断言去掉、模型固定输出只在 darwin/arm64 比精确值。
   **逐字节核对**：41 张图 × 14 组操作 × 3 种环境（真模型、假版面、无模型），1955 行结果，每个阶段后都和改之前完全一样。冒烟 5 个都过。
   没做：JPEG 段遍历、TIFF IFD 读取各一份（停止和出错规则不同，读文件头的那份跑 fuzz、每次上传都用）；withSeals、paste 仍 8 个参数。
+- **7a 完成**（2026-12-09，55c4f86）：新包 `internal/bridge`（给页面的错误、`bridge.ID` 统一解析转小写）、`internal/serverapi`（会话、唯一的
+  Transport 工厂、请求、上传和修图上传；各处原来的设置逐项照旧，不走代理）、`internal/editsvc`（修图服务，从 shell 抽出）、`internal/editbatch`
+  （原 imagebatch，只依赖 serverapi、bridge）、`internal/shell/smoke`（--smoke，经 smoke.Host）；shell 5578 → 2864 行，每个桥命令一个小方法，
+  Run 132 → 约 30 行；测试里手搭的 `&Shell{…}` 没了。改名：upload.Queue、Env、layoutdetect.Remote、Info……。桥的约定（命令、参数、结果、错误 JSON、
+  事件、能力）不变；client 测试 3.4 s，wails3 task build、冒烟 5 个都过。小变化：读服务器地址和挂会话之间地址变了时，报"服务器换了"（原来报
+  invalid_request），上传项回队列。
+- **顺带修的 bug（2026-12-09）**：上传、修图保存的"60 秒没有进展就断开"看门狗看不到图片发完（multipart 里读够字节数就不再读图片那段，
+  进度那层看不到 EOF），server 收完以后超过 60 秒才回时上传被当成卡住取消。改成整个请求体读到末尾才算发完（`serverapi/post.go` endReader），
+  `TestPostMultipartWaitingForResponseIsNotStalled` 没修时复现、修后通过。

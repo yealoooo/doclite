@@ -12,8 +12,11 @@ import (
 // errStalled：发送图片时 60 秒没有进展（取消请求的原因，连不上的说法里照它说）。
 var errStalled = CancelReason("上传中断：60 秒没有进展")
 
-// stallTimeout：发送图片时这么久没有进展就断开重来。
-const stallTimeout = 60 * time.Second
+// stallTimeout：发送图片时这么久没有进展就断开重来；stallTick 是看门狗多久看一次（测试里调小）。
+var (
+	stallTimeout = 60 * time.Second
+	stallTick    = time.Second
+)
 
 // Multipart 是一个 multipart 的 POST（上传、重扫、修图的保存、存成新文件）。
 type Multipart struct {
@@ -39,7 +42,7 @@ func (c *Client) PostMultipart(ctx context.Context, m Multipart) (json.RawMessag
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
-		t := time.NewTicker(time.Second)
+		t := time.NewTicker(stallTick)
 		defer t.Stop()
 		for {
 			select {
@@ -57,8 +60,11 @@ func (c *Client) PostMultipart(ctx context.Context, m Multipart) (json.RawMessag
 		}
 	}()
 
+	// 整个请求体读到末尾才算发完：Assemble 拼的请求体读够图片的字节数就不再读它（multipart 的 exactReader），
+	// progressReader 自己看不到 EOF；不这样的话等响应超过 stallTimeout 也会被当成卡住断开。
+	body := &endReader{r: m.Assemble(pr), end: pr.done}
 	var out json.RawMessage
-	_, err := c.Do(ctx, Request{Method: http.MethodPost, Path: m.Path, Expect: m.Expect, Body: m.Assemble(pr),
+	_, err := c.Do(ctx, Request{Method: http.MethodPost, Path: m.Path, Expect: m.Expect, Body: body,
 		Length: m.Length, ContentType: m.ContentType}, &out)
 	pr.done()
 	return out, err
@@ -116,4 +122,18 @@ func (p *progressReader) done() {
 	p.mu.Lock()
 	p.finished = true
 	p.mu.Unlock()
+}
+
+// endReader 读到 EOF 时调用 end。
+type endReader struct {
+	r   io.Reader
+	end func()
+}
+
+func (e *endReader) Read(b []byte) (int, error) {
+	n, err := e.r.Read(b)
+	if err == io.EOF {
+		e.end()
+	}
+	return n, err
 }
