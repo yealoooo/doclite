@@ -122,8 +122,29 @@ const LOG_ACTION: Record<string, string> = {
   restore: '恢复旧版本',
 }
 
-export function logActionLabel(action: string): string {
-  return LOG_ACTION[action] ?? action
+/**
+ * 一个版本的类型给人看的说法（各处写版本的都用它）：恢复的写"恢复为 vN"（restored_from，或 edit_ops.source_version_no），文件夹自动处理
+ * 存的（edit_ops.image_flow，M20-2）写"自动处理（流程名）"，其余同 snapshotTypeLabel。
+ */
+export function snapshotLabel(s: { snapshot_type: string; edit_ops?: Record<string, unknown> | null; restored_from?: number | null }): string {
+  if (s.snapshot_type === 'restore') {
+    const from = s.restored_from ?? s.edit_ops?.source_version_no
+    if (typeof from === 'number') return `恢复为 v${from}`
+  }
+  const flow = s.snapshot_type === 'edit' ? autoFlowName(s.edit_ops) : null
+  return flow !== null ? `自动处理（${flow}）` : snapshotTypeLabel(s.snapshot_type)
+}
+
+/** 自动处理（M20-2）出的版本的流程名：日志的 detail、版本的 edit_ops 里的 image_flow.flow_name；不是自动处理的为 null。 */
+export function autoFlowName(d: Record<string, unknown> | null | undefined): string | null {
+  const f = d?.image_flow
+  return f && typeof f === 'object' && typeof (f as { flow_name?: unknown }).flow_name === 'string' ? (f as { flow_name: string }).flow_name : null
+}
+
+/** 日志的动作名；文件夹自动处理存的版本（edit 带 detail.image_flow，M20-2）写"自动处理（流程名）"。 */
+export function logActionLabel(action: string, detail?: Record<string, unknown> | null): string {
+  const flow = action === 'edit' ? autoFlowName(detail) : null
+  return flow !== null ? `自动处理（${flow}）` : (LOG_ACTION[action] ?? action)
 }
 
 function str(v: unknown): string | null {

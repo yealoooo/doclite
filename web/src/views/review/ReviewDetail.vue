@@ -17,7 +17,7 @@ import { computed, ref, watch } from 'vue'
 import type { FileImageItem, FileReviewRow, FileReviews, MyReviewItem, SnapshotItem } from '@/api/types'
 import CatalogPlacementInfo from '@/components/files/CatalogPlacementInfo.vue'
 import { formatDateTime } from '@/lib/format'
-import { colorModeLabel, formatBytes, formatSpec, reviewedVersionNote, snapshotTypeLabel } from '@/lib/files'
+import { colorModeLabel, formatBytes, formatSpec, reviewedVersionNote, snapshotLabel } from '@/lib/files'
 import { rejectReasonsText } from '@/lib/reject-reasons'
 import { reviewRowLabel } from '@/lib/reviews'
 
@@ -194,7 +194,7 @@ function compareWithCurrent(s: SnapshotItem) {
             @click="compareWithCurrent(s)"
           >
             <div class="flex items-baseline gap-1.5">
-              <span :class="isComparing(s.snapshot_id) ? 'font-medium text-primary' : ''">v{{ s.version_no }} · {{ snapshotTypeLabel(s.snapshot_type) }}</span>
+              <span :class="isComparing(s.snapshot_id) ? 'font-medium text-primary' : ''">v{{ s.version_no }} · {{ snapshotLabel(s) }}</span>
               <span v-if="s.snapshot_id === currentSid" class="text-xs text-muted-foreground">当前</span>
               <span class="flex-1" />
               <span class="shrink-0 text-xs text-muted-foreground">{{ formatDateTime(s.created_at) }}</span>

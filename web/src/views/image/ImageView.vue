@@ -18,20 +18,30 @@
 // - 从 /files 多选后"修图"过来（history.state 带着选中的页）时预先选好那几页。
 // - 换文件夹、换来源、离开页面：有操作先确认放弃；本机的图离开、换来源时清掉（imageops_local_clear）。
 // - 实时：订阅项目的 SSE（folders.changed、files.changed）：去抖后重取受影响的文件夹和图片信息，刷新树。
+// - 文件夹自动处理（M20-2，requirements 5.14"文件夹自动处理"，状态在 useFolderFlows）：有菜单 image.flows 时树上的文件夹右键
+//   （或选中后按 Shift+F10、菜单键）"自动处理 ▸ 不自动处理 / 跟上级（上级生效的）/ 各个流程"，勾着现在的（根文件夹没有"跟上级"）；
+//   没有这个菜单的人树上没有右键菜单。设了自己的流程的文件夹行尾标"自动"（跟上级的淡一些），气泡写流程名。选中的文件夹有生效的
+//   流程或有处理记录时，左下角（最近一次批量的上面）写"自动处理 · 流程名"和直接放着的页最近一次处理的统计，点"n 页有没做的步骤"
+//   跳到第一页；有没做的步骤、跳过、失败的页缩略图上标橙色的点（气泡写原因）。这个文件夹的页有变化（files.changed）时重取。
+//   当前页出了新版本（自动处理完）、又没有操作时重新读它（newerVersion）。退回用历史版本的"恢复"。
 // 截图脚本用的属性：data-testid=image-page（data-mode：browser、old-client、shell；data-source：project、local；data-list：idle、
 // loading、ready、error；data-count；data-batch：批次的 state）；image-browser-notice、image-client-old；image-source-toggle、
 // image-source-panel、image-source-kind（data-kind）；tree-folder-count（data-folder-id）；local-pick-files、local-pick-folder、
 // local-skipped（local-skipped-item）、local-truncated；image-path；image-undo、image-redo、image-hold-original、image-save、
 // image-progress、image-pause、image-resume、image-paused-reason；film-bar：film-count、film-select-all、image-truncated、
 // image-result（data-done、data-skipped、data-failed；image-unavailable）、image-retry、image-details；image-recent（data-state）、recent-undo、
-// recent-resume、recent-details；batch-details（batch-detail-row：data-kind）；image-empty。
+// recent-resume、recent-details；batch-details（batch-detail-row：data-kind）；image-empty；image-tree-area、tree-auto（data-folder-id、
+// data-own）、folder-menu（data-folder-id）、menu-auto、menu-auto-item（data-mode：none、inherit、flow；data-flow-id、data-name、
+// data-checked）；image-auto（data-flow、data-own）、auto-missing。
 import { LoaderCircleIcon, MonitorIcon, PanelLeftIcon, Redo2Icon, Undo2Icon } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
+import { ContextMenuPortal } from 'reka-ui'
 import { onBeforeRouteLeave, onBeforeRouteUpdate, useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
 import { getFolder } from '@/api/folders'
-import { isApiError } from '@/api/http'
+import { errorMessage, handledGlobally, isApiError } from '@/api/http'
+import type { FolderFlowMode } from '@/api/image-flows'
 import type { EditResponse, FolderItem, ProjectEvent, ReviewStatus } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import FolderTree from '@/components/files/FolderTree.vue'
@@ -40,6 +50,18 @@ import FlowEditBanner from '@/components/imageedit/FlowEditBanner.vue'
 import OpsPanel from '@/components/imageedit/OpsPanel.vue'
 import { useOpsEditor } from '@/components/imageedit/useOpsEditor'
 import { Button } from '@/components/ui/button'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuLabel,
+  ContextMenuRadioGroup,
+  ContextMenuRadioItem,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
@@ -69,12 +91,16 @@ import {
   takeDrop,
   type Source,
 } from '@/lib/imageedit'
+import { EDIT_NOTE } from '@/lib/edit-note'
+import { flowRunParts, flowRunTip } from '@/lib/imageflow'
+import { useImageFlowsStore } from '@/stores/image-flows'
 import { useImageInfoStore } from '@/stores/image-info'
 import { useProjectStore } from '@/stores/project'
 import { useSessionStore } from '@/stores/session'
 
 import FilmStrip, { type FilmItem, type FilmMark } from './FilmStrip.vue'
 import SaveSheet, { type ScopeKey, type ScopeOption } from './SaveSheet.vue'
+import { useFolderFlows } from './useFolderFlows'
 import { useImageBatch } from './useImageBatch'
 import { LOAD_CAP, useSubtreePages } from './useSubtreePages'
 
@@ -93,6 +119,8 @@ const mode = !inShell ? 'browser' : available ? 'shell' : 'old-client'
 
 const tree = useFolderTree()
 const sub = useSubtreePages()
+const auto = useFolderFlows(tree)
+const flowStore = useImageFlowsStore()
 const ed = useOpsEditor({ keepNothing: true })
 
 // ---------- 确认框（放弃操作、撤销批量） ----------
@@ -231,10 +259,12 @@ async function openFolder(id: string | null) {
   if (!id) {
     handoff = null
     void sub.load(null)
+    void auto.loadRuns(null)
     return
   }
   readHandoff(id)
   void sub.load(id)
+  void auto.loadRuns(id)
   try {
     const d = await getFolder(id, ['not_found', 'forbidden'])
     if (my !== openSeq || !alive) return
@@ -557,6 +587,97 @@ const liveDestText = computed(() => {
   return ''
 })
 
+// ---------- 文件夹自动处理（M20-2） ----------
+
+/** 能设自动处理：有菜单 image.flows、服务器有流程接口（旧服务器没有）。 */
+const canSetAuto = computed(() => manageFlows.value && flowStore.ready)
+/** 右键菜单针对的文件夹。 */
+const menuFolder = ref<{ id: string; name: string; root: boolean } | null>(null)
+
+function folderAt(target: EventTarget | null): HTMLElement | null {
+  return target instanceof Element ? target.closest<HTMLElement>('[data-testid=tree-folder][data-folder-id]') : null
+}
+
+function onTreeContextMenu(ev: MouseEvent) {
+  const id = folderAt(ev.target)?.dataset.folderId
+  const node = id ? tree.nodes.get(id) : undefined
+  if (!canSetAuto.value || !node) {
+    // 空白处、没有权限：没有菜单（也不出系统的菜单）。menuFolder 不清：上一次的菜单可能还在淡出。
+    if (canSetAuto.value) {
+      ev.preventDefault()
+      ev.stopPropagation()
+    }
+    return
+  }
+  menuFolder.value = { id: node.id, name: node.folder_name, root: node.id === tree.rootId.value }
+}
+
+/**
+ * 键盘打开右键菜单：选中的那一行上按 Shift+F10 或菜单键（在那一行的位置开）。发一个 contextmenu 给菜单（reka 的 ContextMenu 只认它）；
+ * 不让它冒到 window：Wails 的运行时在那里把 contextmenu 都 preventDefault（不出系统菜单），脚本发的事件里菜单是在那之后才看
+ * defaultPrevented 的，会当成别人处理过了。
+ */
+function onTreeKeydown(ev: KeyboardEvent) {
+  if (!canSetAuto.value || !(ev.key === 'ContextMenu' || (ev.shiftKey && ev.key === 'F10'))) return
+  const row = folderAt(ev.target) ?? folderAt(document.activeElement)
+  const area = ev.currentTarget as HTMLElement | null
+  if (!row || !area) return
+  ev.preventDefault()
+  const r = row.getBoundingClientRect()
+  const menuEv = new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 24, clientY: r.bottom })
+  area.addEventListener('contextmenu', (e) => e === menuEv && e.stopPropagation(), { once: true })
+  row.dispatchEvent(menuEv)
+}
+
+/** 菜单里现在勾着的：none、inherit、flow:<id>。 */
+const menuChoice = computed(() => {
+  const f = menuFolder.value
+  if (!f) return ''
+  const m = auto.modeOf(f.id)
+  return m.mode === 'flow' ? `flow:${m.flow_id}` : m.mode
+})
+/** "跟上级"后面括号里的：上级生效的流程名，或"不自动处理"。 */
+const parentFlowText = computed(() => {
+  const f = menuFolder.value
+  const parent = f ? tree.parentIdOf(f.id) : undefined
+  return (parent ? auto.effective(parent)?.flow_name : null) ?? '不自动处理'
+})
+const menuFlows = computed(() => flowStore.items ?? [])
+
+async function setAuto(mode: FolderFlowMode, flowId?: string) {
+  const f = menuFolder.value
+  if (!f) return
+  try {
+    await auto.set(f.id, mode, flowId)
+    const now = auto.effective(f.id)
+    toast.success(now ? `${f.name}：之后上传、重扫的页自动按"${now.flow_name}"处理` : `${f.name}：不自动处理`)
+  } catch (e) {
+    if (!handledGlobally(e)) toast.error(errorMessage(e))
+    return
+  }
+  // 选中的文件夹生效的流程可能变了：改的是它自己或它的上级时重取结果。
+  if (isSelfOrAncestor(f.id, folderQuery.value)) auto.refreshRuns()
+  void flowStore.load() // 管理面板里的"n 个文件夹在用"
+}
+
+function isSelfOrAncestor(id: string, of: string | null): boolean {
+  for (let cur: string | undefined = of ?? undefined; cur; cur = tree.parentIdOf(cur)) if (cur === id) return true
+  return false
+}
+
+const autoRuns = computed(() => (auto.showRuns.value && auto.runsFolder.value === folderQuery.value && srcKind.value === 'project' ? auto.runs.value : null))
+const autoParts = computed(() => (autoRuns.value ? flowRunParts(autoRuns.value.counts) : []))
+
+/** 缩略图上的点和气泡：file_id → 说明（只有当前文件夹直接放着的、标点的页）。 */
+const flags = computed<ReadonlyMap<string, string>>(() => (autoRuns.value ? new Map([...auto.marked.value].map(([id, it]) => [id, flowRunTip(it)])) : new Map()))
+
+/** 点"n 页有没做的步骤"：跳到标点的第一页（按一排里的先后）。 */
+function showMissing() {
+  const it = items.value.find((x) => flags.value.has(x.key))
+  if (it) void pick(it.key, { toggle: false, range: false })
+  else toast.info('那几页不在这一排里（已经移走或删了）')
+}
+
 // ---------- 实时事件 ----------
 
 const pendingFolders = new Set<string>()
@@ -579,6 +700,9 @@ async function applyEvents() {
     pendingFolders.clear()
     pendingFiles.clear()
     images.invalidate()
+    if (current.value?.fileId) images.request([current.value.fileId]) // 当前页出了新版本没有（见 newerVersion）
+    void auto.loadRows(project.currentId)
+    auto.refreshRuns()
     await Promise.all([sub.refresh(sub.loadedIds()), tree.refreshShown()])
     return
   }
@@ -594,8 +718,35 @@ async function applyEvents() {
       if (f) folders.add(f)
     }
   }
+  if (auto.runsFolder.value && folders.has(auto.runsFolder.value)) auto.refreshRuns()
   await Promise.all([sub.refresh(folders), tree.refresh(folders)])
 }
+
+// 当前页在别处出了新版本（文件夹自动处理完、别人修过，M20-2）：图片信息里的版本比编辑器打开的新时——
+// - 没有操作、没有能重做的：重新读（fresh：壳把读到的版本留 10 秒），看到的是新版本；
+// - 有操作（含改流程）、有能重做的：不动，提示一次（大图还是原来那一版，保存时按新版本做）；
+// - 编辑器在读、在算、正看着历史版本、批量刚用掉了这一串操作（opsUsed）、批量在跑：等它们完了再看。
+// 只比版本号：图片信息还是旧的（刚换页）、编辑器自己刚读到更新的（恢复、批量处理完）都不动；同一个版本只重新读一次。
+const newerVersion = computed(() => {
+  const fid = current.value?.fileId
+  const have = ed.original.value
+  if (!fid || !have || have.version_no === null || !ed.ready.value || ed.busy.value || ed.versionView.value || opsUsed.value || liveActive.value) return null
+  const src = ed.source.value
+  if (!src || !('fileId' in src) || src.fileId !== fid) return null
+  const now = images.get(fid)
+  return now && now.version_no > have.version_no ? { fid, version: now.version_no, key: `${fid}:${now.version_no}` } : null
+})
+const handledVersions = new Set<string>()
+watch(
+  () => newerVersion.value?.key,
+  () => {
+    const n = newerVersion.value
+    if (!n || handledVersions.has(n.key)) return
+    handledVersions.add(n.key)
+    if (ed.dirty.value || ed.canRedo.value) toast.info(`这一页出了新版本 v${n.version}（自动处理或别处修过）；大图还是原来那一版，保存时按 v${n.version} 做`, EDIT_NOTE)
+    else void ed.open({ fileId: n.fid }, { fresh: true })
+  },
+)
 
 useProjectStream(() => (available ? project.currentId : null), {
   onEvent,
@@ -622,6 +773,7 @@ watch(
       lastProjectId = pid
       adopting = false
       tree.reset({ id: p.root_folder_id, folder_name: p.project_name })
+      void auto.loadRows(pid)
       sessionBatchId.value = null
       if (switchedByUser && q) {
         await router.replace({ query: {} })
@@ -735,13 +887,69 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
           <button type="button" role="radio" class="flex-1" :aria-checked="srcKind === 'project'" data-testid="image-source-kind" data-kind="project" @click="switchKind('project')">项目</button>
           <button type="button" role="radio" class="flex-1" :aria-checked="srcKind === 'local'" data-testid="image-source-kind" data-kind="local" @click="switchKind('local')">本机</button>
         </div>
-        <div v-if="srcKind === 'project'" class="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-          <FolderTree :tree="tree" :selected-id="folderQuery" @select="selectFolder">
-            <template #suffix="{ folder: f, selected: on }">
-              <small v-if="f.file_count >= 0" class="shrink-0 text-xs" :class="on ? 'text-white/85' : 'text-faint'" data-testid="tree-folder-count" :data-folder-id="f.id">{{ f.file_count }}</small>
-            </template>
-          </FolderTree>
-        </div>
+        <ContextMenu v-if="srcKind === 'project'" :modal="false">
+          <ContextMenuTrigger as-child :disabled="!canSetAuto">
+            <div class="min-h-0 flex-1 overflow-y-auto px-2 pb-2" data-testid="image-tree-area" @contextmenu.capture="onTreeContextMenu" @keydown="onTreeKeydown">
+              <FolderTree :tree="tree" :selected-id="folderQuery" @select="selectFolder">
+                <template #suffix="{ folder: f, selected: on }">
+                  <!-- 树上的"自动"：自己设的、跟上级的（淡一些）；不自动处理的没有。 -->
+                  <template v-for="a in [auto.effective(f.id)]" :key="f.id">
+                    <small
+                      v-if="a"
+                      class="shrink-0 text-2xs"
+                      :class="[on ? 'text-white/85' : 'text-faint', a.own ? '' : 'opacity-60']"
+                      :title="`自动处理：${a.flow_name}${a.own ? '' : '（跟上级）'}`"
+                      data-testid="tree-auto"
+                      :data-folder-id="f.id"
+                      :data-own="a.own ? 'true' : 'false'"
+                    >自动</small>
+                  </template>
+                  <small v-if="f.file_count >= 0" class="shrink-0 text-xs" :class="on ? 'text-white/85' : 'text-faint'" data-testid="tree-folder-count" :data-folder-id="f.id">{{ f.file_count }}</small>
+                </template>
+              </FolderTree>
+            </div>
+          </ContextMenuTrigger>
+          <ContextMenuContent class="w-44" data-testid="folder-menu" :data-folder-id="menuFolder?.id ?? ''">
+            <ContextMenuSub v-if="menuFolder">
+              <ContextMenuSubTrigger data-testid="menu-auto">自动处理</ContextMenuSubTrigger>
+              <!-- 子菜单放到 body 下：放在菜单里会被菜单的 overflow-hidden（backdrop-blur 让它成了 fixed 的包含块）裁掉。 -->
+              <ContextMenuPortal>
+                <ContextMenuSubContent class="max-h-(--reka-context-menu-content-available-height) w-64 overflow-y-auto" data-testid="menu-auto-sub">
+                  <ContextMenuLabel class="text-xs font-normal text-muted-foreground">这个文件夹（含子文件夹）之后上传、重扫的页，上传完按选的流程处理</ContextMenuLabel>
+                  <ContextMenuRadioGroup :model-value="menuChoice">
+                    <ContextMenuRadioItem value="none" data-testid="menu-auto-item" data-mode="none" :data-checked="menuChoice === 'none' ? 'true' : undefined" @select="setAuto('none')">
+                      不自动处理
+                    </ContextMenuRadioItem>
+                    <ContextMenuRadioItem
+                      v-if="!menuFolder.root"
+                      value="inherit"
+                      data-testid="menu-auto-item"
+                      data-mode="inherit"
+                      :data-checked="menuChoice === 'inherit' ? 'true' : undefined"
+                      @select="setAuto('inherit')"
+                    >
+                      <span class="min-w-0 truncate">跟上级（{{ parentFlowText }}）</span>
+                    </ContextMenuRadioItem>
+                    <ContextMenuSeparator v-if="menuFlows.length" />
+                    <ContextMenuRadioItem
+                      v-for="fl in menuFlows"
+                      :key="fl.id"
+                      :value="`flow:${fl.id}`"
+                      data-testid="menu-auto-item"
+                      data-mode="flow"
+                      :data-flow-id="fl.id"
+                      :data-name="fl.flow_name"
+                      :data-checked="menuChoice === `flow:${fl.id}` ? 'true' : undefined"
+                      @select="setAuto('flow', fl.id)"
+                    >
+                      <span class="min-w-0 truncate">{{ fl.flow_name }}</span>
+                    </ContextMenuRadioItem>
+                  </ContextMenuRadioGroup>
+                </ContextMenuSubContent>
+              </ContextMenuPortal>
+            </ContextMenuSub>
+          </ContextMenuContent>
+        </ContextMenu>
         <div v-else class="flex min-h-0 flex-1 flex-col gap-1.5 px-3 pb-2">
           <Button variant="outline" :disabled="picking" data-testid="local-pick-files" @click="pickLocalImages('files')">选择文件…</Button>
           <Button variant="outline" :disabled="picking" data-testid="local-pick-folder" @click="pickLocalImages('folder')">选择文件夹…</Button>
@@ -757,6 +965,28 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
               </ul>
             </template>
           </template>
+        </div>
+
+        <!-- 文件夹自动处理的结果（M20-2） -->
+        <div
+          v-if="autoRuns"
+          class="shrink-0 border-t px-3 py-2.5 text-xs"
+          data-testid="image-auto"
+          :data-flow="autoRuns.flow?.flow_name ?? ''"
+          :data-own="autoRuns.flow ? String(autoRuns.flow.from_folder_id === folderQuery) : undefined"
+        >
+          <div class="truncate text-faint" :title="autoRuns.flow?.flow_name">
+            <template v-if="autoRuns.flow">自动处理 · {{ autoRuns.flow.flow_name }}<template v-if="autoRuns.flow.from_folder_id !== folderQuery">（跟上级）</template></template>
+            <template v-else>自动处理 · 现在不自动处理</template>
+          </div>
+          <div class="mt-0.5 text-muted-foreground" data-testid="image-auto-summary">
+            <template v-for="(p, i) in autoParts" :key="p.key"
+              ><template v-if="i"> · </template
+              ><button v-if="p.key === 'missing'" type="button" class="font-medium text-primary hover:opacity-70" data-testid="auto-missing" @click="showMissing()">{{ p.text }}</button
+              ><span v-else :class="p.key === 'failed' ? 'text-destructive' : ''">{{ p.text }}</span></template
+            >
+            <template v-if="!autoParts.length">之后上传、重扫的页自动处理</template>
+          </div>
         </div>
 
         <!-- 最近一次批量（保存到原位置的） -->
@@ -832,7 +1062,7 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
             <span class="flex-1" />
             <button type="button" class="shrink-0 font-medium text-primary hover:opacity-70" data-testid="film-select-all" @click="selectAll()">全选</button>
           </div>
-          <FilmStrip :items="items" :current-key="currentKey" :selected="selected" :mark="mark" @pick="pick" />
+          <FilmStrip :items="items" :current-key="currentKey" :selected="selected" :mark="mark" :flags="flags" @pick="pick" />
         </template>
       </section>
 

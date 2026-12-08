@@ -9,7 +9,7 @@
 // 画在图上的形状（Shape）、对齐的换算（Align）。
 
 import { CLIENT_TOO_OLD, shellHas } from '@/lib/client'
-import { snapshotTypeLabel } from '@/lib/files'
+import { snapshotLabel } from '@/lib/files'
 import { LEVEL_LABEL, type Level, opTypeLabel, signedText } from '@/lib/imageedit'
 import { isShellError } from '@/lib/shell'
 import { invoke } from '@/lib/wails'
@@ -309,11 +309,6 @@ export function stepText(s: StepInfo): StepText {
   return out
 }
 
-/** 版本的类型：恢复的写"恢复成 v2"。 */
-export function versionTypeText(v: Pick<VersionSteps, 'snapshot_type' | 'restored_from'>): string {
-  return v.snapshot_type === 'restore' && v.restored_from != null ? `恢复成 v${v.restored_from}` : snapshotTypeLabel(v.snapshot_type)
-}
-
 /** 没有几步的版本写什么。 */
 export function noStepsText(v: Pick<VersionSteps, 'snapshot_type'>): string {
   switch (v.snapshot_type) {
@@ -333,7 +328,7 @@ export function noStepsText(v: Pick<VersionSteps, 'snapshot_type'>): string {
 
 /** "比上一版：<几步>"（审核台的小条）：起了作用的几步，写短一点。 */
 export function stepsSummary(v: VersionSteps): string {
-  if (v.snapshot_type === 'restore' && v.restored_from != null) return `恢复成 v${v.restored_from}`
+  if (v.snapshot_type === 'restore' && v.restored_from != null) return snapshotLabel(v)
   const done = v.steps.filter((s) => (s.status === 'applied' || s.status === null) && (s.change !== 'none' || s.status === 'applied'))
   if (!done.length) return '没有改动'
   return done

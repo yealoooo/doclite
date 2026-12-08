@@ -7,8 +7,21 @@
 //   每次夹在 ±100）；左转、右转合成一步（转了 180° 存不了，写进不存的）；带档的取最重的一档；黑白取最后一行。
 
 import { isApiError } from '@/api/http'
-import type { ImageFlow } from '@/api/image-flows'
-import { ADJUST_MAX, isAreaOp, isLevelOp, isManualOp, type Level, LEVEL_LABEL, type Op, opLabel, opTypeLabel, type OpType, signedText } from '@/lib/imageedit'
+import type { FlowRunItem, FlowRunMissing, FolderFlowRuns, ImageFlow } from '@/api/image-flows'
+import {
+  ADJUST_MAX,
+  isAreaOp,
+  isLevelOp,
+  isManualOp,
+  type Level,
+  LEVEL_LABEL,
+  nothingText,
+  type Op,
+  opLabel,
+  opTypeLabel,
+  type OpType,
+  signedText,
+} from '@/lib/imageedit'
 
 /** 校正几步：按存的先后合成，改流程时可以拖。 */
 export const GEO_TYPES: readonly OpType[] = ['rotate', 'orient', 'deskew', 'dewarp', 'crop_auto', 'holes', 'spine']
@@ -156,5 +169,31 @@ export function stepRows(op: Op): { op: Op; slot?: 'brightness' | 'contrast' }[]
   const out: { op: Op; slot?: 'brightness' | 'contrast' }[] = []
   if (op.brightness) out.push({ op: { type: 'adjust', brightness: op.brightness, contrast: 0 }, slot: 'brightness' })
   if (op.contrast) out.push({ op: { type: 'adjust', brightness: 0, contrast: op.contrast }, slot: 'contrast' })
+  return out
+}
+
+// ---------- 文件夹自动处理（M20-2，requirements 5.14"文件夹自动处理"） ----------
+
+/** 自动处理没做的一步为什么（同编辑器的说法）：测不出的同 nothingText（"测不出这一页的方向""测不出倾斜"），做不了的写原因。 */
+function missingWhy(m: FlowRunMissing): string {
+  if (m.status === 'unavailable') return m.reason ? `这一页测不了：${m.reason}` : '测不了'
+  return nothingText(m.type as OpType, null)
+}
+
+/** 缩略图上的点的气泡：哪几步没做和原因；失败的写原因。 */
+export function flowRunTip(it: FlowRunItem): string {
+  if (it.status === 'failed') return `自动处理失败：${it.reason || '没有处理'}`
+  return ['自动处理没做的步骤：', ...it.missing.map((m) => `${opTypeLabel(m.type)}：${missingWhy(m)}`)].join('\n')
+}
+
+/** 左下角的统计："处理了 n 页 · m 页有没做的步骤 · k 页跳过 · f 页失败 · q 页排队中"（0 的不写）。各段分开给，"有没做的步骤"可以点。 */
+export function flowRunParts(c: FolderFlowRuns['counts']): { key: 'done' | 'missing' | 'skipped' | 'failed' | 'queued'; text: string }[] {
+  const out: { key: 'done' | 'missing' | 'skipped' | 'failed' | 'queued'; text: string }[] = []
+  const done = c.done + c.unchanged
+  if (done) out.push({ key: 'done', text: `处理了 ${done} 页` })
+  if (c.missing) out.push({ key: 'missing', text: `${c.missing} 页有没做的步骤` })
+  if (c.skipped) out.push({ key: 'skipped', text: `${c.skipped} 页跳过` })
+  if (c.failed) out.push({ key: 'failed', text: `${c.failed} 页失败` })
+  if (c.queued) out.push({ key: 'queued', text: `${c.queued} 页排队中` })
   return out
 }

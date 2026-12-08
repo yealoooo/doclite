@@ -565,6 +565,14 @@ watch(
   },
 )
 
+// 编辑器不再显示历史版本了（重新读了这张图、换了页、加了操作……）：列表里也不再标"正在看"。
+watch(
+  () => ed.versionView.value,
+  (v, old) => {
+    if (!v && old) viewing.value = null
+  },
+)
+
 const current = computed(() => snapshots.value?.[snapshots.value.length - 1] ?? null)
 
 /** 最近一次驳回它的审核人。 */

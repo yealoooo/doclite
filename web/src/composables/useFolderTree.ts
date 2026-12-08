@@ -96,6 +96,8 @@ export function useFolderTree() {
     rename,
     childrenOf: core.childrenOf,
     pathOf: core.pathOf,
+    /** 父文件夹（父文件夹加载过才知道；树上看得到的文件夹，它的上级都加载过）。 */
+    parentIdOf: core.parentIdOf,
   }
 }
 

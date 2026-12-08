@@ -89,7 +89,7 @@ onBeforeUnmount(() => {
         :data-action="log.action"
       >
         <div class="flex items-baseline gap-1.5">
-          <span class="font-medium text-foreground">{{ logActionLabel(log.action) }}</span>
+          <span class="max-w-[65%] shrink-0 truncate font-medium text-foreground" :title="logActionLabel(log.action, log.detail)">{{ logActionLabel(log.action, log.detail) }}</span>
           <span class="truncate text-xs text-muted-foreground">{{ log.operator_name }}</span>
           <span class="ml-auto shrink-0 text-2xs text-muted-foreground">{{ formatDateTime(log.created_at) }}</span>
         </div>

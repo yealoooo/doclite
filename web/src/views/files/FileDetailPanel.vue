@@ -31,7 +31,7 @@ import {
   logSummary,
   reviewedVersionNote,
   reviewStatusOf,
-  snapshotTypeLabel,
+  snapshotLabel,
 } from '@/lib/files'
 import { useImageInfoStore } from '@/stores/image-info'
 
@@ -194,7 +194,7 @@ const summary = computed(() => {
         <dt>当前快照</dt>
         <dd data-testid="detail-snapshot">
           <template v-if="current">
-            v{{ current.version_no }} · {{ snapshotTypeLabel(current.snapshot_type) }}
+            v{{ current.version_no }} · {{ snapshotLabel(current) }}
             <span class="text-muted-foreground">（共 {{ snapshots!.length }} 个）</span>
             <span
               v-if="isEditedSnapshot(snapshots)"
@@ -268,7 +268,7 @@ const summary = computed(() => {
         <ol v-else-if="logs" class="flex flex-col gap-2.5" data-testid="file-logs">
           <li v-for="log in logs" :key="log.id" class="border-l-2 border-border pl-2.5">
             <div class="flex items-baseline gap-1.5">
-              <span class="font-medium text-foreground">{{ logActionLabel(log.action) }}</span>
+              <span class="max-w-[65%] shrink-0 truncate font-medium text-foreground" :title="logActionLabel(log.action, log.detail)">{{ logActionLabel(log.action, log.detail) }}</span>
               <span class="truncate text-xs text-muted-foreground">{{ log.operator_name }}</span>
               <span class="ml-auto shrink-0 text-2xs text-muted-foreground">{{ formatDateTime(log.created_at) }}</span>
             </div>

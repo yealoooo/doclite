@@ -16,7 +16,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { formatDateTime } from '@/lib/format'
-import { formatBytes, formatSpec, isLowDpi, snapshotTypeLabel } from '@/lib/files'
+import { formatBytes, formatSpec, isLowDpi, snapshotLabel } from '@/lib/files'
 
 const props = defineProps<{
   fileId: string | null
@@ -86,7 +86,7 @@ watch(
               <div class="col-span-2 mb-0.5 flex items-center gap-2">
                 <span class="font-mono text-sm font-semibold text-foreground">v{{ s.version_no }}</span>
                 <span class="rounded bg-muted px-1.5 text-xs leading-5 text-foreground">
-                  {{ snapshotTypeLabel(s.snapshot_type) }}
+                  {{ snapshotLabel(s) }}
                 </span>
                 <span
                   v-if="s.version_no === latest"

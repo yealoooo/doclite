@@ -40,9 +40,8 @@ import {
   stepKey,
   stepShapes,
   stepText,
-  versionTypeText,
 } from '@/lib/compare'
-import { snapshotTypeLabel } from '@/lib/files'
+import { snapshotLabel } from '@/lib/files'
 import { formatDateTime } from '@/lib/format'
 import { isEditable } from '@/lib/utils'
 
@@ -233,7 +232,7 @@ function fit() {
 const options = computed(() =>
   (pair.value.snapshots ?? []).map((s) => ({
     sid: s.snapshot_id,
-    text: `v${s.version_no} · ${s.snapshot_type === 'restore' && typeof s.edit_ops?.source_version_no === 'number' ? `恢复成 v${s.edit_ops.source_version_no}` : snapshotTypeLabel(s.snapshot_type)}${s.snapshot_id === currentSid.value ? ' · 当前' : ''}`,
+    text: `v${s.version_no} · ${snapshotLabel(s)}${s.snapshot_id === currentSid.value ? ' · 当前' : ''}`,
   })),
 )
 const leftSid = computed({
@@ -494,7 +493,7 @@ function blurTarget(e: Event) {
         <p class="mt-0.5 mb-1 text-xs text-muted-foreground" data-testid="compare-steps-caption">{{ caption }}</p>
         <div v-for="v in versions" :key="v.snapshot_id" class="mt-3" data-testid="compare-version" :data-version="v.version_no">
           <div class="flex flex-wrap items-baseline gap-x-1.5 px-1.5 pb-1 text-xs text-muted-foreground">
-            <b class="text-[13px] font-semibold text-foreground">v{{ v.version_no }}</b>{{ versionTypeText(v) }}
+            <b class="text-[13px] font-semibold text-foreground">v{{ v.version_no }}</b>{{ snapshotLabel(v) }}
             <span v-if="whoWhen(v)">· {{ whoWhen(v) }}</span>
             <span v-if="v.snapshot_id === currentSid" class="font-medium text-primary">当前</span>
           </div>

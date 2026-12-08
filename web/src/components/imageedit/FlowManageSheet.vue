@@ -2,13 +2,15 @@
 // "管理流程…"（M20-1，requirements 5.14"处理流程"，Mockup doclite-image-flows.html）：每个流程一行——名字（预置的标"预置"）、
 // "显示为按钮"开关（拨了马上 PATCH）、"改"（关掉面板，在当前这一页上进入改流程，由操作栏做）、"删除"（预置的没有；先确认）。
 // 409 conflict（别人刚改过、删了）时提示、重取列表。
-// 截图脚本用的属性：data-testid=flow-manage-sheet；flow-row（data-name、data-preset、data-flow-id）、flow-switch、flow-edit、
-// flow-delete；flow-manage-done。
+// M20-2：有文件夹用它自动处理的写"n 个文件夹在用"；删在用的流程，服务器回 409 invalid_state 带 details.folders 时确认框里改成
+// 列出那些文件夹（项目名、路径）、说明先改掉再删。
+// 截图脚本用的属性：data-testid=flow-manage-sheet；flow-row（data-name、data-preset、data-flow-id）、flow-in-use（data-count）、
+// flow-switch、flow-edit、flow-delete；flow-in-use-folders（flow-in-use-folder）；flow-manage-done。
 import { computed, reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { errorMessage, HANDLE_ALL, handledGlobally, isApiError } from '@/api/http'
-import { deleteImageFlow, type ImageFlow, updateImageFlow } from '@/api/image-flows'
+import { deleteImageFlow, type FlowInUseFolder, type ImageFlow, updateImageFlow } from '@/api/image-flows'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
@@ -47,25 +49,51 @@ async function setButton(f: ImageFlow, on: boolean) {
   }
 }
 
-const ask = reactive({ open: false, flow: null as ImageFlow | null, loading: false })
+const ask = reactive({ open: false, flow: null as ImageFlow | null, loading: false, inUse: null as FlowInUseFolder[] | null })
 function askDelete(f: ImageFlow) {
-  Object.assign(ask, { open: true, flow: f, loading: false })
+  Object.assign(ask, { open: true, flow: f, loading: false, inUse: null })
 }
+
+/** 409 的 details.folders（有文件夹在用，M20-2）；没有为 null。 */
+function inUseOf(e: unknown): FlowInUseFolder[] | null {
+  if (!isApiError(e, 'invalid_state')) return null
+  const list = (e.details as { folders?: unknown } | null)?.folders
+  return Array.isArray(list) && list.length ? (list as FlowInUseFolder[]) : null
+}
+
+/** 在用的文件夹：项目名 · 路径（folder_path 从根文件夹起，根文件夹换成项目名）。 */
+function pathText(f: FlowInUseFolder): string {
+  const rest = f.folder_path.split('/').filter(Boolean).slice(1).join('/')
+  return `${f.project_name} · /${rest}`
+}
+
 async function doDelete() {
   const f = ask.flow
   if (!f) return
+  // 在用、不能删：确认框里列出来了，"好的"只是关掉。
+  if (ask.inUse) {
+    ask.open = false
+    return
+  }
   ask.loading = true
+  let keep = false
   try {
     await deleteImageFlow(f.id, HANDLE_ALL)
     toast.success(`已删除流程"${f.flow_name}"`, EDIT_NOTE)
   } catch (e) {
-    if (isApiError(e, 'invalid_state')) toast.error(e.message, EDIT_NOTE)
+    const inUse = inUseOf(e)
+    if (inUse) {
+      ask.inUse = inUse
+      keep = true
+    } else if (isApiError(e, 'invalid_state')) toast.error(e.message, EDIT_NOTE)
     else failed(e, '删除')
   } finally {
     await flows.load()
     ask.loading = false
-    ask.open = false
-    ask.flow = null
+    if (!keep) {
+      ask.open = false
+      ask.flow = null
+    }
   }
 }
 </script>
@@ -89,6 +117,7 @@ async function doDelete() {
         >
           <span class="min-w-0 truncate" :title="flowTip(f.steps)">{{ f.flow_name }}</span>
           <span v-if="f.is_preset" class="shrink-0 text-xs text-faint">预置</span>
+          <span v-if="f.folder_count" class="shrink-0 text-xs text-faint" data-testid="flow-in-use" :data-count="f.folder_count">{{ f.folder_count }} 个文件夹在用</span>
           <span class="flex-1" />
           <Switch
             :model-value="f.show_button"
@@ -110,13 +139,18 @@ async function doDelete() {
       </DialogFooter>
       <ConfirmDialog
         v-model:open="ask.open"
-        :title="`删除流程&quot;${ask.flow?.flow_name ?? ''}&quot;？`"
-        description="已经按它存下的版本不受影响。"
-        confirm-text="删除"
-        destructive
+        :title="ask.inUse ? `流程&quot;${ask.flow?.flow_name ?? ''}&quot;有 ${ask.inUse.length} 个文件夹在用，不能删除` : `删除流程&quot;${ask.flow?.flow_name ?? ''}&quot;？`"
+        :description="ask.inUse ? '先在图像处理的文件夹上右键，把这些文件夹的自动处理改成别的流程或不自动处理，再删。' : '已经按它存下的版本不受影响。'"
+        :confirm-text="ask.inUse ? '好的' : '删除'"
+        :destructive="!ask.inUse"
+        :hide-cancel="!!ask.inUse"
         :loading="ask.loading"
         @confirm="doDelete"
-      />
+      >
+        <ul v-if="ask.inUse" class="max-h-48 overflow-y-auto text-sm" data-testid="flow-in-use-folders">
+          <li v-for="u in ask.inUse" :key="u.folder_id" class="truncate py-0.5" :title="pathText(u)" data-testid="flow-in-use-folder">{{ pathText(u) }}</li>
+        </ul>
+      </ConfirmDialog>
     </DialogContent>
   </Dialog>
 </template>

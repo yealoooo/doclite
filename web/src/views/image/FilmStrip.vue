@@ -2,8 +2,9 @@
 // 图像处理页下面的一排缩略图（requirements 5.12"图像处理页 /image"）：要处理的页，横着排、可以左右滚（只渲染看得见的）。
 // 点一页 = 中间看它；Ctrl/⌘ 点加减选中，Shift 点选一段（由页面管，这里只发 pick）。保存过的打 ✓，失败的标红，正在处理的转圈。
 // 项目里的页用封面（图片信息只取看得见的），本机图片用壳现做的缩略图。
+// 文件夹自动处理（M20-2）有没做的步骤、失败的页右上角标一个橙色的点，气泡（title）写哪几步没做和原因（flags 里这一页的字）。
 // 截图脚本用的属性：data-testid=film-strip；film-thumb（data-key、data-name、data-current、data-selected、data-mark：done、
-// failed、skipped、processing）。
+// failed、skipped、processing；data-flag：有自动处理的点）；film-flag（那个点）。
 import { CheckIcon, LoaderCircleIcon } from '@lucide/vue'
 import { useVirtualizer } from '@tanstack/vue-virtual'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -25,6 +26,8 @@ const props = defineProps<{
   currentKey: string | null
   selected: ReadonlySet<string>
   mark: (key: string) => FilmMark | null
+  /** 自动处理的点（M20-2）：标点的页 → 说明。 */
+  flags?: ReadonlyMap<string, string>
 }>()
 const emit = defineEmits<{ pick: [key: string, mods: { toggle: boolean; range: boolean }] }>()
 
@@ -66,6 +69,12 @@ watch(
   },
 )
 
+/** 气泡：名字；有自动处理的点时另起一行写原因。 */
+function tipOf(it: FilmItem): string {
+  const f = props.flags?.get(it.key)
+  return f ? `${it.name}\n${f}` : it.name
+}
+
 /** 滚轮上下滚也当左右滚。 */
 function onWheel(e: WheelEvent) {
   const el = scroller.value
@@ -91,13 +100,14 @@ function onWheel(e: WheelEvent) {
               : ''
         "
         :style="{ left: `${c.start + 4}px` }"
-        :title="props.items[c.index]!.name"
+        :title="tipOf(props.items[c.index]!)"
         data-testid="film-thumb"
         :data-key="props.items[c.index]!.key"
         :data-name="props.items[c.index]!.name"
         :data-current="props.items[c.index]!.key === props.currentKey ? 'true' : undefined"
         :data-selected="props.selected.has(props.items[c.index]!.key) ? 'true' : undefined"
         :data-mark="props.mark(props.items[c.index]!.key) ?? undefined"
+        :data-flag="props.flags?.has(props.items[c.index]!.key) ? 'true' : undefined"
         @click="emit('pick', props.items[c.index]!.key, { toggle: $event.ctrlKey || $event.metaKey, range: $event.shiftKey })"
       >
         <FileCover
@@ -109,6 +119,11 @@ function onWheel(e: WheelEvent) {
           @broken="images.reportBroken(props.items[c.index]!.fileId!)"
         />
         <img v-else :src="localThumbSrc(props.items[c.index]!.localId!)" alt="" loading="lazy" draggable="false" class="size-full object-contain" />
+        <span
+          v-if="props.flags?.has(props.items[c.index]!.key)"
+          class="absolute top-0.5 right-0.5 size-2 rounded-full bg-warn shadow-[0_0_0_1.5px_white]"
+          data-testid="film-flag"
+        />
         <span
           v-if="props.mark(props.items[c.index]!.key) === 'done'"
           class="absolute right-0.5 bottom-0.5 flex size-3.5 items-center justify-center rounded-full bg-primary text-white"

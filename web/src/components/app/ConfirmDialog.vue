@@ -22,6 +22,8 @@ const props = withDefaults(
     confirmText?: string
     destructive?: boolean
     loading?: boolean
+    /** 不要"取消"（只是告知、只有一个按钮时）。 */
+    hideCancel?: boolean
   }>(),
   { confirmText: '确定' },
 )
@@ -43,7 +45,7 @@ function onConfirm() {
       </AlertDialogHeader>
       <slot />
       <AlertDialogFooter>
-        <AlertDialogCancel :disabled="loading">取消</AlertDialogCancel>
+        <AlertDialogCancel v-if="!hideCancel" :disabled="loading">取消</AlertDialogCancel>
         <Button
           :class="destructive ? 'bg-destructive text-white hover:bg-destructive/90' : ''"
           :disabled="loading || !open"

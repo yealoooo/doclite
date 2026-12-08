@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 编辑器的"历史版本"（requirements 5.12"编辑器"）：从新到旧，标出当前版本；每版写类型（原始上传、重扫、修图、恢复、复制）、
-// 谁、什么时候、审过这一版的结果。点一版在中间看它；不是当前的有"恢复为当前"。
+// 谁、什么时候、审过这一版的结果；文件夹自动处理存的版本写"自动处理（流程名）"（M20-2）。点一版在中间看它；不是当前的有"恢复为当前"。
 // M22-2（客户端有能力 imageops5 时，history 给了）：每版下面写那一次做的几步（imageops_history）；中间正在看的那一版（expanded）
 // 一步一行，指着一步（hover-step）在图上亮出位置、点一下（focus-step）放大过去；有更早的版本的有"对比"（它和它的上一版）。
 // 截图脚本用的属性：data-testid=edit-versions；edit-version（data-version、data-current、data-viewing、data-expanded）；version-restore；
@@ -10,7 +10,7 @@ import { computed } from 'vue'
 
 import type { SnapshotItem } from '@/api/types'
 import { noStepsText, stepText, stepsSummary, type VersionSteps } from '@/lib/compare'
-import { snapshotTypeLabel } from '@/lib/files'
+import { snapshotLabel } from '@/lib/files'
 import { formatDateTime } from '@/lib/format'
 import { rejectReasonsText } from '@/lib/reject-reasons'
 
@@ -43,11 +43,6 @@ const emit = defineEmits<{
 const ordered = computed(() => [...props.snapshots].reverse())
 const currentSid = computed(() => props.snapshots[props.snapshots.length - 1]?.snapshot_id ?? null)
 const firstSid = computed(() => props.snapshots[0]?.snapshot_id ?? null)
-
-function typeText(s: SnapshotItem): string {
-  const from = s.snapshot_type === 'restore' ? s.edit_ops?.source_version_no : null
-  return typeof from === 'number' ? `恢复为 v${from}` : snapshotTypeLabel(s.snapshot_type)
-}
 
 function reviewText(s: SnapshotItem): string {
   const r = s.review
@@ -82,7 +77,7 @@ function summary(s: SnapshotItem): string {
       @click="emit('view', s)"
     >
       <div class="flex items-center gap-2">
-        <span class="font-medium text-foreground">v{{ s.version_no }} {{ typeText(s) }}</span>
+        <span class="font-medium text-foreground">v{{ s.version_no }} {{ snapshotLabel(s) }}</span>
         <span v-if="s.snapshot_id === currentSid" class="text-muted-foreground">当前</span>
         <span class="flex-1" />
         <button

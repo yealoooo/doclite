@@ -26,7 +26,7 @@
 //   提示"当前版完整显示时才能通过，再按一次 A"，没有提交；再按一次 A 通过的是 v2。
 // - m22-review-rescan：第 2 轮的重扫页（C）：按 C 默认并排，处理记录写不是同一张原图；差异置灰（"两次扫描对不齐，不能算差异"）；
 //   洋葱皮里拖动图、转角度手动对齐（换算跟着变），"还原"回去；Esc 退出对比。
-// - m22-files-compare：文件目录"看原图"的"对比上一版"是同一个对比（v3 → v4，v4 写"恢复成 v2"）；上面一行换成 v1 → v4，中间三版的
+// - m22-files-compare：文件目录"看原图"的"对比上一版"是同一个对比（v3 → v4，v4 写"恢复为 v2"）；上面一行换成 v1 → v4，中间三版的
 //   几步按版本分组；工具栏只有"退出对比"。
 // - m22-old-client：客户端没有 imageops5：看原图的对比照旧是"左右并排 / 同位切换"，不问 imageops_compare；历史版本不写几步、没有"对比"。
 
@@ -605,7 +605,7 @@ const shots = [
     await waitPanes(page)
     let d = await compareData(page)
     assert(d.left.sid === ctx.snaps.A[2].snapshot_id && d.right.sid === ctx.snaps.A[3].snapshot_id, '看原图的"对比上一版"：v3 → v4')
-    assert(d.versions.length === 1 && d.versions[0].text.includes('恢复成 v2'), `v4 写"恢复成 v2"：${JSON.stringify(d.versions)}`)
+    assert(d.versions.length === 1 && d.versions[0].text.includes('恢复为 v2'), `v4 写"恢复为 v2"：${JSON.stringify(d.versions)}`)
     assert(await page.$('[data-testid=original-viewer] [data-testid=compare-close]'), '工具栏有"退出对比"')
     assert(!(await page.$('[data-testid=original-viewer] [data-testid=compare-mode-toggle]')), '没有老样子的"同位切换"')
     // 换成 v1 → v4：中间三版按版本分组。
@@ -615,7 +615,7 @@ const shots = [
     await page.screenshot({ path: `${OUT}/m22-files-compare.png` })
     await click(page, '[data-testid=original-viewer] [data-testid=compare-close]')
     await page.waitForSelector('[data-testid=original-viewer][data-compare=off]', { timeout: 3000 })
-    console.log(`  ✓ 看原图的对比是同一个（v3 → v4，"恢复成 v2"）；换成 v1 → v4，几步按版本分组（${d.caption}）`)
+    console.log(`  ✓ 看原图的对比是同一个（v3 → v4，"恢复为 v2"）；换成 v1 → v4，几步按版本分组（${d.caption}）`)
   }),
 
   shell(

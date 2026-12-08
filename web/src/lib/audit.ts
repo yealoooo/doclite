@@ -32,7 +32,7 @@ export const AUDIT_ACTIONS: Record<string, string[]> = {
   role: ['create', 'update', 'delete', 'set_menus'],
   project: ['create', 'update', 'delete', 'set_access'],
   storage_profile: ['create', 'update', 'delete', 'set_default', 'unset_default', 'migrate_start', 'migrate_cancel', 'migrate_end'],
-  folder: ['create', 'update', 'move', 'delete', 'reorder'],
+  folder: ['create', 'update', 'move', 'delete', 'reorder', 'image_flow'],
   archive_category: ['create', 'update', 'move', 'delete', 'renumber'],
   archive_item: ['archive', 'update', 'move', 'unseal', 'reseal', 'lock', 'unlock', 'delete', 'renumber', 'reorder'],
   export_task: ['create', 'cancel', 'download'],
@@ -69,6 +69,7 @@ const ACTION_LABELS: Record<string, string> = {
   migrate_end: '迁移结束',
   import: '导入',
   replace: '替换',
+  image_flow: '改自动处理',
 }
 
 /** 同一个动作在某些类型上的叫法。 */
@@ -382,11 +383,26 @@ export interface DetailRow {
   after: string
 }
 
+/** 文件夹的自动处理设置（M20-2，folder/image_flow 的 before、after：{mode, flow_id?, flow_name?}）：流程名、跟上级、不自动处理。 */
+function folderFlowText(v: Obj): string {
+  if (v.mode === 'flow') return str(v.flow_name) ?? '（流程）'
+  if (v.mode === 'inherit') return '跟上级'
+  if (v.mode === 'none') return '不自动处理'
+  return '—'
+}
+
 /** detail 摊成行：before/after 里的字段（两边合起来，按出现的先后），再加上其他键。 */
 export function detailRows(log: AuditLog): { changes: DetailRow[]; others: DetailRow[] } {
   const b = before(log)
   const a = after(log)
   const hasBefore = isObj(log.detail.before)
+  if (log.target_type === 'folder' && log.action === 'image_flow') {
+    // 改自动处理：mode、flow_id 合成一行"自动处理：原来 → 现在"。
+    const others = Object.entries(log.detail)
+      .filter(([k]) => k !== 'before' && k !== 'after')
+      .map(([k, v]) => ({ key: k, label: fieldLabel(k), after: formatValue(k, v) }))
+    return { changes: [{ key: 'image_flow', label: '自动处理', before: folderFlowText(b), after: folderFlowText(a) }], others }
+  }
   const keys = [...new Set([...Object.keys(b), ...Object.keys(a)])]
   const changes = keys.map((k) => ({
     key: k,
@@ -443,6 +459,8 @@ export function describe(log: AuditLog): string {
       const folders = Math.max(0, Number(b.folder_count ?? 1) - 1)
       return files || folders ? `连同 ${folders} 个子文件夹、${files} 个文件` : ''
     }
+    case 'folder/image_flow':
+      return `${folderFlowText(b)} → ${folderFlowText(a)}`
     case 'folder/reorder':
       return `挪动 ${count(d.moved) ?? 0} 个文件，共 ${Number(d.file_count ?? 0)} 个`
     case 'archive_category/create':
