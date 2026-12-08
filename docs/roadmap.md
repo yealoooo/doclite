@@ -1532,7 +1532,18 @@
   panic 时还会死锁）、TIFF 分条压缩都用它。结果逐字节不变（分段方式没变，各段独立）。
 - `imagehdr/fuzz_test.go` FuzzParse（Parse、ParseUpload、ReadCoding）、`imageedit/meta_fuzz_test.go` FuzzReadMeta：各随机跑 60 秒
   （2200 万次、145 万次）没有 panic；平时 `go test` 只跑种子。
-### [ ] M24-3 web 单元测试层（Vitest；`src/test/` 假的 request、invoke；先测现成纯逻辑和 api/http.ts、lib/catalog.ts、stores/image-info.ts、useOpsEditor；抽 review-gate、collectEvents、latestOnly）
+### [x] M24-3 web 单元测试层（2026-12-09，93b48e0）
+- Vitest 5.1.2（装 v5 是为了和 vite 8 共用；Node 23 会报 engines 警告，能跑）、@vue/test-utils 2.6、happy-dom 21；`npm test`，24 个文件
+  458 个测试约 2 秒。`src/test/` 有假的 invoke/listen（wails.ts）、假的 request（request.ts）、toast。测试和源码放一起（foo.test.ts）。
+- 能力分档合并：web 只认 `imageops`；`imageOps5Available` → `versionCompareAvailable()`（浏览器里仍是旧的并排、切换对比）。
+- 抽出来测的：`views/review/review-gate.ts`（看没看到、能不能审、提示、下一张待审）、`lib/project-events.ts`（collectEvents，五个页面用；
+  CatalogView 的 catalog.changed 累积特殊，没改）、`lib/latest-only.ts`（审核台、审核分配、图像处理页的防旧响应，其余约 230 处没动）。
+  测了 http.ts 的全局处理、image-info 的去抖分批过期、useOpsEditor 的跳过规则和撤销重做、档号模板等纯逻辑。
+- 去重：NewFolderDialog 用 createFolder 和 validate.ts（坏名字改在本地拦，用 validate 的说法）；storage 的备注校验用 validate 的（多了控制字符检查，
+  server 本来就拒）；useNavCounts 用 api/reviews；batchTime 用 format；ImageView 的区间选择用 useSelection。自检代码挪到 `src/smoke/`。
+- **给 M24-5**：wails-mock 的 BEFORE_IMAGEOPS5/6 不再起作用：viewer-shots.mjs:518、m22-compare 的 m22-old-client、m22-local 的
+  m22-local-old-client、m12-image-edit 的 m18-edit-no-ops2 会失败（这些场景该删）。client 的 smoke.go 注释里 `web/src/lib/smoke*.ts` 路径过时。
+
 ### [ ] M24-4 server 测试瘦身（权限表 → 路由菜单对照的单元测试；纯校验改单元测试；图像接口测试不连库；长场景 t.Run；eventually 替换 sleep；删重复）
 ### [ ] M24-5 截图脚本瘦身（26 → 5 个冒烟，公共助手一份，文字从源码常量取）
 ### [ ] M24-6 清理僵尸和重复（client 旧批量路径、imageedit 旧操作模型、能力分档；client 封面改用 imaging/cover；imaging 重复算法、错误码；server 写别人表、重复助手、TMP_DIR 默认值）
