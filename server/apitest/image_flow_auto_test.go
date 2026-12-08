@@ -126,8 +126,13 @@ func waitRuns(t *testing.T, env *Env) {
 // uploadScan 由扫描员上传一张内容唯一的彩色"扫描件"（scan-stamp.jpg：1240×1754，正的、没有书脊阴影）。
 func (e *reviewEnv) uploadScan(folderID uuid.UUID, name string) ingestResponse {
 	e.t.Helper()
-	e.counter++
-	data := unique(sampleBytes(e.t, "scans/scan-stamp.jpg"), e.p.ProjectCode+"-"+name+"-"+uuid.NewString())
+	return e.uploadSample(folderID, name, "scans/scan-stamp.jpg")
+}
+
+// uploadSample 由扫描员上传 server/testdata/samples 里的一个样本（加注释让内容唯一）。
+func (e *reviewEnv) uploadSample(folderID uuid.UUID, name, sample string) ingestResponse {
+	e.t.Helper()
+	data := unique(sampleBytes(e.t, sample), e.p.ProjectCode+"-"+name+"-"+uuid.NewString())
 	return Decode[ingestResponse](e.scan.Upload(folderID, name, data, nil).Expect(http.StatusCreated))
 }
 
@@ -173,7 +178,7 @@ func TestImageFlowAuto(t *testing.T) {
 	admin := e.admin
 	f1Steps := `[{"type":"rotate","by":90},{"type":"spine"},{"type":"text_enhance","level":"small"}]`
 	f1 := createFlow(admin, "转正文字", f1Steps)
-	f2 := createFlow(admin, "去书脊", `[{"type":"spine"}]`)
+	f2 := createFlow(admin, "摆正去书脊", `[{"type":"orient"},{"type":"spine"}]`)
 	f3 := createFlow(admin, "变灰", `[{"type":"grayscale"}]`)
 
 	root := e.p.RootFolderID
@@ -194,13 +199,14 @@ func TestImageFlowAuto(t *testing.T) {
 	n1 := e.uploadScan(off.ID, "n1.jpg")
 	o1 := e.uploadScan(other.ID, "o1.jpg")
 	p1 := e.uploadScan(plain.ID, "p1.jpg")
+	p2 := e.uploadSample(plain.ID, "p2.jpg", "scans/scan-photo.jpg") // 照片页：测不出方向
 	ap := e.uploadScan(auto.ID, "ap.jpg")
 	ed := e.uploadScan(auto.ID, "ed.jpg")
 	rj := e.uploadScan(auto.ID, "rj.jpg")
 	g1 := e.uploadScan(gone.ID, "g1.jpg")
 	if n := QueryValue[int](e.Env, `SELECT count(*) FROM background_jobs WHERE job_type = 'image_flow' AND status = 'queued'
-  AND max_attempts = 8 AND created_by = $1`, e.scanID); n != 7 {
-		t.Fatalf("排队的 image_flow 任务 %d 个，期望 7（不自动处理的两页不建）", n)
+  AND max_attempts = 8 AND created_by = $1`, e.scanID); n != 8 {
+		t.Fatalf("排队的 image_flow 任务 %d 个，期望 8（不自动处理的两页不建）", n)
 	}
 	e.assign(e.rv1ID, ap.FileID, rj.FileID)
 	approve(e.rv1, ap.FileID).Expect(http.StatusOK)
@@ -217,9 +223,9 @@ func TestImageFlowAuto(t *testing.T) {
 	if len(runs) != 1 || runs[0].Status != "done" || runs[0].Result == nil || runs[0].Reason != nil {
 		t.Fatalf("a1 的处理记录：%+v", runs)
 	}
+	// 只记要人看的：没找到书脊阴影不记，文字增强做不了（模型用不了）记下、带原因。
 	m := runs[0].Missing
-	if len(m) != 2 || m[0] != (missingStep{Type: "spine", Status: "nothing"}) || m[1].Type != "text_enhance" ||
-		m[1].Status != "unavailable" || m[1].Reason == "" {
+	if len(m) != 1 || m[0].Type != "text_enhance" || m[0].Status != "unavailable" || m[0].Reason == "" {
 		t.Errorf("a1 没做的步骤：%+v", m)
 	}
 	var snapType string
@@ -269,10 +275,15 @@ FROM file_snapshots WHERE id = $1`, *runs[0].Result).Scan(&snapType, &versionNo,
 			t.Errorf("不自动处理的页：%+v", r)
 		}
 	}
-	// p1：一步都没做成、参数没变：不存新版本，记 unchanged 和没做的步骤。
-	if r := e.runsOf(p1.FileID); len(r) != 1 || r[0].Status != "unchanged" || r[0].Result != nil || len(r[0].Missing) != 1 ||
-		r[0].Missing[0] != (missingStep{Type: "spine", Status: "nothing"}) || e.versionOf(p1.FileID) != 1 {
+	// p1、p2：一步都没做成、参数没变：不存新版本，记 unchanged。p1 方向已经是正的、没有书脊阴影：没有要人看的；p2（照片页）测不出
+	// 方向：记下 orient nothing。
+	if r := e.runsOf(p1.FileID); len(r) != 1 || r[0].Status != "unchanged" || r[0].Result != nil || len(r[0].Missing) != 0 ||
+		e.versionOf(p1.FileID) != 1 {
 		t.Errorf("p1：%+v v%d", r, e.versionOf(p1.FileID))
+	}
+	if r := e.runsOf(p2.FileID); len(r) != 1 || r[0].Status != "unchanged" || len(r[0].Missing) != 1 ||
+		r[0].Missing[0] != (missingStep{Type: "orient", Status: "nothing"}) || e.versionOf(p2.FileID) != 1 {
+		t.Errorf("p2：%+v v%d", r, e.versionOf(p2.FileID))
 	}
 	// 跳过的：已通过、中间修过、已驳回、流程删了。
 	for _, c := range []struct {
@@ -324,7 +335,8 @@ FROM file_snapshots WHERE id = $1`, *runs[0].Result).Scan(&snapType, &versionNo,
 	if res := folderRuns(e.rv1, off.ID); res.Flow != nil || res.Counts.Done != 0 || len(res.Items) != 0 {
 		t.Errorf("不处理：%+v %+v", res.Flow, res.Counts)
 	}
-	if res := folderRuns(e.rv1, plain.ID); res.Flow == nil || res.Counts.Unchanged != 1 || res.Counts.Missing != 1 || len(res.Items) != 1 {
+	if res := folderRuns(e.rv1, plain.ID); res.Flow == nil || res.Counts.Unchanged != 2 || res.Counts.Missing != 1 || len(res.Items) != 1 ||
+		res.Items[0].FileID != p2.FileID {
 		t.Errorf("不用处理：%+v %+v", res.Flow, res.Counts)
 	}
 	if res := folderRuns(e.rv1, root); res.Flow != nil || len(res.Items) != 0 {

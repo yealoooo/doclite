@@ -193,7 +193,8 @@ const (
 	RunFailed    = "failed"
 )
 
-// Missing 是没做的一步：type 是操作的种类，status 是 nothing、not_applicable、unavailable，reason 是原因（有的话）。
+// Missing 是要人看的没做的一步（见 missingSteps）：type 是操作的种类，status 是 nothing（摆正、纠斜测不出）或 unavailable，
+// reason 是原因（有的话）。
 type Missing struct {
 	Type   string `json:"type"`
 	Status string `json:"status"`

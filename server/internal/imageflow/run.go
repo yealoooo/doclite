@@ -213,15 +213,19 @@ func (a *Auto) keep(st *runState, ops []imageops.Op, cur imageedit.Settings, p *
 	return out, nil
 }
 
-// missingSteps：results 里没做成的步骤（nothing、not_applicable、unavailable），按流程的先后。
+// missingSteps：要人看的没做的步骤（requirements 5.14"没做的步骤"），按流程的先后——自动摆正、自动纠斜测不出（nothing 且 value 为
+// null，同界面 nothingText 的"测不出这一页的方向""测不出倾斜"）和做不了的（unavailable，带原因）。这一页本来就没有、已经是正的不算：
+// nothing 带 value 的（已经是正的）、没找到黑边、装订孔、书脊阴影、章、本来就是平的，和所有 not_applicable 都不记。
 func missingSteps(ops []imageops.Op, results []imageops.Result) []Missing {
 	out := []Missing{}
 	for i, op := range ops {
 		if i >= len(results) {
 			break
 		}
-		switch res := results[i]; res.Status {
-		case imageops.StatusNothing, imageops.StatusNotApplicable, imageops.StatusUnavailable:
+		res := results[i]
+		undetected := res.Status == imageops.StatusNothing && res.Value == nil &&
+			(op.Type == imageops.TypeOrient || op.Type == imageops.TypeDeskew)
+		if undetected || res.Status == imageops.StatusUnavailable {
 			out = append(out, Missing{Type: op.Type, Status: res.Status, Reason: res.Reason})
 		}
 	}
