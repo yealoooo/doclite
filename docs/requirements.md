@@ -691,13 +691,13 @@
   - **怎么处理**（后台任务，`internal/imageflow`）：开始时再查——页已删除、流程已删除、当前版本不再是触发的那一版（中间有人修过、重扫过）、审核已经有结果（已通过、已驳回）的都**跳过**，记原因；未分配、待审核（分了但还没审）的都处理【总控定，用户 2026-12-08 同意（"好的，按你定的来"）：被驳回的页重扫后会马上重新分配，只算"未分配"的话重扫的页都处理不到】。处理：从 S3 取这一版的原图到临时文件，调图像接口的 service（`imaging.Service.Process`，同处理接口，起点是这一版的参数——上传、重扫的版本是空的），名额满了、内存预算不够时等着（不算一次失败；接口照旧不等、回 503，总控 M20-2a 审查）；生成封面（规则同客户端，见下）；经 review 的保存修图（`Service.Edit`）存成新版本：`snapshot_type` `edit`，`edit_ops` 同客户端（`engine`、`settings`、`steps`），另加 `image_flow: {flow_id, flow_name, run_id}`；操作人记触发的那一版的上传人（`file_logs.operator_id` 必填），日志的 `detail` 带 `image_flow`，界面显示"自动处理（流程名）"。一步都没做成（测不出、用不上、测不了）、参数也没变的不存新版本，记"不用处理"。保存时版本对不上（刚好有人修了）跳过。
   - **没做的步骤**（M20-2c，总控 2026-12-08）：只记要人看的——自动摆正、自动纠斜测不出（`nothing` 且 value 为 null，"测不出这一页的方向""测不出倾斜"）和做不了的（`unavailable`，带原因），记进处理记录（类型、状态、原因），界面的说法同编辑器；这一页本来就没有、已经是正的不算（`nothing` 带 value 的、没找到黑边、装订孔、书脊阴影、章、本来就是平的，和所有 `not_applicable` 都不记）。
   - **封面**：客户端生成封面的做法（长边 400、CatmullRom、JPEG 质量 75→60→45 直到 ≤ 256 KiB）挪到共用模块 `imaging`（新包），server 生成时用；客户端暂不改（以后可以换成同一份）。
-  - **看结果**：/image 选中一个文件夹（生效的流程不为空、或者直接放在里面的页有处理记录）时，左下角（最近一次批量那一块）写"自动处理 · 流程名"和这个文件夹直接放着的页各自最近一次处理的统计：处理过几页、几页有没做的步骤、几页跳过、几页失败、几页在排队；有没做的步骤、失败的页在缩略图上标点（气泡写哪几步没做和原因）。退回用历史版本里的"恢复"（不另做撤销）。处理完的页发 `files.changed`，界面照常刷新缩略图。
+  - **看结果**：/image 选中一个文件夹（生效的流程不为空、或者直接放在里面的页有处理记录）时，左下角（最近一次批量那一块）写"自动处理 · 流程名"和这个文件夹直接放着的页各自最近一次处理的统计：处理过几页、几页有没做的步骤、几页跳过、几页失败、几页在排队；有没做的步骤、失败的页在缩略图上标点（气泡写哪几步没做和原因；跳过的只算进统计、不标点；之后有人修过、恢复过、重扫过的不再标点）。退回用历史版本里的"恢复"（不另做撤销）。处理完的页发 `files.changed`，界面照常刷新缩略图。
   - **删流程**：有文件夹在用（`folder_image_flows` 指向它）时 409 `invalid_state`，`details.folders` 列出项目名和文件夹路径；管理面板里写"N 个文件夹在用"（`GET image-flows` 每项加 `folder_count`）。
   - **后台任务**：`image_flow` 和导出、存储迁移共用一个执行器（`JOB_CONCURRENCY`），`max_attempts` 8（取原图、写库出错、存储换了、处理超时时重试）；处理一页用图像接口的名额和内存预算（同处理接口，等着占），生成完、还掉名额之后再存新版本。重启后照常恢复。
   - **接口**（M20-2）：
     - `GET projects/{pid}/folder-image-flows`（image，能进项目）→ `{items: [{folder_id, flow_id, flow_name}]}`（这个项目里有行的文件夹，`flow_id` 空 = 不自动处理）。
     - `PUT folders/{id}/image-flow`（image.flows，能进项目）`{mode: "flow"|"inherit"|"none", flow_id?}` → 200 `{folder_id, mode, flow_id, flow_name}`；流程不存在或已删除 400 `invalid_input`。
-    - `GET folders/{id}/image-flow-runs`（image，能进项目）→ `{flow: {flow_id, flow_name, from_folder_id}|null, counts: {queued, done, unchanged, missing, skipped, failed}, items: [{file_id, run_id, status, missing: [{type, status, reason?}], reason?, finished_at}]}`（这个文件夹直接放着的页各自最近的一条；`items` 只列有没做的步骤、跳过、失败的）。
+    - `GET folders/{id}/image-flow-runs`（image，能进项目）→ `{flow: {flow_id, flow_name, from_folder_id}|null, counts: {queued, done, unchanged, missing, skipped, failed}, items: [{file_id, run_id, status, missing: [{type, status, reason?}], reason?, finished_at, current}]}`（这个文件夹直接放着的页各自最近的一条；`items` 只列有没做的步骤、跳过、失败的；`current`：这条记录说的还是这一页现在的版本，之后有人修过、恢复过、重扫过就是 false，界面不再标点）。
   - 硬性规则 11、13 在 M20-2 改（用户 2026-12-08 同意）：11 加"例外：处理流程的后台任务调图像接口的 service 按流程生成新版本和封面，经保存修图同一条路存"；13 加"按流程处理"。
 - **权限**：新菜单码 `image.flows`"管理处理流程"（迁移 0010，挂在"图像处理"下、没有路由，不进导航，只在角色的菜单勾选里出现）；默认只给 admin【用户 2026-12-08】，可以在角色里再给。读流程只要登录（原地编辑器也要显示按钮）。
 - **接口**（M20-1）：

@@ -209,11 +209,16 @@ type RunItem struct {
 	Missing    []Missing  `json:"missing"`
 	Reason     *string    `json:"reason,omitempty"`
 	FinishedAt *time.Time `json:"finished_at"`
+	// Current：这条记录说的还是这一页现在的版本（done 看生成的版本，其余看触发的版本）；之后有人修过、恢复过、重扫过就是 false，
+	// 界面不再在缩略图上标点。
+	Current bool `json:"current"`
 }
 
 // latestRuns：文件夹里直接放着的未删除的页各自最近的一条处理记录（没有记录的页不在里面），按页序。
 func latestRuns(ctx context.Context, q db.Querier, folderID uuid.UUID) ([]RunItem, error) {
-	rows, err := q.Query(ctx, `SELECT r.file_id, r.id, r.status, r.missing, r.reason, r.finished_at
+	rows, err := q.Query(ctx, `SELECT r.file_id, r.id, r.status, r.missing, r.reason, r.finished_at,
+  CASE WHEN r.status = 'done' THEN r.result_snapshot_id ELSE r.source_snapshot_id END =
+    (SELECT s.id FROM file_snapshots s WHERE s.file_id = ff.file_id ORDER BY s.version_no DESC LIMIT 1)
 FROM folder_files ff
 CROSS JOIN LATERAL (SELECT * FROM image_flow_runs x WHERE x.file_id = ff.file_id ORDER BY x.id DESC LIMIT 1) r
 WHERE ff.folder_id = $1 AND ff.deleted_at IS NULL
@@ -224,7 +229,7 @@ ORDER BY ff.sort_no, ff.id`, folderID)
 	var out []RunItem
 	for rows.Next() {
 		var it RunItem
-		if err := rows.Scan(&it.FileID, &it.RunID, &it.Status, &it.Missing, &it.Reason, &it.FinishedAt); err != nil {
+		if err := rows.Scan(&it.FileID, &it.RunID, &it.Status, &it.Missing, &it.Reason, &it.FinishedAt, &it.Current); err != nil {
 			rows.Close()
 			return nil, err
 		}

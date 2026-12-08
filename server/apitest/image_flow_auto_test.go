@@ -59,6 +59,7 @@ type flowRuns struct {
 		Missing    []missingStep `json:"missing"`
 		Reason     *string       `json:"reason"`
 		FinishedAt *string       `json:"finished_at"`
+		Current    bool          `json:"current"`
 	} `json:"items"`
 }
 
@@ -327,6 +328,10 @@ FROM file_snapshots WHERE id = $1`, *runs[0].Result).Scan(&snapType, &versionNo,
 	for _, it := range res.Items {
 		if it.FinishedAt == nil || (it.Status == "skipped") != (it.Reason != nil) {
 			t.Errorf("自动 的一项：%+v", it)
+		}
+		// 中间修过的那页现在的版本不是触发的那一版：current false；其余的还是。
+		if it.Current != (it.FileID != ed.FileID) {
+			t.Errorf("自动 的一项 current：%+v", it)
 		}
 	}
 	if res := folderRuns(e.rv1, sub.ID); res.Flow == nil || res.Flow.FromFolderID != auto.ID || res.Counts.Done != 1 {
