@@ -1,5 +1,6 @@
 // Package imageflow 是处理流程（requirements 5.14"处理流程"，M20-1）：把图像处理里的一串操作组合起来、起个名字，
-// 成为操作栏上的按钮。全局一份（不分项目），表 image_flows（迁移 0010）。
+// 成为操作栏上的按钮。全局一份（不分项目），表 image_flows（迁移 0010）。M20-2 加文件夹自动处理（表 folder_image_flows、
+// image_flow_runs，迁移 0011）：文件夹的设置和结果见 folders.go，上传、重扫时建任务和后台任务 image_flow 见 auto.go、run.go。
 //
 // 规则：
 //   - 读只要登录；存、改、删要菜单 image.flows；
@@ -7,7 +8,8 @@
 //   - steps 用 imaging/imageops 的 Parse 校验，再挡掉要在图上画、只对那一页有意义的（[imageops.Op.Manual]：crop、erase、
 //     photo_boxes、seal_boxes、deskew_by、带 boxes 的）；1～20 步，同一种只一步；存的是校验过的原样（不改写）；
 //   - 改要带 expected_updated_at（读到的 updated_at 原样传回），和现在的不一样 409 `conflict`；
-//   - 预置的（"清理背景"）能改、能不显示，不能删（409 `invalid_state`）；删是软删除；
+//   - 预置的（"清理背景"）能改、能不显示，不能删（409 `invalid_state`）；有文件夹在用的不能删（409 `invalid_state`，
+//     details.folders 列出项目和文件夹路径，M20-2）；删是软删除；
 //   - 增删改都写 audit_logs（target_type image_flow，project_id 为空），和改动在同一个事务里；没有实际变化时不写库、不审计。
 package imageflow
 
@@ -26,6 +28,7 @@ import (
 
 	"doclite/imaging/imageops"
 	"doclite/server/internal/audit"
+	"doclite/server/internal/file"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/httpx"
 )
@@ -35,17 +38,20 @@ const (
 	maxSteps     = 20
 )
 
-// Service 是处理流程的业务规则。
+// Service 是处理流程的业务规则（流程的增删改查、文件夹的自动处理设置和结果）。
 type Service struct {
-	pool *pgxpool.Pool
+	pool  *pgxpool.Pool
+	files *file.Service
 }
 
 // NewService 建 Service。
-func NewService(pool *pgxpool.Pool) *Service { return &Service{pool: pool} }
+func NewService(pool *pgxpool.Pool, files *file.Service) *Service {
+	return &Service{pool: pool, files: files}
+}
 
 var errNotFound = httpx.NotFound("处理流程")
 
-// List 是未删除的全部流程：预置的在前，其余按建的先后。
+// List 是未删除的全部流程：预置的在前，其余按建的先后；每项带在用的文件夹数（folder_count，M20-2）。
 func (s *Service) List(ctx context.Context) ([]Flow, error) {
 	return listFlows(ctx, s.pool)
 }
@@ -164,7 +170,7 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 	return out, nil
 }
 
-// Delete 软删除流程。不存在或已删除 404；预置的 409 `invalid_state`。
+// Delete 软删除流程。不存在或已删除 404；预置的、有文件夹在用的 409 `invalid_state`。
 func (s *Service) Delete(ctx context.Context, operatorID, id uuid.UUID) error {
 	return db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
 		f, err := lockFlow(ctx, tx, id)
@@ -176,6 +182,15 @@ func (s *Service) Delete(ctx context.Context, operatorID, id uuid.UUID) error {
 		}
 		if f.IsPreset {
 			return httpx.InvalidState("预置的处理流程不能删除，可以改成不显示为按钮")
+		}
+		// 有文件夹在用（M20-2）：不能删，列出项目名和文件夹路径。设置文件夹时 FOR SHARE 锁着流程行，这里锁住之后再查。
+		inUse, err := foldersUsing(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if len(inUse) > 0 {
+			return httpx.InvalidState(fmt.Sprintf("有 %d 个文件夹在用这个流程自动处理，先把它们改成别的流程或不自动处理再删", len(inUse))).
+				WithDetails(map[string]any{"folders": inUse})
 		}
 		if err := softDeleteFlow(ctx, tx, id, operatorID); err != nil {
 			return err

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	"doclite/server/internal/auth"
 	"doclite/server/internal/platform/httpx"
 )
@@ -14,7 +16,13 @@ import (
 //	GET    /api/image-flows       → 200 {items: [Flow]}（预置的在前，其余按建的先后）
 //	POST   /api/image-flows       {flow_name, steps, show_button?} → 201 Flow
 //	PATCH  /api/image-flows/{id}  {flow_name?, steps?, show_button?, expected_updated_at} → 200 Flow
-//	DELETE /api/image-flows/{id}  → 204
+//	DELETE /api/image-flows/{id}  → 204；有文件夹在用 409 invalid_state（details.folders）
+//
+// 文件夹自动处理（M20-2；菜单 403 → 项目 404 / 403 → 参数 400）：
+//
+//	GET /api/projects/{pid}/folder-image-flows  （image）→ 200 {items: [{folder_id, flow_id, flow_name}]}
+//	PUT /api/folders/{id}/image-flow            （image.flows）{mode, flow_id?} → 200 {folder_id, mode, flow_id, flow_name}
+//	GET /api/folders/{id}/image-flow-runs       （image）→ 200 {flow, counts, items}
 type Handler struct {
 	svc *Service
 }
@@ -29,6 +37,63 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	r.Handle("POST /api/image-flows", manage, h.create)
 	r.Handle("PATCH /api/image-flows/{id}", manage, h.update)
 	r.Handle("DELETE /api/image-flows/{id}", manage, h.delete)
+
+	image := g.AnyMenu(auth.MenuImage)
+	r.Handle("GET /api/projects/{pid}/folder-image-flows", g.InProject(image, auth.PathProject("pid")), h.folderFlows)
+	r.Handle("PUT /api/folders/{id}/image-flow", g.InProject(manage, h.folderProject), h.setFolder)
+	r.Handle("GET /api/folders/{id}/image-flow-runs", g.InProject(image, h.folderProject), h.runs)
+}
+
+// folderProject 是路径里的文件夹所在的项目（不存在或已删除 404）。
+func (h *Handler) folderProject(r *http.Request) (uuid.UUID, error) {
+	id, err := httpx.PathUUID(r, "id")
+	if err != nil {
+		return uuid.Nil, err
+	}
+	return h.svc.files.ProjectOfFolder(r.Context(), id)
+}
+
+type folderFlowsResponse struct {
+	Items []FolderFlow `json:"items"`
+}
+
+func (h *Handler) folderFlows(w http.ResponseWriter, r *http.Request) error {
+	items, err := h.svc.FolderFlows(r.Context(), auth.ProjectID(r.Context()))
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, folderFlowsResponse{Items: items})
+	return nil
+}
+
+func (h *Handler) setFolder(w http.ResponseWriter, r *http.Request) error {
+	id, err := httpx.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	var in SetFolderInput
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		return err
+	}
+	out, err := h.svc.SetFolder(r.Context(), auth.Current(r.Context()).UserID, auth.ProjectID(r.Context()), id, in)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
+}
+
+func (h *Handler) runs(w http.ResponseWriter, r *http.Request) error {
+	id, err := httpx.PathUUID(r, "id")
+	if err != nil {
+		return err
+	}
+	out, err := h.svc.Runs(r.Context(), id)
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, out)
+	return nil
 }
 
 type listResponse struct {

@@ -98,6 +98,26 @@ type Folders interface {
 	PreviewName(ctx context.Context, folderID uuid.UUID, name string) (string, error)
 }
 
+// AutoFlow 是处理流程（internal/imageflow，M20-2，requirements 5.14"文件夹自动处理"）给上传、重扫用的：新版本入库的事务里按页所在
+// 文件夹生效的流程记处理记录、建后台任务。app 里用 [Service.SetAutoFlow] 注入（imageflow 要引用 file、review，所以这里只认接口）。
+type AutoFlow interface {
+	// Enqueue 在入库的事务里调用：文件夹 v.FolderID 生效的流程不为空时记一行处理记录、建一个后台任务，返回 true。
+	Enqueue(ctx context.Context, tx pgx.Tx, v NewVersion) (bool, error)
+	// Wake 在事务提交之后调用（Enqueue 返回过 true 时）：叫醒后台任务执行器。
+	Wake()
+}
+
+// NewVersion 是上传、重扫刚插入的新版本（[AutoFlow.Enqueue] 用）。
+type NewVersion struct {
+	ProjectID  uuid.UUID
+	FolderID   uuid.UUID
+	FileID     uuid.UUID
+	SnapshotID uuid.UUID
+	VersionNo  int
+	// CreatedBy 是上传、重扫的人（处理后存新版本时记成操作人）。
+	CreatedBy uuid.UUID
+}
+
 // Service 是文件的业务规则。
 type Service struct {
 	pool    *pgxpool.Pool
@@ -106,6 +126,26 @@ type Service struct {
 	storage *storage.Service
 	folders Folders
 	opts    Options
+	auto    AutoFlow
+}
+
+// SetAutoFlow 注入处理流程（app 里，处理请求之前）。没注入时上传、重扫不触发自动处理。
+func (s *Service) SetAutoFlow(a AutoFlow) { s.auto = a }
+
+// EnqueueAuto 在上传、重扫入库的事务里按页所在文件夹生效的流程建处理任务（见 [AutoFlow]）；建了返回 true，提交后要调
+// [Service.WakeAuto]。
+func (s *Service) EnqueueAuto(ctx context.Context, tx pgx.Tx, v NewVersion) (bool, error) {
+	if s.auto == nil {
+		return false, nil
+	}
+	return s.auto.Enqueue(ctx, tx, v)
+}
+
+// WakeAuto 在建了处理任务的事务提交之后叫醒后台任务执行器。
+func (s *Service) WakeAuto() {
+	if s.auto != nil {
+		s.auto.Wake()
+	}
 }
 
 // NewService 建 Service。

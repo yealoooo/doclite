@@ -29,8 +29,9 @@ import (
 //  3. 文件夹已封存（归档了）409 folder_archived（这里不加锁先查一次，第 4 步锁住文件夹行之后再查）；事务外把原图和
 //     封面传到默认存储（key 按硬性规则 7）；
 //  4. 短事务：文件树共享锁 → 目标文件夹行（封存检查，领名字和 sort_no）→ 存储配置行（仍是 active 的默认）→ 内容锁 →
-//     锁内复查重 → 写 files、快照 v1 original、folder_files（待分配）、upload 日志；
-//  5. 删临时文件；提交后发 files.changed。
+//     锁内复查重 → 写 files、快照 v1 original、folder_files（待分配）、upload 日志 →（文件夹生效的流程不为空时，M20-2）处理记录
+//     和后台任务 image_flow；
+//  5. 删临时文件；提交后发 files.changed、叫醒后台任务执行器。
 //
 // 第 2 步之后不受客户端断开影响（调用方传 context.WithoutCancel 的 ctx）。传上去之后写库失败（storage_changed、
 // 锁内发现重复、文件夹被删……）留下的对象只记警告（孤儿对象，留给以后清理）。
@@ -231,7 +232,7 @@ func (s *Service) Ingest(ctx context.Context, projectID, folderID, userID uuid.U
 	}
 
 	var out *IngestResponse
-	created := false
+	created, queued := false, false
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
 			return err
@@ -265,6 +266,11 @@ func (s *Service) Ingest(ctx context.Context, projectID, folderID, userID uuid.U
 		if err != nil {
 			return err
 		}
+		// 文件夹自动处理（M20-2）：按这一页所在文件夹生效的流程记处理记录、建后台任务。
+		if queued, err = s.EnqueueAuto(ctx, tx, NewVersion{ProjectID: projectID, FolderID: folderID, FileID: fileID,
+			SnapshotID: snap.ID, VersionNo: snap.VersionNo, CreatedBy: userID}); err != nil {
+			return err
+		}
 		r := st.Response(snap)
 		r.FolderFileID, r.FileName, r.Renamed, r.SortNo = ffID, slot.FileName, slot.Renamed, slot.SortNo
 		out = &r
@@ -277,6 +283,9 @@ func (s *Service) Ingest(ctx context.Context, projectID, folderID, userID uuid.U
 	}
 	if err != nil {
 		return nil, false, err
+	}
+	if queued {
+		s.WakeAuto()
 	}
 	return out, created, nil
 }

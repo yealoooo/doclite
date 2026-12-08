@@ -140,7 +140,7 @@ cd web && npm run build                                            # vue-tsc 类
 - 文件目录、上传：`go test -run 'Folder|Upload|TestPermsFiles' ./apitest/`
 - 审核（分配、审核、重扫）：`go test -run 'Review|Rescan' ./apitest/`
 - 修图、恢复旧版本：`go test -run 'Image' ./apitest/`
-- 处理流程（M20-1）：`go test -run 'ImageFlow' ./apitest/`
+- 处理流程（M20-1；M20-2 文件夹自动处理）：`go test -run 'ImageFlow' ./apitest/`
 - 服务端图像接口（能力查询、检测、处理）：`go test -run 'Imaging' ./apitest/`。要版面模型的 `TestImagingSeals`、`TestImagingProcessSeals` 从环境变量 `LAYOUT_MODEL_PATH` 找模型（不在仓库里，见 `server/models/README.md`），没设或文件不在就跳过，其余的不要模型、总要跑：`LAYOUT_MODEL_PATH=$PWD/models/PP-DocLayoutV3.onnx go test -run 'Imaging' ./apitest/`（在 `server/` 下；worktree 里没有模型文件，写主目录 `server/models/` 的绝对路径）。`imaging/layout` 的单元测试同样读 `LAYOUT_MODEL_PATH`
 - 归类（分类、条目、档号、挂接、看板）：`go test -run 'Catalog|ArchiveNo|TestItem' ./apitest/`
 - 导出：`go test -run 'Export' ./apitest/`
@@ -305,6 +305,8 @@ server 的 `internal/imaging` 是检测、处理两套图像接口共用的 serv
 **一个库只能有一个 server 进程执行后台任务**（单服务器版，requirements 5.11 的"可简化"：不做多实例的锁和回收）：执行器启动时把库里 running 的任务都当作上次中断的放回队列。部署时只有一个 server 进程；开发时几个 server 共用 `doclite_dev`，只留一个执行，别的设 `JOB_CONCURRENCY=0`（否则后启动的会把先启动的正在执行的导出放回队列，重新执行一次）。
 
 **存储迁移**（M7-2，系统管理 → 存储配置 →"迁移到…"）也是后台任务（`job_type = storage_migrate`），和导出共用上面的执行器、并发数和重试（迁移最多执行 5 次，排队时导出先领）。**整个系统同一时间只有一个迁移在排队或执行**；它执行期间占一个执行槽，导出的并发从 2 降到 1（`JOB_CONCURRENCY=1` 时迁移期间导出要等它完成）。一个对象读写存储暂时失败时就地重试 3 次（1、4、16 秒），还不行才停下这次执行、交给执行器重试（从断点接着做）。复制原图时用 `TMP_DIR/migrate/` 放临时文件（每个在复制的对象一个，同时最多 4 个）。迁移不删源存储里的对象；`JOB_CONCURRENCY=0` 的进程上建的迁移，由执行后台任务的那个进程执行（它的版本要有迁移，否则一直排队）。
+
+**文件夹自动处理**（M20-2，`job_type = image_flow`）：上传、重扫进设了处理流程的文件夹的页，每页一个后台任务，和导出共用上面的执行器（排队时导出先领）；处理一页占图像接口的一个名额和内存预算（`IMAGING_*`），名额满了等着（等的时候占着一个执行槽）；取原图、写库出错、处理超时按上面的间隔重试，最多执行 8 次。原图取到 `TMP_DIR/imageflow/` 下，用完就删。
 
 迁完之后运维的顺序：先把原存储**改为只读**（不再写入，旧的导出物照常能下载）；导出物到期被自动清理（保留天数 + 链接有效期 + 24 小时；清理照常处理只读存储里的导出物，只跳过已停用存储里的）之后再**停用**。导出过的存储一直被导出任务记着（`export_tasks.storage_profile_id`，完成的任务清理后也保留"当时存在哪"），所以只能停用、不能删除；没导出过的、迁空了的可以删除。存储里的对象（迁走的原图和封面、清理前的导出物）要不要删由运维决定。
 

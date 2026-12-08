@@ -24,6 +24,8 @@ type Flow struct {
 	CreatedAt  time.Time       `json:"created_at"`
 	// UpdatedAt 是版本：PATCH 的 expected_updated_at 原样传回它（微秒精度）。
 	UpdatedAt time.Time `json:"updated_at"`
+	// FolderCount 是在用它自动处理的文件夹数（未删除的文件夹，M20-2）：只有列表里有。
+	FolderCount *int `json:"folder_count,omitempty"`
 }
 
 // nameIndex 是未删除的流程不重名的部分唯一索引（迁移 0010）。
@@ -49,8 +51,12 @@ func scanOne(row pgx.Row) (*Flow, error) {
 }
 
 // listFlows：未删除的，预置的在前，其余按建的先后。
+//
+// 在用的文件夹数是跨模块的只读查询（folders、projects：未删除的）。
 func listFlows(ctx context.Context, q db.Querier) ([]Flow, error) {
-	rows, err := q.Query(ctx, `SELECT `+flowColumns+` FROM image_flows WHERE deleted_at IS NULL
+	rows, err := q.Query(ctx, `SELECT `+flowColumns+`,
+  (SELECT count(*) FROM folder_image_flows fif `+liveFolder+` WHERE fif.image_flow_id = image_flows.id)
+FROM image_flows WHERE deleted_at IS NULL
 ORDER BY is_preset DESC, created_at, id`)
 	if err != nil {
 		return nil, err
@@ -58,18 +64,21 @@ ORDER BY is_preset DESC, created_at, id`)
 	defer rows.Close()
 	out := []Flow{}
 	for rows.Next() {
-		f, err := scanFlow(rows)
-		if err != nil {
+		var f Flow
+		var n int
+		if err := rows.Scan(&f.ID, &f.FlowName, &f.Steps, &f.ShowButton, &f.IsPreset, &f.CreatedAt, &f.UpdatedAt, &n); err != nil {
 			return nil, err
 		}
-		out = append(out, *f)
+		f.FolderCount = &n
+		out = append(out, f)
 	}
 	return out, rows.Err()
 }
 
-// lockFlow 锁住一个未删除的流程；不存在或已删除时返回 nil。
+// lockFlow 锁住一个未删除的流程（FOR NO KEY UPDATE：不挡上传、重扫插处理记录时外键检查拿的 KEY SHARE；和设文件夹时的 FOR SHARE
+// 互斥，删流程查在用的文件夹靠它）；不存在或已删除时返回 nil。
 func lockFlow(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*Flow, error) {
-	return scanOne(tx.QueryRow(ctx, `SELECT `+flowColumns+` FROM image_flows WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id))
+	return scanOne(tx.QueryRow(ctx, `SELECT `+flowColumns+` FROM image_flows WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`, id))
 }
 
 func insertFlow(ctx context.Context, tx pgx.Tx, id uuid.UUID, name string, steps json.RawMessage, showButton bool, by uuid.UUID) (*Flow, error) {

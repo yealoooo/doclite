@@ -133,6 +133,13 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	// 图像接口（M19-2）：推理库和模型在后台加载，加载不了只记日志、那一项不可用。
 	imagingSvc := imaging.NewService(opts.Imaging, log)
 	imagingSvc.Start()
+	// 文件夹自动处理（M20-2）：上传、重扫入库时建后台任务 image_flow，调图像接口按流程生成、经保存修图存成新版本；
+	// 临时原图同样在执行器启动时清。
+	auto := imageflow.NewAuto(imageflow.AutoDeps{Pool: pool, Bus: bus, Jobs: executor, Storage: storageSvc, Files: fileSvc,
+		Reviews: reviewSvc, Imaging: imagingSvc, TmpDir: opts.Upload.TmpDir, Log: log})
+	fileSvc.SetAutoFlow(auto)
+	executor.Register(imageflow.JobType, auto.JobHandler())
+	executor.OnStart(auto.SweepTmp)
 
 	gate := auth.NewGate(authSvc)
 	api := httpx.NewRouter()
@@ -151,7 +158,7 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	audit.NewHandler(audit.NewService(pool)).Routes(api, gate)
 	storage.NewMigrateHandler(migrator).Routes(api, gate)
 	imaging.NewHandler(imagingSvc, fileSvc).Routes(api, gate)
-	imageflow.NewHandler(imageflow.NewService(pool)).Routes(api, gate)
+	imageflow.NewHandler(imageflow.NewService(pool, fileSvc)).Routes(api, gate)
 
 	// /api 的最外层是客户端版本检查（先于鉴权）。server 只提供接口（M7-5，requirements 1.3：界面由 web 模块单独
 	// 提供），/api 以外的路径一律 JSON 404。

@@ -30,6 +30,12 @@ type reviewEnv struct {
 func newReviewEnv(t *testing.T, code string) *reviewEnv {
 	t.Helper()
 	env, _ := newUploadEnv(t)
+	return reviewEnvOn(t, env, code)
+}
+
+// reviewEnvOn 同 [newReviewEnv]，用调用方建好的、能上传的环境（默认存储已经设好）。
+func reviewEnvOn(t *testing.T, env *Env, code string) *reviewEnv {
+	t.Helper()
 	e := &reviewEnv{Env: env, t: t, admin: env.Admin(), p: env.CreateProject(code)}
 	e.mgrID = env.CreateUser("mgr", "manager")
 	e.rv1ID = env.CreateUser("rv1", "reviewer")

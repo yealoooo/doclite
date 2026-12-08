@@ -4,7 +4,7 @@
 // service：启动时在后台加载推理库（ONNX Runtime，解到 RUNTIME_DIR）、修图用的模型（imaging/docmodel：方向、文字检测
 // tiny，和客户端同一组）、版面模型（imaging/layout，找印章、照片；文件不在仓库里，路径是 LAYOUT_MODEL_PATH），建引擎的运行环境
 // （[Service.Env]：像素上限、内存预算来自配置，版面检测器是版面模型）；报每项能力能不能用（[Service.Capabilities]）；同时处理
-// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy）；检测（[Service.Detect]，M19-4 印章，M21-3 照片）；
+// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy；处理流程的后台任务等着占，[Service.AcquireWait]）；检测（[Service.Detect]，M19-4 印章，M21-3 照片）；
 // 按操作列表生成（[Service.Process]，M19-5）。加载不了只记日志，那一项不可用，server 照常启动。
 //
 // 图像上的事（解码、转正、缩小、调检测器、框换回全尺寸）都在共用模块 imaging 里；这里只管接口、权限、上限、准入、临时文件
@@ -259,6 +259,32 @@ func (s *Service) Acquire(need int64) (*Lease, error) {
 	return &Lease{s: s, mem: need}, nil
 }
 
+// AcquireWait 同 [Service.Acquire]，但名额满了、预算不够时等着，不是 [ErrBusy]（后台任务用，M20-2；接口都用不等待的 Acquire）：
+// 先等名额，再等预算；ctx 先结束时返回 ctx 的错误，什么也不占。need 超过整个预算是 [*TooLargeError]。
+func (s *Service) AcquireWait(ctx context.Context, need int64) (*Lease, error) {
+	if need > s.budget.Limit() {
+		return nil, &TooLargeError{Need: need, Limit: s.budget.Limit()}
+	}
+	select {
+	case s.slots <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+	if err := s.budget.Acquire(ctx, need); err != nil {
+		<-s.slots
+		return nil, err
+	}
+	return &Lease{s: s, mem: need}, nil
+}
+
+// ProcessOptions 是 [Service.Process] 的选项；零值是处理接口的做法（不等待、不出封面）。
+type ProcessOptions struct {
+	// Wait：名额满了、预算不够时等着（[Service.AcquireWait]），不报 [ErrBusy]（处理流程的后台任务，M20-2）。
+	Wait bool
+	// Cover：顺带从生成的图做封面（imageops.Processed 的 Cover，规则同客户端的封面；处理流程存新版本用）。
+	Cover bool
+}
+
 // Lease 是 [Service.Acquire] 占到的一个处理名额和一份内存预算。可以并发用；Shrink、Release 可以多次调。
 type Lease struct {
 	s    *Service
@@ -369,15 +395,29 @@ var ErrTimeout = errors.New("处理超时")
 // 错误：读图、解码不了、参数不对、cur 里有文字增强而模型用不了是 *imageedit.Error；合成出错（手画的框出了图……）是
 // *imageops.Error；排不上是 [ErrBusy]，太大是 [*TooLargeError]，超时是 [ErrTimeout]；deliver 的错误原样返回。解码、转正时随时
 // 能停，合成（自动检测、找印章和照片）和之后的生成、编码中途不停（客户端断开也做完这一步）。
-func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settings, ops []imageops.Op,
+//
+// opt 是零值时就是处理接口的做法；后台任务（处理流程，M20-2）用 [ProcessOptions] 的 Wait、Cover。
+func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settings, ops []imageops.Op, opt ProcessOptions,
 	deliver func(*imageops.Processed) error) error {
 	job, err := imageops.NewJob(s.env, path, cur, ops)
 	if err != nil {
 		return err
 	}
+	if opt.Cover {
+		job.WithCover()
+	}
 	need := job.Need()
 	if need > s.budget.Limit() {
 		return &TooLargeError{Need: need, Limit: s.budget.Limit()}
+	}
+	var lease *Lease
+	if opt.Wait {
+		// 后台任务：等到整张要的名额和预约（不先在缩小图上检测：那样要分两次占预约，两个都在等加预约的任务会互相等死）；
+		// 等的时间不算进处理时限。
+		if lease, err = s.AcquireWait(ctx, need); err != nil {
+			return err
+		}
+		defer lease.Release()
 	}
 	runCtx, cancel := context.WithTimeout(ctx, s.opts.ProcessTimeout)
 	defer cancel()
@@ -389,8 +429,9 @@ func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settin
 		}
 		return err
 	}
-	var lease *Lease
-	if job.NeedsLayout() {
+	switch {
+	case lease != nil: // 已经等到了
+	case job.NeedsLayout():
 		if lease, err = s.Acquire(job.PreviewNeed()); err != nil {
 			return err
 		}
@@ -404,7 +445,7 @@ func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settin
 		if err := lease.Grow(need); err != nil {
 			return err
 		}
-	} else {
+	default:
 		if lease, err = s.Acquire(need); err != nil {
 			return err
 		}

@@ -26,9 +26,9 @@ import (
 //  3. 事务外把原图和封面传到默认存储，key 是 v+1（重扫先查重：和项目里别的文件（当前版本或它的原图）或自己的当前版本
 //     内容相同 409 duplicate_content，和自己更早的版本相同放行）；恢复不传对象；
 //  4. 短事务：文件树共享锁 → files 行 → 重读：已删除 404、同第 2 步的检查 → 存储配置行（重扫另拿内容锁、复查重；恢复
-//     另拿内容锁、重读被恢复的那一版）→ 追加快照 →（已驳回时）轮次 +1、分回最近一次驳回它的人（不能再审时 → 待分配、
-//     日志记 skipped_reviewer）→ 记日志；
-//  5. 提交后发 files.changed。写库失败留下的对象只记警告（孤儿对象）。
+//     另拿内容锁、重读被恢复的那一版）→ 追加快照 →（重扫，M20-2）按文件夹生效的流程建处理任务 →（已驳回时）轮次 +1、
+//     分回最近一次驳回它的人（不能再审时 → 待分配、日志记 skipped_reviewer）→ 记日志；
+//  5. 提交后发 files.changed（建了处理任务时叫醒后台任务执行器）。写库失败留下的对象只记警告（孤儿对象）。
 //
 // 断网重试不适用于重扫：成功之后文件已经不是已驳回，重试得到 409 invalid_state；修图重试得到 409 conflict。
 
@@ -56,6 +56,10 @@ type newVersion struct {
 	insert func(ctx context.Context, tx pgx.Tx, f *fileState, st *file.Staged) (*file.Snapshot, error)
 	// detail 是日志 detail 里另加的项（insert 里还可以往里加）。
 	detail map[string]any
+	// inserted（可为 nil）在插入新快照之后、改审核状态之前调用（同一个事务；f.Status 是插入前的审核状态）：返回错误时整个回滚。
+	inserted func(ctx context.Context, tx pgx.Tx, f *fileState, snap *file.Snapshot) error
+	// auto：按页所在文件夹生效的流程建处理任务（文件夹自动处理，M20-2：只有重扫）。
+	auto bool
 }
 
 // addVersion 按 nv 给文件追加一版（步骤见本文件开头；项目授权已经查过）。ctx 要已经脱离请求的取消（context.WithoutCancel）。
@@ -85,6 +89,7 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 	}
 
 	var out *RescanResponse
+	queued := false
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
 		if err != nil {
@@ -100,6 +105,17 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 		snap, err := nv.insert(ctx, tx, f, st)
 		if err != nil {
 			return err
+		}
+		if nv.inserted != nil {
+			if err := nv.inserted(ctx, tx, f, snap); err != nil {
+				return err
+			}
+		}
+		if nv.auto {
+			if queued, err = s.files.EnqueueAuto(ctx, tx, file.NewVersion{ProjectID: projectID, FolderID: f.FolderID,
+				FileID: fileID, SnapshotID: snap.ID, VersionNo: snap.VersionNo, CreatedBy: userID}); err != nil {
+				return err
+			}
 		}
 		status, round := f.Status, f.Round
 		var reviewer *uuid.UUID
@@ -146,6 +162,9 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 		}
 		return nil, err
 	}
+	if queued {
+		s.files.WakeAuto()
+	}
 	return out, nil
 }
 
@@ -174,6 +193,7 @@ func (s *Service) Rescan(ctx context.Context, userID, projectID, fileID uuid.UUI
 			return snap, file.InsertSnapshot(ctx, tx, snap)
 		},
 		detail: map[string]any{"upload_name": u.FileName},
+		auto:   true,
 	})
 }
 

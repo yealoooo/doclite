@@ -3,8 +3,10 @@ package imageops
 import (
 	"context"
 	"errors"
+	"image"
 	"slices"
 
+	"doclite/imaging/cover"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
 )
@@ -36,6 +38,8 @@ type Job struct {
 	need    int64
 	// memo 是 [Job.PreDetect] 记下的检测结果（没做过为 nil）。
 	memo *memoDetector
+	// cover：生成时顺带出封面（[Job.WithCover]）。
+	cover bool
 }
 
 // Processed 是 [Job.Run] 的结果：生成的图（Product.Data，Settings 是合成后的参数，可以直接当 edit_ops 的 settings 存）和每个
@@ -43,6 +47,9 @@ type Job struct {
 type Processed struct {
 	*imageedit.Product
 	Results []Result
+	// Cover 是从生成的图做的封面（cover.Encode；[Job.WithCover] 了才有）；做不了时为 nil，CoverErr 是原因（封面可以缺）。
+	Cover    []byte
+	CoverErr error
 }
 
 // NewJob 读 path 这张原图的文件头（像素上限同 Env）、定初始参数：cur 是它现在的参数（ParseSettings 过的；从原图开始时是零值），
@@ -133,6 +140,10 @@ func (j *Job) PreDetect(pv *imageedit.Preview) {
 	j.memo = m
 }
 
+// WithCover 让 [Job.Run] 顺带从生成的图（转正后的，编码之前）做封面（服务端的处理流程，M20-2：存新版本要封面），结果在
+// [Processed.Cover]。封面只占几百 KB，不另算内存预算。
+func (j *Job) WithCover() { j.cover = true }
+
 // Need 是 [Job.Run] 占 Env 的内存预算用的数（字节；就是 Generate 自己占的那个）：调用方另有预算时先按它占好。总是 [NewJob] 时算的
 // 那个数：[Job.Run] 去掉文字增强重做时 Generate 占的只会更少（不再算文字增强的那份）。
 func (j *Job) Need() int64 { return j.need }
@@ -182,7 +193,13 @@ func (j *Job) generate(ctx context.Context) (*Processed, error) {
 		results = res
 		return st, nil
 	}
-	p, err := j.env.Generate(ctx, j.path, j.initial, imageedit.GenerateOptions{Prepare: prepare})
+	opt := imageedit.GenerateOptions{Prepare: prepare}
+	var thumb []byte
+	var thumbErr error
+	if j.cover {
+		opt.Cover = func(img image.Image) { thumb, thumbErr = cover.Encode(img, 1) }
+	}
+	p, err := j.env.Generate(ctx, j.path, j.initial, opt)
 	if err != nil {
 		return nil, err
 	}
@@ -195,5 +212,5 @@ func (j *Job) generate(ctx context.Context) (*Processed, error) {
 			}
 		}
 	}
-	return &Processed{Product: p, Results: results}, nil
+	return &Processed{Product: p, Results: results, Cover: thumb, CoverErr: thumbErr}, nil
 }

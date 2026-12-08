@@ -66,7 +66,7 @@ func (h *Handler) process(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer u.Close()
-	err = h.svc.Process(r.Context(), u.Path(), cur, ops, func(p *imageops.Processed) error {
+	err = h.svc.Process(r.Context(), u.Path(), cur, ops, ProcessOptions{}, func(p *imageops.Processed) error {
 		u.Close() // 图用完了：写响应之前就删掉临时文件
 		return writeProcessed(w, r, p, h.svc.opts.WriteIdle)
 	})

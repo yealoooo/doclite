@@ -28,16 +28,20 @@ type imageFlowList struct {
 const presetSteps = `[{"type":"orient"},{"type":"deskew"},{"type":"crop_auto","mode":"cut"},{"type":"holes"},{"type":"spine"},` +
 	`{"type":"despeckle","level":"medium"},{"type":"whiten","level":"medium"}]`
 
-// TestPermsImageFlows：读只要登录；存、改、删只有 image.flows（默认只有 admin）。
+// TestPermsImageFlows：读流程只要登录；存、改、删流程和设文件夹的自动处理只有 image.flows（默认只有 admin）；看文件夹的设置和结果
+// 要 image（内置角色都有）。
 func TestPermsImageFlows(t *testing.T) {
 	t.Parallel()
 	env := NewEnv(t)
 	CheckPerms(t, env, `
-	                                   admin  image.flows  manager  scanner  reviewer  cataloger  none
-	GET    /api/image-flows              Y        Y           Y        Y        Y          Y        Y
-	POST   /api/image-flows              Y        Y           -        -        -          -        -
-	PATCH  /api/image-flows/{id}         Y        Y           -        -        -          -        -
-	DELETE /api/image-flows/{id}         Y        Y           -        -        -          -        -
+	                                              admin  image.flows  image  manager  scanner  reviewer  cataloger  none
+	GET    /api/image-flows                         Y        Y          Y       Y        Y        Y          Y        Y
+	POST   /api/image-flows                         Y        Y          -       -        -        -          -        -
+	PATCH  /api/image-flows/{id}                    Y        Y          -       -        -        -          -        -
+	DELETE /api/image-flows/{id}                    Y        Y          -       -        -        -          -        -
+	GET    /api/projects/{pid}/folder-image-flows   Y        -          Y       Y        Y        Y          Y        -
+	PUT    /api/folders/{id}/image-flow             Y        Y          -       -        -        -          -        -
+	GET    /api/folders/{id}/image-flow-runs        Y        -          Y       Y        Y        Y          Y        -
 	`)
 }
 

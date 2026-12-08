@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -16,7 +17,8 @@ import (
 )
 
 // 修图和恢复旧版本（requirements 5.12）。这里 server 不做图像处理（硬性规则 11：图像处理只在图像接口里）：修图由客户端
-// 从原图按参数生成、作为新版本上传；恢复不传字节，新快照复用被恢复那一版的对象。两样都走 [Service.addVersion]（和重扫
+// 从原图按参数生成、作为新版本上传（处理流程的后台任务在服务端按流程生成后也调 [Service.Edit] 存，M20-2）；恢复不传字节，
+// 新快照复用被恢复那一版的对象。两样都走 [Service.addVersion]（和重扫
 // 同一个按文件的互斥、同样分回审核人）：
 //
 //	POST /api/files/{fid}/edit     multipart：expected_version_no、edit_ops、content_sha256?、cover?、file → 201 RescanResponse
@@ -35,19 +37,25 @@ import (
 // EditForm 是修图请求里的两个文本字段。
 type EditForm struct {
 	ExpectedVersionNo int
-	// EditOps 是 edit_ops 原文：JSON 对象，有 settings 对象（里面的内容 server 不解释）；≤ maxEditOpsBytes 由 multipart
+	// EditOps 是 edit_ops 原文：JSON 对象，有 settings 对象（里面的内容 server 不解释）；≤ MaxEditOpsBytes 由 multipart
 	// 文本字段的上限保证（file.Service.ReceiveForm，超过 400）。
 	EditOps []byte
 	// BatchID 是 edit_ops.batch_id（批量处理时有，日志里带上）；没有为 nil。
 	BatchID any
+	// 下面两项只给服务端自己存新版本用（处理流程的后台任务，M20-2），接口不会填。
+	// Detail 是日志 detail 里另加的项（处理流程：image_flow）；可为 nil。
+	Detail map[string]any
+	// OnInsert（可为 nil）在同一个事务里、插入新快照之后调用：reviewStatus 是锁住 files 行之后、这次修图改它之前的审核状态。
+	// 返回错误时整个回滚（已经传上去的对象记成孤儿对象）。
+	OnInsert func(ctx context.Context, tx pgx.Tx, reviewStatus string, snap *file.Snapshot) error
 }
 
-// maxEditOpsBytes 是 edit_ops 的上限（M22-1 从 4 KiB 放到 32 KiB，用户 2026-11-28：客户端另记处理记录 steps，
+// MaxEditOpsBytes 是 edit_ops 的上限（处理流程在服务端拼的也按它，M20-2；M22-1 从 4 KiB 放到 32 KiB，用户 2026-11-28：客户端另记处理记录 steps，
 // M22-3 起参数里还有局部处理的框）。
-const maxEditOpsBytes = 32 << 10
+const MaxEditOpsBytes = 32 << 10
 
 // editFields 是修图请求在 content_sha256 之前的必填文本字段（按顺序）。
-var editFields = []file.TextField{{Name: "expected_version_no"}, {Name: "edit_ops", Max: maxEditOpsBytes}}
+var editFields = []file.TextField{{Name: "expected_version_no"}, {Name: "edit_ops", Max: MaxEditOpsBytes}}
 
 // parseEditForm 检查修图请求的两个文本字段（参数 400）。
 func parseEditForm(v map[string]string) (EditForm, error) {
@@ -132,8 +140,15 @@ func (s *Service) checkEditable(ctx context.Context, projectID, fileID uuid.UUID
 // Edit 把收好的修图结果追加为文件的新版本（edit 快照；项目授权已经查过）。ctx 要已经脱离请求的取消。
 func (s *Service) Edit(ctx context.Context, userID, projectID, fileID uuid.UUID, in EditForm, u *file.Upload) (*RescanResponse, error) {
 	detail := map[string]any{}
+	maps.Copy(detail, in.Detail)
 	if in.BatchID != nil {
 		detail["batch_id"] = in.BatchID
+	}
+	var inserted func(ctx context.Context, tx pgx.Tx, f *fileState, snap *file.Snapshot) error
+	if in.OnInsert != nil {
+		inserted = func(ctx context.Context, tx pgx.Tx, f *fileState, snap *file.Snapshot) error {
+			return in.OnInsert(ctx, tx, f.Status, snap)
+		}
 	}
 	return s.addVersion(ctx, userID, projectID, fileID, newVersion{
 		action:   file.ActionEdit,
@@ -156,7 +171,8 @@ func (s *Service) Edit(ctx context.Context, userID, projectID, fileID uuid.UUID,
 			snap.BaseSnapshotID, snap.ParentSnapshotID, snap.EditOps = &base, &f.SnapshotID, in.EditOps
 			return snap, file.InsertSnapshot(ctx, tx, snap)
 		},
-		detail: detail,
+		detail:   detail,
+		inserted: inserted,
 	})
 }
 

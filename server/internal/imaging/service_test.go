@@ -184,19 +184,19 @@ func TestProcessTimeout(t *testing.T) {
 	ops := []imageops.Op{}
 	s := NewService(Options{Concurrency: 1, ProcessTimeout: time.Nanosecond}, nil)
 	s.Start()
-	if err := s.Process(context.Background(), path, imageedit.Settings{}, ops, func(*imageops.Processed) error { return nil }); !errors.Is(err, ErrTimeout) {
+	if err := s.Process(context.Background(), path, imageedit.Settings{}, ops, ProcessOptions{}, func(*imageops.Processed) error { return nil }); !errors.Is(err, ErrTimeout) {
 		t.Fatalf("超时：%v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	var ee *imageedit.Error
-	if err := s.Process(ctx, path, imageedit.Settings{}, ops, func(*imageops.Processed) error { return nil }); errors.Is(err, ErrTimeout) ||
+	if err := s.Process(ctx, path, imageedit.Settings{}, ops, ProcessOptions{}, func(*imageops.Processed) error { return nil }); errors.Is(err, ErrTimeout) ||
 		!errors.As(err, &ee) || ee.Code != imageedit.CodeCanceled {
 		t.Fatalf("客户端断开：%v", err)
 	}
 	s = NewService(Options{Concurrency: 1}, nil)
 	s.Start()
-	err = s.Process(context.Background(), path, imageedit.Settings{}, ops, func(p *imageops.Processed) error {
+	err = s.Process(context.Background(), path, imageedit.Settings{}, ops, ProcessOptions{}, func(p *imageops.Processed) error {
 		if _, err := s.Acquire(0); !errors.Is(err, ErrBusy) {
 			t.Errorf("deliver 时名额应当还占着：%v", err)
 		}
@@ -258,7 +258,7 @@ func TestProcessLayoutWaitsSmall(t *testing.T) {
 	s.Start()
 	done := make(chan error, 1)
 	go func() {
-		done <- s.Process(context.Background(), path, imageedit.Settings{}, whiten, func(*imageops.Processed) error { return nil })
+		done <- s.Process(context.Background(), path, imageedit.Settings{}, whiten, ProcessOptions{}, func(*imageops.Processed) error { return nil })
 	}()
 	<-fake.started
 	other, err := s.Acquire(need)
@@ -274,7 +274,7 @@ func TestProcessLayoutWaitsSmall(t *testing.T) {
 	// 再来一次：排得上，照常生成；检测只在缩小图上问一次。
 	fake.calls.Store(0)
 	go func() {
-		done <- s.Process(context.Background(), path, imageedit.Settings{}, whiten, func(p *imageops.Processed) error {
+		done <- s.Process(context.Background(), path, imageedit.Settings{}, whiten, ProcessOptions{}, func(p *imageops.Processed) error {
 			if p.Width != 6000 || p.Height != 4000 || p.Settings.Photos == nil {
 				t.Errorf("结果：%d×%d %+v", p.Width, p.Height, p.Settings)
 			}

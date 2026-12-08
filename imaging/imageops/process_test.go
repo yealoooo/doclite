@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"doclite/imaging/cover"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/membudget"
@@ -168,8 +169,13 @@ func TestProcess(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := exact.Run(context.Background()); err != nil {
+	// 顺带出封面（M20-2）：从生成的图做，尺寸按生成的图；不另占预算。
+	exact.WithCover()
+	if p, err := exact.Run(context.Background()); err != nil {
 		t.Errorf("预算正好是 Need：%v", err)
+	} else if info, herr := imagehdr.Parse(bytes.NewReader(p.Cover), int64(len(p.Cover)), 0); herr != nil || p.CoverErr != nil ||
+		info.Format != imagehdr.JPEG || [2]int{info.Width, info.Height} != coverSize(p.Width, p.Height) {
+		t.Errorf("封面：%+v %v %v", info, herr, p.CoverErr)
 	}
 	short, _ := NewJob(procEnv(models, seals, j.Need()-1), path, imageedit.Settings{}, list)
 	var ie *imageedit.Error
@@ -339,4 +345,9 @@ func TestJobPreDetect(t *testing.T) {
 			t.Errorf("%s：NeedsLayout %v，应为 %v（%v）", tc.ops, j.NeedsLayout(), tc.want, err)
 		}
 	}
+}
+
+func coverSize(w, h int) [2]int {
+	cw, ch := cover.Size(w, h)
+	return [2]int{cw, ch}
 }

@@ -30,7 +30,7 @@
 - **存储**：只支持 S3 兼容存储，默认 SeaweedFS。
 - **web**：Vue 3 + Vite + TypeScript + Tailwind 4 + shadcn-vue（reka-ui）+ Pinia + vue-router，npm。**从上一版原样复制过来**（`web/`），接口不变所以基本不用改；只有和桌面客户端打交道的部分（原来调 Tauri）在做客户端时改成调 Wails。本机单独启动（vite dev 或 preview，把 `/api` 代理给 server），只在改界面、跑截图脚本时用；交付不提供网页服务，web 编成产物包嵌进客户端。
 - **client**：Wails v3.1.0（锁死这个版本，M16），Go 1.26（`client/go.mod` 写 `go 1.26.0`、`toolchain go1.26.10`，本机的 Go 1.25 由 `GOTOOLCHAIN=auto` 自动下载 1.26.10，不用升级 Homebrew 的 Go）。界面随客户端打包、版本跟客户端走（M7-6）：web 打出带版本号的产物包（`npm run release`），客户端按 `client/WEB_VERSION` 取产物包嵌进去，不依赖 web 源码；客户端的"服务器地址"是 server 的接口地址（本地 `http://127.0.0.1:9080`），客户端不依赖网页服务。连接服务器、连不上、需要升级几页是客户端自带的。上传队列、热文件夹、本机图片缓存、大图切块、托盘用 Go 写。修图引擎、推理层、模型在共用模块 imaging（见下）里，客户端引用它；推理库 ONNX Runtime 和模型文件嵌在客户端里（放在仓库：`imaging/infer/lib/`、`imaging/docmodel/models/`，来源和校验值见各自的 README），用 purego 调推理库的 C 接口（不用 cgo），推理库不可用时自动类的检测退回规则法。
-- **imaging**（M19-1）：共用模块 `doclite/imaging`，Go 1.25（`imaging/go.mod` 写 `go 1.25.0`，server 也要引用；依赖锁在支持 1.25 的版本：purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0，server、client 编译时按 MVS 用各自更高的版本：x/image 两边都是 v0.45.0（M19-5 对齐），x/sys 只有 Windows 用，client 的 v0.48.0 要 Go 1.26，server 不编进去）。纯库，图进、图或数据出：读文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、推理层（`infer`）、模型的前后处理（`docmodel`；服务端的版面模型 `layout`，M19-2，只有 server 引用）。不管 HTTP、会话、数据库、存储、读配置；**没有全局状态**：模型、印章检测器（M19-3，可为空）、内存预算、像素上限由调用方建 `imageedit.Env` 传进去（推理库一个进程只加载一次除外）；给人看的话不写调用方的说法，调用方按错误码换成自己的（客户端在 `client/internal/editenv`）。
+- **imaging**（M19-1）：共用模块 `doclite/imaging`，Go 1.25（`imaging/go.mod` 写 `go 1.25.0`，server 也要引用；依赖锁在支持 1.25 的版本：purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0，server、client 编译时按 MVS 用各自更高的版本：x/image 两边都是 v0.45.0（M19-5 对齐），x/sys 只有 Windows 用，client 的 v0.48.0 要 Go 1.26，server 不编进去）。纯库，图进、图或数据出：读文件头（`imagehdr`）、解码（`imgdecode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、封面（`cover`，M20-2）、推理层（`infer`）、模型的前后处理（`docmodel`；服务端的版面模型 `layout`，M19-2，只有 server 引用）。不管 HTTP、会话、数据库、存储、读配置；**没有全局状态**：模型、印章检测器（M19-3，可为空）、内存预算、像素上限由调用方建 `imageedit.Env` 传进去（推理库一个进程只加载一次除外）；给人看的话不写调用方的说法，调用方按错误码换成自己的（客户端在 `client/internal/editenv`）。
 - **交付**：只有客户端（Windows 安装包，界面在客户端里），**不提供网页服务和浏览器访问**（用户 2026-10-17）。服务器上用 Docker 跑 server、PostgreSQL、SeaweedFS（可选 portainer），客户是 Windows 服务器上的 WSL2 + Docker，内网离线。打包交付（M8）暂缓，现在只做编译、运行、验证功能；本地验证不用打包（`wails3 task build` 后直接运行）。开发机的 Docker 只用来跑本机 S3（`server/dev/compose.yml`），不做镜像构建。
 
 ## 三个模块
@@ -60,7 +60,7 @@ server/                 Go 模块 doclite/server（只提供 /api）
       httpx/                路由辅助、中间件、统一错误体、JSON 读写
       s3/                   对象读写、分片上传、预签名
       events/               项目实时通道（SSE）
-      jobs/                 后台任务执行器（导出、存储迁移）
+      jobs/                 后台任务执行器（导出、存储迁移、按流程处理）
       names/                文件名、Windows 保留名、编码等规则
       archiveno/            档号模板的解析和渲染（catalog、project 用）
       memo/                 进程内短时缓存（单飞 + TTL，键里带 events.Bus 的 Version；看板、审核计数用）
@@ -73,7 +73,9 @@ server/                 Go 模块 doclite/server（只提供 /api）
     export/               预检、导出任务、交付后变更、执行、生成（pdf、zip、xlsx、csv）
     imaging/              图像接口（M19-2 起，handler、service，不碰表）：后台加载推理库和模型、引擎的运行环境、能力、
                             同时处理的个数和内存预算；能力查询、检测（找印章，M19-4）、处理（按操作列表生成，M19-5）
-    imageflow/            处理流程（M20-1，表 image_flows）：流程的增删改查、步骤校验（imaging/imageops.Parse）
+    imageflow/            处理流程（M20-1，表 image_flows）：流程的增删改查、步骤校验（imaging/imageops.Parse）；
+                            文件夹自动处理（M20-2，表 folder_image_flows、image_flow_runs）：设置、上传和重扫时建任务、
+                            后台任务 image_flow（调 imaging.Service 生成、经 review.Service.Edit 存新版本）、结果
   migrations/             000N_*.sql（embed 进可执行文件）
   models/                 服务端的模型文件（版面模型，约 130 MB，不提交；README.md 写来源、校验值、怎么取）
   apitest/                API 测试（真实 PG + S3）
@@ -92,6 +94,7 @@ imaging/                Go 模块 doclite/imaging，共用的纯库（M19-1；se
   membudget/              内存预算（调用方建，传给要用的地方）
   imageedit/              修图引擎：参数、按固定顺序生成、编码、自动检测；Env 是运行环境（模型、印章检测器、日志、内存预算、像素上限）
   imageops/               操作列表的解析和合成（Parse、Compose、Prelim）；按操作列表从原图生成（Job，M19-5，服务端处理接口用）
+  cover/                  生成封面（长边 400 的 JPEG，规则同客户端的；M20-2，服务端的处理流程用，客户端暂时还用自己的）
   infer/                  推理层（purego 调 ONNX Runtime；lib/ 是嵌入的推理库：macOS arm64、Windows x64、Linux x64）
   docmodel/               修图用的模型（方向、文字检测）和前后处理（models/ 是嵌入的模型文件）
   layout/                 服务端的版面模型（找印章，M19-2）：从调用方给的路径加载（不嵌入），只有 server 引用
@@ -153,9 +156,9 @@ docs/
 8. **树用 `parent_id` + `path_code`**：每层 5 位数字加一个点，按字节序比较（`COLLATE "C"`），编码由父节点 `last_child_no` 原子分配，不回收。
 9. **软删除。** 只写 `deleted_at`；文件的操作写 `file_logs`，其他变更写 `audit_logs`。
 10. **权限只到菜单级。** 每个接口声明自己需要的菜单码，中间件统一校验，无权 403；能进哪些项目由项目授权决定，admin 能进所有项目。
-11. **server 只在图像接口里处理图片。** 别的地方只读文件头，不解码、不修改；封面由客户端生成，server 只校验。可以解码、检测、处理图片的只有图像接口（`internal/imaging`，M19-2 起；以后还有识别、处理流程），图像接口只返回结果，**不改存着的版本**（存成新版本是 M20 的事）、不存图。另一个例外（用户决定 2026-10-15）：导出 PDF 时放不进 PDF 的图片由 server 无损转换，只在 `internal/export` 里做。
+11. **server 只在图像接口里处理图片。** 别的地方只读文件头，不解码、不修改；封面由客户端生成，server 只校验。可以解码、检测、处理图片的只有图像接口（`internal/imaging`，M19-2 起；以后还有识别），图像接口只返回结果，**不改存着的版本**、不存图。例外（M20-2，用户 2026-12-08）：处理流程的后台任务（`internal/imageflow`）调图像接口的 service 按流程生成新版本和封面（`imaging/cover`），经保存修图同一条路存（`review.Service.Edit`）。另一个例外（用户决定 2026-10-15）：导出 PDF 时放不进 PDF 的图片由 server 无损转换，只在 `internal/export` 里做。
 12. **server 不缓存图片。** 工作站用预签名 URL 直连 S3，签名时间按天取整（UTC+8）；本机缓存由客户端负责。
-13. **后台任务在 server 进程内运行**，`background_jobs` + `FOR UPDATE SKIP LOCKED` 领取，v1 只有导出和存储迁移（M7-2）。
+13. **后台任务在 server 进程内运行**，`background_jobs` + `FOR UPDATE SKIP LOCKED` 领取，有导出、存储迁移（M7-2）和按流程处理（`image_flow`，文件夹自动处理，M20-2）。
 14. **大文件流式处理。** 上传边写临时文件边算 sha256，不把请求体读进内存；导出边生成边上传。
 15. **命名**：表名英文复数；主键 `id`（UUIDv7）、外键 `单数表名_id`；名称带前缀（`folder_name`）；`status`、`xxx_type`、`xxx_no`、`xxx_at`。
 16. **部署按单台服务器、单个 server 进程**（用户决定 2026-10-15）：不为多实例设计；需要互斥的地方可以用进程内的锁，但数据库层面的约束（唯一、外键、行锁顺序）照样要对。
