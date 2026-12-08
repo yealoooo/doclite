@@ -61,7 +61,7 @@ func testDatabaseURL() string {
 	if v := os.Getenv("TEST_DATABASE_URL"); v != "" {
 		return v
 	}
-	return "postgres://doclite@127.0.0.1:5432/doclite_test"
+	return "postgres://doclite:doclite-test@127.0.0.1:55432/doclite_test"
 }
 
 // redactedTestURL 是报错里用的连接串：密码换成 xxxxx。
@@ -73,8 +73,8 @@ func redactedTestURL() string {
 	return u.Redacted()
 }
 
-// testPoolMaxConns 是每个测试的连接池的连接数上限（TEST_DATABASE_URL 里没写 pool_max_conns 时）。开发用的
-// PostgreSQL 在远程、和别的业务共用连接上限（max_connections 100），同时跑 TEST_PARALLEL 个测试（见 main_test.go）。
+// testPoolMaxConns 是每个测试的连接池的连接数上限（TEST_DATABASE_URL 里没写 pool_max_conns 时）。同时跑
+// TEST_PARALLEL 个测试（见 main_test.go）；测试库在远程时和别的业务共用连接上限（max_connections 100）。
 // 连接是用到时才建的，一般的测试只用一两个；不能太小：并发测试里手工事务占着连接、几个请求在等锁、测试还要查
 // pg_stat_activity，最多同时要八个左右，上限是 3 时会互相等死。
 const testPoolMaxConns = "10"

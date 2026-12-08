@@ -71,7 +71,7 @@ docker compose -f server/dev/compose.yml up -d     # 127.0.0.1:8333，密钥 doc
 
 第一次启动后建桶 `doclite`、`doclite-migrate-test`（用任何 S3 工具，或 `docker compose -f server/dev/compose.yml exec s3 sh -c "echo 's3.bucket.create -name doclite' | weed shell"`）。数据在 Docker 数据卷 `doclite-dev_s3data`，删卷就清空。
 
-**`server/.env`**：server 和 API 测试的连接参数都在这里——`DATABASE_URL`（库 `doclite_dev`）、`S3_*`（桶 `doclite`）、`MASTER_KEY`，测试用的 `TEST_DATABASE_URL`（库 `doclite_test`）、`TEST_S3_*`。远程服务器的连接参数另有一份 `server/.env.remote`。两个文件都**不提交、不要打印**（里面有数据库超级管理员的密码和 S3 密钥）；新的 worktree 从主工作区拷一份 `server/.env`。`MASTER_KEY` 不要改（存储配置的密钥用它加密，换了就解不开）。环境变量优先于 `.env`。
+**`server/.env`**：server 和 API 测试的连接参数都在这里——`DATABASE_URL`（库 `doclite_dev`）、`S3_*`（桶 `doclite`）、`MASTER_KEY`，测试用的 `TEST_DATABASE_URL`（本机 Docker 里的测试库，见下）、`TEST_S3_*`。远程服务器的连接参数另有一份 `server/.env.remote`。两个文件都**不提交、不要打印**（里面有数据库超级管理员的密码和 S3 密钥）；新的 worktree 从主工作区拷一份 `server/.env`。`MASTER_KEY` 不要改（存储配置的密钥用它加密，换了就解不开）。环境变量优先于 `.env`。
 
 用远程环境时要注意：
 
@@ -119,7 +119,7 @@ cd web && npm ci && npm run dev            # 另一个终端；浏览器打开 h
 
 ## 跑测试
 
-API 测试连远程的数据库和 S3，一个请求要几次网络往返，全部跑一遍要 8–11 分钟。所以**平时只跑改到的模块，定版本前再跑一遍完整的**（用户决定 2026-10-16）。每个 Go 模块在自己的目录下跑（没有 Go 工作区，server、client、imaging 各自独立）：
+API 测试连本机 Docker 里的测试库（`server/dev/compose.yml` 的 `test-pg`，`docker compose -f server/dev/compose.yml up -d` 一起起来）和本机 S3，全部跑一遍约 15 秒（M24-1，2026-12-09；以前连远程要 8–11 分钟）。改了 server 跑改到的模块，定版本前跑完整的（见 CLAUDE.md"测试"）。每个 Go 模块在自己的目录下跑（没有 Go 工作区，server、client、imaging 各自独立）：
 
 ```sh
 cd server && gofmt -l . && go vet ./... && go test ./internal/...   # 格式、vet、单元测试（不连远程，几秒）
@@ -152,7 +152,7 @@ cd web && npm run build                                            # vue-tsc 类
 - 读图片文件头的 `imagehdr` 只有一份（`imaging/imagehdr`，server、client 都用；M19-2 删了 server 的副本），改了跑 `cd imaging && go test ./imagehdr/`，再跑 server 的上传 API 测试（`-run 'Upload'`）和导出的 `TestUploadCheckMatchesExport`；罕见编码的夹具 `imaging/imagehdr/testdata/encoding` 重新生成后复制到 `server/testdata/encoding`（导出测试和上传的 API 测试读它），`client/internal/upload/testdata/encoding` 是其中几个的副本。上传是否拒收以 server 为准。测试样本各带各的：`server/testdata/samples`、`imaging/testdata/samples`、`client/testdata/samples`（完整副本）、`web/scripts/samples`（截图脚本要的几个）。
 - **API 测试**（`server/apitest/`）连真实的 PostgreSQL 和 S3，启动时读 `server/.env`（已经设了的环境变量优先）。连接参数：`TEST_DATABASE_URL`（只拿它建库删库）、`TEST_S3_ENDPOINT`、`TEST_S3_ACCESS_KEY`、`TEST_S3_SECRET_KEY`、`TEST_S3_BUCKET`，存储迁移的第二个桶 `TEST_S3_BUCKET2`（默认 `doclite-migrate-test`，不存在时测试自己建）。连不上 S3 时测试直接报错。`TEST_LOG=1` 打出 server 日志。
 - **隔离**：第一次运行时建模板库 `doclite_test_tpl_<迁移哈希>`，每个测试从它克隆一个库（`doclite_test_<建库时间><随机>`）、用自己的 S3 前缀（`apitest/<日期>/<测试名>-<随机>/`），结束时删掉。几个 worktree 同时跑互不影响。
-- **同时跑几个**：没给 `-parallel` 时同时跑 `TEST_PARALLEL` 个（默认 4），给了 `-parallel` 以命令行为准；连远程时不要超过 4（数据库连接数、本机临时端口）。每个测试的连接池最多 10 个连接（用到时才建），建库删库的最多 4 个。
+- **同时跑几个**：没给 `-parallel` 时同时跑 `TEST_PARALLEL` 个（不设时测试库在本机为 CPU 核数，在远程为 4），给了 `-parallel` 以命令行为准。每个测试的连接池最多 10 个连接（用到时才建），建库删库的最多 4 个。
 - **自动清理**：测试被强杀、超时会留下库和 S3 对象。每次跑测试时在后台顺带清理：建了超过 6 小时、没人连着的 `doclite_test_<16 位十六进制>` 库；两个测试桶里 `apitest/<日期>/` 下日期早于今天的对象（0 点到 6 点之间只删前天及更早的，跨零点还在跑的测试不受影响）。当天留下的等第二天再清；急着清就手工删，**只删这两种**。
 - **客户端上传的集成测试**（要一个在跑的 server）：`cd client && DOCLITE_IT_SERVER=http://127.0.0.1:9080 DOCLITE_IT_USERNAME=… DOCLITE_IT_PASSWORD=… DOCLITE_IT_PROJECT=DEMO-A go test ./internal/upload/ -run Integration`。
 - **性能抽测**（默认不跑，`//go:build perf`；**连远程时不要跑**：数字没有意义，还会往库里造 10 万行）：用 SQL 造 10 万文件（6 万页挂在 2400 件里），测审核读接口、看板、`catalog-placements`、2000 件 / 5 万页的导出预检、建任务、交付后变更，打印每个接口的中位数和最慢，超过 requirements 1.4 的目标就失败。在本机或正式硬件上的库跑：

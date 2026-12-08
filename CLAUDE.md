@@ -110,16 +110,16 @@ docs/
 
 模块之间通过对方的 service 调用，不直接查对方的表（只读的查询可以例外，写在 store 里并注明）。公用的先找现成的再写：只读事务 `db.ReadTx`，查询参数 `httpx.QueryLimit`/`QueryUUID`，批量上限 `httpx.MaxBatchIDs`，项目设置 `project.ReadSettings`，文件夹路径 `file.FolderPaths`，可选文本 `names.OptionalText`。一个文件太长就按功能拆（`upload.go`、`move.go`……），不要一个文件几千行。
 
-## 开发环境（macOS；数据库在远程，S3 在本机 Docker）
+## 开发环境（macOS；开发库在远程，测试库和 S3 在本机 Docker）
 
-**PostgreSQL 在用户的一台公网云服务器上；S3（SeaweedFS）在本机 Docker 里（`server/dev/compose.yml`）。** 本机不装 PostgreSQL 服务给 Doclite 用（本机的 Homebrew PostgreSQL 是用户别的项目的，不要动）。地址、账号、密码、密钥都在 `server/.env`（server 和 API 测试都读它）和 `server/.env.remote`（远程服务器的连接参数），两个文件都不提交、**不要打印**（里面有数据库超级管理员的密码、S3 密钥、`MASTER_KEY`），日志、报告、文档里也不能出现。
+**开发库（`doclite_dev`，9080 用）在用户的一台公网云服务器上；API 测试的库（`test-pg`，M24-1）和 S3（SeaweedFS）在本机 Docker 里（`server/dev/compose.yml`）。** 本机的 Homebrew PostgreSQL（5432）是用户别的项目的，不要动；测试库监听 `127.0.0.1:55432`，数据在内存里（容器重启就清空），用户名 `doclite` / 密码 `doclite-test`（只在本机，不是秘密）。地址、账号、密码、密钥都在 `server/.env`（server 和 API 测试都读它）和 `server/.env.remote`（远程服务器的连接参数），两个文件都不提交、**不要打印**（里面有数据库超级管理员的密码、S3 密钥、`MASTER_KEY`），日志、报告、文档里也不能出现。
 
 - **PostgreSQL 18.6**：用的是超级管理员账号（用户的选择），所以格外小心：
-  - **同一个实例上有用户自己的业务库（castoon、castoon_v2 等），绝对不能碰。** 只动 Doclite 的库：`doclite_dev`（开发、演示数据）、`doclite_test`（API 测试只拿它建库删库）、`doclite_test_tpl_<哈希>`（测试的模板库）、`doclite_test_<16 位十六进制>`（每个测试一个，用完删掉）。手工清理只删最后这种。
+  - **同一个实例上有用户自己的业务库（castoon、castoon_v2 等），绝对不能碰。** 只动 Doclite 的库：`doclite_dev`（开发、演示数据）；M24-1 以前测试留下的 `doclite_test`、`doclite_test_tpl_<哈希>` 不再用。
   - 不改服务器设置（`postgresql.conf`、角色、扩展……）。
   - `max_connections=100`，平时已用约 10 个，和别的业务共用：server 的连接池（`DATABASE_URL` 的 `pool_max_conns`）加上同时跑的测试不要占满（测试的连接数见"测试"）。
 - **S3**：本机 Docker 里的 SeaweedFS 4.48（`weed mini`，镜像版本写死在 `server/dev/compose.yml`），只监听 `127.0.0.1:8333`，开发用的固定密钥 `doclite-dev` / `doclite-dev-secret`，数据在 Docker 数据卷 `doclite-dev_s3data`。桶 `doclite`（开发和测试共用，测试的对象在 `apitest/<日期>/…` 下）、`doclite-migrate-test`（存储迁移的第二个桶，测试也用）。启动：`docker compose -f server/dev/compose.yml up -d`（Docker Desktop 开着就会随它自动起来）；`docker` 命令在 `/Applications/Docker.app/Contents/Resources/bin/`，不在默认 PATH 里时加上。用户服务器上也有 SeaweedFS 4.48，2026-10-16 起不再给 Doclite 用。
-- **网络**：到数据库往返约 43 ms（服务器出口带宽 6 Mbps）。一个接口请求要几次数据库往返，比本机慢得多；图片、导出物在本机 S3，不受带宽影响。不跑性能测试（`-tags perf`：远程的数字没有意义，还会往库里造 10 万行）。
+- **网络**：到远程库往返约 43 ms（服务器出口带宽 6 Mbps），9080 上一个接口请求要几次往返，比本机慢；测试连本机的库，不受影响；图片、导出物在本机 S3，不受带宽影响。不跑性能测试（`-tags perf`：远程的数字没有意义，还会往库里造 10 万行）。
 - **本机代理**：这台 Mac 开着 Clash Verge（TUN 模式，环境变量里有 `http_proxy=http://127.0.0.1:7897`），到远程的连接都经过它（Go 不会代理 127.0.0.1）。Go 代码连 S3 不走 `http_proxy`（server 的 S3 客户端、测试的 `testTransport` 都是直连）；测试里不要用 `http.Get`、`http.DefaultClient`、默认 Transport 的 `httputil.ReverseProxy`。
 - **工具链**：Go 1.25（Homebrew；server、imaging 用它）、Node 23、npm 11。client 要 Go 1.26：`client/go.mod` 的 `toolchain go1.26.10` 在 `GOTOOLCHAIN=auto`（默认）下自动下载，在 `client/` 下跑 `go`、`wails3` 时自动切换，不要设 `GOTOOLCHAIN=local`。Wails v3 命令行工具 `~/go/bin/wails3`（v3.1.0，`go install github.com/wailsapp/wails/v3/cmd/wails3@v3.1.0`）。
 - **环境变量**：`server/.env`（不提交）。**不要修改或重新生成 `MASTER_KEY`，不要打印它。** 模板写在 `server/.env.example`。
@@ -143,7 +143,7 @@ docs/
   - 子任务不跑截图脚本；子任务报告过的检查，总控合并后不再重跑（有冲突、改了别的才跑相关的）。
 - **连接参数**：测试启动时读 `server/.env`（已经设了的环境变量优先）：`TEST_DATABASE_URL`（只拿它建库删库）、`TEST_S3_ENDPOINT`、`TEST_S3_ACCESS_KEY`、`TEST_S3_SECRET_KEY`、`TEST_S3_BUCKET`、`TEST_S3_BUCKET2`（存储迁移的第二个桶，默认 `doclite-migrate-test`）。连不上 S3 时 S3 测试明确报错，不悄悄跳过。
 - **隔离**：测试可能在不同 worktree 同时跑。每个测试用自己的库（从模板库 `CREATE DATABASE … TEMPLATE` 克隆，库名 `doclite_test_<建库时间><随机>`），S3 用独立的 key 前缀 `apitest/<日期>/<测试名>-<随机>/`，结束时删掉。
-- **并发和连接数**：没在命令行给 `-parallel` 时同时跑 `TEST_PARALLEL` 个（默认 4；给了 `-parallel` 以命令行为准），远程时不要超过 4。每个测试的连接池最多 10 个连接（连接用到时才建，一般一两个；`TEST_DATABASE_URL` 里写了 `pool_max_conns` 时以它为准），建库删库的连接池最多 4 个。测试里的 HTTP 请求都走 `testTransport`（连接复用、不走代理）：新建、关闭的连接一多，本机临时端口会用完（macOS 上关掉的连接要占着端口约 30 秒），报 `connect: can't assign requested address`。
+- **并发和连接数**：没在命令行给 `-parallel` 时同时跑 `TEST_PARALLEL` 个（不设时测试库在本机为 CPU 核数、在远程为 4；给了 `-parallel` 以命令行为准）。全部 API 测试本机约 15 秒（M24-1 以前连远程 8–11 分钟）。每个测试的连接池最多 10 个连接（连接用到时才建，一般一两个；`TEST_DATABASE_URL` 里写了 `pool_max_conns` 时以它为准），建库删库的连接池最多 4 个。测试里的 HTTP 请求都走 `testTransport`（连接复用、不走代理）：新建、关闭的连接一多，本机临时端口会用完（macOS 上关掉的连接要占着端口约 30 秒），报 `connect: can't assign requested address`。
 - **自动清理**：测试被强杀、超时会留下库和 S3 前缀。每次跑测试时在后台顺带清理：建了超过 6 小时、没人连着的 `doclite_test_<16 位十六进制>` 库（不带 FORCE，有人连着就删不掉），两个测试桶里 `apitest/<日期>/` 下日期早于今天的对象（0 点到 6 点之间只删前天及更早的）。几个 worktree 同时跑也不会删到别人正在用的；当天留下的要等第二天，急着清可以手工删（只删 `doclite_test_<16 位十六进制>` 库和 `apitest/` 下的前缀）。
 
 ## 硬性规则（违反就是 bug）

@@ -1,5 +1,8 @@
-# 开发用的 S3（SeaweedFS，`weed mini` 单进程），只给本机开发和测试用；数据库连远程（见 CLAUDE.md"开发环境"）。
+# 开发用的 S3（SeaweedFS，`weed mini` 单进程），只给本机开发和测试用；开发库 doclite_dev 连远程（见 CLAUDE.md"开发环境"）。
 # 只监听 127.0.0.1:8333，别的机器连不到。数据在 Docker 数据卷 doclite-dev_s3data 里。
+#
+# test-pg：只给 API 测试用的 PostgreSQL 18（M24-1，用户 2026-12-09）。监听 127.0.0.1:55432（5432 是本机 Homebrew 的、别的项目的）；
+# 数据放内存（tmpfs）、关掉 fsync，容器重启就清空——测试库每次都从模板现建，不用留。server/.env 的 TEST_DATABASE_URL 指它。
 #
 #   docker compose -f server/dev/compose.yml up -d      # 启动（Docker Desktop 开着就会随它自动起来）
 #   docker compose -f server/dev/compose.yml logs -f s3
@@ -18,6 +21,20 @@ services:
       - "127.0.0.1:8333:8333"
     volumes:
       - s3data:/data
+    restart: unless-stopped
+
+  test-pg:
+    image: postgres:18.7
+    environment:
+      POSTGRES_USER: doclite
+      POSTGRES_PASSWORD: doclite-test
+      POSTGRES_DB: doclite_test
+    command: ["postgres", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "max_connections=300"]
+    ports:
+      - "127.0.0.1:55432:5432"
+    tmpfs:
+      - /var/lib/postgresql:size=2g
+    shm_size: 512m
     restart: unless-stopped
 
 volumes:

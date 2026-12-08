@@ -1520,8 +1520,12 @@
 
 - **先后**：M24-0 → M24-1 → M24-2 → M24-3 ∥ M24-4 ∥ M24-6 → M24-5 → M24-7。不改接口、不改表、不改界面行为。
 
-### [~] M24-0 测试规则按层分（CLAUDE.md"测试"、本文件"节奏"）
-### [ ] M24-1 测试用本机 PostgreSQL（server/dev/compose.yml 加 postgres:18，tmpfs、fsync=off；TEST_DATABASE_URL 指本机，并发按本机放开）
+### [x] M24-0 测试规则按层分（CLAUDE.md"测试"、本文件"节奏"）（2026-12-09，2b03da7）
+### [x] M24-1 测试用本机 PostgreSQL（2026-12-09）
+- `server/dev/compose.yml` 加 `test-pg`（postgres:18.7，127.0.0.1:55432，数据在 tmpfs、fsync 关）；`server/.env` 的 TEST_DATABASE_URL 指它（远程的留成注释）；
+  测试库在本机时并发默认 CPU 核数（12）。
+- **结果**：全部 API 测试 107 个（加模型的 2 个）**14 秒**，server 完整 `go test ./...` 15 秒；以前连远程 8–11 分钟。测试一个没改。
+- 远程库上 M24-1 以前的 `doclite_test`、`doclite_test_tpl_*` 不再用，删不删等用户说。
 ### [ ] M24-2 imaging：并行工作线程的 panic 接回调用方（4 处合成一个助手）；imagehdr 加 fuzz
 ### [ ] M24-3 web 单元测试层（Vitest；`src/test/` 假的 request、invoke；先测现成纯逻辑和 api/http.ts、lib/catalog.ts、stores/image-info.ts、useOpsEditor；抽 review-gate、collectEvents、latestOnly）
 ### [ ] M24-4 server 测试瘦身（权限表 → 路由菜单对照的单元测试；纯校验改单元测试；图像接口测试不连库；长场景 t.Run；eventually 替换 sleep；删重复）
