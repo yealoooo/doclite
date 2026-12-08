@@ -198,7 +198,7 @@ func fillPaper(r *Raster, x0, y0, x1, y1 int, mm float64) {
 		c01[c] = (int64(bot.v[c]) + int64(lft.v[(h-1)*ch+c]) + 1) / 2
 		c11[c] = (int64(bot.v[(w-1)*ch+c]) + int64(rgt.v[(h-1)*ch+c]) + 1) / 2
 	}
-	parallelRows(h, func(ya, yb int) {
+	parallelFor(h, minRows, func(ya, yb int) {
 		for yy := ya; yy < yb; yy++ {
 			v := int64(2*yy+1) * one / int64(2*h)
 			row := r.Pix[((y0+yy)*r.W+x0)*ch:]

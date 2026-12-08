@@ -146,7 +146,7 @@ func (s *Source) downscaleExtra(ch int) int64 {
 }
 
 // downscaleBuffers 是 w×h、ch 个通道的图缩到预览大小时（[downscale]）和边长成正比的缓冲：每个并行的分段一行累加（宽 × 通道 ×
-// 4 字节，同 parallelRows 最多 8 段）、两个方向的权重（一共约 w + h + tw + th 个，每个 4 字节，按缩小后的像素分成小块，分配时按
+// 4 字节，同 parallelFor 最多 8 段）、两个方向的权重（一共约 w + h + tw + th 个，每个 4 字节，按缩小后的像素分成小块，分配时按
 // 大小档向上取整，多算 1/8）和每个缩小后像素的记录。不用缩小时是 0。
 func downscaleBuffers(w, h, ch int) int64 {
 	tw, th := PreviewSize(w, h, PreviewLongEdge)

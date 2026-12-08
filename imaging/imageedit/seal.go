@@ -115,7 +115,7 @@ func sealEnhance(r *Raster, level string, mm float64, zones *sealZones) {
 	lo := sealChromaFloor(r, base)
 	gain := sealGain[level]
 	whole := [][2]int{{0, r.W}}
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		br := base.clone()
 		for y := y0; y < y1; y++ {
 			spans := whole
@@ -162,7 +162,7 @@ func sealRow(row []byte, b []int32, x0, x1, lo int, gain *[256]int32) {
 func sealChromaFloor(r *Raster, base *bgRows) int {
 	var hist [256]int64
 	var mu sync.Mutex
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		var h [256]int64
 		br := base.clone()
 		for y := y0; y < y1; y++ {

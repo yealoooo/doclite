@@ -32,9 +32,7 @@ package imageedit
 import (
 	"cmp"
 	"math"
-	"runtime"
 	"slices"
-	"sync"
 )
 
 const (
@@ -59,7 +57,7 @@ func luma(r *Raster) []byte {
 		return r.Pix
 	}
 	g := make([]byte, r.W*r.H)
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		for i := y0 * r.W; i < y1*r.W; i++ {
 			p := r.Pix[i*3 : i*3+3]
 			g[i] = byte((299*int(p[0]) + 587*int(p[1]) + 114*int(p[2]) + 500) / 1000)
@@ -310,18 +308,11 @@ func angles(lo, hi, step float64) []float64 {
 // scores 并行算各角度的分数。
 func scores(degs []float64, score func(float64) int64) []int64 {
 	out := make([]int64, len(degs))
-	var wg sync.WaitGroup
-	sem := make(chan struct{}, max(1, min(runtime.GOMAXPROCS(0), 8)))
-	for i, d := range degs {
-		wg.Add(1)
-		sem <- struct{}{}
-		go func() {
-			defer wg.Done()
-			out[i] = score(d)
-			<-sem
-		}()
-	}
-	wg.Wait()
+	parallelFor(len(degs), 1, func(i0, i1 int) {
+		for i := i0; i < i1; i++ {
+			out[i] = score(degs[i])
+		}
+	})
 	return out
 }
 

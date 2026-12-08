@@ -113,7 +113,7 @@ func Encode(r *Raster, out Output, dpi int, meta Meta) ([]byte, error) {
 // 都按像素做，所以编出来的字节和从 RGBA 编的一样。
 func yCbCrInPlace(r *Raster) *image.YCbCr {
 	w := r.W
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		tmp := make([]byte, 3*w)
 		for y := y0; y < y1; y++ {
 			row := r.Pix[y*3*w : (y+1)*3*w]
@@ -438,11 +438,9 @@ func encodeTIFF(r *Raster, dpi int, meta Meta) ([]byte, error) {
 	errs := make([]error, n)
 	var next sync.Mutex
 	i := 0
-	var wg sync.WaitGroup
-	for range min(runtime.GOMAXPROCS(0), 8, n) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+	var g workers
+	for range min(runtime.GOMAXPROCS(0), maxWorkers, n) {
+		g.Go(func() {
 			row := make([]byte, rowBytes)
 			for {
 				next.Lock()
@@ -454,9 +452,9 @@ func encodeTIFF(r *Raster, dpi int, meta Meta) ([]byte, error) {
 				}
 				strips[k], errs[k] = tiffStrip(r, k*rps, min(h, (k+1)*rps), row)
 			}
-		}()
+		})
 	}
-	wg.Wait()
+	g.Wait()
 	if err := errors.Join(errs...); err != nil {
 		return nil, fmt.Errorf("压缩 TIFF 失败：%w", err)
 	}

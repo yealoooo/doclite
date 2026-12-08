@@ -264,7 +264,7 @@ func dewarp(r *Raster, d *Dewarp) *Raster {
 	}
 	out := newRaster(w, h, ch)
 	stride := w * ch
-	parallelRows(h, func(y0, y1 int) {
+	parallelFor(h, minRows, func(y0, y1 int) {
 		col := make([]int64, d.Cols)
 		sy := make([]int64, w)
 		for y := y0; y < y1; y++ {

@@ -199,7 +199,7 @@ func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *
 	// 第一遍：文字行里比门槛深的像素的 a（印章色的按程度减掉）、印章色的程度（256 − keep）各自往左右各 rad 个像素取最大（core、
 	// seal 是每行的结果，第二遍再往上下取最大）。
 	core, seal := make([]byte, r.W*r.H), make([]byte, r.W*r.H)
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		br, lr, gate := bg.clone(), local.row(), make([]int32, r.W)
 		for y := y0; y < y1; y++ {
 			if len(spans1[y]) == 0 {
@@ -242,7 +242,7 @@ func (e *Env) textEnhance(r *Raster, level *string, layers []*areaLayer, areas *
 	for i, l := range layers {
 		gains[i] = textGain[l.level]
 	}
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		br, lr, gate := bg.clone(), local.row(), make([]int32, r.W)
 		var ar *areaRow
 		wts, lo, hi := make([][]int32, len(layers)), make([]int, len(layers)), make([]int, len(layers))

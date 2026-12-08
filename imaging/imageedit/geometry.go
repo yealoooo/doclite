@@ -3,9 +3,7 @@ package imageedit
 import (
 	"image"
 	"math"
-	"runtime"
 	"slices"
-	"sync"
 
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/imgdecode"
@@ -33,7 +31,7 @@ func (r *Raster) Image() image.Image {
 		return &image.Gray{Pix: r.Pix, Stride: r.W, Rect: rect}
 	}
 	out := image.NewRGBA(rect)
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		src, dst := r.Pix[y0*r.W*3:y1*r.W*3], out.Pix[y0*r.W*4:y1*r.W*4]
 		for i, j := 0, 0; i < len(src); i, j = i+3, j+4 {
 			dst[j], dst[j+1], dst[j+2], dst[j+3] = src[i], src[i+1], src[i+2], 255
@@ -49,27 +47,6 @@ func (r *Raster) view() image.Image {
 		return &image.Gray{Pix: r.Pix, Stride: r.W, Rect: rect}
 	}
 	return &imgdecode.RGB{Pix: r.Pix, Stride: r.W * 3, Rect: rect}
-}
-
-// parallelRows 把 [0, h) 按行分成几段并行处理（最多 8 个协程，每段至少 64 行）。每行的结果只取决于输入，
-// 所以分几段都一样。
-func parallelRows(h int, fn func(y0, y1 int)) {
-	n := min(runtime.GOMAXPROCS(0), 8, (h+63)/64)
-	if n <= 1 {
-		fn(0, h)
-		return
-	}
-	chunk := (h + n - 1) / n
-	var wg sync.WaitGroup
-	for y0 := 0; y0 < h; y0 += chunk {
-		y1 := min(h, y0+chunk)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			fn(y0, y1)
-		}()
-	}
-	wg.Wait()
 }
 
 // rotate 顺时针转 deg 度（0、90、180、270）。0 度原样返回 r。
@@ -92,7 +69,7 @@ func rotate(r *Raster, deg int) *Raster {
 	}
 	out := newRaster(ow, oh, ch)
 	src, dst := r.Pix, out.Pix
-	parallelRows(oh, func(y0, y1 int) {
+	parallelFor(oh, minRows, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			p, o := base+y*sy, y*ow*ch
 			if ch == 1 {
@@ -140,7 +117,7 @@ func deskew(r *Raster, angle float64) *Raster {
 		}
 		return int32(src[y*stride+x*ch+k])
 	}
-	parallelRows(h, func(y0, y1 int) {
+	parallelFor(h, minRows, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			dx2, dy2 := int64(1-w), int64(2*y+1-h)
 			sx := c*dx2 + s*dy2 + int64(w-1)<<deskewFrac
@@ -325,7 +302,7 @@ func downscale(r *Raster, tw, th int) *Raster {
 	out := newRaster(tw, th, ch)
 	total := uint64(r.W) * uint64(r.H)
 	stride := r.W * ch
-	parallelRows(th, func(y0, y1 int) {
+	parallelFor(th, minRows, func(y0, y1 int) {
 		acc := make([]uint32, stride)
 		for oy := y0; oy < y1; oy++ {
 			clear(acc)

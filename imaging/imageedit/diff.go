@@ -115,7 +115,7 @@ func downscaleDark(r *Raster, tw, th int) *Raster {
 	}
 	xs, ys := spans(r.W, tw), spans(r.H, th)
 	out := newRaster(tw, th, 1)
-	parallelRows(th, func(y0, y1 int) {
+	parallelFor(th, minRows, func(y0, y1 int) {
 		col := make([]byte, r.W)
 		for oy := y0; oy < y1; oy++ {
 			sp := ys[oy]
@@ -186,7 +186,7 @@ func Diff(left, right DiffSide, dpi int) DiffResult {
 	moved, movedDark := make([]byte, n), make([]byte, n)
 	rightPix := make([]byte, n)
 	valid := make([]bool, n)
-	parallelRows(rh, func(y0, y1 int) {
+	parallelFor(rh, minRows, func(y0, y1 int) {
 		for v := y0; v < y1; v++ {
 			for u := 0; u < rw; u++ {
 				i := v*rw + u
@@ -332,7 +332,7 @@ func invertMask(m []bool) []bool {
 // dilateMask 是 m（w×h）按 (2r+1)×(2r+1) 的方块膨胀：先横着、再竖着，每个方向按滑动的计数。
 func dilateMask(m []bool, w, h, r int) []bool {
 	tmp := make([]bool, len(m))
-	parallelRows(h, func(y0, y1 int) {
+	parallelFor(h, minRows, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			row, dst := m[y*w:(y+1)*w], tmp[y*w:(y+1)*w]
 			cnt := 0

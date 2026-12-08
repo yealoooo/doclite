@@ -551,7 +551,7 @@ func (pr *spineProfile) brighten(r *Raster, band spineBand, cell int) {
 		}
 	}
 	if band.axis == 0 {
-		parallelRows(b1-b0, func(y0, y1 int) {
+		parallelFor(b1-b0, minRows, func(y0, y1 int) {
 			for y := b0 + y0; y < b0+y1; y++ {
 				row := r.Pix[y*r.W*ch : (y+1)*r.W*ch]
 				for x := a0; x < a1; x++ {
@@ -561,7 +561,7 @@ func (pr *spineProfile) brighten(r *Raster, band spineBand, cell int) {
 		})
 		return
 	}
-	parallelRows(a1-a0, func(y0, y1 int) {
+	parallelFor(a1-a0, minRows, func(y0, y1 int) {
 		for y := a0 + y0; y < a0+y1; y++ {
 			row := r.Pix[y*r.W*ch : (y+1)*r.W*ch]
 			for x := b0; x < b1; x++ {

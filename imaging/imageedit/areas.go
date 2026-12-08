@@ -472,7 +472,7 @@ func adjustAreas(r *Raster, page *Adjust, list []AreaAdjust, m *areaMap) {
 		return
 	}
 	roi, ch := layersBound(layers), r.Ch
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		ar, wt := m.row(), make([]int32, r.W)
 		in := make([]byte, (roi[2]-roi[0])*ch) // 这一行框里那段的输入
 		for y := y0; y < y1; y++ {
@@ -543,7 +543,7 @@ func sharpenAreas(r *Raster, owned bool, page *string, list []AreaLevel, dpi int
 		if s == in {
 			continue // 图太小、σ 太小：这一档不锐化
 		}
-		parallelRows(l.b[3]-l.b[1], func(a0, a1 int) {
+		parallelFor(l.b[3]-l.b[1], minRows, func(a0, a1 int) {
 			ar, wt := m.row(), make([]int32, r.W)
 			for y := l.b[1] + a0; y < l.b[1]+a1; y++ {
 				ar.at(y, l.b[0], l.b[2])
@@ -592,7 +592,7 @@ func (e *Env) despeckleAreas(r *Raster, bg *background, page *string, list []Are
 		sbg := bg.sub(x0/cell, y0/cell, (x1+cell-1)/cell, (y1+cell-1)/cell)
 		// in：裁出来的这一块上哪些像素在框里。
 		in := make([]bool, sub.W*sub.H)
-		parallelRows(roi[3]-roi[1], func(a0, a1 int) {
+		parallelFor(roi[3]-roi[1], minRows, func(a0, a1 int) {
 			ar := m.row()
 			for y := roi[1] + a0; y < roi[1]+a1; y++ {
 				ar.at(y, roi[0], roi[2])

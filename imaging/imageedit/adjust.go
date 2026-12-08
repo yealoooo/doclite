@@ -35,7 +35,7 @@ func roundDiv(a, d int64) int64 {
 
 // applyLUT 就地按表改每个字节（彩色的三个通道同一张表）。
 func applyLUT(r *Raster, lut *[256]byte) {
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		row := r.Pix[y0*r.W*r.Ch : y1*r.W*r.Ch]
 		for i, v := range row {
 			row[i] = lut[v]

@@ -80,7 +80,7 @@ func binarizeGlobal(r *Raster, threshold int) int {
 	if t == 0 {
 		t = globalThreshold(r.Pix)
 	}
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		row := r.Pix[y0*r.W : y1*r.W]
 		for i, v := range row {
 			if int(v) < t {
@@ -97,7 +97,7 @@ func binarizeGlobal(r *Raster, threshold int) int {
 func paperNorm(r *Raster, mm float64, photos *photoZones) []byte {
 	base := estimatePaper(r, mm, false, photos).rows(r.W, r.H)
 	n := make([]byte, len(r.Pix))
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		br := base.clone()
 		for y := y0; y < y1; y++ {
 			b := br.at(y)
@@ -122,7 +122,7 @@ func binarizeLocal(r *Raster, n []byte, mm float64) {
 	w, h := r.W, r.H
 	tp := int64(globalThreshold(n))
 	rad := max(2, int(math.Round(binRadiusMM*mm)))
-	parallelRows(h, func(y0, y1 int) {
+	parallelFor(h, minRows, func(y0, y1 int) {
 		colS := make([]int32, w) // 每列窗口里那几行的和（最多 757·255）
 		colQ := make([]int32, w) // 平方和（最多 757·255² ≈ 4.9e7）
 		lo := max(0, y0-rad)

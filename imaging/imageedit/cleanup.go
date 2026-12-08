@@ -49,9 +49,7 @@ package imageedit
 
 import (
 	"math"
-	"runtime"
 	"slices"
-	"sync"
 
 	"doclite/imaging/imagehdr"
 )
@@ -271,33 +269,13 @@ func (e *Env) cleanup(r *Raster, owned bool, st Settings, info imagehdr.Info, sc
 // toGray 把 RGB 转成灰度（新的一张）。
 func toGray(r *Raster) *Raster {
 	out := newRaster(r.W, r.H, 1)
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		for i := y0 * r.W; i < y1*r.W; i++ {
 			p := r.Pix[i*3 : i*3+3]
 			out.Pix[i] = byte(lumaOf(p[0], p[1], p[2]))
 		}
 	})
 	return out
-}
-
-// parallelFor 把 [0, n) 分成几段并行（最多 8 个协程，每段至少 minChunk 个）。每个下标的结果只取决于输入。
-func parallelFor(n, minChunk int, fn func(i0, i1 int)) {
-	k := min(runtime.GOMAXPROCS(0), 8, (n+minChunk-1)/max(1, minChunk))
-	if k <= 1 {
-		fn(0, n)
-		return
-	}
-	chunk := (n + k - 1) / k
-	var wg sync.WaitGroup
-	for i0 := 0; i0 < n; i0 += chunk {
-		i1 := min(n, i0+chunk)
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			fn(i0, i1)
-		}()
-	}
-	wg.Wait()
 }
 
 // background 是估计出来的纸色：gx×gy 个格子（边长 cell 像素），每格每通道的值是 16 倍（插值用的精度）。
@@ -844,7 +822,7 @@ func (br *bgRows) clone() *bgRows {
 func whitenRaster(r *Raster, bg *background, lut *[256]byte, white int, keepSeal bool, zones *sealZones, photos *photoZones) {
 	base := bg.rows(r.W, r.H)
 	nc := bg.nc
-	parallelRows(r.H, func(y0, y1 int) {
+	parallelFor(r.H, minRows, func(y0, y1 int) {
 		br := base.clone()
 		var pw []int32 // 这一行保住照片的程度（photoZones.weights）
 		if photos != nil {
@@ -1128,7 +1106,7 @@ func despeckleStains(r *Raster, bg *background, labels []int32, maxSize, mm floa
 	w, h := r.W, r.H
 	// labels（全是 0 的缓冲）：斑记成 1 + 归一后的亮度，下面再编号；别的墨（比纸色暗 20% 以上）记成 −1。纸色用像素所在格子的
 	// （不插值：这里只分哪儿是斑、哪儿是墨，省时间），比纸色暗不到 8% 的像素（绝大多数）只算一下亮度。
-	parallelRows(h, func(y0, y1 int) {
+	parallelFor(h, minRows, func(y0, y1 int) {
 		for y := y0; y < y1; y++ {
 			j := min(y/bg.cell, bg.gy-1)
 			row := labels[y*w : (y+1)*w]
@@ -1362,7 +1340,7 @@ func labelInk(r *Raster, bg *background, labels []int32, maxBlobs int) (comps []
 	base := bg.rows(w, h)
 	nc := bg.nc
 	// 先并行标出墨（1），再顺序编号。
-	parallelRows(h, func(y0, y1 int) {
+	parallelFor(h, minRows, func(y0, y1 int) {
 		br := base.clone()
 		for y := y0; y < y1; y++ {
 			b := br.at(y)

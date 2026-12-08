@@ -1526,7 +1526,12 @@
   测试库在本机时并发默认 CPU 核数（12）。
 - **结果**：全部 API 测试 107 个（加模型的 2 个）**14 秒**，server 完整 `go test ./...` 15 秒；以前连远程 8–11 分钟。测试一个没改。
 - 远程库上 M24-1 以前的 `doclite_test`、`doclite_test_tpl_*` 不再用，删不删等用户说。
-### [ ] M24-2 imaging：并行工作线程的 panic 接回调用方（4 处合成一个助手）；imagehdr 加 fuzz
+### [x] M24-2 imaging：并行协程的 panic 接回调用方；读文件头、元数据加 fuzz（2026-12-09）
+- `imageedit/parallel.go`：`workers`（接住协程里的 panic，Wait 时在调用方协程里再抛 `*workerPanic`，带原值和协程的调用栈）和
+  `parallelFor`；原来的 parallelRows（30 处调用改成 `parallelFor(h, minRows, …)`，分段不变）、parallelFor、scores（信号量写法，
+  panic 时还会死锁）、TIFF 分条压缩都用它。结果逐字节不变（分段方式没变，各段独立）。
+- `imagehdr/fuzz_test.go` FuzzParse（Parse、ParseUpload、ReadCoding）、`imageedit/meta_fuzz_test.go` FuzzReadMeta：各随机跑 60 秒
+  （2200 万次、145 万次）没有 panic；平时 `go test` 只跑种子。
 ### [ ] M24-3 web 单元测试层（Vitest；`src/test/` 假的 request、invoke；先测现成纯逻辑和 api/http.ts、lib/catalog.ts、stores/image-info.ts、useOpsEditor；抽 review-gate、collectEvents、latestOnly）
 ### [ ] M24-4 server 测试瘦身（权限表 → 路由菜单对照的单元测试；纯校验改单元测试；图像接口测试不连库；长场景 t.Run；eventually 替换 sleep；删重复）
 ### [ ] M24-5 截图脚本瘦身（26 → 5 个冒烟，公共助手一份，文字从源码常量取）

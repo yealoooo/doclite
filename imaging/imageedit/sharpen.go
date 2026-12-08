@@ -119,7 +119,7 @@ func sharpen(r *Raster, owned bool, level string, dpi int, scale float64) *Raste
 		out = newRaster(r.W, r.H, 1)
 	} else {
 		sh.y = make([]byte, r.W*r.H)
-		parallelRows(r.H, func(y0, y1 int) {
+		parallelFor(r.H, minRows, func(y0, y1 int) {
 			for i := y0 * r.W; i < y1*r.W; i++ {
 				p := r.Pix[i*3 : i*3+3]
 				sh.y[i] = byte(lumaOf(p[0], p[1], p[2]))
@@ -129,7 +129,7 @@ func sharpen(r *Raster, owned bool, level string, dpi int, scale float64) *Raste
 			out = newRaster(r.W, r.H, 3)
 		}
 	}
-	parallelRows(r.H, func(y0, y1 int) { sh.rows(r, out, y0, y1) })
+	parallelFor(r.H, minRows, func(y0, y1 int) { sh.rows(r, out, y0, y1) })
 	return out
 }
 
