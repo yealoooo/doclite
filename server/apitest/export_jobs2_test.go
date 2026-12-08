@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 执行器的兜底（M5-2 审查第 1 轮）：改状态写库失败后重启时收尾、真的走分片上传。
+// 执行器的兜底：改状态写库失败后重启时收尾、真的走分片上传。
 
 // failSettles 让 background_jobs 从 running 改成别的状态都失败（模拟执行器改状态时写库出错），挡下的次数记在序列里
 // （序列不随事务回滚，见 settleFailures）；返回删掉触发器的函数。

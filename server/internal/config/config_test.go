@@ -31,7 +31,7 @@ func TestFromLookupDefaults(t *testing.T) {
 	if c.ListenAddr != DefaultListenAddr || c.TmpDir != filepath.Join(os.TempDir(), "doclite") ||
 		c.SessionTTL != DefaultSessionTTLHours*time.Hour || c.CookieSecure || c.InitAdmin != nil || c.InitialStorage != nil ||
 		c.ClientVersions.MinVersion != nil || c.MaxUploadBytes != DefaultMaxUploadBytes || c.MaxImagePixels != DefaultMaxImagePixels ||
-		c.JobConcurrency != DefaultJobConcurrency || c.Imaging.LayoutModelPath != DefaultLayoutModelPath ||
+		c.JobConcurrency != DefaultJobConcurrency || c.Imaging.LayoutModelPath != "" ||
 		c.Imaging.RuntimeDir != filepath.Join(c.TmpDir, "runtime") || c.Imaging.MemoryBytes != DefaultImagingMemoryMB<<20 ||
 		c.Imaging.Concurrency < 1 {
 		t.Errorf("默认值：%+v", c)

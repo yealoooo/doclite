@@ -11,8 +11,8 @@
 //   - [InsertCopy]：复制文件时新建 file_id 和 v1 copy 快照；[InsertSnapshot]：追加快照；[SnapshotOf]：文件的某一版；
 //   - [FolderPaths]：文件夹的路径（只读）。
 //
-// 上传的流程见 upload.go；重扫（M3-1）复用 [Service.UploadBody]、[Service.Receive]、[Service.Stage]（传到存储）、
-// [Service.Lock]（入库事务里的存储配置行和内容锁）、[Service.FindDuplicate]、[InsertSnapshot]。修图（M12，在 review）
+// 上传的流程见 upload.go；重扫复用 [Service.UploadBody]、[Service.Receive]、[Service.Stage]（传到存储）、
+// [Service.Lock]（入库事务里的存储配置行和内容锁）、[Service.FindDuplicate]、[InsertSnapshot]。修图（在 review）
 // 另用 [Service.ReceiveForm]（字段不同）、[Service.LockStorage]（不拿内容锁）；恢复旧版本用 [Service.LockReuse]。
 package file
 
@@ -87,7 +87,7 @@ type Folders interface {
 	PreviewName(ctx context.Context, folderID uuid.UUID, name string) (string, error)
 }
 
-// AutoFlow 是处理流程（internal/imageflow，M20-2，requirements 5.14"文件夹自动处理"）给上传、重扫用的：新版本入库的事务里按页所在
+// AutoFlow 是处理流程（internal/imageflow，requirements 5.14"文件夹自动处理"）给上传、重扫用的：新版本入库的事务里按页所在
 // 文件夹生效的流程记处理记录、建后台任务。app 里用 [Service.SetAutoFlow] 注入（imageflow 要引用 file、review，所以这里只认接口）。
 type AutoFlow interface {
 	// Enqueue 在入库的事务里调用：文件夹 v.FolderID 生效的流程不为空时记一行处理记录、建一个后台任务，返回 true。

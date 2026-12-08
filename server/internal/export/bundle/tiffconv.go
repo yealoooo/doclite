@@ -52,64 +52,92 @@ func tiffConversion(l *tiffLayout, reason string) (*conversion, error) {
 	}, nil
 }
 
+// decodeTIFF 把整张图按平面解到内存，再包成 raster。
 func decodeTIFF(ctx context.Context, l *tiffLayout) (*raster, error) {
-	nPlanes := l.planes()
-	ps := l.planeSamples()
+	planes, err := l.decodePlanes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return l.toRaster(planes), nil
+}
+
+// decodePlanes 逐个条带（分块）解压，撤销预测器、16 位转大端，拼进每个平面（一行 rowBytes(width) 字节）。
+func (l *tiffLayout) decodePlanes(ctx context.Context) ([][]byte, error) {
 	rowBytes := l.rowBytes(l.width)
-	planes := make([][]byte, nPlanes)
+	planes := make([][]byte, l.planes())
 	for p := range planes {
 		planes[p] = make([]byte, int64(l.height)*rowBytes)
 	}
 	blockRowBytes := l.rowBytes(l.blockW)
 	var block []byte
-	for p := range nPlanes {
+	for p := range planes {
 		for by := range l.down {
 			for bx := range l.across {
 				if err := ctx.Err(); err != nil {
 					return nil, err
 				}
 				idx := (p*l.down+by)*l.across + bx
-				rows := l.blockRows(by)
-				need := int64(rows) * blockRowBytes
-				raw := make([]byte, l.counts[idx])
-				if err := readFull(l.t.ra, raw, int64(l.offsets[idx])); err != nil {
-					return nil, err
-				}
-				if l.fillOrder == 2 {
-					for i, c := range raw {
-						raw[i] = bits.Reverse8(c)
-					}
-				}
+				need := int64(l.blockRows(by)) * blockRowBytes
 				if int64(cap(block)) < need {
 					block = make([]byte, need)
 				}
 				block = block[:need]
-				if err := decompressBlock(l.compression, raw, block); err != nil {
-					return nil, corruptf("TIFF 第 %d 个条带解不开：%v", idx+1, err)
+				if err := l.readBlock(idx, block); err != nil {
+					return nil, err
 				}
-				for r := range rows {
-					row := block[int64(r)*blockRowBytes : int64(r+1)*blockRowBytes]
-					if l.predictor == 2 {
-						undoPredictor(row, l.bits, ps, l.t.bo)
-					}
-					if l.bits == 16 && l.t.bo == binary.LittleEndian {
-						for i := 0; i+1 < len(row); i += 2 {
-							row[i], row[i+1] = row[i+1], row[i]
-						}
-					}
-					y := by*l.blockH + r
-					if y >= l.height {
-						break
-					}
-					x0 := bx * l.blockW
-					w := min(l.blockW, l.width-x0)
-					dst := int64(y)*rowBytes + int64(x0*ps*l.bits/8)
-					copy(planes[p][dst:dst+l.rowBytes(w)], row)
-				}
+				l.placeBlock(planes[p], block, bx, by)
 			}
 		}
 	}
+	return planes, nil
+}
 
+// readBlock 读第 idx 个条带（分块）的原始数据（FillOrder=2 时先按位反转）、解压到 out。
+func (l *tiffLayout) readBlock(idx int, out []byte) error {
+	raw := make([]byte, l.counts[idx])
+	if err := readFull(l.t.ra, raw, int64(l.offsets[idx])); err != nil {
+		return err
+	}
+	if l.fillOrder == 2 {
+		for i, c := range raw {
+			raw[i] = bits.Reverse8(c)
+		}
+	}
+	if err := decompressBlock(l.compression, raw, out); err != nil {
+		return corruptf("TIFF 第 %d 个条带解不开：%v", idx+1, err)
+	}
+	return nil
+}
+
+// placeBlock 把解压好的块（bx, by）逐行撤销预测器、16 位转大端，抄进平面 plane（图外的部分不要）。
+func (l *tiffLayout) placeBlock(plane, block []byte, bx, by int) {
+	rowBytes, blockRowBytes := l.rowBytes(l.width), l.rowBytes(l.blockW)
+	ps := l.planeSamples()
+	x0 := bx * l.blockW
+	w := min(l.blockW, l.width-x0)
+	for r := range l.blockRows(by) {
+		row := block[int64(r)*blockRowBytes : int64(r+1)*blockRowBytes]
+		if l.predictor == 2 {
+			undoPredictor(row, l.bits, ps, l.t.bo)
+		}
+		if l.bits == 16 && l.t.bo == binary.LittleEndian {
+			for i := 0; i+1 < len(row); i += 2 {
+				row[i], row[i+1] = row[i+1], row[i]
+			}
+		}
+		y := by*l.blockH + r
+		if y >= l.height {
+			break
+		}
+		dst := int64(y)*rowBytes + int64(x0*ps*l.bits/8)
+		copy(plane[dst:dst+l.rowBytes(w)], row)
+	}
+}
+
+// toRaster 把解好的平面包成 raster：颜色空间按 Photometric（16 位调色板展开成 16 位 RGB），第一个附加样本是透明度时
+// 单独做成 alpha。
+func (l *tiffLayout) toRaster(planes [][]byte) *raster {
+	rowBytes := l.rowBytes(l.width)
 	r := &raster{w: l.width, h: l.height, bpc: l.bits}
 	r.cs, r.decode = tiffColorSpace(l)
 	colors := l.colors
@@ -124,7 +152,7 @@ func decodeTIFF(ctx context.Context, l *tiffLayout) (*raster, error) {
 		r.matte = l.extra[0] == 1
 	}
 	sample := func(y, x, c int) uint32 {
-		if nPlanes > 1 {
+		if len(planes) > 1 {
 			return getSample(planes[c][int64(y)*rowBytes:], x, l.bits)
 		}
 		return getSample(planes[0][int64(y)*rowBytes:], x*l.spp+c, l.bits)
@@ -134,10 +162,7 @@ func decodeTIFF(ctx context.Context, l *tiffLayout) (*raster, error) {
 		for x := range l.width {
 			if color != nil {
 				if expand {
-					i := int(sample(y, x, 0))
-					if i >= n {
-						i = n - 1
-					}
+					i := min(int(sample(y, x, 0)), n-1)
 					color[3*x], color[3*x+1], color[3*x+2] = l.colormap[i], l.colormap[n+i], l.colormap[2*n+i]
 				} else {
 					for c := range colors {
@@ -150,7 +175,7 @@ func decodeTIFF(ctx context.Context, l *tiffLayout) (*raster, error) {
 			}
 		}
 	}
-	return r, nil
+	return r
 }
 
 // decompressBlock 把一个条带解压到 out（正好 len(out) 字节）；数据不够算损坏，多出来的不管。

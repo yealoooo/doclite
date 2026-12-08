@@ -10,7 +10,7 @@
 //     只有非默认、没被任何数据引用的能删；设默认的不是 active 409 `storage_not_active`；
 //   - 写操作在进程内排队（mu，requirements 3.6 的可简化：存储配置表锁用进程内互斥），再锁要改的行；
 //   - 新建、修改、删除、设默认都写审计（target_type storage_profile）；没有实际变化不写库、不审计；
-//   - 存储迁移（M7-2，migrate.go）：迁移进行中源存储不能设为默认、不能删除，目标存储不能改为只读或停用、不能删除
+//   - 存储迁移（migrate.go）：迁移进行中源存储不能设为默认、不能删除，目标存储不能改为只读或停用、不能删除
 //     （409 invalid_state）；设默认时旧的默认存储行用 FOR UPDATE，等正在写快照的上传、重扫提交。
 package storage
 
@@ -45,6 +45,10 @@ const (
 // ErrStorageChanged：存对象期间默认存储换了或改了状态（接口上是 409 storage_changed），重试即可。不经 HTTP 的调用方
 // （后台任务）用 errors.Is 认。
 var ErrStorageChanged = errors.New("默认存储变了")
+
+// ErrSecretUnreadable：存储配置的 secret_key 用当前主密钥解不开（接口上是 500 secret_unreadable）。是服务端的配置问题，
+// 修好主密钥后重试能成；后台任务用 errors.Is 认。
+var ErrSecretUnreadable = errors.New("存储的密钥解不开")
 
 // 错误码。
 const (
@@ -97,13 +101,13 @@ type Profile struct {
 	Remark         *string `json:"remark"`
 	InUse          bool    `json:"in_use"`
 	Deletable      bool    `json:"deletable"`
-	// SnapshotCount、SnapshotBytes 是存在这里的快照的行数和 file_size 之和（M11-5，"按快照统计"的用量：
+	// SnapshotCount、SnapshotBytes 是存在这里的快照的行数和 file_size 之和（"按快照统计"的用量：
 	// 恢复、复制出来的快照指向已有对象，也照算；不算封面）。
 	SnapshotCount int       `json:"snapshot_count"`
 	SnapshotBytes int64     `json:"snapshot_bytes"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
-	// Migration 是这个存储最近一次迁出（M7-2，摘要：不带 remaining、failures）；没有迁过为 null。
+	// Migration 是这个存储最近一次迁出（摘要：不带 remaining、failures）；没有迁过为 null。
 	Migration *Migration `json:"migration"`
 	// IncomingMigration 是正在往这个存储迁入的迁移（排队中、执行中；摘要）；没有为 null。
 	IncomingMigration *Migration `json:"incoming_migration"`
@@ -754,7 +758,7 @@ func (s *Service) EnsureInitial(ctx context.Context, init *config.InitialStorage
 	return nil
 }
 
-// errSecretUnreadable 是 500 `secret_unreadable`。
-func errSecretUnreadable(r *row, err error) *httpx.Error {
-	return httpx.NewError(http.StatusInternalServerError, CodeSecretUnreadable, unreadableMessage(r, err))
+// errSecretUnreadable 是 500 `secret_unreadable`（同时是 ErrSecretUnreadable）。
+func errSecretUnreadable(r *row, err error) error {
+	return httpx.NewError(http.StatusInternalServerError, CodeSecretUnreadable, unreadableMessage(r, err)).Tagged(ErrSecretUnreadable)
 }

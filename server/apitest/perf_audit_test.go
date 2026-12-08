@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 审计日志查询的性能抽测（M7-3），和 TestPerf 一起跑：
+// 审计日志查询的性能抽测，和 TestPerf 一起跑：
 //
 //	cd server && go test -tags perf -run TestPerfAudit -v ./apitest/
 //

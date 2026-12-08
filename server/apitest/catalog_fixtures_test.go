@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 归类的测试辅助。条目只能由整个文件夹归档产生（M9-1）：mkItem 建一个新文件夹（放在项目根文件夹下）、造文件、
+// 归类的测试辅助。条目只能由整个文件夹归档产生：mkItem 建一个新文件夹（放在项目根文件夹下）、造文件、
 // 归档；改页走"解除封存 → 改文件夹 → 重新归档"（addPage）。
 
 // catNode 是归类节点的响应（修改时另有 renumbered、archive_no_conflicts）。

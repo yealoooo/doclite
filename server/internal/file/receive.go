@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -32,7 +33,7 @@ import (
 // 原图超限 413；封面超过 256 KiB 400 invalid_cover；sha 对不上 400 checksum_mismatch。
 // 各部分的 Content-Type 不看（格式按魔数识别）。
 //
-// 修图（requirements 5.12）的请求把 file_name 换成两个必填文本字段 expected_version_no、edit_ops（≤ 32 KiB，M22-1），
+// 修图（requirements 5.12）的请求把 file_name 换成两个必填文本字段 expected_version_no、edit_ops（≤ 32 KiB），
 // 其余相同（[Service.ReceiveForm]）。
 
 // 上限。
@@ -163,15 +164,10 @@ func (s *Service) Receive(r *http.Request) (*Upload, error) {
 // Upload.FileName；别的原样交给 check。check 在收封面和原图之前调用（修图的检查顺序：参数 400、文件 404、版本 409
 // 在内容 400 之前，requirements 5.12），返回错误就不再往下收；为 nil 时不调。
 func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(values map[string]string) error) (*Upload, error) {
-	order := make([]string, 0, len(lead)+len(tailFields))
-	for _, f := range lead {
-		order = append(order, f.Name)
-	}
-	order = append(order, tailFields...)
-	hint := "字段应依次为 " + strings.Join(order[:len(lead)], "、") + "、content_sha256（可选）、cover（可选）、file，每个最多一次"
+	fo := newFieldOrder(lead)
 	mr, err := r.MultipartReader()
 	if err != nil {
-		return nil, httpx.Invalid("上传要用 multipart/form-data（%s）", hint)
+		return nil, httpx.Invalid("上传要用 multipart/form-data（%s）", fo.hint)
 	}
 	u := &Upload{}
 	ok := false
@@ -180,9 +176,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(valu
 			u.Close()
 		}
 	}()
-	values := map[string]string{}
-	var clientSHA string
-	next := 0 // order 里下一个允许的位置
+	texts := formTexts{u: u, values: map[string]string{}}
 	for {
 		part, err := mr.NextPart()
 		if err == io.EOF {
@@ -192,97 +186,152 @@ func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(valu
 			return nil, BodyError(err)
 		}
 		name := part.FormName()
-		idx := indexOf(order, name)
-		switch {
-		case idx < 0:
-			return nil, httpx.Invalid("不认识的字段 %q：%s", name, hint)
-		case idx < next:
-			return nil, httpx.Invalid("字段 %s 重复或顺序不对：%s", name, hint)
-		case idx > next && next < len(lead):
-			return nil, httpx.Invalid("缺少字段 %s：%s", order[next], hint)
+		idx, err := fo.accept(name)
+		if err != nil {
+			return nil, err
 		}
-		next = idx + 1
 		if check != nil && idx > len(lead) { // 到了 cover 或 file
-			if err := check(values); err != nil {
+			if err := check(texts.values); err != nil {
 				return nil, err
 			}
 			check = nil
 		}
-		switch name {
-		case "file_name":
-			v, err := ReadText(part, name, lead[idx].max(), nil)
-			if err != nil {
+		if name != "file" {
+			max := maxTextBytes
+			if idx < len(lead) {
+				max = lead[idx].max()
+			}
+			if err := texts.read(part, name, max); err != nil {
 				return nil, err
 			}
-			if err := names.ValidateFileName(v); err != nil {
-				return nil, httpx.Invalid("%s", err.Error())
-			}
-			u.FileName = v
-		case "content_sha256":
-			v, err := ReadText(part, name, maxTextBytes, nil)
-			if err != nil {
-				return nil, err
-			}
-			if !shaPattern.MatchString(v) {
-				return nil, httpx.Invalid("content_sha256 要是 64 位小写十六进制")
-			}
-			clientSHA = v
-		case "cover":
-			data, err := io.ReadAll(io.LimitReader(part, MaxCoverBytes+1))
+			continue
+		}
+		if err := s.spool(u, part); err != nil {
+			return nil, err
+		}
+		if _, err := mr.NextPart(); err != io.EOF {
 			if err != nil {
 				return nil, BodyError(err)
 			}
-			if len(data) > MaxCoverBytes {
-				return nil, coverError("超过 %s", HumanBytes(MaxCoverBytes))
-			}
-			u.Cover = data
-		case "file":
-			if err := s.spool(u, part); err != nil {
-				return nil, err
-			}
-			if _, err := mr.NextPart(); err != io.EOF {
-				if err != nil {
-					return nil, BodyError(err)
-				}
-				return nil, httpx.Invalid("file 后面不能再有字段：%s", hint)
-			}
-		default: // lead 里的别的字段
-			v, err := ReadText(part, name, lead[idx].max(), nil)
-			if err != nil {
-				return nil, err
-			}
-			values[name] = v
+			return nil, httpx.Invalid("file 后面不能再有字段：%s", fo.hint)
 		}
-		if name == "file" {
-			break
-		}
+		break
 	}
-	switch {
-	case next < len(lead):
-		return nil, httpx.Invalid("缺少字段 %s：%s", order[next], hint)
-	case next < len(order):
-		return nil, httpx.Invalid("缺少原图（file 字段）：%s", hint)
+	if err := fo.complete(); err != nil {
+		return nil, err
 	}
-	if clientSHA != "" && clientSHA != hex.EncodeToString(u.SHA256) {
-		return nil, httpx.NewError(http.StatusBadRequest, CodeChecksumMismatch,
-			"收到的文件和 content_sha256 对不上（传输中损坏或文件在上传时被改动），请重传")
-	}
-	// ParseUpload：另外拒绝导出 PDF 做不了的罕见编码（算术编码的 JPEG、JPEG 2000 压缩的 TIFF……），扫描员当场知道。
-	info, err := imagehdr.ParseUpload(u.tmp, u.Size, s.opts.MaxImagePixels)
-	if err != nil {
-		return nil, imageError(err)
-	}
-	u.Info = info
-	if u.Cover != nil {
-		if err := ValidateCover(u.Cover, info); err != nil {
-			return nil, err
-		}
+	if err := s.checkReceived(u, texts.clientSHA); err != nil {
+		return nil, err
 	}
 	ok = true
 	return u, nil
 }
 
-// ReceiveImage 收图像接口（internal/imaging，M19-4）请求里的图：part 是 multipart 里图的那个字段，规则同上传的原图——流式写进
+// fieldOrder 检查 multipart 的字段顺序：lead 的必填文本字段（按顺序各一次）→ content_sha256、cover（可选）→ file（必填，
+// 最后一个）。
+type fieldOrder struct {
+	order []string
+	lead  int
+	hint  string
+	next  int // order 里下一个允许的位置
+}
+
+func newFieldOrder(lead []TextField) *fieldOrder {
+	order := make([]string, 0, len(lead)+len(tailFields))
+	for _, f := range lead {
+		order = append(order, f.Name)
+	}
+	order = append(order, tailFields...)
+	return &fieldOrder{order: order, lead: len(lead),
+		hint: "字段应依次为 " + strings.Join(order[:len(lead)], "、") + "、content_sha256（可选）、cover（可选）、file，每个最多一次"}
+}
+
+// accept 收下一个字段 name，返回它在 order 里的位置；不认识、重复、顺序不对、跳过了必填的 lead 400。
+func (o *fieldOrder) accept(name string) (int, error) {
+	idx := slices.Index(o.order, name)
+	switch {
+	case idx < 0:
+		return 0, httpx.Invalid("不认识的字段 %q：%s", name, o.hint)
+	case idx < o.next:
+		return 0, httpx.Invalid("字段 %s 重复或顺序不对：%s", name, o.hint)
+	case idx > o.next && o.next < o.lead:
+		return 0, httpx.Invalid("缺少字段 %s：%s", o.order[o.next], o.hint)
+	}
+	o.next = idx + 1
+	return idx, nil
+}
+
+// complete：请求体读完时 lead 和 file 都要收到了。
+func (o *fieldOrder) complete() error {
+	switch {
+	case o.next < o.lead:
+		return httpx.Invalid("缺少字段 %s：%s", o.order[o.next], o.hint)
+	case o.next < len(o.order):
+		return httpx.Invalid("缺少原图（file 字段）：%s", o.hint)
+	}
+	return nil
+}
+
+// formTexts 收原图之前的字段：file_name、content_sha256、cover 进 u 和 clientSHA，lead 里别的进 values。
+type formTexts struct {
+	u         *Upload
+	values    map[string]string
+	clientSHA string
+}
+
+func (t *formTexts) read(part io.Reader, name string, max int) error {
+	switch name {
+	case "cover":
+		data, err := io.ReadAll(io.LimitReader(part, MaxCoverBytes+1))
+		if err != nil {
+			return BodyError(err)
+		}
+		if len(data) > MaxCoverBytes {
+			return coverError("超过 %s", HumanBytes(MaxCoverBytes))
+		}
+		t.u.Cover = data
+		return nil
+	}
+	v, err := ReadText(part, name, max, nil)
+	if err != nil {
+		return err
+	}
+	switch name {
+	case "file_name":
+		if err := names.ValidateFileName(v); err != nil {
+			return httpx.Invalid("%s", err.Error())
+		}
+		t.u.FileName = v
+	case "content_sha256":
+		if !shaPattern.MatchString(v) {
+			return httpx.Invalid("content_sha256 要是 64 位小写十六进制")
+		}
+		t.clientSHA = v
+	default: // lead 里的别的字段
+		t.values[name] = v
+	}
+	return nil
+}
+
+// checkReceived 收完之后的检查：客户端带的 sha256 要对得上、读原图的文件头、校验封面。
+func (s *Service) checkReceived(u *Upload, clientSHA string) error {
+	if clientSHA != "" && clientSHA != hex.EncodeToString(u.SHA256) {
+		return httpx.NewError(http.StatusBadRequest, CodeChecksumMismatch,
+			"收到的文件和 content_sha256 对不上（传输中损坏或文件在上传时被改动），请重传")
+	}
+	// ParseUpload：另外拒绝导出 PDF 做不了的罕见编码（算术编码的 JPEG、JPEG 2000 压缩的 TIFF……），扫描员当场知道。
+	info, err := imagehdr.ParseUpload(u.tmp, u.Size, s.opts.MaxImagePixels)
+	if err != nil {
+		return imageError(err)
+	}
+	u.Info = info
+	if u.Cover != nil {
+		return ValidateCover(u.Cover, info)
+	}
+	return nil
+}
+
+// ReceiveImage 收图像接口（internal/imaging）请求里的图：part 是 multipart 里图的那个字段，规则同上传的原图——流式写进
 // 上传的临时目录（TMP_DIR/uploads/upload-*.part，server 启动时清上次留下的）、超过 MAX_UPLOAD_BYTES 413、读文件头（同
 // ParseUpload，像素上限 MAX_IMAGE_PIXELS），错误分类同上传（格式不支持 415，坏图、多页、像素超限、罕见编码 400 invalid_image）。
 // 出错时临时文件已删除；成功时调用方用完 Close（出错也要删）。路由同上传要套 [Service.UploadBody]。
@@ -369,7 +418,7 @@ func BodyError(err error) error {
 	return httpx.Invalid("上传的请求体不完整或格式不对（%s）", strings.TrimPrefix(err.Error(), "multipart: "))
 }
 
-// imageError 把文件头的错误分类成接口的错误（M1-2 的须知）。
+// imageError 把文件头的错误分类成接口的错误。
 func imageError(err error) error {
 	switch {
 	case errors.Is(err, imagehdr.ErrUnsupported):
@@ -380,15 +429,6 @@ func imageError(err error) error {
 		return httpx.NewError(http.StatusBadRequest, CodeInvalidImage, err.Error())
 	}
 	return err
-}
-
-func indexOf(list []string, v string) int {
-	for i, s := range list {
-		if s == v {
-			return i
-		}
-	}
-	return -1
 }
 
 // UploadBody 是上传路由的中间件，套在访问控制外面（gate….WrappedBy(svc.UploadBody())）：

@@ -24,7 +24,7 @@ type Flow struct {
 	CreatedAt  time.Time       `json:"created_at"`
 	// UpdatedAt 是版本：PATCH 的 expected_updated_at 原样传回它（微秒精度）。
 	UpdatedAt time.Time `json:"updated_at"`
-	// FolderCount 是在用它自动处理的文件夹数（未删除的文件夹，M20-2）：只有列表里有。
+	// FolderCount 是在用它自动处理的文件夹数（未删除的文件夹）：只有列表里有。
 	FolderCount *int `json:"folder_count,omitempty"`
 }
 

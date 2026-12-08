@@ -25,8 +25,8 @@ import (
 // 文件夹），再查已归类。
 // 只改 folder_files（硬性规则 3）；文件的操作写 file_logs（detail 存当时的名字和文件夹路径）；提交后发 files.changed。
 
-// FolderFileUpdated 是 `PATCH /api/folder-files/{id}` 的响应。
-type FolderFileUpdated struct {
+// FileUpdated 是 `PATCH /api/folder-files/{id}` 的响应。
+type FileUpdated struct {
 	FolderFileID uuid.UUID `json:"folder_file_id"`
 	FileID       uuid.UUID `json:"file_id"`
 	FolderID     uuid.UUID `json:"folder_id"`
@@ -36,8 +36,8 @@ type FolderFileUpdated struct {
 	Renamed bool `json:"renamed"`
 }
 
-// FolderFileInput 是修改文件的输入；nil 表示不改。
-type FolderFileInput struct {
+// FileInput 是修改文件的输入；nil 表示不改。
+type FileInput struct {
 	FileName *string    `json:"file_name"`
 	FolderID *uuid.UUID `json:"folder_id"`
 }
@@ -68,15 +68,15 @@ func lockFolderFiles(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, ids []
 	return cur, nil
 }
 
-// UpdateFolderFile 改名（撞名 409 conflict）或移动到本项目的另一个文件夹（撞名自动改名，排到末尾）；同时改名和移动时新名字
+// UpdateFile 改名（撞名 409 conflict）或移动到本项目的另一个文件夹（撞名自动改名，排到末尾）；同时改名和移动时新名字
 // 在目标里撞名 409，日志先 rename 后 move。没有变化时不写库、不发事件。
-func (s *Service) UpdateFolderFile(ctx context.Context, userID, projectID, id uuid.UUID, in FolderFileInput) (*FolderFileUpdated, error) {
+func (s *Service) UpdateFile(ctx context.Context, userID, projectID, id uuid.UUID, in FileInput) (*FileUpdated, error) {
 	if in.FileName != nil {
 		if err := names.ValidateFileName(*in.FileName); err != nil {
 			return nil, httpx.Invalid("%s", err.Error())
 		}
 	}
-	var out *FolderFileUpdated
+	var out *FileUpdated
 	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
 			return err
@@ -89,7 +89,7 @@ func (s *Service) UpdateFolderFile(ctx context.Context, userID, projectID, id uu
 		if e == nil {
 			return errFileNotFound
 		}
-		out = &FolderFileUpdated{FolderFileID: e.ID, FileID: e.FileID, FolderID: e.FolderID, FileName: e.FileName, SortNo: e.SortNo}
+		out = &FileUpdated{FolderFileID: e.ID, FileID: e.FileID, FolderID: e.FolderID, FileName: e.FileName, SortNo: e.SortNo}
 		rename := in.FileName != nil && *in.FileName != e.FileName
 		move := in.FolderID != nil && *in.FolderID != e.FolderID
 		if !rename && !move {
@@ -178,8 +178,8 @@ func moveLog(projectID, userID uuid.UUID, e *folderFileRow, src, dest *folderRow
 	return file.Log{ProjectID: projectID, FileID: e.FileID, Action: file.ActionMove, OperatorID: userID, Detail: d}
 }
 
-// FolderFileCopied 是复制的响应（201）。
-type FolderFileCopied struct {
+// FileCopied 是复制的响应（201）。
+type FileCopied struct {
 	FolderFileID uuid.UUID `json:"folder_file_id"`
 	// FileID 是新文件的 file_id。
 	FileID     uuid.UUID `json:"file_id"`
@@ -190,10 +190,10 @@ type FolderFileCopied struct {
 	Renamed    bool      `json:"renamed"`
 }
 
-// CopyFolderFile 复制文件到 folderID（nil 表示原文件夹，只在本项目内）：新 file_id，v1 类型 copy，复用源文件当前快照的对象
+// CopyFile 复制文件到 folderID（nil 表示原文件夹，只在本项目内）：新 file_id，v1 类型 copy，复用源文件当前快照的对象
 // （不复制字节）；新文件待分配、自动改名、排末尾；只在新文件上记 copy 日志。源存储已停用 409 storage_unavailable。
-func (s *Service) CopyFolderFile(ctx context.Context, userID, projectID, id uuid.UUID, folderID *uuid.UUID) (*FolderFileCopied, error) {
-	var out *FolderFileCopied
+func (s *Service) CopyFile(ctx context.Context, userID, projectID, id uuid.UUID, folderID *uuid.UUID) (*FileCopied, error) {
+	var out *FileCopied
 	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
 			return err
@@ -235,7 +235,7 @@ func (s *Service) CopyFolderFile(ctx context.Context, userID, projectID, id uuid
 		if err := s.storage.LockForReuse(ctx, tx, src.StorageProfileID); err != nil {
 			return err
 		}
-		// 存储迁移（M7-2）改快照位置时拿同一把内容锁：锁内重读源快照，要么拿到迁移之后的位置，要么迁移等这次复制提交后
+		// 存储迁移改快照位置时拿同一把内容锁：锁内重读源快照，要么拿到迁移之后的位置，要么迁移等这次复制提交后
 		// 把新快照一起改掉，不会留下一个指向已经迁走的位置的新快照。重读到的存储变了（刚迁到可读写的目标存储）再查一次它
 		// 没有停用（FOR KEY SHARE，和插入快照时外键检查拿的锁一样，不挡别的事务）。
 		if err := project.LockContent(ctx, tx, projectID, src.ContentSHA256); err != nil {
@@ -272,7 +272,7 @@ func (s *Service) CopyFolderFile(ctx context.Context, userID, projectID, id uuid
 		if err != nil {
 			return err
 		}
-		out = &FolderFileCopied{FolderFileID: ffID, FileID: newFileID, SnapshotID: snapID, FolderID: dest.ID, FileName: slot.FileName,
+		out = &FileCopied{FolderFileID: ffID, FileID: newFileID, SnapshotID: snapID, FolderID: dest.ID, FileName: slot.FileName,
 			SortNo: slot.SortNo, Renamed: slot.Renamed}
 		ev.Add(events.FilesChanged(projectID, []uuid.UUID{dest.ID}, []uuid.UUID{newFileID}))
 		return nil
@@ -414,8 +414,8 @@ func (s *Service) DeleteFolderFiles(ctx context.Context, userID uuid.UUID, scope
 	return s.deleteFolderFiles(ctx, userID, scope.ProjectID, scope.IDs, true)
 }
 
-// FolderFileMoved 是批量移动的一项。
-type FolderFileMoved struct {
+// FileMoved 是批量移动的一项。
+type FileMoved struct {
 	FolderFileID uuid.UUID `json:"folder_file_id"`
 	FileID       uuid.UUID `json:"file_id"`
 	FolderID     uuid.UUID `json:"folder_id"`
@@ -428,14 +428,14 @@ type FolderFileMoved struct {
 
 // MoveResult 是批量移动的响应。
 type MoveResult struct {
-	Items []FolderFileMoved `json:"items"`
+	Items []FileMoved `json:"items"`
 }
 
-// MoveFolderFiles 批量移动到 folderID（≤ 500 个，一个事务）：按原文件夹 path_code、sort_no、名字依次排到目标末尾，
+// MoveFiles 批量移动到 folderID（≤ 500 个，一个事务）：按原文件夹 path_code、sort_no、名字依次排到目标末尾，
 // 撞名自动改名；目标不在这个项目或已删除 404。
-func (s *Service) MoveFolderFiles(ctx context.Context, userID uuid.UUID, scope *BulkScope, folderID uuid.UUID) (*MoveResult, error) {
+func (s *Service) MoveFiles(ctx context.Context, userID uuid.UUID, scope *BulkScope, folderID uuid.UUID) (*MoveResult, error) {
 	projectID := scope.ProjectID
-	out := &MoveResult{Items: []FolderFileMoved{}}
+	out := &MoveResult{Items: []FileMoved{}}
 	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
 			return err
@@ -494,7 +494,7 @@ func (s *Service) MoveFolderFiles(ctx context.Context, userID uuid.UUID, scope *
 		changedFolders := []uuid.UUID{dest.ID}
 		for _, e := range entries {
 			if e.FolderID == dest.ID {
-				out.Items = append(out.Items, FolderFileMoved{FolderFileID: e.ID, FileID: e.FileID, FolderID: e.FolderID,
+				out.Items = append(out.Items, FileMoved{FolderFileID: e.ID, FileID: e.FileID, FolderID: e.FolderID,
 					FileName: e.FileName, SortNo: e.SortNo})
 				continue
 			}
@@ -502,7 +502,7 @@ func (s *Service) MoveFolderFiles(ctx context.Context, userID uuid.UUID, scope *
 			renamed := name != e.FileName
 			moves = append(moves, fileMove{ID: e.ID, Name: name, SortNo: sortNo})
 			logs = append(logs, moveLog(projectID, userID, e, locked[e.FolderID], dest, paths, name, renamed))
-			out.Items = append(out.Items, FolderFileMoved{FolderFileID: e.ID, FileID: e.FileID, FolderID: dest.ID, FileName: name,
+			out.Items = append(out.Items, FileMoved{FolderFileID: e.ID, FileID: e.FileID, FolderID: dest.ID, FileName: name,
 				SortNo: sortNo, Moved: true, Renamed: renamed})
 			movedFiles = append(movedFiles, e.FileID)
 			changedFolders = append(changedFolders, e.FolderID)

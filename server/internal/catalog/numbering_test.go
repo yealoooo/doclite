@@ -1,9 +1,12 @@
 package catalog
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/google/uuid"
+
+	"doclite/server/internal/platform/names"
 )
 
 // TestAllocate：批量重算的分档先到先得——范围外的先占；① 有号不换 ② 有号要换 ③ 原来没号，档内按 id；结果确定。
@@ -60,8 +63,37 @@ func TestAllocate(t *testing.T) {
 	}
 	again := allocate(rev, map[string]uuid.UUID{"O": outsider})
 	for i := range got {
-		if !equalStr(got[i].New, again[i].New) {
+		if !names.SameOptional(got[i].New, again[i].New) {
 			t.Fatalf("结果不确定：%d", got[i].ID[15])
 		}
+	}
+}
+
+// renumberChanges：只写档号变了的；互换、轮换时旧号是别人新号的先置空；撞号留空的都算（原来就空的也算）。
+func TestRenumberChanges(t *testing.T) {
+	id := func(n byte) uuid.UUID { return uuid.UUID{15: n} }
+	p := func(s string) *string { return &s }
+	result := []assignment{
+		{ID: id(1), Current: p("A"), New: p("B"), Generated: "B"}, // 和 2 号互换
+		{ID: id(2), Current: p("B"), New: p("A"), Generated: "A"},
+		{ID: id(3), Current: p("C"), New: p("C"), Generated: "C"},             // 不变
+		{ID: id(4), Current: p("D"), New: nil, Generated: "A", Holder: id(2)}, // 撞号，变成空
+		{ID: id(5), Current: nil, New: nil, Generated: "B", Holder: id(1)},    // 原来就空、还是撞号
+		{ID: id(6), Current: p("E"), New: p("F"), Generated: "F"},             // 换成没人用过的号
+		{ID: id(7), Current: nil, New: nil, Generated: ""},                    // 缺级，不算撞号
+	}
+	changed, reused, conflicts := renumberChanges(result)
+	var changedIDs []uuid.UUID
+	for _, a := range changed {
+		changedIDs = append(changedIDs, a.ID)
+	}
+	if !slices.Equal(changedIDs, []uuid.UUID{id(1), id(2), id(4), id(6)}) {
+		t.Errorf("changed：%v", changedIDs)
+	}
+	if !slices.Equal(reused, []uuid.UUID{id(1), id(2)}) {
+		t.Errorf("reused：%v", reused)
+	}
+	if conflicts != 2 {
+		t.Errorf("conflicts：%d", conflicts)
 	}
 }

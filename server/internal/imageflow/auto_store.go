@@ -12,7 +12,7 @@ import (
 	"doclite/server/internal/platform/db"
 )
 
-// 文件夹自动处理（M20-2）的 SQL：folder_image_flows、image_flow_runs，建 background_jobs 的行（job_type image_flow）。
+// 文件夹自动处理的 SQL：folder_image_flows、image_flow_runs，建 background_jobs 的行（job_type image_flow）。
 //
 // 跨模块的只读查询：folders（路径编码、是否已删除）、projects（名字、是否已删除）、folder_files（页在哪、审核状态、是否已删除）、
 // file_snapshots（当前版本号、触发的那一版存在哪）。

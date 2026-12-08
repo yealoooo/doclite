@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"doclite/imaging/imagehdr"
-	"doclite/imaging/layout"
 	"doclite/server/internal/platform/semver"
 )
 
@@ -29,8 +28,6 @@ const (
 	DefaultMaxUploadBytes  = 512 << 20
 	DefaultMaxImagePixels  = imagehdr.DefaultMaxPixels
 	DefaultJobConcurrency  = 2
-	// DefaultLayoutModelPath 是版面模型文件的默认位置（相对运行目录，开发时是 server/；server/models/README.md）。
-	DefaultLayoutModelPath = "models/" + layout.ModelName + ".onnx"
 	DefaultImagingMemoryMB = 1536
 )
 
@@ -51,9 +48,9 @@ type Config struct {
 	// InitAdmin 是初始管理员（INIT_ADMIN_USERNAME、INIT_ADMIN_PASSWORD、INIT_ADMIN_DISPLAY_NAME）；
 	// 只在库里一个用户都没有时使用。两项都没设置时为 nil。含密码。
 	InitAdmin *InitAdmin
-	// MasterKey 是主密钥（MASTER_KEY，必填），加密存储配置的 secret_key（M1-3）。
+	// MasterKey 是主密钥（MASTER_KEY，必填），加密存储配置的 secret_key。
 	MasterKey MasterKey
-	// InitialStorage 是首次启动登记的默认存储（S3_*，M1-3 使用）。都没设置时为 nil。含密钥。
+	// InitialStorage 是首次启动登记的默认存储（S3_*）。都没设置时为 nil。含密钥。
 	InitialStorage *InitialStorage
 	// ClientVersions 是客户端版本检查（MIN_CLIENT_VERSION、CLIENT_LATEST_VERSION、CLIENT_DOWNLOAD_URL）。
 	ClientVersions ClientVersions
@@ -64,7 +61,7 @@ type Config struct {
 	// JobConcurrency 是后台任务同时最多执行几个（JOB_CONCURRENCY，0–16，默认 2；0 表示这个进程不执行后台任务，
 	// 也不做导出物的到期清理）。
 	JobConcurrency int
-	// Imaging 是图像接口（M19-2，docs/design-models-ocr.md 5.2；server/internal/imaging）的配置。
+	// Imaging 是图像接口（docs/design-models-ocr.md 5.2；server/internal/imaging）的配置。
 	Imaging Imaging
 }
 
@@ -73,7 +70,8 @@ type Imaging struct {
 	// RuntimeDir 是推理库（ONNX Runtime）解到的目录（RUNTIME_DIR，默认 TMP_DIR/runtime；启动时只清 TMP_DIR 下的 uploads/、
 	// exports/、migrate/，不动它）。
 	RuntimeDir string
-	// LayoutModelPath 是版面模型文件（LAYOUT_MODEL_PATH，默认 DefaultLayoutModelPath）。不在或不对时印章检测不可用，照常启动。
+	// LayoutModelPath 是版面模型文件（LAYOUT_MODEL_PATH）；没设时为空，由 app 换成默认位置（app.DefaultLayoutModelPath）。
+	// 不在或不对时印章检测不可用，照常启动。
 	LayoutModelPath string
 	// Concurrency 是同时处理几张图（IMAGING_CONCURRENCY，1–64，默认 CPU 核数的一半、至少 1），排不上的返回 503 busy。
 	Concurrency int
@@ -88,7 +86,7 @@ type InitAdmin struct {
 	DisplayName string
 }
 
-// InitialStorage 是 S3_* 的原文，取值是否合法在登记时（M1-3）检查。
+// InitialStorage 是 S3_* 的原文，取值是否合法在登记时检查。
 type InitialStorage struct {
 	Endpoint       string
 	PublicEndpoint string
@@ -211,14 +209,11 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 	return c, nil
 }
 
-// imaging 读图像接口的配置（M19-2）。
+// imaging 读图像接口的配置。
 func imaging(get func(string) string, tmpDir string) (Imaging, error) {
 	im := Imaging{RuntimeDir: get("RUNTIME_DIR"), LayoutModelPath: get("LAYOUT_MODEL_PATH")}
 	if im.RuntimeDir == "" {
 		im.RuntimeDir = filepath.Join(tmpDir, "runtime")
-	}
-	if im.LayoutModelPath == "" {
-		im.LayoutModelPath = DefaultLayoutModelPath
 	}
 	var err error
 	if im.Concurrency, err = intInRange("IMAGING_CONCURRENCY", get("IMAGING_CONCURRENCY"), max(1, runtime.NumCPU()/2), 1, 64); err != nil {

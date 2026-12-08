@@ -34,7 +34,7 @@ type FieldDef struct {
 	Default *string `json:"default"`
 }
 
-// ScanHint 是扫描参数建议（settings.scan_hint，M11-5）：没设的、不合格的项为 null。
+// ScanHint 是扫描参数建议（settings.scan_hint）：没设的、不合格的项为 null。
 type ScanHint struct {
 	ColorMode *string `json:"color_mode"`
 	DPI       *int    `json:"dpi"`

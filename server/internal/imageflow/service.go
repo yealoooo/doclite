@@ -1,5 +1,5 @@
-// Package imageflow 是处理流程（requirements 5.14"处理流程"，M20-1）：把图像处理里的一串操作组合起来、起个名字，
-// 成为操作栏上的按钮。全局一份（不分项目），表 image_flows（迁移 0010）。M20-2 加文件夹自动处理（表 folder_image_flows、
+// Package imageflow 是处理流程（requirements 5.14"处理流程"）：把图像处理里的一串操作组合起来、起个名字，
+// 成为操作栏上的按钮。全局一份（不分项目），表 image_flows（迁移 0010）。文件夹自动处理（表 folder_image_flows、
 // image_flow_runs，迁移 0011）：文件夹的设置和结果见 folders.go，上传、重扫时建任务和后台任务 image_flow 见 auto.go、run.go。
 //
 // 规则：
@@ -9,7 +9,7 @@
 //     photo_boxes、seal_boxes、deskew_by、带 boxes 的）；1～20 步，同一种只一步；存的是校验过的原样（不改写）；
 //   - 改要带 expected_updated_at（读到的 updated_at 原样传回），和现在的不一样 409 `conflict`；
 //   - 预置的（"清理背景"）能改、能不显示，不能删（409 `invalid_state`）；有文件夹在用的不能删（409 `invalid_state`，
-//     details.folders 列出项目和文件夹路径，M20-2）；删是软删除；
+//     details.folders 列出项目和文件夹路径）；删是软删除；
 //   - 增删改都写 audit_logs（target_type image_flow，project_id 为空），和改动在同一个事务里；没有实际变化时不写库、不审计。
 package imageflow
 
@@ -51,7 +51,7 @@ func NewService(pool *pgxpool.Pool, files *file.Service) *Service {
 
 var errNotFound = httpx.NotFound("处理流程")
 
-// List 是未删除的全部流程：预置的在前，其余按建的先后；每项带在用的文件夹数（folder_count，M20-2）。
+// List 是未删除的全部流程：预置的在前，其余按建的先后；每项带在用的文件夹数（folder_count）。
 func (s *Service) List(ctx context.Context) ([]Flow, error) {
 	return listFlows(ctx, s.pool)
 }
@@ -183,7 +183,7 @@ func (s *Service) Delete(ctx context.Context, operatorID, id uuid.UUID) error {
 		if f.IsPreset {
 			return httpx.InvalidState("预置的处理流程不能删除，可以改成不显示为按钮")
 		}
-		// 有文件夹在用（M20-2）：不能删，列出项目名和文件夹路径。设置文件夹时 FOR SHARE 锁着流程行，这里锁住之后再查。
+		// 有文件夹在用：不能删，列出项目名和文件夹路径。设置文件夹时 FOR SHARE 锁着流程行，这里锁住之后再查。
 		inUse, err := foldersUsing(ctx, tx, id)
 		if err != nil {
 			return err

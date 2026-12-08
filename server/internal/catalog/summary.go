@@ -53,8 +53,8 @@ func (c *ReviewCounts) add(reviewStatus string, n int) {
 	c.Total += n
 }
 
-// CatalogCounts 是按归档状态的文件数；cataloged = unlocked + locked。
-type CatalogCounts struct {
+// ArchiveCounts 是按归档状态的文件数；cataloged = unlocked + locked。
+type ArchiveCounts struct {
 	Uncataloged int `json:"uncataloged"`
 	Unlocked    int `json:"unlocked"`
 	Locked      int `json:"locked"`
@@ -86,7 +86,7 @@ type SummaryCounts struct {
 	// Total 是文件数（页数）。
 	Total   int           `json:"total"`
 	Review  ReviewCounts  `json:"review"`
-	Catalog CatalogCounts `json:"catalog"`
+	Catalog ArchiveCounts `json:"catalog"`
 	Items   ItemCounts    `json:"items"`
 }
 

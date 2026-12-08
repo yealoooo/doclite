@@ -131,7 +131,7 @@ func (s *Service) Review(ctx context.Context, userID, projectID, fileID uuid.UUI
 		if in.SnapshotID != nil && *in.SnapshotID != f.SnapshotID {
 			return httpx.Conflict("", "你看到的不是这个文件现在的版本（已经有 v"+strconv.Itoa(f.VersionNo)+"），请重新打开再审")
 		}
-		items, err := s.finish(ctx, tx, projectID, userID, []*fileState{f}, in.Result, reasons, comment, false)
+		items, err := s.finish(ctx, tx, projectID, userID, []*fileState{f}, verdict{Result: in.Result, Reasons: reasons, Comment: comment})
 		if err != nil {
 			return err
 		}
@@ -145,10 +145,17 @@ func (s *Service) Review(ctx context.Context, userID, projectID, fileID uuid.UUI
 	return out, nil
 }
 
-// finish 写审核结果：open 的那一行 done（结果、当前快照、原因、说明、reviewed_at），文件 → approved / rejected，
+// verdict 是审核的结论：Result 是 approved 或 rejected；驳回带原因（已校验、去重）；说明可选；Batch：批量通过（日志带 batch）。
+type verdict struct {
+	Result  string
+	Reasons []string
+	Comment *string
+	Batch   bool
+}
+
+// finish 写审核结论 v：open 的那一行 done（结果、当前快照、原因、说明、reviewed_at），文件 → approved / rejected，
 // 记 approve / reject。files 已锁。
-func (s *Service) finish(ctx context.Context, tx pgx.Tx, projectID, userID uuid.UUID, files []*fileState, result string,
-	reasons []string, comment *string, batch bool) ([]ReviewedFile, error) {
+func (s *Service) finish(ctx context.Context, tx pgx.Tx, projectID, userID uuid.UUID, files []*fileState, v verdict) ([]ReviewedFile, error) {
 	if err := s.withPaths(ctx, tx, files); err != nil {
 		return nil, err
 	}
@@ -164,25 +171,25 @@ func (s *Service) finish(ctx context.Context, tx pgx.Tx, projectID, userID uuid.
 	for i, f := range files {
 		d := withFile(f, map[string]any{"reviewer": reviewer})
 		action := file.ActionApprove
-		if result == resultRejected {
+		if v.Result == resultRejected {
 			action = file.ActionReject
-			d["reasons"] = reasons
-			d["comment"] = comment
-		} else if comment != nil {
-			d["comment"] = *comment
+			d["reasons"] = v.Reasons
+			d["comment"] = v.Comment
+		} else if v.Comment != nil {
+			d["comment"] = *v.Comment
 		}
-		if batch {
+		if v.Batch {
 			d["batch"] = true
 		}
 		logs[i] = file.Log{ProjectID: projectID, FileID: f.FileID, Action: action, OperatorID: userID, Detail: d}
-		out[i] = ReviewedFile{FileID: f.FileID, FolderID: f.FolderID, AssignmentID: f.Open.ID, Result: result,
-			ReviewStatus: result, SnapshotID: f.SnapshotID, VersionNo: f.VersionNo, ReviewRound: f.Round}
+		out[i] = ReviewedFile{FileID: f.FileID, FolderID: f.FolderID, AssignmentID: f.Open.ID, Result: v.Result,
+			ReviewStatus: v.Result, SnapshotID: f.SnapshotID, VersionNo: f.VersionNo, ReviewRound: f.Round}
 	}
 	// 分配行、文件的审核状态、日志一次往返写。
 	b := &pgx.Batch{}
 	var at time.Time
-	queueFinishReviews(b, rows, result, reasons, comment, &at)
-	s.folders.QueueReviewStatus(b, ids, result)
+	queueFinishReviews(b, rows, v, &at)
+	s.folders.QueueReviewStatus(b, ids, v.Result)
 	if err := file.QueueLogs(b, logs...); err != nil {
 		return nil, err
 	}
@@ -263,7 +270,7 @@ func (s *Service) ApproveMany(ctx context.Context, userID, projectID uuid.UUID, 
 					WithDetails(map[string]any{"ids": stale})
 			}
 		}
-		items, err := s.finish(ctx, tx, projectID, userID, locked.list, resultApproved, nil, nil, true)
+		items, err := s.finish(ctx, tx, projectID, userID, locked.list, verdict{Result: resultApproved, Batch: true})
 		if err != nil {
 			return err
 		}

@@ -12,7 +12,7 @@ import (
 )
 
 // TestMyProjects 是 GET /api/projects：admin 看到全部未删除项目；其他人看到个人授权和角色授权的；按编码排序。
-// 项目的增删改和授权接口在 M1-3，这里直接在库里造数据。
+// 这里直接在库里造项目的数据。
 func TestMyProjects(t *testing.T) {
 	t.Parallel()
 	env := NewEnv(t)
@@ -309,7 +309,7 @@ func TestProjectSettings(t *testing.T) {
 	if e := errOf(res.ExpectError(400, "invalid_input")); !strings.HasPrefix(e.Message, "settings 不对：") || !strings.Contains(e.Message, "item_fields[0].key") {
 		t.Errorf("settings 的错误：%s", e.Message)
 	}
-	// 扫描参数建议（M11-5）：三项都可以不填；`GET /api/projects` 带上它，没设的项为 null。
+	// 扫描参数建议：三项都可以不填；`GET /api/projects` 带上它，没设的项为 null。
 	scanHint := func() map[string]any {
 		var list []struct {
 			ID       uuid.UUID      `json:"id"`

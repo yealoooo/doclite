@@ -109,8 +109,8 @@ func (s *Service) ProjectOfFolderFile(ctx context.Context, id uuid.UUID) (uuid.U
 	return e.ProjectID, nil
 }
 
-// FolderItem 是 `GET /api/folders/{id}` 等的响应：文件夹本身和祖先链（面包屑）。
-type FolderItem struct {
+// Item 是 `GET /api/folders/{id}` 等的响应：文件夹本身和祖先链（面包屑）。
+type Item struct {
 	ID         uuid.UUID  `json:"id"`
 	ProjectID  uuid.UUID  `json:"project_id"`
 	ParentID   *uuid.UUID `json:"parent_id"`
@@ -126,7 +126,7 @@ type FolderItem struct {
 }
 
 // readItem 在 q 上读未删除的文件夹和祖先链；不存在或已删除 404。
-func readItem(ctx context.Context, q db.Querier, id uuid.UUID) (*FolderItem, error) {
+func readItem(ctx context.Context, q db.Querier, id uuid.UUID) (*Item, error) {
 	f, err := getFolder(ctx, q, id)
 	if err != nil {
 		return nil, err
@@ -142,13 +142,13 @@ func readItem(ctx context.Context, q db.Querier, id uuid.UUID) (*FolderItem, err
 	if err != nil {
 		return nil, err
 	}
-	return &FolderItem{ID: f.ID, ProjectID: f.ProjectID, ParentID: f.ParentID, FolderName: f.FolderName, Remark: f.Remark,
+	return &Item{ID: f.ID, ProjectID: f.ProjectID, ParentID: f.ParentID, FolderName: f.FolderName, Remark: f.Remark,
 		PathCode: f.PathCode, CreatedAt: f.CreatedAt, UpdatedAt: f.UpdatedAt, Ancestors: as, Archive: arch[id]}, nil
 }
 
 // Get 读文件夹和祖先链。
-func (s *Service) Get(ctx context.Context, id uuid.UUID) (*FolderItem, error) {
-	var out *FolderItem
+func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Item, error) {
+	var out *Item
 	err := db.ReadTx(ctx, s.pool, func(tx pgx.Tx) error {
 		var err error
 		out, err = readItem(ctx, tx, id)
@@ -218,7 +218,7 @@ type CreateInput struct {
 }
 
 // Create 新建子文件夹。检查顺序：上级文件夹不存在 404 → 项目授权 403 → 名称、备注 400 → 同名 409 / 编号用完 409 tree_full。
-func (s *Service) Create(ctx context.Context, userID uuid.UUID, in CreateInput) (*FolderItem, bool, error) {
+func (s *Service) Create(ctx context.Context, userID uuid.UUID, in CreateInput) (*Item, bool, error) {
 	if in.IfExists != "" && in.IfExists != "return" {
 		return nil, false, httpx.Invalid(`if_exists 只能是 "return"`)
 	}
@@ -239,7 +239,7 @@ func (s *Service) Create(ctx context.Context, userID uuid.UUID, in CreateInput) 
 	if err != nil {
 		return nil, false, httpx.Invalid("%s", err)
 	}
-	var out *FolderItem
+	var out *Item
 	created := false
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		if err := project.LockFileTree(ctx, tx, pid, false); err != nil {
@@ -315,7 +315,7 @@ type UpdateInput struct {
 }
 
 // Update 改名、改备注、移动（项目 projectID 的授权已经查过）。没有变化时不写审计、不发事件。
-func (s *Service) Update(ctx context.Context, userID, projectID, id uuid.UUID, in UpdateInput) (*FolderItem, error) {
+func (s *Service) Update(ctx context.Context, userID, projectID, id uuid.UUID, in UpdateInput) (*Item, error) {
 	if in.FolderName != nil {
 		if err := validFolderName(*in.FolderName); err != nil {
 			return nil, err
@@ -328,132 +328,34 @@ func (s *Service) Update(ctx context.Context, userID, projectID, id uuid.UUID, i
 			return nil, httpx.Invalid("%s", err)
 		}
 	}
-	var out *FolderItem
+	var out *Item
 	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		// 移动文件夹拿文件树排他锁（子树换编码，requirements 3.6），改名、改备注拿共享锁。
-		if err := project.LockFileTree(ctx, tx, projectID, in.ParentID != nil); err != nil {
-			return err
-		}
-		cur, err := getFolder(ctx, tx, id)
+		f, locked, err := lockForUpdate(ctx, tx, projectID, id, in.ParentID)
 		if err != nil {
 			return err
 		}
-		if cur == nil || cur.Deleted || cur.ProjectID != projectID {
-			return errFolderNotFound
-		}
-		lockIDs := []uuid.UUID{id}
-		if cur.ParentID != nil {
-			lockIDs = append(lockIDs, *cur.ParentID)
-		}
-		if in.ParentID != nil {
-			lockIDs = append(lockIDs, *in.ParentID)
-		}
-		locked, err := lockFolders(ctx, tx, lockIDs...)
-		if err != nil {
-			return err
-		}
-		f := locked[id]
-		if f == nil || f.Deleted {
-			return errFolderNotFound
-		}
-		isRoot := f.ParentID == nil
-		newName := f.FolderName
-		if in.FolderName != nil {
-			newName = *in.FolderName
-		}
-		rename := newName != f.FolderName
-		remarkChange := in.Remark != nil && !names.SameOptional(remark, f.Remark)
-		move := in.ParentID != nil && (isRoot || *in.ParentID != *f.ParentID)
-		if isRoot && (rename || move) {
+		ch := planFolderUpdate(f, in, remark)
+		if f.ParentID == nil && (ch.rename || ch.move) {
 			return rootLocked()
 		}
 		var target *folderRow
-		if move {
+		if ch.move {
 			target = locked[*in.ParentID]
-			if target == nil || target.Deleted || target.ProjectID != projectID {
-				return errTargetNotFound
-			}
-			if pathcode.InSubtree(target.PathCode, f.PathCode) {
-				return httpx.Conflict(httpx.CodeTreeCycle, "不能把文件夹移到它自己或它下面的子文件夹里")
-			}
 		}
-		if rename || move {
-			what := "改名"
-			if move {
-				what = "移动"
-			}
-			if err := catalog.SealedCheck(ctx, tx, what, id); err != nil {
-				return err
-			}
+		if err := checkFolderUpdate(ctx, tx, projectID, f, ch, target); err != nil {
+			return err
 		}
-		if move {
-			if err := catalog.SealedCheck(ctx, tx, "把文件夹移进去", target.ID); err != nil {
-				return err
-			}
-		}
-		if !rename && !remarkChange && !move {
+		if !ch.any() {
 			out, err = readItem(ctx, tx, id)
 			return err
 		}
-		destParent := f.ParentID
-		if move {
-			destParent = &target.ID
-		}
-		if rename || move {
-			sib, err := siblingNamed(ctx, tx, *destParent, newName, f.ID)
-			if err != nil {
-				return err
-			}
-			if sib != nil {
-				return nameConflict(newName)
-			}
-		}
-		oldPath, err := file.FolderPath(ctx, tx, id)
+		oldParent := f.ParentID
+		before, after, err := applyFolderUpdate(ctx, tx, projectID, f, ch, target)
 		if err != nil {
 			return err
 		}
-		before, after := map[string]any{}, map[string]any{}
-		oldParent, oldCode := f.ParentID, f.PathCode
-		sortNo := 0
-		if move {
-			ppath, n, err := allocateChild(ctx, tx, target.ID)
-			if err != nil {
-				return err
-			}
-			code, err := childPath(ppath, n)
-			if err != nil {
-				return err
-			}
-			if err := rebaseSubtree(ctx, tx, projectID, f.PathCode, code); err != nil {
-				return err
-			}
-			f.ParentID, f.PathCode, sortNo = &target.ID, code, n
-			before["parent_id"], after["parent_id"] = oldParent, target.ID
-			before["path_code"], after["path_code"] = oldCode, code
-		}
-		if rename {
-			before["folder_name"], after["folder_name"] = f.FolderName, newName
-			f.FolderName = newName
-		}
-		if remarkChange {
-			before["remark"], after["remark"] = f.Remark, remark
-			f.Remark = remark
-		}
-		if err := updateFolder(ctx, tx, f, sortNo); err != nil {
-			if db.UniqueViolation(err, "ux_folders_name") {
-				return nameConflict(newName)
-			}
-			return err
-		}
-		if rename || move {
-			newPath, err := file.FolderPath(ctx, tx, id)
-			if err != nil {
-				return err
-			}
-			before["folder_path"], after["folder_path"] = oldPath, newPath
-		}
 		action := "update"
-		if move {
+		if ch.move {
 			action = "move"
 		}
 		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &projectID, OperatorID: audit.Operator(userID),
@@ -465,7 +367,7 @@ func (s *Service) Update(ctx context.Context, userID, projectID, id uuid.UUID, i
 		if oldParent != nil {
 			changed = append(changed, *oldParent)
 		}
-		if move {
+		if ch.move {
 			changed = append(changed, target.ID)
 		}
 		ev.Add(events.FoldersChanged(projectID, changed...))
@@ -476,6 +378,147 @@ func (s *Service) Update(ctx context.Context, userID, projectID, id uuid.UUID, i
 		return nil, err
 	}
 	return out, nil
+}
+
+// lockForUpdate 拿文件树锁（移动拿排他锁：子树换编码，requirements 3.6；改名、改备注拿共享锁），再锁文件夹、它的上级和
+// 要移去的文件夹的行。返回锁住的文件夹和全部锁住的行。
+func lockForUpdate(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, newParent *uuid.UUID) (*folderRow,
+	map[uuid.UUID]*folderRow, error) {
+	if err := project.LockFileTree(ctx, tx, projectID, newParent != nil); err != nil {
+		return nil, nil, err
+	}
+	cur, err := getFolder(ctx, tx, id)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cur == nil || cur.Deleted || cur.ProjectID != projectID {
+		return nil, nil, errFolderNotFound
+	}
+	lockIDs := []uuid.UUID{id}
+	if cur.ParentID != nil {
+		lockIDs = append(lockIDs, *cur.ParentID)
+	}
+	if newParent != nil {
+		lockIDs = append(lockIDs, *newParent)
+	}
+	locked, err := lockFolders(ctx, tx, lockIDs...)
+	if err != nil {
+		return nil, nil, err
+	}
+	f := locked[id]
+	if f == nil || f.Deleted {
+		return nil, nil, errFolderNotFound
+	}
+	return f, locked, nil
+}
+
+// folderChange 是修改文件夹实际要变的：新名字、新备注，改没改名、备注，移不移动（移到现在的上级不算）。
+type folderChange struct {
+	name                       string
+	remark                     *string
+	rename, remarkChange, move bool
+}
+
+func (c folderChange) any() bool { return c.rename || c.remarkChange || c.move }
+
+// planFolderUpdate 按锁住的文件夹 f 算要变的（remark 是规整后的备注）。
+func planFolderUpdate(f *folderRow, in UpdateInput, remark *string) folderChange {
+	c := folderChange{name: f.FolderName, remark: remark}
+	if in.FolderName != nil {
+		c.name = *in.FolderName
+	}
+	c.rename = c.name != f.FolderName
+	c.remarkChange = in.Remark != nil && !names.SameOptional(remark, f.Remark)
+	c.move = in.ParentID != nil && (f.ParentID == nil || *in.ParentID != *f.ParentID)
+	return c
+}
+
+// checkFolderUpdate 在锁内检查：移去的文件夹要在这个项目里、不能是自己或下级（409 tree_cycle）；改名、移动时文件夹不能
+// 封存，移进去的文件夹也不能封存（409 folder_archived）；新的上级下不能有同名的（409）。target 不移动时为 nil。
+func checkFolderUpdate(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, f *folderRow, ch folderChange, target *folderRow) error {
+	if ch.move {
+		if target == nil || target.Deleted || target.ProjectID != projectID {
+			return errTargetNotFound
+		}
+		if pathcode.InSubtree(target.PathCode, f.PathCode) {
+			return httpx.Conflict(httpx.CodeTreeCycle, "不能把文件夹移到它自己或它下面的子文件夹里")
+		}
+	}
+	if !ch.rename && !ch.move {
+		return nil
+	}
+	what := "改名"
+	if ch.move {
+		what = "移动"
+	}
+	if err := catalog.SealedCheck(ctx, tx, what, f.ID); err != nil {
+		return err
+	}
+	destParent := f.ParentID
+	if ch.move {
+		if err := catalog.SealedCheck(ctx, tx, "把文件夹移进去", target.ID); err != nil {
+			return err
+		}
+		destParent = &target.ID
+	}
+	sib, err := siblingNamed(ctx, tx, *destParent, ch.name, f.ID)
+	if err != nil {
+		return err
+	}
+	if sib != nil {
+		return nameConflict(ch.name)
+	}
+	return nil
+}
+
+// applyFolderUpdate 写文件夹行（移动时在 target 下分配编码、整棵子树换过去），返回审计的改前、改后（只有变了的项；改名、
+// 移动另带层级路径）。f 改成改后的值。
+func applyFolderUpdate(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, f *folderRow, ch folderChange,
+	target *folderRow) (before, after map[string]any, err error) {
+	oldPath, err := file.FolderPath(ctx, tx, f.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	before, after = map[string]any{}, map[string]any{}
+	sortNo := 0
+	if ch.move {
+		ppath, n, err := allocateChild(ctx, tx, target.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		code, err := childPath(ppath, n)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := rebaseSubtree(ctx, tx, projectID, f.PathCode, code); err != nil {
+			return nil, nil, err
+		}
+		before["parent_id"], after["parent_id"] = f.ParentID, target.ID
+		before["path_code"], after["path_code"] = f.PathCode, code
+		f.ParentID, f.PathCode, sortNo = &target.ID, code, n
+	}
+	if ch.rename {
+		before["folder_name"], after["folder_name"] = f.FolderName, ch.name
+		f.FolderName = ch.name
+	}
+	if ch.remarkChange {
+		before["remark"], after["remark"] = f.Remark, ch.remark
+		f.Remark = ch.remark
+	}
+	if err := updateFolder(ctx, tx, f, sortNo); err != nil {
+		if db.UniqueViolation(err, "ux_folders_name") {
+			return nil, nil, nameConflict(ch.name)
+		}
+		return nil, nil, err
+	}
+	if ch.rename || ch.move {
+		newPath, err := file.FolderPath(ctx, tx, f.ID)
+		if err != nil {
+			return nil, nil, err
+		}
+		before["folder_path"], after["folder_path"] = oldPath, newPath
+	}
+	return before, after, nil
 }
 
 // MaxDeleteFiles 是删除文件夹时子树里最多的文件数（未删除的）：删子树要拿文件树排他锁，整个项目的上传、审核都要等它，
@@ -503,45 +546,9 @@ func (s *Service) Delete(ctx context.Context, userID, projectID, id uuid.UUID) e
 		}
 	}
 	return s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockFileTree(ctx, tx, projectID, true); err != nil {
-			return err
-		}
-		f, err := getFolder(ctx, tx, id)
+		f, err := lockForDelete(ctx, tx, projectID, id)
 		if err != nil {
 			return err
-		}
-		if f == nil || f.Deleted || f.ProjectID != projectID {
-			return errFolderNotFound
-		}
-		if f.ParentID == nil {
-			return rootLocked()
-		}
-		// 文件树排他锁挡住了归档、重新归档（它们拿共享锁），不用再锁文件夹行。
-		if err := catalog.SealedCheck(ctx, tx, "删除", id); err != nil {
-			return err
-		}
-		// 先按 id 升序锁住子树里文件的 files 行，再检查已归类（撤销归档锁同一行，并发也不漏）。
-		fileIDs, err := subtreeLiveFileIDs(ctx, tx, projectID, f.PathCode)
-		if err != nil {
-			return err
-		}
-		if len(fileIDs) > MaxDeleteFiles {
-			return tooManyToDelete()
-		}
-		if err := file.LockFiles(ctx, tx, fileIDs); err != nil {
-			return err
-		}
-		cataloged, err := catalogedAmong(ctx, tx, fileIDs)
-		if err != nil {
-			return err
-		}
-		if len(cataloged) > 0 {
-			example, err := fileNameOf(ctx, tx, cataloged[0])
-			if err != nil {
-				return err
-			}
-			return httpx.Conflict(httpx.CodeFileCataloged, "文件夹里有 "+strconv.Itoa(len(cataloged))+" 个已归类的文件（例如「"+example+
-				"」），不能删除")
 		}
 		folderIDs, err := subtreeLiveFolderIDs(ctx, tx, projectID, f.PathCode)
 		if err != nil {
@@ -587,4 +594,48 @@ func (s *Service) Delete(ctx context.Context, userID, projectID, id uuid.UUID) e
 		}
 		return nil
 	})
+}
+
+// lockForDelete 拿文件树排他锁、检查文件夹能不能删：不是根、没封存（文件树排他锁挡住了归档、重新归档，它们拿共享锁，不用
+// 再锁文件夹行）；再按 id 升序锁住子树里文件的 files 行，之后检查已归类（撤销归档锁同一行，并发也不漏）。
+func lockForDelete(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID) (*folderRow, error) {
+	if err := project.LockFileTree(ctx, tx, projectID, true); err != nil {
+		return nil, err
+	}
+	f, err := getFolder(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if f == nil || f.Deleted || f.ProjectID != projectID {
+		return nil, errFolderNotFound
+	}
+	if f.ParentID == nil {
+		return nil, rootLocked()
+	}
+	if err := catalog.SealedCheck(ctx, tx, "删除", id); err != nil {
+		return nil, err
+	}
+	fileIDs, err := subtreeLiveFileIDs(ctx, tx, projectID, f.PathCode)
+	if err != nil {
+		return nil, err
+	}
+	if len(fileIDs) > MaxDeleteFiles {
+		return nil, tooManyToDelete()
+	}
+	if err := file.LockFiles(ctx, tx, fileIDs); err != nil {
+		return nil, err
+	}
+	cataloged, err := catalogedAmong(ctx, tx, fileIDs)
+	if err != nil {
+		return nil, err
+	}
+	if len(cataloged) > 0 {
+		example, err := fileNameOf(ctx, tx, cataloged[0])
+		if err != nil {
+			return nil, err
+		}
+		return nil, httpx.Conflict(httpx.CodeFileCataloged, "文件夹里有 "+strconv.Itoa(len(cataloged))+" 个已归类的文件（例如「"+example+
+			"」），不能删除")
+	}
+	return f, nil
 }

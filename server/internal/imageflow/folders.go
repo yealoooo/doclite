@@ -11,7 +11,7 @@ import (
 	"doclite/server/internal/platform/db"
 )
 
-// 文件夹自动处理的设置和结果（requirements 5.14"文件夹自动处理"，M20-2）：
+// 文件夹自动处理的设置和结果（requirements 5.14"文件夹自动处理"）：
 //   - 表 folder_image_flows：有行 = 自己设了（image_flow_id 为空 = 明确不自动处理）；没有行 = 跟上级；根文件夹没有行 = 不自动处理。
 //     生效的 = 自己或最近的有行的上级（按 path_code 的前缀）。改设置只影响之后上传、重扫的页；写 audit_logs（target_type folder，
 //     action image_flow），没有实际变化时不写库、不审计；

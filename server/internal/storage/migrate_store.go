@@ -276,7 +276,7 @@ func countAt(ctx context.Context, q db.Querier, profileID uuid.UUID, key string)
 // 的项目；detail 带 job_id、file_id、version_no、文件现在的名字，和改前改后的存储（id、名字）、key、封面 key）。
 // 这里直接写 audit_logs、不走 audit.Write：一个对象可能被成千上万个快照共用，一条集合 INSERT 带着项目和文件名一起写，
 // 逐条调 audit.Write 要先把每个快照的项目、文件名查回来再一条条插。
-func auditMoved(ctx context.Context, tx pgx.Tx, jobID uuid.UUID, operator *uuid.UUID, src, dst *row, key, newKey string,
+func auditMoved(ctx context.Context, tx pgx.Tx, jobID uuid.UUID, operator *uuid.UUID, src, dst *row, mv objectMove,
 	moved []movedSnapshot) error {
 	ids := make([]uuid.UUID, len(moved))
 	fids := make([]uuid.UUID, len(moved))
@@ -295,7 +295,7 @@ SELECT ff.project_id, $1, 'file_snapshot', t.id, 'storage_migrate', jsonb_build_
     'cover_key', t.new_cover))
 FROM unnest($9::uuid[], $10::uuid[], $11::int[], $12::text[], $13::text[]) WITH ORDINALITY AS t(id, file_id, version_no, old_cover, new_cover, i)
 LEFT JOIN folder_files ff ON ff.file_id = t.file_id
-ORDER BY t.i`, operator, jobID.String(), src.ID.String(), src.ProfileName, key, dst.ID.String(), dst.ProfileName, newKey,
+ORDER BY t.i`, operator, jobID.String(), src.ID.String(), src.ProfileName, mv.key, dst.ID.String(), dst.ProfileName, mv.newKey,
 		ids, fids, vers, olds, news)
 	return err
 }

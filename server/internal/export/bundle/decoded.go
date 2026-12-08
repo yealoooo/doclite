@@ -16,7 +16,7 @@ import (
 	"doclite/imaging/imagehdr"
 )
 
-// BMP、GIF、WebP（M11-7，用户 2026-10-26）：PDF 都不能原样放，一律转换：整张解码（golang.org/x/image/bmp、标准库
+// BMP、GIF、WebP（用户 2026-10-26）：PDF 都不能原样放，一律转换：整张解码（golang.org/x/image/bmp、标准库
 // image/gif、golang.org/x/image/webp，都是纯 Go），按 Flate 写进 PDF。像素不变：调色板仍是索引（Indexed，位深按
 // 调色板的项数取 1、2、4、8），24、32 位和 WebP 是 8 位 RGB（有损 WebP 解出来的 YCbCr 按标准公式转成 RGB）；
 // 有透明度时和 PNG 一样另写一个 SMask（8 位）。

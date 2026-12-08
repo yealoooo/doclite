@@ -228,17 +228,7 @@ func (s *Service) LockItems(ctx context.Context, operatorID, projectID uuid.UUID
 		if err != nil {
 			return err
 		}
-		found := map[uuid.UUID]bool{}
-		for _, r := range rows {
-			found[r.ID] = true
-		}
-		var missing []uuid.UUID
-		for _, id := range ids {
-			if !found[id] && !slices.Contains(missing, id) {
-				missing = append(missing, id)
-			}
-		}
-		if len(missing) > 0 {
+		if missing := missingItems(ids, rows); len(missing) > 0 {
 			return httpx.NotFoundIDs(fmt.Sprintf("有 %d 个条目不存在或已删除", len(missing)), missing)
 		}
 		var todo []*itemRow
@@ -260,32 +250,8 @@ func (s *Service) LockItems(ctx context.Context, operatorID, projectID uuid.UUID
 		if err != nil {
 			return err
 		}
-		counts := map[string]int{}
-		var failed []uuid.UUID
-		example := ""
-		for _, r := range todo {
-			kind, msg, err := lockBlocker(ctx, tx, st, r, stats[r.ID], example == "")
-			if err != nil {
-				return err
-			}
-			if kind == "" {
-				continue
-			}
-			counts[kind]++
-			failed = append(failed, r.ID)
-			if example == "" {
-				example = fmt.Sprintf("；例如第 %d 件（%s）：%s", r.ItemNo, titleOrPlaceholder(r.Title), msg)
-			}
-		}
-		if len(failed) > 0 {
-			var parts []string
-			for _, k := range blockOrder {
-				if counts[k] > 0 {
-					parts = append(parts, fmt.Sprintf("%d 个%s", counts[k], k))
-				}
-			}
-			return httpx.InvalidState(fmt.Sprintf("有 %d 个条目不能锁定（%s），这次一个都没有锁定%s",
-				len(failed), strings.Join(parts, "，"), example)).WithDetails(map[string]any{"ids": failed})
+		if err := checkLockable(ctx, tx, st, todo, stats); err != nil {
+			return err
 		}
 		if err := setItemsStatus(ctx, tx, todoIDs, statusLocked, operatorID); err != nil {
 			return err
@@ -311,6 +277,58 @@ func (s *Service) LockItems(ctx context.Context, operatorID, projectID uuid.UUID
 		return nil, err
 	}
 	return out, nil
+}
+
+// missingItems 是 ids 里不在 rows（锁住的未删除条目）里的，按 ids 的顺序去重。
+func missingItems(ids []uuid.UUID, rows []*itemRow) []uuid.UUID {
+	found := map[uuid.UUID]bool{}
+	for _, r := range rows {
+		found[r.ID] = true
+	}
+	var missing []uuid.UUID
+	for _, id := range ids {
+		if !found[id] && !slices.Contains(missing, id) {
+			missing = append(missing, id)
+		}
+	}
+	return missing
+}
+
+// checkLockable：todo 里有一个不能锁定就整批 409 invalid_state（按原因数个数，举第一个的例子；details.ids 是不能锁定的）。
+func checkLockable(ctx context.Context, tx pgx.Tx, st *settings, todo []*itemRow, stats map[uuid.UUID]pageStats) error {
+	counts := map[string]int{}
+	var failed []uuid.UUID
+	example := ""
+	for _, r := range todo {
+		kind, msg, err := lockBlocker(ctx, tx, st, r, stats[r.ID], example == "")
+		if err != nil {
+			return err
+		}
+		if kind == "" {
+			continue
+		}
+		counts[kind]++
+		failed = append(failed, r.ID)
+		if example == "" {
+			example = fmt.Sprintf("；例如第 %d 件（%s）：%s", r.ItemNo, titleOrPlaceholder(r.Title), msg)
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return httpx.InvalidState(fmt.Sprintf("有 %d 个条目不能锁定（%s），这次一个都没有锁定%s",
+		len(failed), blockedSummary(counts), example)).WithDetails(map[string]any{"ids": failed})
+}
+
+// blockedSummary 按 blockOrder 列出各种原因的个数（"2 个没有页，1 个没有档号"）。
+func blockedSummary(counts map[string]int) string {
+	var parts []string
+	for _, k := range blockOrder {
+		if counts[k] > 0 {
+			parts = append(parts, fmt.Sprintf("%d 个%s", counts[k], k))
+		}
+	}
+	return strings.Join(parts, "，")
 }
 
 // RenumberResult 是按新模板重新生成档号的结果。
@@ -346,8 +364,8 @@ func (s *Service) Renumber(ctx context.Context, operatorID, projectID uuid.UUID,
 		if cat == nil {
 			return errCategoryNotFound
 		}
-		rr, err := renumberSubtree(ctx, tx, projectID, operatorID, cat.PathCode, st,
-			map[string]any{"category_id": cat.ID, "changes": []string{"template"}}, "重新生成档号")
+		rr, err := renumberSubtree(ctx, tx, renumberScope{ProjectID: projectID, OperatorID: operatorID, Path: cat.PathCode,
+			Settings: st, Cause: map[string]any{"category_id": cat.ID, "changes": []string{"template"}}, What: "重新生成档号"})
 		if err != nil {
 			return err
 		}

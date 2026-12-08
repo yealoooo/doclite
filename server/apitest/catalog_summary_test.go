@@ -6,7 +6,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 项目看板（M4-2，requirements 5.10；2026-10-19 简化：按件算归档、锁定、导出）。
+// 项目看板（requirements 5.10；2026-10-19 简化：按件算归档、锁定、导出）。
 
 type reviewCounts struct {
 	Unassigned int `json:"unassigned"`

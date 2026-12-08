@@ -1,7 +1,9 @@
 package app
 
 import (
+	"cmp"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -10,6 +12,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"doclite/imaging/layout"
 	"doclite/server/internal/config"
 	"doclite/server/internal/file"
 	"doclite/server/internal/imaging"
@@ -21,6 +26,9 @@ import (
 
 const shutdownTimeout = 15 * time.Second
 
+// DefaultLayoutModelPath 是没设 LAYOUT_MODEL_PATH 时版面模型文件的位置（相对运行目录，开发时是 server/；server/models/README.md）。
+const DefaultLayoutModelPath = "models/" + layout.ModelName + ".onnx"
+
 // jobsStopTimeout：退出时最多等多久让执行中的导出停下、放回队列（docker stop 默认 10 秒后强制结束）。
 const jobsStopTimeout = 8 * time.Second
 
@@ -31,10 +39,11 @@ const jobsStopTimeout = 8 * time.Second
 func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	log.Info("doclite server 启动", "version", Version, "listen", cfg.ListenAddr,
 		"master_key_id", cfg.MasterKey.KeyID(), "session_ttl", cfg.SessionTTL.String())
-	log.Info("图像接口的配置", "runtime_dir", cfg.Imaging.RuntimeDir, "layout_model", cfg.Imaging.LayoutModelPath,
+	layoutModel := cmp.Or(cfg.Imaging.LayoutModelPath, DefaultLayoutModelPath)
+	log.Info("图像接口的配置", "runtime_dir", cfg.Imaging.RuntimeDir, "layout_model", layoutModel,
 		"concurrency", cfg.Imaging.Concurrency, "memory_mb", cfg.Imaging.MemoryBytes>>20)
 
-	// 编进程序的许可证公钥（M7-1）：值不对时不启动；没有时是开发构建，不检查许可证。
+	// 编进程序的许可证公钥：值不对时不启动；没有时是开发构建，不检查许可证。
 	licenseKey, err := license.BuiltinPublicKey()
 	if err != nil {
 		return err
@@ -48,32 +57,11 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer pool.Close()
-
 	if _, err := db.Migrate(ctx, pool, migrations.FS, log); err != nil {
 		return err
 	}
-
-	a, err := New(pool, Options{
-		SessionTTL:     cfg.SessionTTL,
-		CookieSecure:   cfg.CookieSecure,
-		ClientVersions: cfg.ClientVersions,
-		MasterKey:      cfg.MasterKey,
-		Upload:         file.Options{TmpDir: cfg.TmpDir, MaxUploadBytes: cfg.MaxUploadBytes, MaxImagePixels: cfg.MaxImagePixels},
-		Jobs:           jobs.Options{Concurrency: cfg.JobConcurrency},
-		License:        license.Options{PublicKey: licenseKey},
-		Imaging: imaging.Options{RuntimeDir: cfg.Imaging.RuntimeDir, LayoutModel: cfg.Imaging.LayoutModelPath,
-			Concurrency: cfg.Imaging.Concurrency, MemoryBytes: cfg.Imaging.MemoryBytes, MaxPixels: cfg.MaxImagePixels},
-	}, log)
+	a, err := prepare(ctx, pool, cfg, layoutModel, licenseKey, log)
 	if err != nil {
-		return err
-	}
-	if err := a.EnsureInitialAdmin(ctx, cfg.InitAdmin); err != nil {
-		return err
-	}
-	if err := a.EnsureInitialStorage(ctx, cfg.InitialStorage); err != nil {
-		return err
-	}
-	if err := a.InitLicense(ctx); err != nil {
 		return err
 	}
 
@@ -102,7 +90,41 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 		ln.Close()
 		return err
 	}
+	return serve(ctx, a, srv, ln, log)
+}
 
+// prepare 组装 App，建初始管理员、登记默认存储、读许可证。
+func prepare(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config, layoutModel string, licenseKey ed25519.PublicKey,
+	log *slog.Logger) (*App, error) {
+	a, err := New(pool, Options{
+		SessionTTL:     cfg.SessionTTL,
+		CookieSecure:   cfg.CookieSecure,
+		ClientVersions: cfg.ClientVersions,
+		MasterKey:      cfg.MasterKey,
+		Upload:         file.Options{TmpDir: cfg.TmpDir, MaxUploadBytes: cfg.MaxUploadBytes, MaxImagePixels: cfg.MaxImagePixels},
+		Jobs:           jobs.Options{Concurrency: cfg.JobConcurrency},
+		License:        license.Options{PublicKey: licenseKey},
+		Imaging: imaging.Options{RuntimeDir: cfg.Imaging.RuntimeDir, LayoutModel: layoutModel,
+			Concurrency: cfg.Imaging.Concurrency, MemoryBytes: cfg.Imaging.MemoryBytes, MaxPixels: cfg.MaxImagePixels},
+	}, log)
+	if err != nil {
+		return nil, err
+	}
+	if err := a.EnsureInitialAdmin(ctx, cfg.InitAdmin); err != nil {
+		return nil, err
+	}
+	if err := a.EnsureInitialStorage(ctx, cfg.InitialStorage); err != nil {
+		return nil, err
+	}
+	if err := a.InitLicense(ctx); err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
+// serve 在 ln 上提供 HTTP，直到出错或 ctx 取消；取消后优雅退出：后台任务停下（执行中的放回队列）和 HTTP 的 Shutdown
+// 同时进行，都结束才返回。
+func serve(ctx context.Context, a *App, srv *http.Server, ln net.Listener, log *slog.Logger) error {
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ln) }()
 

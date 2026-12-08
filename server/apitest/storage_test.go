@@ -235,7 +235,7 @@ func TestStorageStatusRules(t *testing.T) {
 	}
 }
 
-// TestStorageUsage：存储列表里每个存储的快照数和字节数（M11-5，按快照统计，不算封面）。
+// TestStorageUsage：存储列表里每个存储的快照数和字节数（按快照统计，不算封面）。
 func TestStorageUsage(t *testing.T) {
 	t.Parallel()
 	env, _ := newUploadEnv(t)

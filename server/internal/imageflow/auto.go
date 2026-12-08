@@ -21,7 +21,7 @@ import (
 	"doclite/server/internal/storage"
 )
 
-// 文件夹自动处理的后台任务（requirements 5.14"文件夹自动处理"，M20-2；硬性规则 11、13 的例外）：
+// 文件夹自动处理的后台任务（requirements 5.14"文件夹自动处理"，硬性规则 11、13 的例外）：
 //
 //   - 建：上传、重扫的新版本入库时，在同一个事务里按页所在文件夹生效的流程记一行处理记录（image_flow_runs，queued）、建一个后台
 //     任务 image_flow（payload {run_id}，每页一个，max_attempts 8），提交后叫醒执行器（[Auto.Enqueue]、[Auto.Wake]，经

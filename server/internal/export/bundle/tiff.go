@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
+	"slices"
 )
 
 // TIFF 的 IFD 读取。imaging/imagehdr 的 IFD 读取没有导出，而且只读上传要的几个标签；导出要压缩方式、条带、预测器、
@@ -297,6 +298,8 @@ func (l *tiffLayout) blockRows(by int) int {
 	return min(l.blockH, l.height-by*l.blockH)
 }
 
+// readTIFFLayout 读第一个 IFD：基本的标签 → 样本（位数、格式、附加样本）→ 压缩方式和颜色 → 旧式 JPEG（指向完整 JPEG，不看
+// 条带表）或条带、分块表。导出做不了的 unsupported，标签不对的 corrupt。
 func readTIFFLayout(ra io.ReaderAt, size int64) (*tiffLayout, error) {
 	t, err := openTIFF(ra, 0, size)
 	if err != nil {
@@ -307,110 +310,16 @@ func readTIFFLayout(ra io.ReaderAt, size int64) (*tiffLayout, error) {
 		return nil, err
 	}
 	l := &tiffLayout{t: t}
-	get := func(tag uint16, def uint32) int {
-		if err != nil {
-			return 0
-		}
-		var v uint32
-		v, err = t.uint(d, tag, def)
-		return int(min(v, 1<<30))
-	}
-	l.width, l.height = get(tagImageWidth, 0), get(tagImageLength, 0)
-	l.spp = get(tagSamplesPerPixel, 1)
-	l.compression = get(tagCompression, compNone)
-	defPhoto := uint32(1)
-	switch {
-	case l.compression == compMH || l.compression == compG3 || l.compression == compG4:
-		defPhoto = 0
-	case l.spp >= 3:
-		defPhoto = 2
-	}
-	l.photometric = get(tagPhotometric, defPhoto)
-	l.planar = get(tagPlanarConfig, 1)
-	l.predictor = get(tagPredictor, 1)
-	l.fillOrder = get(tagFillOrder, 1)
-	t4, t6 := get(tagT4Options, 0), get(tagT6Options, 0)
-	inkSet := get(tagInkSet, 1)
+	inkSet, err := l.readBasics(d)
 	if err != nil {
 		return nil, err
 	}
-	l.t4, l.t6 = uint32(t4), uint32(t6)
-	if l.width == 0 || l.height == 0 || l.spp == 0 {
-		return nil, corruptf("TIFF 的宽高或样本数是 0")
-	}
-	bits, ok, err := t.uints(d, tagBitsPerSample, 64)
-	if err != nil {
+	if err := l.readSamples(d); err != nil {
 		return nil, err
 	}
-	if !ok {
-		bits = []uint32{1}
-	}
-	for _, b := range bits {
-		if b != bits[0] {
-			return nil, unsupportedf("不支持各通道位数不同的 TIFF")
-		}
-	}
-	l.bits = int(bits[0])
-	switch l.bits {
-	case 1, 2, 4, 8, 16:
-	default:
-		return nil, unsupportedf("不支持每个样本 %d 位的 TIFF", l.bits)
-	}
-	if formats, ok, err := t.uints(d, tagSampleFormat, 64); err != nil {
-		return nil, err
-	} else if ok {
-		for _, f := range formats {
-			if f != 1 {
-				return nil, unsupportedf("不支持浮点或有符号样本的 TIFF")
-			}
-		}
-	}
-	if l.extra, _, err = t.uints(d, tagExtraSamples, 64); err != nil {
+	if err := l.readColor(d, inkSet); err != nil {
 		return nil, err
 	}
-
-	switch l.compression {
-	case compNone, compLZW, compDeflate, compDeflate2, compPackBits, compMH, compG3, compG4, compJPEG, compOJPEG:
-	default:
-		return nil, unsupportedf("不支持这种 TIFF 压缩方式（Compression=%d）", l.compression)
-	}
-
-	switch l.photometric {
-	case 0, 1, 3:
-		l.colors = 1
-	case 2:
-		l.colors = 3
-	case 5:
-		if inkSet != 1 {
-			return nil, unsupportedf("不支持 CMYK 以外的分色 TIFF")
-		}
-		l.colors = 4
-	case 6:
-		if l.compression != compJPEG && l.compression != compOJPEG {
-			return nil, unsupportedf("不支持 JPEG 压缩以外的 YCbCr TIFF")
-		}
-		l.colors = 3
-	default:
-		return nil, unsupportedf("不支持这种颜色的 TIFF（Photometric=%d）", l.photometric)
-	}
-	if l.spp < l.colors {
-		return nil, corruptf("TIFF 的样本数 %d 少于颜色通道数 %d", l.spp, l.colors)
-	}
-	if l.photometric == 3 {
-		if l.bits > 8 {
-			return nil, unsupportedf("不支持 %d 位的调色板 TIFF", l.bits)
-		}
-		n := 3 << l.bits
-		cm, ok, err := t.uints(d, tagColorMap, n)
-		if err != nil {
-			return nil, err
-		}
-		if !ok || len(cm) != n {
-			return nil, corruptf("调色板 TIFF 的 ColorMap 不对")
-		}
-		l.colormap = cm
-	}
-
 	switch l.compression {
 	case compJPEG:
 		if l.jpegTables, err = t.raw(d, tagJPEGTables, 1<<20); err != nil {
@@ -427,24 +336,154 @@ func readTIFFLayout(ra io.ReaderAt, size int64) (*tiffLayout, error) {
 		l.dpiX, l.dpiY = t.resolution(d)
 		return l, nil
 	}
+	if err := l.readBlocks(d, size); err != nil {
+		return nil, err
+	}
+	l.dpiX, l.dpiY = t.resolution(d)
+	return l, nil
+}
 
-	// 条带或分块。
+// tagInt 读一个整数标签（没有用 def，封顶 2^30）。
+func (l *tiffLayout) tagInt(d tiffIFD, tag uint16, def uint32) (int, error) {
+	v, err := l.t.uint(d, tag, def)
+	return int(min(v, 1<<30)), err
+}
+
+// readBasics 读宽高、样本数、压缩、颜色（默认值按压缩方式和样本数）、平面、预测、位序、CCITT 选项，返回 InkSet。
+func (l *tiffLayout) readBasics(d tiffIFD) (inkSet int, err error) {
+	get := func(tag uint16, def uint32) int {
+		if err != nil {
+			return 0
+		}
+		var v int
+		v, err = l.tagInt(d, tag, def)
+		return v
+	}
+	l.width, l.height = get(tagImageWidth, 0), get(tagImageLength, 0)
+	l.spp = get(tagSamplesPerPixel, 1)
+	l.compression = get(tagCompression, compNone)
+	defPhoto := uint32(1)
+	switch {
+	case l.compression == compMH || l.compression == compG3 || l.compression == compG4:
+		defPhoto = 0
+	case l.spp >= 3:
+		defPhoto = 2
+	}
+	l.photometric = get(tagPhotometric, defPhoto)
+	l.planar = get(tagPlanarConfig, 1)
+	l.predictor = get(tagPredictor, 1)
+	l.fillOrder = get(tagFillOrder, 1)
+	t4, t6 := get(tagT4Options, 0), get(tagT6Options, 0)
+	inkSet = get(tagInkSet, 1)
+	if err != nil {
+		return 0, err
+	}
+	l.t4, l.t6 = uint32(t4), uint32(t6)
+	if l.width == 0 || l.height == 0 || l.spp == 0 {
+		return 0, corruptf("TIFF 的宽高或样本数是 0")
+	}
+	return inkSet, nil
+}
+
+// readSamples 读每个样本的位数（各通道要相同，1、2、4、8、16）、样本格式（只要无符号整数）和附加样本。
+func (l *tiffLayout) readSamples(d tiffIFD) error {
+	t := l.t
+	bits, ok, err := t.uints(d, tagBitsPerSample, 64)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		bits = []uint32{1}
+	}
+	for _, b := range bits {
+		if b != bits[0] {
+			return unsupportedf("不支持各通道位数不同的 TIFF")
+		}
+	}
+	l.bits = int(bits[0])
+	switch l.bits {
+	case 1, 2, 4, 8, 16:
+	default:
+		return unsupportedf("不支持每个样本 %d 位的 TIFF", l.bits)
+	}
+	formats, ok, err := t.uints(d, tagSampleFormat, 64)
+	if err != nil {
+		return err
+	}
+	if ok && slices.ContainsFunc(formats, func(f uint32) bool { return f != 1 }) {
+		return unsupportedf("不支持浮点或有符号样本的 TIFF")
+	}
+	l.extra, _, err = t.uints(d, tagExtraSamples, 64)
+	return err
+}
+
+// readColor 检查压缩方式，按 Photometric 定颜色通道数（CMYK 要 InkSet=1，YCbCr 只要 JPEG 压缩的），调色板读 ColorMap。
+func (l *tiffLayout) readColor(d tiffIFD, inkSet int) error {
+	switch l.compression {
+	case compNone, compLZW, compDeflate, compDeflate2, compPackBits, compMH, compG3, compG4, compJPEG, compOJPEG:
+	default:
+		return unsupportedf("不支持这种 TIFF 压缩方式（Compression=%d）", l.compression)
+	}
+	switch l.photometric {
+	case 0, 1, 3:
+		l.colors = 1
+	case 2:
+		l.colors = 3
+	case 5:
+		if inkSet != 1 {
+			return unsupportedf("不支持 CMYK 以外的分色 TIFF")
+		}
+		l.colors = 4
+	case 6:
+		if l.compression != compJPEG && l.compression != compOJPEG {
+			return unsupportedf("不支持 JPEG 压缩以外的 YCbCr TIFF")
+		}
+		l.colors = 3
+	default:
+		return unsupportedf("不支持这种颜色的 TIFF（Photometric=%d）", l.photometric)
+	}
+	if l.spp < l.colors {
+		return corruptf("TIFF 的样本数 %d 少于颜色通道数 %d", l.spp, l.colors)
+	}
+	if l.photometric != 3 {
+		return nil
+	}
+	if l.bits > 8 {
+		return unsupportedf("不支持 %d 位的调色板 TIFF", l.bits)
+	}
+	n := 3 << l.bits
+	cm, ok, err := l.t.uints(d, tagColorMap, n)
+	if err != nil {
+		return err
+	}
+	if !ok || len(cm) != n {
+		return corruptf("调色板 TIFF 的 ColorMap 不对")
+	}
+	l.colormap = cm
+	return nil
+}
+
+// readBlocks 读条带或分块：块的宽高、横纵块数，偏移和长度表（要齐全、不超出文件末尾 size）。
+func (l *tiffLayout) readBlocks(d tiffIFD, size int64) error {
+	t := l.t
+	var err error
 	offTag, cntTag := uint16(tagStripOffsets), uint16(tagStripByteCounts)
 	if _, ok := d[tagTileWidth]; ok {
 		l.tiled = true
-		l.blockW, l.blockH = get(tagTileWidth, 0), get(tagTileLength, 0)
-		if err != nil {
-			return nil, err
+		if l.blockW, err = l.tagInt(d, tagTileWidth, 0); err != nil {
+			return err
+		}
+		if l.blockH, err = l.tagInt(d, tagTileLength, 0); err != nil {
+			return err
 		}
 		if l.blockW == 0 || l.blockH == 0 {
-			return nil, corruptf("TIFF 的分块宽高是 0")
+			return corruptf("TIFF 的分块宽高是 0")
 		}
 		offTag, cntTag = tagTileOffsets, tagTileByteCounts
 	} else {
 		l.blockW = l.width
-		l.blockH = get(tagRowsPerStrip, uint32(l.height))
-		if err != nil {
-			return nil, err
+		if l.blockH, err = l.tagInt(d, tagRowsPerStrip, uint32(l.height)); err != nil {
+			return err
 		}
 		if l.blockH == 0 || l.blockH > l.height {
 			l.blockH = l.height
@@ -454,26 +493,25 @@ func readTIFFLayout(ra io.ReaderAt, size int64) (*tiffLayout, error) {
 	l.down = (l.height + l.blockH - 1) / l.blockH
 	n := int64(l.across) * int64(l.down) * int64(l.planes())
 	if n > maxBlocks {
-		return nil, unsupportedf("TIFF 的条带或分块太多（%d 个）", n)
+		return unsupportedf("TIFF 的条带或分块太多（%d 个）", n)
 	}
 	var okOff, okCnt bool
 	if l.offsets, okOff, err = t.uints(d, offTag, maxBlocks); err != nil {
-		return nil, err
+		return err
 	}
 	if l.counts, okCnt, err = t.uints(d, cntTag, maxBlocks); err != nil {
-		return nil, err
+		return err
 	}
 	if !okOff || !okCnt || int64(len(l.offsets)) < n || int64(len(l.counts)) < n {
-		return nil, corruptf("TIFF 的条带表不完整（应有 %d 个）", n)
+		return corruptf("TIFF 的条带表不完整（应有 %d 个）", n)
 	}
 	l.offsets, l.counts = l.offsets[:n], l.counts[:n]
 	for i := range l.offsets {
 		if int64(l.offsets[i])+int64(l.counts[i]) > size {
-			return nil, corruptf("TIFF 第 %d 个条带超出了文件末尾", i+1)
+			return corruptf("TIFF 第 %d 个条带超出了文件末尾", i+1)
 		}
 	}
-	l.dpiX, l.dpiY = t.resolution(d)
-	return l, nil
+	return nil
 }
 
 // palette8 是能无损变成 8 位的调色板（每项都是 c × 257，或者所有值都不超过 255）的查找表；不能时返回 nil。

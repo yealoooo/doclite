@@ -1,5 +1,5 @@
 // Package export 是导出（requirements 5.11）：范围和预检、建任务（冻结）、任务列表和明细、交付后变更和补交、取消、
-// 后台执行（jobs.Handler）、下载、到期清理。导出物的生成在子包 bundle（M5-1）。
+// 后台执行（jobs.Handler）、下载、到期清理。导出物的生成在子包 bundle。
 //
 // 规则摘要：
 //   - 范围：`category`（节点子树里未删除的条目，重叠算一次）或 `item`；scope_ids 1–5000；补交用 resubmit_of（server 在

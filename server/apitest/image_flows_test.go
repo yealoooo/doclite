@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 处理流程（requirements 5.14"处理流程"，M20-1a）。
+// 处理流程（requirements 5.14"处理流程"）。
 
 type imageFlow struct {
 	ID         uuid.UUID       `json:"id"`

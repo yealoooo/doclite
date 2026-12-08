@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"os"
 
 	"github.com/google/uuid"
@@ -289,11 +288,12 @@ func (a *Auto) save(ctx context.Context, job *jobs.Job, st *runState, res *resul
 		return a.finish(ctx, job, st, RunSkipped, nil, whyGone)
 	case errors.Is(err, review.ErrVersionChanged):
 		return a.finish(ctx, job, st, RunSkipped, nil, whyChanged)
-	case errors.Is(err, storage.ErrStorageChanged):
+	case errors.Is(err, storage.ErrStorageChanged), errors.Is(err, storage.ErrSecretUnreadable):
+		// 默认存储变了、存储的密钥解不开（服务端配置问题，修好后能成）：重试。
 		return jobs.Retry(err)
 	}
-	// 其余的：写库、S3 出错（不是接口错误或 5xx）重试；参数之类的接口错误重试也没用，直接失败。
-	if e, ok := httpx.AsError(err); ok && e.Status < http.StatusInternalServerError {
+	// 其余的：参数之类的接口错误重试也没用，直接失败；写库、S3 出错重试。
+	if e, ok := httpx.AsError(err); ok {
 		return errors.New("存新版本失败：" + e.Message)
 	}
 	return jobs.Retry(err)

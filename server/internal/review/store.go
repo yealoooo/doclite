@@ -202,12 +202,13 @@ type finished struct {
 
 // queueFinishReviews 把"这些 open 的分配写成 done"排进批量：结果、所审快照、原因、说明、reviewed_at（这条语句开始的
 // 时刻：锁都拿到了，批量通过的各行相同），执行后 reviewed_at 写进 at。
-func queueFinishReviews(b *pgx.Batch, rows []finished, result string, reasons []string, comment *string, at *time.Time) {
+func queueFinishReviews(b *pgx.Batch, rows []finished, v verdict, at *time.Time) {
 	ids := make([]uuid.UUID, len(rows))
 	snaps := make([]uuid.UUID, len(rows))
 	for i, r := range rows {
 		ids[i], snaps[i] = r.ID, r.SnapshotID
 	}
+	reasons := v.Reasons
 	if reasons == nil {
 		reasons = []string{}
 	}
@@ -217,7 +218,7 @@ u AS (
     reviewed_at = statement_timestamp()
   FROM t WHERE r.id = t.id AND r.status = 'open'
   RETURNING r.reviewed_at)
-SELECT max(reviewed_at) FROM u`, ids, snaps, result, reasons, comment).QueryRow(func(row pgx.Row) error { return row.Scan(at) })
+SELECT max(reviewed_at) FROM u`, ids, snaps, v.Result, reasons, v.Comment).QueryRow(func(row pgx.Row) error { return row.Scan(at) })
 }
 
 // resultRow 是最近一次通过或驳回的那一行（按 id 倒序）。

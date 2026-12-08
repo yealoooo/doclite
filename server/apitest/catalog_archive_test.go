@@ -10,7 +10,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 整个文件夹归档、封存、解除封存、重新归档、撤销归档（M9-1，requirements 5.5"封存"、5.9"归档"）。
+// 整个文件夹归档、封存、解除封存、重新归档、撤销归档（requirements 5.5"封存"、5.9"归档"）。
 
 // sealedError 是 409 folder_archived 的错误体。
 type sealedError struct {
@@ -511,7 +511,7 @@ type resealPreview struct {
 	} `json:"problem"`
 }
 
-// TestCatalogModifying：项目里修改中的件（GET archive-items:modifying，M9-2）：没有时空清单；解除封存后列出（名称链、
+// TestCatalogModifying：项目里修改中的件（GET archive-items:modifying）：没有时空清单；解除封存后列出（名称链、
 // 来源路径、谁、原因、row_version），按解除封存的时间倒序；重新归档、撤销归档后不再列出；别的项目的不列；进不了项目 403。
 func TestCatalogModifying(t *testing.T) {
 	t.Parallel()

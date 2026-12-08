@@ -69,80 +69,106 @@ func removeAllPages(ctx context.Context, tx pgx.Tx, projectID, operatorID uuid.U
 	if err != nil {
 		return nil, err
 	}
-	return writePages(ctx, tx, projectID, operatorID, it, p, 0, files, true)
+	return writePages(ctx, tx, pageWrite{ProjectID: projectID, OperatorID: operatorID, Item: it, Plan: p, Files: files, ItemDeleted: true})
 }
 
-// writePages 在调用方的事务里按 p 写条目 it 的挂接（页数 pageCount），记日志和 reorder 审计。p、files（p 里新挂上、
-// 移出、挪动的文件）由调用方在锁内算好、读好，新挂上的已经查过不在别的条目里。不改条目行本身（row_version 由调用方
-// 处理）。itemDeleted：撤销归档时一并移出（日志带 item_deleted）。
-func writePages(ctx context.Context, tx pgx.Tx, projectID, operatorID uuid.UUID, it *itemRow, p pagePlan, pageCount int,
-	files map[uuid.UUID]*pageFile, itemDeleted bool) (*pageChange, error) {
-	out := &pageChange{Plan: p}
-	if !p.changed() {
+// pageWrite 是 writePages 的参数：在调用方的事务里按 Plan 写条目 Item 的挂接（页数 PageCount）。Plan、Files（Plan 里新挂上、
+// 移出、挪动的文件）由调用方在锁内算好、读好，新挂上的已经查过不在别的条目里。ItemDeleted：撤销归档时一并移出（日志带
+// item_deleted）。
+type pageWrite struct {
+	ProjectID, OperatorID uuid.UUID
+	Item                  *itemRow
+	Plan                  pagePlan
+	PageCount             int
+	Files                 map[uuid.UUID]*pageFile
+	ItemDeleted           bool
+}
+
+// writePages 写挂接，记日志和 reorder 审计。不改条目行本身（row_version 由调用方处理）。
+func writePages(ctx context.Context, tx pgx.Tx, w pageWrite) (*pageChange, error) {
+	out := &pageChange{Plan: w.Plan}
+	if !w.Plan.changed() {
 		return out, nil
 	}
-	// 写挂接（只写 archive_item_files）。
-	if err := deletePages(ctx, tx, it.ID, fileIDsOf(p.Unlinked)); err != nil {
+	if err := w.writeLinks(ctx, tx); err != nil {
 		return nil, err
 	}
-	if err := repage(ctx, tx, it.ID, p.Repaged); err != nil {
+	if err := file.WriteLogs(ctx, tx, w.logs(out)...); err != nil {
 		return nil, err
 	}
-	if err := insertPages(ctx, tx, projectID, it.ID, operatorID, p.Linked); err != nil {
+	// 留下的页相对顺序变了：一条 reorder 审计，只记挪动过的页。
+	if len(w.Plan.Moved) > 0 {
+		if err := audit.Write(ctx, tx, w.reorderAudit()); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// writeLinks 写挂接（只写 archive_item_files）。
+func (w *pageWrite) writeLinks(ctx context.Context, tx pgx.Tx) error {
+	p, itemID := w.Plan, w.Item.ID
+	if err := deletePages(ctx, tx, itemID, fileIDsOf(p.Unlinked)); err != nil {
+		return err
+	}
+	if err := repage(ctx, tx, itemID, p.Repaged); err != nil {
+		return err
+	}
+	if err := insertPages(ctx, tx, w.ProjectID, itemID, w.OperatorID, p.Linked); err != nil {
 		if db.UniqueViolation(err, "archive_item_files_file_id_key") {
 			// 兜底：一个文件只能在一个条目里（正常走不到，挂接前都锁了 files 行）。
-			return nil, httpx.Conflict("", "有文件刚被挂到了别的条目里，请刷新后再试")
+			return httpx.Conflict("", "有文件刚被挂到了别的条目里，请刷新后再试")
 		}
-		return nil, err
+		return err
 	}
+	return nil
+}
 
-	// 日志：先 unlink（按原页号）再 link（按新页号）。
-	logs := make([]file.Log, 0, len(p.Linked)+len(p.Unlinked))
+// logs 是挂接的文件日志：先 unlink（按原页号）再 link（按新页号）；顺带把涉及的文件、文件夹记进 out。
+func (w *pageWrite) logs(out *pageChange) []file.Log {
+	it := w.Item
+	logs := make([]file.Log, 0, len(w.Plan.Linked)+len(w.Plan.Unlinked))
 	folderSet := map[uuid.UUID]bool{}
 	logOf := func(action string, m pageMove, page int) file.Log {
 		d := map[string]any{"item_id": it.ID, "item_no": it.ItemNo, "archive_no": it.ArchiveNo, "title": it.Title,
 			"page_no": page}
-		if f := files[m.FileID]; f != nil {
+		if f := w.Files[m.FileID]; f != nil {
 			d["file_name"], d["folder_path"], d["version_no"], d["review_status"] = f.FileName, f.FolderPath, f.VersionNo, f.ReviewStatus
 			if !folderSet[f.FolderID] {
 				folderSet[f.FolderID] = true
 				out.FolderIDs = append(out.FolderIDs, f.FolderID)
 			}
 		}
-		if itemDeleted {
+		if w.ItemDeleted {
 			d["item_deleted"] = true
 		}
 		out.FileIDs = append(out.FileIDs, m.FileID)
-		return file.Log{ProjectID: projectID, FileID: m.FileID, Action: action, OperatorID: operatorID, Detail: d}
+		return file.Log{ProjectID: w.ProjectID, FileID: m.FileID, Action: action, OperatorID: w.OperatorID, Detail: d}
 	}
-	for _, m := range p.Unlinked {
+	for _, m := range w.Plan.Unlinked {
 		logs = append(logs, logOf(file.ActionUnlink, m, m.From))
 	}
-	for _, m := range p.Linked {
+	for _, m := range w.Plan.Linked {
 		logs = append(logs, logOf(file.ActionLink, m, m.To))
 	}
-	if err := file.WriteLogs(ctx, tx, logs...); err != nil {
-		return nil, err
-	}
+	return logs
+}
 
-	// 留下的页相对顺序变了：一条 reorder 审计，只记挪动过的页。
-	if len(p.Moved) > 0 {
-		moved := make([]map[string]any, len(p.Moved))
-		for i, m := range p.Moved {
-			name := ""
-			if f := files[m.FileID]; f != nil {
-				name = f.FileName
-			}
-			moved[i] = map[string]any{"file_id": m.FileID, "file_name": name, "from_page": m.From, "to_page": m.To}
+// reorderAudit 是留下的页相对顺序变了时的 reorder 审计（只记挪动过的页）。
+func (w *pageWrite) reorderAudit() audit.Entry {
+	p := w.Plan
+	moved := make([]map[string]any, len(p.Moved))
+	for i, m := range p.Moved {
+		name := ""
+		if f := w.Files[m.FileID]; f != nil {
+			name = f.FileName
 		}
-		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &projectID, OperatorID: audit.Operator(operatorID),
-			TargetType: audit.TargetArchiveItem, TargetID: it.ID, Action: "reorder",
-			Detail: map[string]any{"page_count": pageCount, "linked": len(p.Linked), "unlinked": len(p.Unlinked),
-				"moved": moved}}); err != nil {
-			return nil, err
-		}
+		moved[i] = map[string]any{"file_id": m.FileID, "file_name": name, "from_page": m.From, "to_page": m.To}
 	}
-	return out, nil
+	return audit.Entry{ProjectID: &w.ProjectID, OperatorID: audit.Operator(w.OperatorID),
+		TargetType: audit.TargetArchiveItem, TargetID: w.Item.ID, Action: "reorder",
+		Detail: map[string]any{"page_count": w.PageCount, "linked": len(p.Linked), "unlinked": len(p.Unlinked),
+			"moved": moved}}
 }
 
 func fileIDsOf(ms []pageMove) []uuid.UUID {

@@ -1,5 +1,5 @@
 // Package bundle 生成导出物（requirements 5.11"导出物"）：输入冻结的条目和页、读原图的接口，输出写进一个
-// writer 的 zip。纯函数式，不碰数据库和 S3；导出任务、执行器、上传在 M5-2。
+// writer 的 zip。纯函数式，不碰数据库和 S3；导出任务、执行器、上传在 internal/export。
 //
 // zip（不压缩、UTF-8 名、超过 4 GB 时 Go 自动用 zip64）里的条目：
 //   - PDF：每件一个 `<名字>.pdf`（平铺），然后 `清单.csv`、`目录.xlsx`；

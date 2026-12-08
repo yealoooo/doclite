@@ -19,7 +19,7 @@ import (
 	"doclite/server/internal/license"
 )
 
-// 许可证（M7-1，requirements 第 11 节）。开发构建（没有公钥）不检查；注入测试公钥后按规则检查。
+// 许可证（requirements 第 11 节）。开发构建（没有公钥）不检查；注入测试公钥后按规则检查。
 // 测试自己生成密钥对、用服务端的 license.Sign 造许可证（编码和签名对象与签发工具相同，见 internal/license 的
 // 单元测试）；另外用签发工具签的夹具（internal/license/testdata）走一遍导入。
 
@@ -334,10 +334,19 @@ func TestLicenseExpiry(t *testing.T) {
 	if me.LicenseNotice == nil || me.LicenseNotice.Status != "expired" {
 		t.Fatalf("到期的提醒：%+v", me.LicenseNotice)
 	}
+	// admin 的实时通道到期后复核照样通过：把 admin 的会话活动时间拨回 40 分钟前，等通道的复核把它更新（这期间 admin 不发别的
+	// 请求，只有复核会写），之后通道还开着。
+	adminID := env.UserID(AdminUsername)
+	env.Exec(`UPDATE user_sessions SET last_seen_at = now() - interval '40 minutes' WHERE user_id = $1`, adminID)
+	if !eventually(t, 3*time.Second, func() bool {
+		return QueryValue[bool](env, `SELECT bool_or(last_seen_at > now() - interval '1 minute') FROM user_sessions WHERE user_id = $1`, adminID)
+	}) {
+		t.Fatal("到期后 admin 的实时通道没有复核通过")
+	}
 	select {
 	case <-adminStream.done:
 		t.Fatal("admin 的实时通道不该断开")
-	case <-time.After(400 * time.Millisecond):
+	default:
 	}
 
 	// 导入新的：立即恢复，已登录的会话接着用。

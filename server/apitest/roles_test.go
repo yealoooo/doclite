@@ -130,7 +130,7 @@ func TestRolesCRUD(t *testing.T) {
 	// 全部菜单（含分组）。
 	var menus []menuItem
 	admin.Get("/api/system/menus").Expect(200).JSON(&menus)
-	// image.flows（M20-1）挂在 image 下、没有路由。
+	// image.flows 挂在 image 下、没有路由。
 	if len(menus) != 16 || menus[0].MenuCode != "dashboard" || menus[3].MenuCode != "image" || menus[3].RoutePath == nil ||
 		*menus[3].RoutePath != "/image" || menus[3].MenuName != "图像处理" || menus[4].MenuCode != "image.flows" ||
 		menus[4].MenuType != "menu" || menus[4].RoutePath != nil || menus[4].ParentCode == nil || *menus[4].ParentCode != "image" ||

@@ -191,121 +191,129 @@ func pngRaster(img image.Image, info *pngInfo) (*raster, error) {
 		return nil, corruptf("PNG 解出来的尺寸不对")
 	}
 	r := &raster{w: w, h: h, bpc: info.depth}
+	if info.colorType == 3 {
+		return pngPaletted(r, img, info)
+	}
 	gray := info.colorType == 0 || info.colorType == 4
 	shift := uint(0) // 8 位样本缩回原位深
-	if gray && info.depth < 8 {
-		shift = uint(8 - info.depth)
-	}
-	switch {
-	case info.colorType == 3:
-		p, ok := img.(*image.Paletted)
-		if !ok {
-			return nil, corruptf("PNG 解出来的类型不对")
-		}
-		lookup := make([]byte, 3*len(p.Palette))
-		alphas := make([]uint32, len(p.Palette))
-		for i, c := range p.Palette {
-			n := color.NRGBAModel.Convert(c).(color.NRGBA)
-			lookup[3*i], lookup[3*i+1], lookup[3*i+2] = n.R, n.G, n.B
-			alphas[i] = uint32(n.A)
-		}
-		r.cs = indexed(lookup)
-		if info.trns {
-			r.alphaBPC = 8
-		}
-		r.fill = func(y int, colorOut, alphaOut []uint32) {
-			row := p.Pix[y*p.Stride : y*p.Stride+w]
-			for x, idx := range row {
-				if colorOut != nil {
-					colorOut[x] = uint32(idx)
-				}
-				if alphaOut != nil {
-					alphaOut[x] = alphas[idx]
-				}
-			}
-		}
-		return r, nil
-	case gray:
+	r.cs = csRGB
+	if gray {
 		r.cs = csGray
-	default:
-		r.cs = csRGB
+		if info.depth < 8 {
+			shift = uint(8 - info.depth)
+		}
 	}
-	ncomp := r.cs.comps()
 	switch {
 	case info.colorType == 4 || info.colorType == 6:
 		r.alphaBPC = info.depth
 	case info.trns:
 		r.alphaBPC = 8
 	}
+	// tRNS：透明度只有全透明和不透明，写 8 位。
+	if r.fill = pngFill(img, w, r.cs.comps(), shift, r.alphaBPC == 8); r.fill == nil {
+		return nil, corruptf("PNG 解出来的类型不对")
+	}
+	return r, nil
+}
 
+// pngPaletted 是调色板 PNG：样本是索引，颜色表进 Indexed；有 tRNS 时透明度按索引查（8 位）。
+func pngPaletted(r *raster, img image.Image, info *pngInfo) (*raster, error) {
+	p, ok := img.(*image.Paletted)
+	if !ok {
+		return nil, corruptf("PNG 解出来的类型不对")
+	}
+	lookup := make([]byte, 3*len(p.Palette))
+	alphas := make([]uint32, len(p.Palette))
+	for i, c := range p.Palette {
+		n := color.NRGBAModel.Convert(c).(color.NRGBA)
+		lookup[3*i], lookup[3*i+1], lookup[3*i+2] = n.R, n.G, n.B
+		alphas[i] = uint32(n.A)
+	}
+	r.cs = indexed(lookup)
+	if info.trns {
+		r.alphaBPC = 8
+	}
+	w := r.w
+	r.fill = func(y int, colorOut, alphaOut []uint32) {
+		row := p.Pix[y*p.Stride : y*p.Stride+w]
+		for x, idx := range row {
+			if colorOut != nil {
+				colorOut[x] = uint32(idx)
+			}
+			if alphaOut != nil {
+				alphaOut[x] = alphas[idx]
+			}
+		}
+	}
+	return r, nil
+}
+
+// pngFill 按 image/png 解出来的类型取一行的样本（ncomp 个颜色分量，8 位样本右移 shift；alpha8：16 位的透明度只留高 8 位）。
+// 类型不对时为 nil。
+func pngFill(img image.Image, w, ncomp int, shift uint, alpha8 bool) func(y int, colorOut, alphaOut []uint32) {
 	switch m := img.(type) {
 	case *image.Gray:
-		r.fill = func(y int, colorOut, _ []uint32) {
+		return func(y int, colorOut, _ []uint32) {
 			row := m.Pix[y*m.Stride:]
 			for x := range w {
 				colorOut[x] = uint32(row[x]) >> shift
 			}
 		}
 	case *image.Gray16:
-		r.fill = func(y int, colorOut, _ []uint32) {
+		return func(y int, colorOut, _ []uint32) {
 			row := m.Pix[y*m.Stride:]
 			for x := range w {
 				colorOut[x] = uint32(be16(row[2*x:]))
 			}
 		}
-	case *image.RGBA, *image.NRGBA:
-		var pix []byte
-		var stride int
-		if v, ok := m.(*image.RGBA); ok {
-			pix, stride = v.Pix, v.Stride
-		} else {
-			v := m.(*image.NRGBA)
-			pix, stride = v.Pix, v.Stride
-		}
-		r.fill = func(y int, colorOut, alphaOut []uint32) {
-			row := pix[y*stride:]
-			for x := range w {
-				px := row[4*x : 4*x+4]
-				if colorOut != nil {
-					for c := range ncomp {
-						colorOut[x*ncomp+c] = uint32(px[c]) >> shift
-					}
-				}
-				if alphaOut != nil {
-					alphaOut[x] = uint32(px[3])
-				}
-			}
-		}
-	case *image.RGBA64, *image.NRGBA64:
-		var pix []byte
-		var stride int
-		if v, ok := m.(*image.RGBA64); ok {
-			pix, stride = v.Pix, v.Stride
-		} else {
-			v := m.(*image.NRGBA64)
-			pix, stride = v.Pix, v.Stride
-		}
-		alpha8 := r.alphaBPC == 8 // tRNS：透明度只有全透明和不透明，写 8 位
-		r.fill = func(y int, colorOut, alphaOut []uint32) {
-			row := pix[y*stride:]
-			for x := range w {
-				px := row[8*x : 8*x+8]
-				if colorOut != nil {
-					for c := range ncomp {
-						colorOut[x*ncomp+c] = uint32(be16(px[2*c:]))
-					}
-				}
-				if alphaOut != nil {
-					a := uint32(be16(px[6:]))
-					if alpha8 {
-						a >>= 8
-					}
-					alphaOut[x] = a
-				}
-			}
-		}
-	default:
-		return nil, corruptf("PNG 解出来的类型不对")
+	case *image.RGBA:
+		return rgba8Fill(m.Pix, m.Stride, w, ncomp, shift)
+	case *image.NRGBA:
+		return rgba8Fill(m.Pix, m.Stride, w, ncomp, shift)
+	case *image.RGBA64:
+		return rgba16Fill(m.Pix, m.Stride, w, ncomp, alpha8)
+	case *image.NRGBA64:
+		return rgba16Fill(m.Pix, m.Stride, w, ncomp, alpha8)
 	}
-	return r, nil
+	return nil
+}
+
+// rgba8Fill 取每像素 4 字节（RGBA、NRGBA）的样本。
+func rgba8Fill(pix []byte, stride, w, ncomp int, shift uint) func(y int, colorOut, alphaOut []uint32) {
+	return func(y int, colorOut, alphaOut []uint32) {
+		row := pix[y*stride:]
+		for x := range w {
+			px := row[4*x : 4*x+4]
+			if colorOut != nil {
+				for c := range ncomp {
+					colorOut[x*ncomp+c] = uint32(px[c]) >> shift
+				}
+			}
+			if alphaOut != nil {
+				alphaOut[x] = uint32(px[3])
+			}
+		}
+	}
+}
+
+// rgba16Fill 取每像素 8 字节（RGBA64、NRGBA64，大端）的样本。
+func rgba16Fill(pix []byte, stride, w, ncomp int, alpha8 bool) func(y int, colorOut, alphaOut []uint32) {
+	return func(y int, colorOut, alphaOut []uint32) {
+		row := pix[y*stride:]
+		for x := range w {
+			px := row[8*x : 8*x+8]
+			if colorOut != nil {
+				for c := range ncomp {
+					colorOut[x*ncomp+c] = uint32(be16(px[2*c:]))
+				}
+			}
+			if alphaOut != nil {
+				a := uint32(be16(px[6:]))
+				if alpha8 {
+					a >>= 8
+				}
+				alphaOut[x] = a
+			}
+		}
+	}
 }

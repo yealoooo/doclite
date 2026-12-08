@@ -17,7 +17,7 @@ import (
 )
 
 // 修图和恢复旧版本（requirements 5.12）。这里 server 不做图像处理（硬性规则 11：图像处理只在图像接口里）：修图由客户端
-// 从原图按参数生成、作为新版本上传（处理流程的后台任务在服务端按流程生成后也调 [Service.Edit] 存，M20-2）；恢复不传字节，
+// 从原图按参数生成、作为新版本上传（处理流程的后台任务在服务端按流程生成后也调 [Service.Edit] 存）；恢复不传字节，
 // 新快照复用被恢复那一版的对象。两样都走 [Service.addVersion]（和重扫
 // 同一个按文件的互斥、同样分回审核人）：
 //
@@ -42,7 +42,7 @@ type EditForm struct {
 	EditOps []byte
 	// BatchID 是 edit_ops.batch_id（批量处理时有，日志里带上）；没有为 nil。
 	BatchID any
-	// 下面两项只给服务端自己存新版本用（处理流程的后台任务，M20-2），接口不会填。
+	// 下面两项只给服务端自己存新版本用（处理流程的后台任务），接口不会填。
 	// Detail 是日志 detail 里另加的项（处理流程：image_flow）；可为 nil。
 	Detail map[string]any
 	// OnInsert（可为 nil）在同一个事务里、插入新快照之后调用：reviewStatus 是锁住 files 行之后、这次修图改它之前的审核状态。
@@ -50,8 +50,8 @@ type EditForm struct {
 	OnInsert func(ctx context.Context, tx pgx.Tx, reviewStatus string, snap *file.Snapshot) error
 }
 
-// MaxEditOpsBytes 是 edit_ops 的上限（处理流程在服务端拼的也按它，M20-2；M22-1 从 4 KiB 放到 32 KiB，用户 2026-11-28：客户端另记处理记录 steps，
-// M22-3 起参数里还有局部处理的框）。
+// MaxEditOpsBytes 是 edit_ops 的上限（处理流程在服务端拼的也按它；用户 2026-11-28 从 4 KiB 放到 32 KiB：客户端另记
+// 处理记录 steps，参数里还有局部处理的框）。
 const MaxEditOpsBytes = 32 << 10
 
 // editFields 是修图请求在 content_sha256 之前的必填文本字段（按顺序）。

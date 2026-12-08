@@ -259,19 +259,7 @@ func planReseal(ctx context.Context, q db.Querier, r *itemRow) (*resealPlan, err
 		FolderID: folderID, FolderName: node.Name, FolderPath: paths[folderID],
 		Added: []ResealPage{}, Removed: []ResealPage{}, Moved: []ResealMove{}}
 	out := &resealPlan{preview: pv}
-	switch {
-	case node.Deleted:
-		pv.Problem = &ResealProblem{Code: "folder_deleted", Message: "来源文件夹「" + node.Name + "」已经删除了，不能重新归档；不要这一件就撤销归档"}
-	case fs.Subfolders > 0:
-		pv.Problem = &ResealProblem{Code: skipHasSubfolders, Message: fmt.Sprintf(
-			"来源文件夹「%s」里有了 %d 个子文件夹，只能归档没有子文件夹的文件夹；先把子文件夹移走", node.Name, fs.Subfolders)}
-	case fs.Files == 0:
-		pv.Problem = &ResealProblem{Code: skipEmpty, Message: "来源文件夹「" + node.Name + "」里没有文件了，不能重新归档；不要这一件就撤销归档"}
-	case fs.Files > MaxItemPages:
-		pv.Problem = &ResealProblem{Code: skipTooManyPages, Message: fmt.Sprintf(
-			"来源文件夹「%s」里有 %d 个文件，一件最多 %d 页", node.Name, fs.Files, MaxItemPages)}
-	}
-	if pv.Problem != nil {
+	if pv.Problem = resealProblem(node, fs); pv.Problem != nil {
 		out.stateErr = httpx.InvalidState(pv.Problem.Message)
 	}
 
@@ -301,6 +289,42 @@ func planReseal(ctx context.Context, q db.Querier, r *itemRow) (*resealPlan, err
 		return nil, err
 	}
 	out.files = info
+	fillResealDiff(pv, p, info)
+	if pv.Problem == nil && len(p.Linked) > 0 {
+		if err := checkNotElsewhere(ctx, q, r.ID, fileIDsOf(p.Linked), info); err != nil {
+			e, ok := httpx.AsError(err)
+			if !ok || e.Code != httpx.CodeFileCataloged {
+				return nil, err
+			}
+			out.elsewhere = err
+			d, _ := e.Details.(map[string]any)
+			items, _ := d["items"].([]CatalogedElsewhere)
+			pv.Problem = &ResealProblem{Code: httpx.CodeFileCataloged, Message: e.Message, Items: items}
+		}
+	}
+	return out, nil
+}
+
+// resealProblem 是来源文件夹现在不能重新归档的原因（409 invalid_state）：删了、有了子文件夹、空了、页太多；能的为 nil。
+func resealProblem(node *folderNode, fs *folderState) *ResealProblem {
+	switch {
+	case node.Deleted:
+		return &ResealProblem{Code: "folder_deleted", Message: "来源文件夹「" + node.Name + "」已经删除了，不能重新归档；不要这一件就撤销归档"}
+	case fs.Subfolders > 0:
+		return &ResealProblem{Code: skipHasSubfolders, Message: fmt.Sprintf(
+			"来源文件夹「%s」里有了 %d 个子文件夹，只能归档没有子文件夹的文件夹；先把子文件夹移走", node.Name, fs.Subfolders)}
+	case fs.Files == 0:
+		return &ResealProblem{Code: skipEmpty, Message: "来源文件夹「" + node.Name + "」里没有文件了，不能重新归档；不要这一件就撤销归档"}
+	case fs.Files > MaxItemPages:
+		return &ResealProblem{Code: skipTooManyPages, Message: fmt.Sprintf(
+			"来源文件夹「%s」里有 %d 个文件，一件最多 %d 页", node.Name, fs.Files, MaxItemPages)}
+	}
+	return nil
+}
+
+// fillResealDiff 按页的计划 p 填预览的新增（按新页号）、去掉（按原页号）、挪动（按原页号）；info 是这些文件的名字、位置、
+// 审核状态（查不到的只有 id）。
+func fillResealDiff(pv *ResealPreview, p *pagePlan, info map[uuid.UUID]*pageFile) {
 	page := func(id uuid.UUID, no int) ResealPage {
 		rp := ResealPage{FileID: id, PageNo: no}
 		if f := info[id]; f != nil {
@@ -317,19 +341,6 @@ func planReseal(ctx context.Context, q db.Querier, r *itemRow) (*resealPlan, err
 	for _, m := range p.Moved {
 		pv.Moved = append(pv.Moved, ResealMove{FileID: m.FileID, FileName: page(m.FileID, 0).FileName, FromPage: m.From, ToPage: m.To})
 	}
-	if pv.Problem == nil && len(p.Linked) > 0 {
-		if err := checkNotElsewhere(ctx, q, r.ID, fileIDsOf(p.Linked), info); err != nil {
-			e, ok := httpx.AsError(err)
-			if !ok || e.Code != httpx.CodeFileCataloged {
-				return nil, err
-			}
-			out.elsewhere = err
-			d, _ := e.Details.(map[string]any)
-			items, _ := d["items"].([]CatalogedElsewhere)
-			pv.Problem = &ResealProblem{Code: httpx.CodeFileCataloged, Message: e.Message, Items: items}
-		}
-	}
-	return out, nil
 }
 
 // ResealPreview 是重新归档的对比（不写库，任何状态都能看；只有修改中的能真的重新归档）。
@@ -396,7 +407,8 @@ func (s *Service) Reseal(ctx context.Context, operatorID, projectID, id uuid.UUI
 		if p.elsewhere != nil {
 			return p.elsewhere
 		}
-		ch, err := writePages(ctx, tx, projectID, operatorID, r, p.plan, len(p.wanted), p.files, false)
+		ch, err := writePages(ctx, tx, pageWrite{ProjectID: projectID, OperatorID: operatorID, Item: r, Plan: p.plan,
+			PageCount: len(p.wanted), Files: p.files})
 		if err != nil {
 			return err
 		}
@@ -436,7 +448,7 @@ func (s *Service) Reseal(ctx context.Context, operatorID, projectID, id uuid.UUI
 // MaxModifyingItems 是"修改中的件"一次最多返回多少件。
 const MaxModifyingItems = 500
 
-// ModifyingItem 是项目里一件修改中的条目（归类页顶部"修改中 n 件"的清单，M9-2）。
+// ModifyingItem 是项目里一件修改中的条目（归类页顶部"修改中 n 件"的清单）。
 type ModifyingItem struct {
 	ItemID     uuid.UUID `json:"item_id"`
 	ItemNo     int       `json:"item_no"`

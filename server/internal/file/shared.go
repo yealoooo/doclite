@@ -214,7 +214,7 @@ type CurrentVersion struct {
 }
 
 // CurrentOf 是一批文件的当前版本（按 file_id）；没有快照的不在结果里。只取快照 id 和版本号：导出建任务、交付后变更一次
-// 查几万页，不读 edit_ops（≤ 32 KiB，M22-1）这些用不到的列。
+// 查几万页，不读 edit_ops（≤ 32 KiB）这些用不到的列。
 func CurrentOf(ctx context.Context, q db.Querier, fileIDs []uuid.UUID) (map[uuid.UUID]CurrentVersion, error) {
 	out := map[uuid.UUID]CurrentVersion{}
 	if len(fileIDs) == 0 {

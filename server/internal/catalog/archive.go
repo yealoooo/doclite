@@ -110,6 +110,9 @@ type ArchiveResult struct {
 }
 
 // ArchiveFolders 把文件夹整个归档到节点 categoryID（dry_run 时只预览）。
+//
+// 加锁顺序：归类树锁（共享）→ 节点行 → 文件树锁（共享）→ 文件夹行（之后再读状态和文件清单，和往里放文件、拿文件互斥）；
+// 预览不锁节点行、文件树和文件夹行。
 func (s *Service) ArchiveFolders(ctx context.Context, operatorID, projectID, categoryID uuid.UUID, in ArchiveInput) (*ArchiveResult, error) {
 	if len(in.FolderIDs) == 0 {
 		return nil, httpx.Invalid("至少要选一个文件夹")
@@ -124,28 +127,9 @@ func (s *Service) ArchiveFolders(ctx context.Context, operatorID, projectID, cat
 	}
 	var out *ArchiveResult
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockCatalogTree(ctx, tx, projectID, false); err != nil {
+		cat, err := lockArchiveTarget(ctx, tx, projectID, categoryID, in.DryRun)
+		if err != nil {
 			return err
-		}
-		var cat *catRow
-		if in.DryRun {
-			if cat, err = getCategory(ctx, tx, projectID, categoryID); err != nil {
-				return err
-			}
-		} else {
-			locked, err := lockCategories(ctx, tx, projectID, categoryID)
-			if err != nil {
-				return err
-			}
-			cat = locked[categoryID]
-		}
-		if cat == nil || cat.Deleted {
-			return errCategoryNotFound
-		}
-		if !in.DryRun {
-			if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
-				return err
-			}
 		}
 		list, parents, err := expandFolders(ctx, tx, projectID, selected)
 		if err != nil {
@@ -157,130 +141,192 @@ func (s *Service) ArchiveFolders(ctx context.Context, operatorID, projectID, cat
 		if st.tmpl == nil {
 			return st.templateInvalid("归档")
 		}
-		ids := make([]uuid.UUID, len(list))
-		for i, f := range list {
-			ids[i] = f.ID
-		}
-		// 锁住文件夹行之后再读状态和文件清单（和往里放文件、拿文件互斥）；预览不锁。
-		if !in.DryRun {
-			if err := lockFolderRows(ctx, tx, ids); err != nil {
-				return err
-			}
-		}
-		states, err := folderStates(ctx, tx, ids)
+		sorted, err := readArchiveFolders(ctx, tx, list, in.DryRun)
 		if err != nil {
 			return err
 		}
-		paths, err := file.FolderPaths(ctx, tx, ids)
-		if err != nil {
-			return err
-		}
-		out = &ArchiveResult{CategoryID: cat.ID, DryRun: in.DryRun, Items: []ArchivePlanItem{}, Skipped: []ArchiveSkip{},
-			LooseFiles: []LooseFiles{}}
+		out = &ArchiveResult{CategoryID: cat.ID, DryRun: in.DryRun, Items: sorted.items, Skipped: sorted.skipped}
 		if out.LooseFiles, err = looseFiles(ctx, tx, parents); err != nil {
 			return err
 		}
-		// 合格的文件夹里的文件（就是页）；有文件还在别的条目里的跳过 file_cataloged。
-		var eligible []uuid.UUID
-		for _, f := range list {
-			if skipReason(states[f.ID]) == "" {
-				eligible = append(eligible, f.ID)
-			}
+		if sorted.pages > MaxArchivePages {
+			return httpx.Invalid("这次要归档 %d 件、合计 %d 页，一次最多 %d 页，请分几次归档", len(sorted.cands), sorted.pages, MaxArchivePages)
 		}
-		pageFiles, err := folderFiles(ctx, tx, eligible)
+		extras, err := archiveFields(st, out.Items, in.Titles)
 		if err != nil {
 			return err
 		}
-		elsewhere, err := filesElsewhere(ctx, tx, pageFiles)
-		if err != nil {
-			return err
-		}
-		var cands []*folderNode
-		pages := 0
-		for _, f := range list {
-			fs := states[f.ID]
-			skip := skipReason(fs)
-			msg := skipMessage(skip, fs)
-			item := fs.SourceOf
-			if e := elsewhere[f.ID]; skip == "" && e != nil {
-				skip, item = skipFileCataloged, &e.archivedAs
-				msg = fmt.Sprintf("里面的「%s」还在%s里（从修改中的文件夹移过来的），先重新归档那一件", e.FileName,
-					strings.TrimSpace(itemLabel(e.ItemNo, e.ArchiveNo)))
-			}
-			if skip != "" {
-				out.Skipped = append(out.Skipped, ArchiveSkip{FolderID: f.ID, FolderName: f.Name,
-					FolderPath: paths[f.ID], Reason: skip, Message: msg, PageCount: fs.Files,
-					SubfolderCount: fs.Subfolders, Item: item})
-				continue
-			}
-			cands = append(cands, f)
-			pages += fs.Files
-			out.Items = append(out.Items, ArchivePlanItem{FolderID: f.ID, FolderName: f.Name,
-				FolderPath: paths[f.ID], Title: f.Name, PageCount: fs.Files})
-		}
-		if pages > MaxArchivePages {
-			return httpx.Invalid("这次要归档 %d 件、合计 %d 页，一次最多 %d 页，请分几次归档", len(cands), pages, MaxArchivePages)
-		}
-
-		// 题名、著录（没给的用 default）。
-		defaults := map[string]any{}
-		for _, d := range st.ItemFields {
-			if d.Default != nil {
-				defaults[d.Key] = *d.Default
-			}
-		}
-		extras := make([]map[string]any, len(cands))
-		var issues []FieldIssue
-		for i := range out.Items {
-			title := out.Items[i].Title
-			if t, ok := in.Titles[out.Items[i].FolderID]; ok {
-				title = t
-			}
-			t, extra, is := st.applyEdits("", map[string]any{}, edits{Title: &title, Fields: defaults})
-			for _, x := range is {
-				x.Message = fmt.Sprintf("「%s」：%s", out.Items[i].FolderName, x.Message)
-				issues = append(issues, x)
-			}
-			out.Items[i].Title, extras[i] = t, extra
-		}
-		if len(issues) > 0 {
-			return fieldsError(issues)
-		}
-
-		// 件号、档号（预览按模板算，不查撞号）。
-		if len(cands) > 0 {
-			first, err := nextItemNo(ctx, tx, cat.ID)
-			if err != nil {
-				return err
-			}
-			if last := first + len(cands) - 1; last > MaxItemNo {
-				return httpx.InvalidState(fmt.Sprintf("这个节点里的件号已经用到 %d，不能再归档", MaxItemNo))
-			}
-			ch, err := categoryChain(ctx, tx, projectID, cat.PathCode)
-			if err != nil {
-				return err
-			}
-			for i := range out.Items {
-				out.Items[i].ItemNo = first + i
-				if no, _ := render(st.tmpl, ch, first+i); no != "" {
-					out.Items[i].ArchiveNo = &no
-				}
-			}
+		if len(sorted.cands) == 0 {
 			if !in.DryRun {
-				return s.createArchived(ctx, tx, ev, operatorID, projectID, archivePlan{cat: cat, ch: ch, out: out,
-					cands: cands, extras: extras, pageFiles: pageFiles})
+				return httpx.InvalidState(fmt.Sprintf("选的文件夹里没有能归档成一件的（跳过了 %d 个）",
+					len(out.Skipped))).WithDetails(out)
+			}
+			return nil
+		}
+		// 件号、档号（预览按模板算，不查撞号）。
+		first, err := nextItemNo(ctx, tx, cat.ID)
+		if err != nil {
+			return err
+		}
+		if last := first + len(sorted.cands) - 1; last > MaxItemNo {
+			return httpx.InvalidState(fmt.Sprintf("这个节点里的件号已经用到 %d，不能再归档", MaxItemNo))
+		}
+		ch, err := categoryChain(ctx, tx, projectID, cat.PathCode)
+		if err != nil {
+			return err
+		}
+		for i := range out.Items {
+			out.Items[i].ItemNo = first + i
+			if no, _ := render(st.tmpl, ch, first+i); no != "" {
+				out.Items[i].ArchiveNo = &no
 			}
 		}
-		if !in.DryRun {
-			return httpx.InvalidState(fmt.Sprintf("选的文件夹里没有能归档成一件的（跳过了 %d 个）",
-				len(out.Skipped))).WithDetails(out)
+		if in.DryRun {
+			return nil
 		}
-		return nil
+		return s.createArchived(ctx, tx, ev, operatorID, projectID, archivePlan{cat: cat, ch: ch, out: out,
+			cands: sorted.cands, extras: extras, pageFiles: sorted.pageFiles})
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// lockArchiveTarget 拿归类树锁（共享），读要归档到的节点（不是预览时锁节点行、再拿文件树锁）。
+func lockArchiveTarget(ctx context.Context, tx pgx.Tx, projectID, categoryID uuid.UUID, dryRun bool) (*catRow, error) {
+	if err := project.LockCatalogTree(ctx, tx, projectID, false); err != nil {
+		return nil, err
+	}
+	var cat *catRow
+	if dryRun {
+		var err error
+		if cat, err = getCategory(ctx, tx, projectID, categoryID); err != nil {
+			return nil, err
+		}
+	} else {
+		locked, err := lockCategories(ctx, tx, projectID, categoryID)
+		if err != nil {
+			return nil, err
+		}
+		cat = locked[categoryID]
+	}
+	if cat == nil || cat.Deleted {
+		return nil, errCategoryNotFound
+	}
+	if !dryRun {
+		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
+			return nil, err
+		}
+	}
+	return cat, nil
+}
+
+// archiveSort 是选中（展开后）的文件夹分成的两拨：能归档成一件的（items 和 cands 一一对应，带页数）和跳过的；pageFiles 是
+// 合格文件夹里的文件（就是页）。
+type archiveSort struct {
+	items     []ArchivePlanItem
+	skipped   []ArchiveSkip
+	cands     []*folderNode
+	pages     int
+	pageFiles map[uuid.UUID][]folderFile
+}
+
+// readArchiveFolders 锁住文件夹行（预览不锁）之后读状态、路径和文件清单，按 [sortArchiveFolders] 分拨。
+func readArchiveFolders(ctx context.Context, tx pgx.Tx, list []*folderNode, dryRun bool) (*archiveSort, error) {
+	ids := make([]uuid.UUID, len(list))
+	for i, f := range list {
+		ids[i] = f.ID
+	}
+	if !dryRun {
+		if err := lockFolderRows(ctx, tx, ids); err != nil {
+			return nil, err
+		}
+	}
+	states, err := folderStates(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	paths, err := file.FolderPaths(ctx, tx, ids)
+	if err != nil {
+		return nil, err
+	}
+	// 合格的文件夹里的文件；有文件还在别的条目里的跳过 file_cataloged。
+	var eligible []uuid.UUID
+	for _, f := range list {
+		if skipReason(states[f.ID]) == "" {
+			eligible = append(eligible, f.ID)
+		}
+	}
+	pageFiles, err := folderFiles(ctx, tx, eligible)
+	if err != nil {
+		return nil, err
+	}
+	elsewhere, err := filesElsewhere(ctx, tx, pageFiles)
+	if err != nil {
+		return nil, err
+	}
+	out := sortArchiveFolders(list, states, paths, elsewhere)
+	out.pageFiles = pageFiles
+	return out, nil
+}
+
+// sortArchiveFolders 按顺序把文件夹分成能归档的和跳过的（已归档、有子文件夹、空、页太多，或者有文件还在别的条目里）。
+// 能归档的题名先用文件夹名。
+func sortArchiveFolders(list []*folderNode, states map[uuid.UUID]*folderState, paths map[uuid.UUID]string,
+	elsewhere map[uuid.UUID]*fileElsewhere) *archiveSort {
+	out := &archiveSort{items: []ArchivePlanItem{}, skipped: []ArchiveSkip{}}
+	for _, f := range list {
+		fs := states[f.ID]
+		skip := skipReason(fs)
+		msg := skipMessage(skip, fs)
+		item := fs.SourceOf
+		if e := elsewhere[f.ID]; skip == "" && e != nil {
+			skip, item = skipFileCataloged, &e.archivedAs
+			msg = fmt.Sprintf("里面的「%s」还在%s里（从修改中的文件夹移过来的），先重新归档那一件", e.FileName,
+				strings.TrimSpace(itemLabel(e.ItemNo, e.ArchiveNo)))
+		}
+		if skip != "" {
+			out.skipped = append(out.skipped, ArchiveSkip{FolderID: f.ID, FolderName: f.Name,
+				FolderPath: paths[f.ID], Reason: skip, Message: msg, PageCount: fs.Files,
+				SubfolderCount: fs.Subfolders, Item: item})
+			continue
+		}
+		out.cands = append(out.cands, f)
+		out.pages += fs.Files
+		out.items = append(out.items, ArchivePlanItem{FolderID: f.ID, FolderName: f.Name,
+			FolderPath: paths[f.ID], Title: f.Name, PageCount: fs.Files})
+	}
+	return out
+}
+
+// archiveFields 定每一件的题名（titles 里给了的用给的，没给的用文件夹名）和著录（没给的用 default），写回 items 的题名，
+// 返回各件的著录；有不合规的 400（消息前带文件夹名）。
+func archiveFields(st *settings, items []ArchivePlanItem, titles map[uuid.UUID]string) ([]map[string]any, error) {
+	defaults := map[string]any{}
+	for _, d := range st.ItemFields {
+		if d.Default != nil {
+			defaults[d.Key] = *d.Default
+		}
+	}
+	extras := make([]map[string]any, len(items))
+	var issues []FieldIssue
+	for i := range items {
+		title := items[i].Title
+		if t, ok := titles[items[i].FolderID]; ok {
+			title = t
+		}
+		t, extra, is := st.applyEdits("", map[string]any{}, edits{Title: &title, Fields: defaults})
+		for _, x := range is {
+			x.Message = fmt.Sprintf("「%s」：%s", items[i].FolderName, x.Message)
+			issues = append(issues, x)
+		}
+		items[i].Title, extras[i] = t, extra
+	}
+	if len(issues) > 0 {
+		return nil, fieldsError(issues)
+	}
+	return extras, nil
 }
 
 // expandFolders 读选中的文件夹并展开：不存在、已删除、不在这个项目里的整体 404（details.ids）；有未删除子文件夹的

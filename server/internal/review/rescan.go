@@ -26,7 +26,7 @@ import (
 //  3. 事务外把原图和封面传到默认存储，key 是 v+1（重扫先查重：和项目里别的文件（当前版本或它的原图）或自己的当前版本
 //     内容相同 409 duplicate_content，和自己更早的版本相同放行）；恢复不传对象；
 //  4. 短事务：文件树共享锁 → files 行 → 重读：已删除 404、同第 2 步的检查 → 存储配置行（重扫另拿内容锁、复查重；恢复
-//     另拿内容锁、重读被恢复的那一版）→ 追加快照 →（重扫，M20-2）按文件夹生效的流程建处理任务 →（已驳回时）轮次 +1、
+//     另拿内容锁、重读被恢复的那一版）→ 追加快照 →（重扫）按文件夹生效的流程建处理任务 →（已驳回时）轮次 +1、
 //     分回最近一次驳回它的人（不能再审时 → 待分配、日志记 skipped_reviewer）→ 记日志；
 //  5. 提交后发 files.changed（建了处理任务时叫醒后台任务执行器）。写库失败留下的对象只记警告（孤儿对象）。
 //
@@ -58,7 +58,7 @@ type newVersion struct {
 	detail map[string]any
 	// inserted（可为 nil）在插入新快照之后、改审核状态之前调用（同一个事务；f.Status 是插入前的审核状态）：返回错误时整个回滚。
 	inserted func(ctx context.Context, tx pgx.Tx, f *fileState, snap *file.Snapshot) error
-	// auto：按页所在文件夹生效的流程建处理任务（文件夹自动处理，M20-2：只有重扫）。
+	// auto：按页所在文件夹生效的流程建处理任务（文件夹自动处理：只有重扫）。
 	auto bool
 }
 
@@ -117,42 +117,21 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 				return err
 			}
 		}
-		status, round := f.Status, f.Round
-		var reviewer *uuid.UUID
-		if f.Open != nil {
-			reviewer = &f.Open.ReviewerID
-		}
-		var next *backTo
-		if f.Status == folder.ReviewRejected {
-			last, err := latestResult(ctx, tx, fileID, resultRejected)
-			if err != nil {
-				return err
-			}
-			if next, err = s.reassignBack(ctx, tx, projectID, f, last); err != nil {
-				return err
-			}
-			status, round, reviewer = next.status, f.Round+1, next.reviewerID
-			if err := s.folders.SetReviewStatusAndRound(ctx, tx, fileID, status, round); err != nil {
-				return err
-			}
+		ra, err := s.reviewAfterVersion(ctx, tx, projectID, f)
+		if err != nil {
+			return err
 		}
 		if err := s.withPaths(ctx, tx, []*fileState{f}); err != nil {
 			return err
 		}
-		d := map[string]any{"folder": f.FolderName, "folder_path": f.FolderPath, "file_name": f.FileName,
-			"version_no": snap.VersionNo, "review_round": round, "review_status": status}
-		maps.Copy(d, nv.detail)
-		if next != nil {
-			next.describe(d)
-		}
 		if err := file.WriteLogs(ctx, tx, file.Log{ProjectID: projectID, FileID: fileID, Action: nv.action,
-			OperatorID: userID, Detail: d}); err != nil {
+			OperatorID: userID, Detail: ra.logDetail(f, snap, nv.detail)}); err != nil {
 			return err
 		}
 		r := file.SnapshotResponse(snap)
 		r.FolderFileID, r.FileName, r.SortNo = f.FolderFileID, f.FileName, f.SortNo
-		out = &VersionResponse{IngestResponse: r, FolderID: f.FolderID, ReviewStatus: status, ReviewRound: round,
-			ReviewerID: reviewer}
+		out = &VersionResponse{IngestResponse: r, FolderID: f.FolderID, ReviewStatus: ra.status, ReviewRound: ra.round,
+			ReviewerID: ra.reviewer}
 		ev.Add(filesChanged(projectID, []*fileState{f}))
 		return nil
 	})
@@ -166,6 +145,47 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 		s.files.WakeAuto()
 	}
 	return out, nil
+}
+
+// versionReview 是存了新版本之后的审核状态、轮次、审核人（没分配为 nil）；back 是分回去的情况（不是从已驳回来的为 nil）。
+type versionReview struct {
+	status   string
+	round    int
+	reviewer *uuid.UUID
+	back     *backTo
+}
+
+// reviewAfterVersion：已驳回的文件存了新版本后轮次 +1、分回最近一次驳回它的人（不能再审时 → 待分配），写审核状态和轮次；
+// 别的状态不变。
+func (s *Service) reviewAfterVersion(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, f *fileState) (versionReview, error) {
+	out := versionReview{status: f.Status, round: f.Round}
+	if f.Open != nil {
+		out.reviewer = &f.Open.ReviewerID
+	}
+	if f.Status != folder.ReviewRejected {
+		return out, nil
+	}
+	last, err := latestResult(ctx, tx, f.FileID, resultRejected)
+	if err != nil {
+		return out, err
+	}
+	next, err := s.reassignBack(ctx, tx, projectID, f, last)
+	if err != nil {
+		return out, err
+	}
+	out = versionReview{status: next.status, round: f.Round + 1, reviewer: next.reviewerID, back: next}
+	return out, s.folders.SetReviewStatusAndRound(ctx, tx, f.FileID, out.status, out.round)
+}
+
+// logDetail 是新版本那条日志的 detail：文件夹、文件、版本号、之后的轮次和审核状态，加上 extra（做法另加的项）和分回去的情况。
+func (v versionReview) logDetail(f *fileState, snap *file.Snapshot, extra map[string]any) map[string]any {
+	d := map[string]any{"folder": f.FolderName, "folder_path": f.FolderPath, "file_name": f.FileName,
+		"version_no": snap.VersionNo, "review_round": v.round, "review_status": v.status}
+	maps.Copy(d, extra)
+	if v.back != nil {
+		v.back.describe(d)
+	}
+	return d
 }
 
 // Rescan 把收好的重扫件追加为文件的新版本（rescan 快照、轮次 +1、分回审核人；项目授权已经查过）。ctx 要已经脱离

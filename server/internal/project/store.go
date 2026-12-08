@@ -34,7 +34,7 @@ type MyProject struct {
 	Status      string    `json:"status"`
 	// RootFolderID 是根文件夹：文件目录、热文件夹从这里开始。
 	RootFolderID uuid.UUID `json:"root_folder_id"`
-	// ScanHint 是扫描参数建议（M11-5，扫描页显示）。
+	// ScanHint 是扫描参数建议（扫描页显示）。
 	ScanHint ScanHint `json:"scan_hint"`
 }
 

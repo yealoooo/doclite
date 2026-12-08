@@ -55,11 +55,11 @@ type Options struct {
 	ExportCleanupInterval time.Duration
 	// ExportPartSize 是导出物分片上传每片的大小，只给测试调小；零值按导出物的预计大小算（至少 8 MiB）。
 	ExportPartSize int64
-	// License 是许可证（M7-1）：PublicKey 为空时不检查（开发构建）。Run 里用编进程序的公钥，测试注入测试公钥。
+	// License 是许可证：PublicKey 为空时不检查（开发构建）。Run 里用编进程序的公钥，测试注入测试公钥。
 	License license.Options
-	// StorageMigrate 是存储迁移（M7-2）执行的配置（每页取几个对象、几个并行），只给测试调；TmpDir 总是 Upload.TmpDir。
+	// StorageMigrate 是存储迁移执行的配置（每页取几个对象、几个并行），只给测试调；TmpDir 总是 Upload.TmpDir。
 	StorageMigrate storage.MigrateOptions
-	// Imaging 是图像接口（M19-2）的配置：零值不加载推理库和模型（测试默认如此，各项能力不可用）。
+	// Imaging 是图像接口的配置：零值不加载推理库和模型（测试默认如此，各项能力不可用）。
 	Imaging imaging.Options
 }
 
@@ -79,16 +79,16 @@ type App struct {
 
 	Folders *folder.Service
 	Files   *file.Service
-	// Reviews 是审核分配、审核、重扫（M3-1）。
+	// Reviews 是审核分配、审核、重扫。
 	Reviews *review.Service
-	// Exports 是导出（M5-2）；Jobs 是后台任务执行器（导出在里面执行）。
+	// Exports 是导出；Jobs 是后台任务执行器（导出在里面执行）。
 	Exports *export.Service
 	Jobs    *jobs.Executor
-	// License 是许可证（M7-1）；处理请求之前要调 InitLicense。
+	// License 是许可证；处理请求之前要调 InitLicense。
 	License *license.Service
-	// Migrations 是存储迁移（M7-2，后台任务 storage_migrate）。
+	// Migrations 是存储迁移（后台任务 storage_migrate）。
 	Migrations *storage.Migrator
-	// Imaging 是图像接口（M19-2：推理库、模型、引擎的运行环境、同时处理的个数和内存预算；M19-4：能力查询、检测）。
+	// Imaging 是图像接口（推理库、模型、引擎的运行环境、同时处理的个数和内存预算、能力查询、检测）。
 	Imaging *imaging.Service
 
 	cleanupEvery time.Duration
@@ -104,99 +104,97 @@ func New(pool *pgxpool.Pool, opts Options, log *slog.Logger) (*App, error) {
 	if opts.Upload.TmpDir == "" || opts.Upload.MaxUploadBytes <= 0 || opts.Upload.MaxImagePixels <= 0 {
 		return nil, errors.New("app: 没有给上传的配置（TMP_DIR、MAX_UPLOAD_BYTES、MAX_IMAGE_PIXELS）")
 	}
-	tmp := opts.Upload.TmpDir
-	authSvc, err := auth.NewService(pool, auth.Options{
+	a := &App{log: log, cleanupEvery: opts.ExportCleanupInterval}
+	if a.cleanupEvery <= 0 {
+		a.cleanupEvery = 10 * time.Minute
+	}
+	if err := a.wire(pool, opts); err != nil {
+		return nil, err
+	}
+	a.api = a.routes(pool, opts)
+	a.handler = httpx.Logging(log)(rootHandler(a.api, opts.ClientVersions))
+	return a, nil
+}
+
+// wire 建各模块的 Service，把后台任务（导出、存储迁移、按流程处理）登记到执行器。
+func (a *App) wire(pool *pgxpool.Pool, opts Options) error {
+	log, tmp := a.log, opts.Upload.TmpDir
+	var err error
+	a.Auth, err = auth.NewService(pool, auth.Options{
 		SessionTTL:   opts.SessionTTL,
 		CookieSecure: opts.CookieSecure,
 		Password:     opts.Password,
 	})
 	if err != nil {
-		return nil, err
+		return err
 	}
-	roleSvc := role.NewService(pool, authSvc)
-	userSvc := user.NewService(pool, authSvc, roleSvc)
-	bus := events.NewBus()
-	projectSvc := project.NewService(pool, bus, authSvc)
-	storageSvc := storage.NewService(pool, opts.MasterKey)
-	folderSvc := folder.NewService(pool, bus, authSvc, storageSvc, review.CancelOpenAssignments)
-	fileSvc := file.NewService(pool, bus, authSvc, storageSvc, folderSvc, opts.Upload)
-	reviewSvc := review.NewService(pool, bus, authSvc, folderSvc, fileSvc)
-	executor := jobs.New(pool, opts.Jobs, log)
-	exportSvc := export.NewService(pool, bus, storageSvc, executor, export.Options{TmpDir: tmp, PartSize: opts.ExportPartSize}, log)
-	executor.Register(export.JobType, exportSvc.JobHandler())
+	a.Roles = role.NewService(pool, a.Auth)
+	a.Users = user.NewService(pool, a.Auth, a.Roles)
+	a.Events = events.NewBus()
+	a.Projects = project.NewService(pool, a.Events, a.Auth)
+	a.Storage = storage.NewService(pool, opts.MasterKey)
+	a.Folders = folder.NewService(pool, a.Events, a.Auth, a.Storage, review.CancelOpenAssignments)
+	a.Files = file.NewService(pool, a.Events, a.Auth, a.Storage, a.Folders, opts.Upload)
+	a.Reviews = review.NewService(pool, a.Events, a.Auth, a.Folders, a.Files)
+	a.Jobs = jobs.New(pool, opts.Jobs, log)
+	a.Exports = export.NewService(pool, a.Events, a.Storage, a.Jobs, export.Options{TmpDir: tmp, PartSize: opts.ExportPartSize}, log)
+	a.Jobs.Register(export.JobType, a.Exports.JobHandler())
 	// 后台任务的临时目录由执行后台任务的进程在启动时清。
-	executor.ClearDirOnStart(export.TmpDir(tmp))
-	licenseSvc := license.NewService(pool, authSvc, opts.License)
-	authSvc.SetLicense(licenseSvc)
-	// 存储迁移（M7-2）：后台任务 storage_migrate。
+	a.Jobs.ClearDirOnStart(export.TmpDir(tmp))
+	a.License = license.NewService(pool, a.Auth, opts.License)
+	a.Auth.SetLicense(a.License)
+	// 存储迁移：后台任务 storage_migrate。
 	migrateOpts := opts.StorageMigrate
 	migrateOpts.TmpDir = tmp
-	migrator := storage.NewMigrator(storageSvc, executor, migrateOpts, log)
-	executor.Register(storage.MigrateJobType, migrator.JobHandler())
-	executor.ClearDirOnStart(storage.MigrateTmpDir(tmp))
-	// 图像接口（M19-2）：推理库和模型在后台加载，加载不了只记日志、那一项不可用。
-	imagingSvc := imaging.NewService(opts.Imaging, log)
-	imagingSvc.Start()
-	// 文件夹自动处理（M20-2）：上传、重扫入库时建后台任务 image_flow，调图像接口按流程生成、经保存修图存成新版本。
-	auto := imageflow.NewAuto(imageflow.AutoDeps{Pool: pool, Bus: bus, Jobs: executor, Storage: storageSvc, Files: fileSvc,
-		Reviews: reviewSvc, Imaging: imagingSvc, TmpDir: tmp, Log: log})
-	fileSvc.SetAutoFlow(auto)
-	executor.Register(imageflow.JobType, auto.JobHandler())
-	executor.ClearDirOnStart(imageflow.TmpDir(tmp))
+	a.Migrations = storage.NewMigrator(a.Storage, a.Jobs, migrateOpts, log)
+	a.Jobs.Register(storage.MigrateJobType, a.Migrations.JobHandler())
+	a.Jobs.ClearDirOnStart(storage.MigrateTmpDir(tmp))
+	// 图像接口：推理库和模型在后台加载，加载不了只记日志、那一项不可用。
+	a.Imaging = imaging.NewService(opts.Imaging, log)
+	a.Imaging.Start()
+	// 文件夹自动处理：上传、重扫入库时建后台任务 image_flow，调图像接口按流程生成、经保存修图存成新版本。
+	auto := imageflow.NewAuto(imageflow.AutoDeps{Pool: pool, Bus: a.Events, Jobs: a.Jobs, Storage: a.Storage, Files: a.Files,
+		Reviews: a.Reviews, Imaging: a.Imaging, TmpDir: tmp, Log: log})
+	a.Files.SetAutoFlow(auto)
+	a.Jobs.Register(imageflow.JobType, auto.JobHandler())
+	a.Jobs.ClearDirOnStart(imageflow.TmpDir(tmp))
+	return nil
+}
 
-	gate := auth.NewGate(authSvc)
+// routes 注册全部接口和各自的访问规则。
+func (a *App) routes(pool *pgxpool.Pool, opts Options) *httpx.Router {
+	gate := auth.NewGate(a.Auth)
 	api := httpx.NewRouter()
 	api.Handle("GET /api/health", gate.Public(), health)
-	auth.NewHandler(authSvc).Routes(api, gate)
-	user.NewHandler(userSvc).Routes(api, gate)
-	role.NewHandler(roleSvc).Routes(api, gate)
-	project.NewHandler(projectSvc, opts.Stream).Routes(api, gate)
-	storage.NewHandler(storageSvc).Routes(api, gate)
-	catalog.NewHandler(catalog.NewService(pool, bus)).Routes(api, gate)
-	folder.NewHandler(folderSvc).Routes(api, gate)
-	file.NewHandler(fileSvc).Routes(api, gate)
-	review.NewHandler(reviewSvc).Routes(api, gate)
-	export.NewHandler(exportSvc).Routes(api, gate)
-	license.NewHandler(licenseSvc).Routes(api, gate)
+	auth.NewHandler(a.Auth).Routes(api, gate)
+	user.NewHandler(a.Users).Routes(api, gate)
+	role.NewHandler(a.Roles).Routes(api, gate)
+	project.NewHandler(a.Projects, opts.Stream).Routes(api, gate)
+	storage.NewHandler(a.Storage).Routes(api, gate)
+	catalog.NewHandler(catalog.NewService(pool, a.Events)).Routes(api, gate)
+	folder.NewHandler(a.Folders).Routes(api, gate)
+	file.NewHandler(a.Files).Routes(api, gate)
+	review.NewHandler(a.Reviews).Routes(api, gate)
+	export.NewHandler(a.Exports).Routes(api, gate)
+	license.NewHandler(a.License).Routes(api, gate)
 	audit.NewHandler(audit.NewService(pool)).Routes(api, gate)
-	storage.NewMigrateHandler(migrator).Routes(api, gate)
-	imaging.NewHandler(imagingSvc, fileSvc).Routes(api, gate)
-	imageflow.NewHandler(imageflow.NewService(pool, fileSvc)).Routes(api, gate)
+	storage.NewMigrateHandler(a.Migrations).Routes(api, gate)
+	imaging.NewHandler(a.Imaging, a.Files).Routes(api, gate)
+	imageflow.NewHandler(imageflow.NewService(pool, a.Files)).Routes(api, gate)
+	return api
+}
 
-	// /api 的最外层是客户端版本检查（先于鉴权）。server 只提供接口（M7-5，requirements 1.3：界面由 web 模块单独
-	// 提供），/api 以外的路径一律 JSON 404。
-	apiHandler := auth.ClientVersionCheck(opts.ClientVersions)(api)
+// rootHandler：/api 的最外层是客户端版本检查（先于鉴权）。server 只提供接口（requirements 1.3：界面由 web 模块单独
+// 提供），/api 以外的路径一律 JSON 404。
+func rootHandler(api http.Handler, versions config.ClientVersions) http.Handler {
+	apiHandler := auth.ClientVersionCheck(versions)(api)
 	root := http.NewServeMux()
 	root.Handle("/api", apiHandler)
 	root.Handle("/api/", apiHandler)
 	root.Handle("/", httpx.HandlerFunc(func(http.ResponseWriter, *http.Request) error {
 		return httpx.NewError(http.StatusNotFound, httpx.CodeNotFound, "接口不存在")
 	}))
-
-	cleanupEvery := opts.ExportCleanupInterval
-	if cleanupEvery <= 0 {
-		cleanupEvery = 10 * time.Minute
-	}
-	return &App{
-		log:          log,
-		handler:      httpx.Logging(log)(root),
-		api:          api,
-		Auth:         authSvc,
-		Users:        userSvc,
-		Roles:        roleSvc,
-		Projects:     projectSvc,
-		Storage:      storageSvc,
-		Events:       bus,
-		Folders:      folderSvc,
-		Files:        fileSvc,
-		Reviews:      reviewSvc,
-		Exports:      exportSvc,
-		Jobs:         executor,
-		License:      licenseSvc,
-		Migrations:   migrator,
-		Imaging:      imagingSvc,
-		cleanupEvery: cleanupEvery,
-	}, nil
+	return root
 }
 
 // StartBackground 启动后台任务执行器（清导出的临时目录 → 把上次执行中的放回队列）和导出物的到期清理。
@@ -244,7 +242,7 @@ func (a *App) EnsureInitialAdmin(ctx context.Context, admin *config.InitAdmin) e
 	return a.Users.EnsureInitialAdmin(ctx, admin.Username, admin.DisplayName, admin.Password, true, a.log)
 }
 
-// InitLicense 生成 install_id（首次启动）、读导入的许可证并验签（M7-1）。要在处理请求之前调用。
+// InitLicense 生成 install_id（首次启动）、读导入的许可证并验签。要在处理请求之前调用。
 func (a *App) InitLicense(ctx context.Context) error {
 	if err := a.License.Reload(ctx); err != nil {
 		return err

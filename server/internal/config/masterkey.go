@@ -11,7 +11,7 @@ import (
 const MasterKeyHint = "openssl rand -base64 32"
 
 // MasterKey 是主密钥：32 字节随机数的标准 base64（44 个字符，末尾一个 `=`）。
-// 加解密在 M1-3（存储配置的 secret_key）。String() 只输出指纹，不会把密钥打进日志。
+// 用来加解密存储配置的 secret_key。String() 只输出指纹，不会把密钥打进日志。
 type MasterKey struct {
 	key [32]byte
 }

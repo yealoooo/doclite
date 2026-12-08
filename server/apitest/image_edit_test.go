@@ -149,7 +149,7 @@ func TestImageEdit(t *testing.T) {
 	}
 
 	// 再修一次（批量，带 batch_id）：base 仍是 v1，parent 是 v2；不查重（内容和别的文件相同也收）；旧版本号 409。
-	// edit_ops 超过 4 KiB、不到 32 KiB 也收（M22-1：带处理记录 steps）。
+	// edit_ops 超过 4 KiB、不到 32 KiB 也收（带处理记录 steps）。
 	other := e.upload(e.box.ID, "other.tif")
 	otherBytes := downloadSnapshot(t, e, other.FileID, 1)
 	steps := strings.TrimSuffix(strings.Repeat(`{"type":"erase","status":"applied"},`, 600), ",")

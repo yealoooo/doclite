@@ -45,7 +45,7 @@ type Service struct {
 	opts      Options
 	hasher    *hasher
 	dummyHash string
-	// license 是许可证的限制（M7-1，见 license.go）；nil 时不检查。
+	// license 是许可证的限制（见 license.go）；nil 时不检查。
 	license License
 }
 
@@ -105,6 +105,7 @@ func ParseClientInfo(r *http.Request) (ClientInfo, error) {
 	return ci, nil
 }
 
+// truncate 截到前 n 个字符（超长时按 []rune 截，不合法的字节随之换成 U+FFFD）。
 func truncate(s string, n int) string {
 	r := []rune(s)
 	if len(r) > n {
@@ -181,7 +182,7 @@ func (s *Service) Login(ctx context.Context, username, password string, ci Clien
 		if status != "active" {
 			return errUserDisabled // 校验之后被停用了
 		}
-		// M7-1：许可证（没导入、到期、席位满；admin 不受限制）。
+		// 许可证（没导入、到期、席位满；admin 不受限制）。
 		if err := s.checkLoginLicense(ctx, tx, cred); err != nil {
 			return err
 		}
@@ -212,7 +213,7 @@ type Principal struct {
 	SessionID        uuid.UUID
 	SessionExpiresAt time.Time
 	ClientType       string
-	// IsAdmin：有内置的 admin 角色（M7-1：不受许可证限制）。
+	// IsAdmin：有内置的 admin 角色（不受许可证限制）。
 	IsAdmin bool
 	// menus 是菜单码（所有角色的并集），和会话一起查出来。
 	menus map[string]bool
@@ -234,7 +235,7 @@ func (s *Service) Authenticate(ctx context.Context, token string) (*Principal, e
 	if row == nil || row.Revoked || !now.Before(row.ExpiresAt) || row.UserStatus != "active" {
 		return nil, httpx.Unauthorized()
 	}
-	// M7-1：许可证到期（或没有有效的）时，非 admin 的请求一律拒绝（不记活动）。
+	// 许可证到期（或没有有效的）时，非 admin 的请求一律拒绝（不记活动）。
 	if !row.IsAdmin {
 		if err := s.license.RequestCheck(); err != nil {
 			return nil, err
@@ -279,7 +280,7 @@ type Me struct {
 	Status      string    `json:"status"`
 	// Roles 按 role_code 排序。
 	Roles []MeRole `json:"roles"`
-	// LicenseNotice 是许可证的提醒（M7-1：快到期、已到期、没导入、无效），只给有 system.license 菜单的人；
+	// LicenseNotice 是许可证的提醒（快到期、已到期、没导入、无效），只给有 system.license 菜单的人；
 	// 没有要提醒的时不输出。
 	LicenseNotice any `json:"license_notice,omitempty"`
 }

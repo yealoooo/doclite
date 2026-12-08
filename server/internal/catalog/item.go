@@ -15,6 +15,7 @@ import (
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/platform/names"
 	"doclite/server/internal/project"
 )
 
@@ -210,11 +211,8 @@ func titleOrPlaceholder(t string) string {
 
 // UpdateItem 改题名、著录、移到别的节点、改件号。
 func (s *Service) UpdateItem(ctx context.Context, operatorID, id uuid.UUID, in ItemPatch) (*Item, error) {
-	if err := checkRowVersion(in.RowVersion); err != nil {
+	if err := checkItemPatch(in); err != nil {
 		return nil, err
-	}
-	if in.ItemNo != nil && (*in.ItemNo < 1 || *in.ItemNo > MaxItemNo) {
-		return nil, httpx.Invalid("件号要是 1–%d 的整数", MaxItemNo)
 	}
 	cur, err := getItem(ctx, s.pool, id)
 	if err != nil {
@@ -223,160 +221,218 @@ func (s *Service) UpdateItem(ctx context.Context, operatorID, id uuid.UUID, in I
 	if cur == nil {
 		return nil, errItemNotFound
 	}
-	projectID := cur.ProjectID
-	st, err := loadSettings(ctx, s.pool, projectID)
-	if err != nil {
+	u := &itemUpdate{projectID: cur.ProjectID, operatorID: operatorID, in: in, cur: cur}
+	if u.st, err = loadSettings(ctx, s.pool, u.projectID); err != nil {
 		return nil, err
 	}
-	var target *catRow
 	if in.CategoryID != nil && *in.CategoryID != cur.CategoryID {
-		if target, err = getCategory(ctx, s.pool, projectID, *in.CategoryID); err != nil {
+		if u.target, err = getCategory(ctx, s.pool, u.projectID, *in.CategoryID); err != nil {
 			return nil, err
 		}
-		if target == nil {
+		if u.target == nil {
 			return nil, httpx.NotFound("目标归类节点")
 		}
 	}
 
 	var out *Item
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockCatalogTree(ctx, tx, projectID, false); err != nil {
-			return err
-		}
-		// 节点行：移动锁目标节点，改件号锁所在节点（同一个节点里分配和检查件号的事务串行）。
-		var cat *catRow
-		lockID := uuid.Nil
-		switch {
-		case target != nil:
-			lockID = target.ID
-		case in.ItemNo != nil:
-			lockID = cur.CategoryID
-		}
-		if lockID != uuid.Nil {
-			locked, err := lockCategories(ctx, tx, projectID, lockID)
-			if err != nil {
-				return err
-			}
-			if cat = locked[lockID]; cat == nil || cat.Deleted {
-				return httpx.NotFound("目标归类节点")
-			}
-		}
-		r, err := lockItem(ctx, tx, id)
+		r, cat, err := u.lock(ctx, tx)
 		if err != nil {
 			return err
 		}
-		if r == nil || r.Deleted {
-			return errItemNotFound
-		}
-		if r.Status == statusLocked {
-			return errLockedEdit("修改")
-		}
-		if r.RowVersion != in.RowVersion || r.CategoryID != cur.CategoryID {
-			return staleVersion(r.RowVersion)
-		}
-
-		// 著录。
 		after := *r
-		fieldsChanged := false
-		if in.Title != nil || in.Fields != nil {
-			t, f, issues := st.applyEdits(r.Title, r.ExtraFields, edits{Title: in.Title, Fields: in.Fields})
-			if len(issues) > 0 {
-				return fieldsError(issues)
-			}
-			fieldsChanged = t != r.Title || !sameFields(f, r.ExtraFields)
-			after.Title, after.ExtraFields = t, f
-		}
-
-		// 件号和档号。
-		moving := target != nil
-		explicitNo := in.ItemNo != nil && (moving || *in.ItemNo != r.ItemNo)
-		var conflict map[string]any
-		var afterChain chain
-		if moving || explicitNo {
-			if moving {
-				after.CategoryID, after.CategoryPath = cat.ID, cat.PathCode
-			}
-			if explicitNo {
-				after.ItemNo = *in.ItemNo
-				u, err := itemNoTaken(ctx, tx, after.CategoryID, after.ItemNo, r.ID)
-				if err != nil {
-					return err
-				}
-				if u != nil && u.Deleted {
-					return httpx.Conflict("", fmt.Sprintf("这个归类节点里的第 %d 件以前用过（条目已删除，件号不回收），请换一个件号", after.ItemNo))
-				}
-				if u != nil {
-					return httpx.Conflict("", fmt.Sprintf("这个归类节点里已有第 %d 件（%s），请换一个件号", after.ItemNo, titleOrPlaceholder(u.Title)))
-				}
-			} else {
-				if after.ItemNo, err = nextItemNo(ctx, tx, after.CategoryID); err != nil {
-					return err
-				}
-				if after.ItemNo > MaxItemNo {
-					return httpx.InvalidState(fmt.Sprintf("目标节点里的件号已经用到 %d，不能再移进条目", MaxItemNo))
-				}
-			}
-			if st.tmpl == nil {
-				what := "改件号"
-				if moving {
-					what = "移动条目"
-				}
-				return st.templateInvalid(what)
-			}
-			if afterChain, err = categoryChain(ctx, tx, projectID, after.CategoryPath); err != nil {
-				return err
-			}
-			no, _ := render(st.tmpl, afterChain, after.ItemNo)
-			if explicitNo && no != "" {
-				if err := lockArchiveNo(ctx, tx, projectID, no); err != nil {
-					return err
-				}
-				h, err := archiveNoHolder(ctx, tx, projectID, no, r.ID)
-				if err != nil {
-					return err
-				}
-				if h != nil {
-					return httpx.Conflict("", fmt.Sprintf("改了件号之后档号“%s”和已有的条目（第 %d 件，%s）重复，请换一个件号",
-						no, h.ItemNo, titleOrPlaceholder(h.Title)))
-				}
-				after.ArchiveNo = &no
-			} else if after.ArchiveNo, conflict, err = assignArchiveNo(ctx, tx, st, projectID, r.ID, afterChain, after.ItemNo); err != nil {
-				return err
-			}
-		}
-
-		if !fieldsChanged && after.CategoryID == r.CategoryID && after.ItemNo == r.ItemNo && equalStr(after.ArchiveNo, r.ArchiveNo) {
-			out, err = readItem(ctx, tx, st, id) // 没有变化
+		fieldsChanged, err := u.applyFields(r, &after)
+		if err != nil {
 			return err
 		}
-		if err := updateItemRow(ctx, tx, &after, operatorID); err != nil {
+		afterChain, conflict, err := u.place(ctx, tx, r, &after, cat)
+		if err != nil {
 			return err
 		}
-
-		var beforePath string
-		if after.CategoryID != r.CategoryID {
-			beforeChain, err := categoryChain(ctx, tx, projectID, r.CategoryPath)
-			if err != nil {
-				return err
-			}
-			beforePath = beforeChain.path()
-		}
-		action, b, a := itemUpdateAudit(r, &after, beforePath, afterChain.path(), conflict)
-		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &projectID, OperatorID: audit.Operator(operatorID),
-			TargetType: audit.TargetArchiveItem, TargetID: id, Action: action,
-			Detail: map[string]any{"before": b, "after": a}}); err != nil {
+		if !fieldsChanged && after.CategoryID == r.CategoryID && after.ItemNo == r.ItemNo && names.SameOptional(after.ArchiveNo, r.ArchiveNo) {
+			out, err = readItem(ctx, tx, u.st, id) // 没有变化
 			return err
 		}
-		if out, err = readItem(ctx, tx, st, id); err != nil {
+		if err := u.write(ctx, tx, r, &after, afterChain, conflict); err != nil {
 			return err
 		}
-		ev.Add(events.CatalogChanged(projectID, []uuid.UUID{after.CategoryID, r.CategoryID}, []uuid.UUID{id}))
+		if out, err = readItem(ctx, tx, u.st, id); err != nil {
+			return err
+		}
+		ev.Add(events.CatalogChanged(u.projectID, []uuid.UUID{after.CategoryID, r.CategoryID}, []uuid.UUID{id}))
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// checkItemPatch 校验修改条目的参数（400）。
+func checkItemPatch(in ItemPatch) error {
+	if err := checkRowVersion(in.RowVersion); err != nil {
+		return err
+	}
+	if in.ItemNo != nil && (*in.ItemNo < 1 || *in.ItemNo > MaxItemNo) {
+		return httpx.Invalid("件号要是 1–%d 的整数", MaxItemNo)
+	}
+	return nil
+}
+
+// itemUpdate 是一次修改条目在事务外读好的：项目设置、改之前读到的条目 cur、要移去的节点 target（不移动为 nil）。
+type itemUpdate struct {
+	projectID, operatorID uuid.UUID
+	in                    ItemPatch
+	st                    *settings
+	cur                   *itemRow
+	target                *catRow
+}
+
+// lock 按顺序加锁并检查：归类树锁（共享）→ 节点行（移动锁目标节点，改件号锁所在节点：同一个节点里分配和检查件号的事务
+// 串行）→ 条目行（锁定的不能改、版本要对）。返回锁住的条目和节点（不用锁节点时为 nil）。
+func (u *itemUpdate) lock(ctx context.Context, tx pgx.Tx) (*itemRow, *catRow, error) {
+	if err := project.LockCatalogTree(ctx, tx, u.projectID, false); err != nil {
+		return nil, nil, err
+	}
+	var cat *catRow
+	lockID := uuid.Nil
+	switch {
+	case u.target != nil:
+		lockID = u.target.ID
+	case u.in.ItemNo != nil:
+		lockID = u.cur.CategoryID
+	}
+	if lockID != uuid.Nil {
+		locked, err := lockCategories(ctx, tx, u.projectID, lockID)
+		if err != nil {
+			return nil, nil, err
+		}
+		if cat = locked[lockID]; cat == nil || cat.Deleted {
+			return nil, nil, httpx.NotFound("目标归类节点")
+		}
+	}
+	r, err := lockItem(ctx, tx, u.cur.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if r == nil || r.Deleted {
+		return nil, nil, errItemNotFound
+	}
+	if r.Status == statusLocked {
+		return nil, nil, errLockedEdit("修改")
+	}
+	if r.RowVersion != u.in.RowVersion || r.CategoryID != u.cur.CategoryID {
+		return nil, nil, staleVersion(r.RowVersion)
+	}
+	return r, cat, nil
+}
+
+// applyFields 把题名、著录的修改写进 after，返回变了没有。
+func (u *itemUpdate) applyFields(r, after *itemRow) (bool, error) {
+	if u.in.Title == nil && u.in.Fields == nil {
+		return false, nil
+	}
+	t, f, issues := u.st.applyEdits(r.Title, r.ExtraFields, edits{Title: u.in.Title, Fields: u.in.Fields})
+	if len(issues) > 0 {
+		return false, fieldsError(issues)
+	}
+	after.Title, after.ExtraFields = t, f
+	return t != r.Title || !sameFields(f, r.ExtraFields), nil
+}
+
+// place 算移动、改件号之后的节点、件号和档号（写进 after）：显式给的件号要没人用过（含已删除的），否则取节点里的下一个；
+// 显式改件号时档号撞了 409，自动分配的撞了留空、返回撞了谁（conflict）。不移动也不改件号时什么都不做（afterChain 为空）。
+func (u *itemUpdate) place(ctx context.Context, tx pgx.Tx, r, after *itemRow, cat *catRow) (chain, map[string]any, error) {
+	moving := u.target != nil
+	explicitNo := u.in.ItemNo != nil && (moving || *u.in.ItemNo != r.ItemNo)
+	if !moving && !explicitNo {
+		return nil, nil, nil
+	}
+	if moving {
+		after.CategoryID, after.CategoryPath = cat.ID, cat.PathCode
+	}
+	if explicitNo {
+		after.ItemNo = *u.in.ItemNo
+		if err := checkItemNoFree(ctx, tx, after.CategoryID, after.ItemNo, r.ID); err != nil {
+			return nil, nil, err
+		}
+	} else {
+		var err error
+		if after.ItemNo, err = nextItemNo(ctx, tx, after.CategoryID); err != nil {
+			return nil, nil, err
+		}
+		if after.ItemNo > MaxItemNo {
+			return nil, nil, httpx.InvalidState(fmt.Sprintf("目标节点里的件号已经用到 %d，不能再移进条目", MaxItemNo))
+		}
+	}
+	if u.st.tmpl == nil {
+		what := "改件号"
+		if moving {
+			what = "移动条目"
+		}
+		return nil, nil, u.st.templateInvalid(what)
+	}
+	afterChain, err := categoryChain(ctx, tx, u.projectID, after.CategoryPath)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !explicitNo {
+		var conflict map[string]any
+		after.ArchiveNo, conflict, err = assignArchiveNo(ctx, tx, u.st, u.projectID, r.ID, afterChain, after.ItemNo)
+		return afterChain, conflict, err
+	}
+	no, _ := render(u.st.tmpl, afterChain, after.ItemNo)
+	if no == "" {
+		after.ArchiveNo = nil // 缺级
+		return afterChain, nil, nil
+	}
+	if err := lockArchiveNo(ctx, tx, u.projectID, no); err != nil {
+		return nil, nil, err
+	}
+	h, err := archiveNoHolder(ctx, tx, u.projectID, no, r.ID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if h != nil {
+		return nil, nil, httpx.Conflict("", fmt.Sprintf("改了件号之后档号“%s”和已有的条目（第 %d 件，%s）重复，请换一个件号",
+			no, h.ItemNo, titleOrPlaceholder(h.Title)))
+	}
+	after.ArchiveNo = &no
+	return afterChain, nil, nil
+}
+
+// checkItemNoFree：节点 categoryID 里的件号 itemNo 没被（except 以外的）条目用过，已删除的也算用过（件号不回收）。
+func checkItemNoFree(ctx context.Context, tx pgx.Tx, categoryID uuid.UUID, itemNo int, except uuid.UUID) error {
+	u, err := itemNoTaken(ctx, tx, categoryID, itemNo, except)
+	if err != nil {
+		return err
+	}
+	if u != nil && u.Deleted {
+		return httpx.Conflict("", fmt.Sprintf("这个归类节点里的第 %d 件以前用过（条目已删除，件号不回收），请换一个件号", itemNo))
+	}
+	if u != nil {
+		return httpx.Conflict("", fmt.Sprintf("这个归类节点里已有第 %d 件（%s），请换一个件号", itemNo, titleOrPlaceholder(u.Title)))
+	}
+	return nil
+}
+
+// write 写条目行和审计（移动时审计带前后的层级路径）。
+func (u *itemUpdate) write(ctx context.Context, tx pgx.Tx, r, after *itemRow, afterChain chain, conflict map[string]any) error {
+	if err := updateItemRow(ctx, tx, after, u.operatorID); err != nil {
+		return err
+	}
+	var beforePath string
+	if after.CategoryID != r.CategoryID {
+		beforeChain, err := categoryChain(ctx, tx, u.projectID, r.CategoryPath)
+		if err != nil {
+			return err
+		}
+		beforePath = beforeChain.path()
+	}
+	action, b, a := itemUpdateAudit(r, after, beforePath, afterChain.path(), conflict)
+	return audit.Write(ctx, tx, audit.Entry{ProjectID: &u.projectID, OperatorID: audit.Operator(u.operatorID),
+		TargetType: audit.TargetArchiveItem, TargetID: r.ID, Action: action,
+		Detail: map[string]any{"before": b, "after": a}})
 }
 
 // itemUpdateAudit 是改条目的审计：动作（移到别的节点是 move，其余 update）和改前、改后变了的项（题名、著录项按 key、
@@ -400,7 +456,7 @@ func itemUpdateAudit(before, after *itemRow, beforePath, afterPath string, confl
 	if after.ItemNo != before.ItemNo {
 		b["item_no"], a["item_no"] = before.ItemNo, after.ItemNo
 	}
-	if !equalStr(after.ArchiveNo, before.ArchiveNo) {
+	if !names.SameOptional(after.ArchiveNo, before.ArchiveNo) {
 		b["archive_no"], a["archive_no"] = before.ArchiveNo, after.ArchiveNo
 	}
 	if conflict != nil {

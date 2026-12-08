@@ -46,7 +46,7 @@ type ImageURLs struct {
 //   - 存储已停用（或不存在）：两个地址为 null，url_error storage_unavailable；只读的照常读；
 //   - 密钥解不开：url_error secret_unreadable；签名失败：presign_failed。
 //
-// 只在查库出错时返回错误。M2-1 的 `files/batch`、`snapshots` 用它。
+// 只在查库出错时返回错误。`files/batch`、`snapshots` 用它。
 func (s *Service) ImageURLs(ctx context.Context, refs []ObjectRef) ([]ImageURLs, error) {
 	out := make([]ImageURLs, len(refs))
 	if len(refs) == 0 {

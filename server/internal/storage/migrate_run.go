@@ -140,120 +140,162 @@ func (r *migrateRunner) endpoints(ctx context.Context, p *migratePayload, prev *
 }
 
 // Run 执行一次迁移（流水线，不按批等齐）：
-//   - 取 key 的 goroutine 从断点的 cursor 之后一页一页取源存储里的对象（每页之前重读两个存储的配置，变了换客户端），
-//     交给几个 worker；
-//   - worker 一个对象一个对象地复制、核对、改位置（每个对象一个短事务）；
-//   - 这里收结果：按取出的顺序找从头连续处理完的那一段，cursor 推进到它的最后一个 key，这一段里核对不一致的进失败清单；
-//     大约每秒写一次断点，结束、出错、取消、退出时再写一次。已经迁走但还在那一段后面的不影响（它们不在源存储里了），
-//     那一段后面核对不一致的不记，下次执行会再试。
+//   - 取 key 的 goroutine（[migratePipe.feed]）从断点的 cursor 之后一页一页取源存储里的对象（每页之前重读两个存储的配置，
+//     变了换客户端），交给几个 worker；
+//   - worker（[migratePipe.work]）一个对象一个对象地复制、核对、改位置（每个对象一个短事务）；
+//   - 这里收结果（[migratePipe.collect]）：按取出的顺序找从头连续处理完的那一段，cursor 推进到它的最后一个 key，这一段里
+//     核对不一致的进失败清单；大约每秒写一次断点，结束、出错、取消、退出时再写一次。已经迁走但还在那一段后面的不影响（它们
+//     不在源存储里了），那一段后面核对不一致的不记，下次执行会再试。
 //
 // 有一个出了要停下的错误（读写存储、写库失败，取消，目标存储不再可读写），别的 worker 做完手上这个就停。
 func (r *migrateRunner) Run(ctx context.Context, job *jobs.Job, run *jobs.Run) error {
-	m := r.m
 	p, err := parsePayload(job.Payload)
 	if err != nil {
 		return stop("存储迁移的后台任务不对（内部错误）：%v", err)
 	}
 	st := p.State
-	// 上次执行在两次断点之间迁过的（进程被杀、写断点失败）：按审计补数。
-	n, mark, err := countMovedSince(ctx, m.svc.pool, job.ID, st.AuditMark)
+	if err := r.resume(ctx, job, run, &st); err != nil {
+		return err
+	}
+	first, err := r.endpoints(ctx, p, nil)
+	if err != nil {
+		return err
+	}
+	pctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	pipe := &migratePipe{r: r, job: job, p: p, ctx: pctx, cancel: cancel,
+		tasks: make(chan migrateTask), results: make(chan migrateDone)}
+	pipe.ends.Store(first)
+
+	go pipe.feed(st.Cursor)
+	var wg sync.WaitGroup
+	for range r.m.opts.Workers {
+		wg.Go(pipe.work)
+	}
+	go func() {
+		wg.Wait()
+		close(pipe.results)
+	}()
+	pipe.collect(ctx, run, &st)
+
+	if err := ctx.Err(); err != nil {
+		return err // 取消、退出：执行器按它自己的原因收尾
+	}
+	if pctx.Err() != nil {
+		return context.Cause(pctx)
+	}
+	if !pipe.exhausted.Load() {
+		return jobs.Retry(errors.New("迁移没有取完就停了（内部错误）"))
+	}
+	return r.finish(ctx, job, p, &st)
+}
+
+// resume：上次执行在两次断点之间迁过的（进程被杀、写断点失败）按审计补数进 st。
+func (r *migrateRunner) resume(ctx context.Context, job *jobs.Job, run *jobs.Run, st *migrateState) error {
+	n, mark, err := countMovedSince(ctx, r.m.svc.pool, job.ID, st.AuditMark)
 	if err != nil {
 		return jobs.Retry(err)
 	}
 	st.Migrated += n
 	st.AuditMark = mark
 	run.Progress(st.Migrated + st.Failed)
-	m.log.Info("存储迁移：开始执行", "job_id", job.ID, "attempt", job.Attempt, "cursor", st.Cursor, "migrated", st.Migrated,
+	r.m.log.Info("存储迁移：开始执行", "job_id", job.ID, "attempt", job.Attempt, "cursor", st.Cursor, "migrated", st.Migrated,
 		"failed", st.Failed)
-	first, err := r.endpoints(ctx, p, nil)
-	if err != nil {
-		return err
-	}
-	var ends atomic.Pointer[endpoints]
-	ends.Store(first)
+	return nil
+}
 
-	pctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	type task struct {
-		seq  int
-		key  string
-		rows []groupRow
-	}
-	type done struct {
-		seq int
-		key string
-		res keyResult
-	}
-	tasks := make(chan task)
-	results := make(chan done)
-	var exhausted atomic.Bool
-	startCursor := st.Cursor
+// migratePipe 是一次执行的流水线：取 key → worker → 收结果。ctx 是流水线的（任何一段出了要停下的错误就 cancel 它，原因是
+// 那个错误）。
+type migratePipe struct {
+	r         *migrateRunner
+	job       *jobs.Job
+	p         *migratePayload
+	ctx       context.Context
+	cancel    context.CancelCauseFunc
+	ends      atomic.Pointer[endpoints]
+	tasks     chan migrateTask
+	results   chan migrateDone
+	exhausted atomic.Bool // 源存储里 cursor 之后的对象都取完了
+}
 
-	go func() { // 取 key
-		defer close(tasks)
-		cursor, seq := startCursor, 0
-		for page := 0; ; page++ {
-			if page > 0 {
-				e, err := r.endpoints(pctx, p, ends.Load())
-				if err != nil {
-					cancel(err)
-					return
-				}
-				ends.Store(e)
-			}
-			keys, err := nextKeys(pctx, m.svc.pool, p.SourceProfileID, cursor, m.opts.BatchSize)
+// migrateTask 是交给 worker 的一个对象（seq 是取出的顺序）。
+type migrateTask struct {
+	seq  int
+	key  string
+	rows []groupRow
+}
+
+// migrateDone 是 worker 做完的一个对象。
+type migrateDone struct {
+	seq int
+	key string
+	res keyResult
+}
+
+// feed 从 cursor 之后一页一页取对象交给 worker；取完了记 exhausted。
+func (pp *migratePipe) feed(cursor string) {
+	defer close(pp.tasks)
+	m := pp.r.m
+	seq := 0
+	for page := 0; ; page++ {
+		if page > 0 {
+			e, err := pp.r.endpoints(pp.ctx, pp.p, pp.ends.Load())
 			if err != nil {
-				cancel(jobs.Retry(err))
+				pp.cancel(err)
 				return
 			}
-			if len(keys) == 0 {
-				exhausted.Store(true)
-				return
-			}
-			groups, err := loadGroups(pctx, m.svc.pool, p.SourceProfileID, keys)
-			if err != nil {
-				cancel(jobs.Retry(err))
-				return
-			}
-			for _, k := range keys {
-				select {
-				case tasks <- task{seq: seq, key: k, rows: groups[k]}:
-					seq++
-				case <-pctx.Done():
-					return
-				}
-			}
-			cursor = keys[len(keys)-1]
+			pp.ends.Store(e)
 		}
-	}()
-	var wg sync.WaitGroup
-	for range m.opts.Workers {
-		wg.Go(func() {
-			for t := range tasks {
-				if pctx.Err() != nil {
-					return
-				}
-				res := r.object(pctx, job, ends.Load(), t.key, t.rows)
-				if res.err != nil {
-					cancel(res.err)
-				}
-				results <- done{seq: t.seq, key: t.key, res: res}
+		keys, err := nextKeys(pp.ctx, m.svc.pool, pp.p.SourceProfileID, cursor, m.opts.BatchSize)
+		if err != nil {
+			pp.cancel(jobs.Retry(err))
+			return
+		}
+		if len(keys) == 0 {
+			pp.exhausted.Store(true)
+			return
+		}
+		groups, err := loadGroups(pp.ctx, m.svc.pool, pp.p.SourceProfileID, keys)
+		if err != nil {
+			pp.cancel(jobs.Retry(err))
+			return
+		}
+		for _, k := range keys {
+			select {
+			case pp.tasks <- migrateTask{seq: seq, key: k, rows: groups[k]}:
+				seq++
+			case <-pp.ctx.Done():
+				return
 			}
-		})
+		}
+		cursor = keys[len(keys)-1]
 	}
-	go func() {
-		wg.Wait()
-		close(results)
-	}()
+}
 
-	// 收结果、写断点。
-	pending := map[int]done{}
-	next, live, dirty := 0, 0, false
+// work 是一个 worker：一个对象一个对象地做，出了要停下的错误就 cancel 流水线。
+func (pp *migratePipe) work() {
+	for t := range pp.tasks {
+		if pp.ctx.Err() != nil {
+			return
+		}
+		res := pp.r.object(pp.ctx, pp.job, pp.ends.Load(), t.key, t.rows)
+		if res.err != nil {
+			pp.cancel(res.err)
+		}
+		pp.results <- migrateDone{seq: t.seq, key: t.key, res: res}
+	}
+}
+
+// collect 收结果、推进 st、写断点（大约每秒一次，结束时再写一次；写不成就 cancel 流水线），直到 worker 都停下。
+// ctx 是这次执行的（不是流水线的）。
+func (pp *migratePipe) collect(ctx context.Context, run *jobs.Run, st *migrateState) {
+	seg := newSegment()
+	live, dirty := 0, false
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	save := func() {
-		if err := r.checkpoint(ctx, job, &st); err != nil {
-			cancel(err)
+		if err := pp.r.checkpoint(ctx, pp.job, st); err != nil {
+			pp.cancel(err)
 			return
 		}
 		live, dirty = 0, false
@@ -261,7 +303,7 @@ func (r *migrateRunner) Run(ctx context.Context, job *jobs.Job, run *jobs.Run) e
 	}
 	for open := true; open; {
 		select {
-		case d, ok := <-results:
+		case d, ok := <-pp.results:
 			if !ok {
 				open = false
 				break
@@ -270,25 +312,7 @@ func (r *migrateRunner) Run(ctx context.Context, job *jobs.Job, run *jobs.Run) e
 				break // 没做完：连续的那一段停在它前面
 			}
 			live += d.res.moved
-			pending[d.seq] = d
-			for {
-				c, ok := pending[next]
-				if !ok {
-					break
-				}
-				delete(pending, next)
-				next++
-				st.Cursor = c.key
-				if f := c.res.failure; f != nil {
-					st.Failed += f.SnapshotCount
-					st.FailedObjects++
-					if len(st.Failures) < migrateFailuresKept {
-						st.Failures = append(st.Failures, *f)
-					} else {
-						st.FailuresTruncated = true
-					}
-				}
-			}
+			seg.add(st, d)
 			dirty = true
 			run.Progress(st.Migrated + live + st.Failed)
 		case <-tick.C:
@@ -300,16 +324,37 @@ func (r *migrateRunner) Run(ctx context.Context, job *jobs.Job, run *jobs.Run) e
 	if dirty {
 		save()
 	}
-	if err := ctx.Err(); err != nil {
-		return err // 取消、退出：执行器按它自己的原因收尾
+}
+
+// segment 按取出的顺序收做完的对象：从头连续做完的那一段推进 cursor，这一段里核对不一致的进失败清单（最多留
+// migrateFailuresKept 个，再多只记 FailuresTruncated）。还在空档后面的先放着。
+type segment struct {
+	pending map[int]migrateDone
+	next    int
+}
+
+func newSegment() *segment { return &segment{pending: map[int]migrateDone{}} }
+
+func (s *segment) add(st *migrateState, d migrateDone) {
+	s.pending[d.seq] = d
+	for {
+		c, ok := s.pending[s.next]
+		if !ok {
+			return
+		}
+		delete(s.pending, s.next)
+		s.next++
+		st.Cursor = c.key
+		if f := c.res.failure; f != nil {
+			st.Failed += f.SnapshotCount
+			st.FailedObjects++
+			if len(st.Failures) < migrateFailuresKept {
+				st.Failures = append(st.Failures, *f)
+			} else {
+				st.FailuresTruncated = true
+			}
+		}
 	}
-	if pctx.Err() != nil {
-		return context.Cause(pctx)
-	}
-	if !exhausted.Load() {
-		return jobs.Retry(errors.New("迁移没有取完就停了（内部错误）"))
-	}
-	return r.finish(ctx, job, p, &st)
 }
 
 // keyResult 是一个对象的处理结果。
@@ -493,16 +538,16 @@ func (r *migrateRunner) objectOnce(ctx context.Context, job *jobs.Job, ends *end
 	if hasNone {
 		oldCovers, newCovers = append(oldCovers, nil), append(newCovers, nil)
 	}
-	moved, err := r.switchObject(ctx, job, ends, key, newKey, &head, rows, oldCovers, newCovers)
+	moved, err := r.switchObject(ctx, job, ends, objectMove{sourceID: ends.src.ID, key: key, targetID: ends.dst.ID,
+		newKey: newKey, sha: head.SHA256, size: head.Size, oldCovers: oldCovers, newCovers: newCovers}, rows)
 	if err != nil {
 		return keyResult{err: err}
 	}
 	return keyResult{moved: moved}
 }
 
-// switchObject 在一个短事务里把引用 key 的快照改到目标存储（加锁顺序见 migrate.go 开头）。
-func (r *migrateRunner) switchObject(ctx context.Context, job *jobs.Job, ends *endpoints, key, newKey string, head *groupRow,
-	rows []groupRow, oldCovers, newCovers []*string) (int, error) {
+// switchObject 在一个短事务里按 mv 把引用 mv.key 的快照（rows 是它们，取项目用）改到目标存储（加锁顺序见 migrate.go 开头）。
+func (r *migrateRunner) switchObject(ctx context.Context, job *jobs.Job, ends *endpoints, mv objectMove, rows []groupRow) (int, error) {
 	var operator *uuid.UUID
 	if job.CreatedBy != uuid.Nil {
 		operator = &job.CreatedBy
@@ -532,15 +577,14 @@ func (r *migrateRunner) switchObject(ctx context.Context, job *jobs.Job, ends *e
 		if !found || status != StatusActive {
 			return stop("目标存储“%s”不再是可读写的（改成了只读或停用），迁移停下；已经迁的不受影响", ends.dst.ProfileName)
 		}
-		if err := project.LockContents(ctx, tx, projects, head.SHA256); err != nil {
+		if err := project.LockContents(ctx, tx, projects, mv.sha); err != nil {
 			return err
 		}
-		moved, err := moveObject(ctx, tx, objectMove{sourceID: ends.src.ID, key: key, targetID: ends.dst.ID, newKey: newKey,
-			sha: head.SHA256, size: head.Size, oldCovers: oldCovers, newCovers: newCovers})
+		moved, err := moveObject(ctx, tx, mv)
 		if err != nil {
 			return err
 		}
-		if left, err := countAt(ctx, tx, ends.src.ID, key); err != nil {
+		if left, err := countAt(ctx, tx, ends.src.ID, mv.key); err != nil {
 			return err
 		} else if left > 0 {
 			return errRegroup
@@ -549,7 +593,7 @@ func (r *migrateRunner) switchObject(ctx context.Context, job *jobs.Job, ends *e
 		if n == 0 {
 			return nil
 		}
-		return auditMoved(ctx, tx, job.ID, operator, ends.src, ends.dst, key, newKey, moved)
+		return auditMoved(ctx, tx, job.ID, operator, ends.src, ends.dst, mv, moved)
 	})
 	if err == nil {
 		return n, nil

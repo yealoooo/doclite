@@ -11,7 +11,7 @@ import (
 	"doclite/imaging/imagehdr"
 )
 
-// 上传时的检查（共用模块 imaging/imagehdr 的 ParseUpload，M19-2 起 server 用它）和导出对同一批文件的结论一致：导出 PDF
+// 上传时的检查（共用模块 imaging/imagehdr 的 ParseUpload）和导出对同一批文件的结论一致：导出 PDF
 // 判为"不支持"的，上传时就被拒绝；上传拒绝的，导出也确实做不了。两边各写了一份判断（imagehdr 只用标准库），这个测试防止
 // 它们走偏。
 //

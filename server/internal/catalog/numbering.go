@@ -14,6 +14,7 @@ import (
 	"doclite/server/internal/audit"
 	"doclite/server/internal/platform/archiveno"
 	"doclite/server/internal/platform/db"
+	"doclite/server/internal/platform/names"
 	"doclite/server/internal/platform/pathcode"
 )
 
@@ -108,17 +109,10 @@ type assignment struct {
 	Holder uuid.UUID
 }
 
-func (a assignment) changed() bool { return !equalStr(a.Current, a.New) }
+func (a assignment) changed() bool { return !names.SameOptional(a.Current, a.New) }
 
 // conflicted：生成得出、但被别的条目占着而留空。
 func (a assignment) conflicted() bool { return a.Generated != "" && a.New == nil }
-
-func equalStr(a, b *string) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return *a == *b
-}
 
 // allocate 给候选条目分配档号。taken 是范围外的、已锁定的条目占着的号（档号 → 条目），不会被改动。
 // 分档：① 有号、号不变 ② 有号、要换号 ③ 原来没号；档内按 id 升序；生成的号已经被占（范围外，或者前面的条目
@@ -176,13 +170,21 @@ type renumberResult struct {
 	SkippedLocked int
 }
 
-// renumberSubtree 按项目现在的模板重算 path 子树里未删除、未锁定条目的档号（path 是子树根现在的 path_code）。
-// 档号变了的 row_version + 1，各写一条 archive_item / renumber 审计（detail 带 cause，撞号的带 conflict）。
-// 模板解析不了而有要重算的条目时 409 `invalid_state`（what 是给人看的动作，例如"移动节点"）。
-func renumberSubtree(ctx context.Context, tx pgx.Tx, projectID, operatorID uuid.UUID, path string, st *settings,
-	cause map[string]any, what string) (renumberResult, error) {
+// renumberScope 是一次批量重算的范围和缘由：Path 是子树根现在的 path_code；Cause 写进每条审计；What 是给人看的动作
+// （例如"移动节点"），模板解析不了时用在提示里。
+type renumberScope struct {
+	ProjectID, OperatorID uuid.UUID
+	Path                  string
+	Settings              *settings
+	Cause                 map[string]any
+	What                  string
+}
+
+// renumberSubtree 按项目现在的模板重算 sc.Path 子树里未删除、未锁定条目的档号。档号变了的 row_version + 1，各写一条
+// archive_item / renumber 审计（detail 带 cause，撞号的带 conflict）。模板解析不了而有要重算的条目时 409 `invalid_state`。
+func renumberSubtree(ctx context.Context, tx pgx.Tx, sc renumberScope) (renumberResult, error) {
 	var res renumberResult
-	rows, locked, err := subtreeItemsForRenumber(ctx, tx, projectID, path)
+	rows, locked, err := subtreeItemsForRenumber(ctx, tx, sc.ProjectID, sc.Path)
 	if err != nil {
 		return res, err
 	}
@@ -190,13 +192,57 @@ func renumberSubtree(ctx context.Context, tx pgx.Tx, projectID, operatorID uuid.
 	if len(rows) == 0 {
 		return res, nil
 	}
-	if st.tmpl == nil {
-		return res, st.templateInvalid(what)
+	if sc.Settings.tmpl == nil {
+		return res, sc.Settings.templateInvalid(sc.What)
 	}
-	nodes, err := chainNodesForSubtree(ctx, tx, projectID, path)
+	nodes, err := chainNodesForSubtree(ctx, tx, sc.ProjectID, sc.Path)
 	if err != nil {
 		return res, err
 	}
+	cands, probe := renumberCandidates(sc.Settings.tmpl, rows, nodes)
+	taken, err := archiveNoHolders(ctx, tx, sc.ProjectID, probe)
+	if err != nil {
+		return res, err
+	}
+	changed, reused, conflicts := renumberChanges(allocate(cands, taken))
+	res.Conflicts = conflicts
+	if len(changed) == 0 {
+		return res, nil
+	}
+	ids := make([]uuid.UUID, len(changed))
+	nos := make([]*string, len(changed))
+	entries := make([]audit.Entry, len(changed))
+	for i, a := range changed {
+		ids[i], nos[i] = a.ID, a.New
+		entries[i] = sc.audit(a)
+		res.Changed = append(res.Changed, a.ID)
+	}
+	if err := writeArchiveNos(ctx, tx, sc.OperatorID, reused, ids, nos); err != nil {
+		return res, err
+	}
+	if err := audit.Write(ctx, tx, entries...); err != nil {
+		return res, err
+	}
+	return res, nil
+}
+
+// audit 是一个条目档号变了的 renumber 审计。
+func (sc *renumberScope) audit(a assignment) audit.Entry {
+	detail := map[string]any{
+		"before": map[string]any{"archive_no": a.Current},
+		"after":  map[string]any{"archive_no": a.New},
+		"cause":  sc.Cause,
+	}
+	if a.conflicted() {
+		detail["conflict"] = map[string]any{"archive_no": a.Generated, "item_id": a.Holder}
+	}
+	return audit.Entry{ProjectID: &sc.ProjectID, OperatorID: &sc.OperatorID, TargetType: audit.TargetArchiveItem, TargetID: a.ID,
+		Action: "renumber", Detail: detail}
+}
+
+// renumberCandidates 按模板给子树里的条目生成档号（nodes 是子树和它的祖先节点，按 path_code），返回候选和要查占用的号
+// （生成得出、不是候选自己现在持有的——唯一索引保证别人不会占着——去重后的）。
+func renumberCandidates(tmpl *archiveno.Template, rows []renumberRow, nodes map[string]chainNode) ([]candidate, []string) {
 	chains := map[string]chain{}
 	chainFor := func(p string) chain {
 		if c, ok := chains[p]; ok {
@@ -212,9 +258,9 @@ func renumberSubtree(ctx context.Context, tx pgx.Tx, projectID, operatorID uuid.
 		return c
 	}
 	cands := make([]candidate, len(rows))
-	own := map[string]bool{} // 候选自己现在持有的号（唯一索引保证别人不会占着）
+	own := map[string]bool{}
 	for i, r := range rows {
-		no, _ := render(st.tmpl, chainFor(r.CategoryPath), r.ItemNo)
+		no, _ := render(tmpl, chainFor(r.CategoryPath), r.ItemNo)
 		cands[i] = candidate{ID: r.ID, Current: r.ArchiveNo, Generated: no}
 		if r.ArchiveNo != nil {
 			own[*r.ArchiveNo] = true
@@ -228,17 +274,16 @@ func renumberSubtree(ctx context.Context, tx pgx.Tx, projectID, operatorID uuid.
 			probe = append(probe, c.Generated)
 		}
 	}
-	taken, err := archiveNoHolders(ctx, tx, projectID, probe)
-	if err != nil {
-		return res, err
-	}
-	result := allocate(cands, taken)
+	return cands, probe
+}
 
+// renumberChanges 从分配结果里挑出档号变了的（含变成空的），数撞号留空的；reused 是旧号正好是别人新号的（互换、轮换
+// 时才有），写的时候先把它们置空再写新号（唯一索引不能延迟检查）。
+func renumberChanges(result []assignment) (changed []assignment, reused []uuid.UUID, conflicts int) {
 	newNos := map[string]bool{}
-	var changed []assignment
 	for _, a := range result {
 		if a.conflicted() {
-			res.Conflicts++
+			conflicts++
 		}
 		if a.changed() {
 			changed = append(changed, a)
@@ -247,37 +292,12 @@ func renumberSubtree(ctx context.Context, tx pgx.Tx, projectID, operatorID uuid.
 			}
 		}
 	}
-	if len(changed) == 0 {
-		return res, nil
-	}
-	// 先把"旧号正好是别人的新号"的置空（互换、轮换时才有），再写新号。
-	var reused []uuid.UUID
-	ids := make([]uuid.UUID, len(changed))
-	nos := make([]*string, len(changed))
-	entries := make([]audit.Entry, len(changed))
-	for i, a := range changed {
+	for _, a := range changed {
 		if a.Current != nil && newNos[*a.Current] {
 			reused = append(reused, a.ID)
 		}
-		ids[i], nos[i] = a.ID, a.New
-		detail := map[string]any{
-			"before": map[string]any{"archive_no": a.Current},
-			"after":  map[string]any{"archive_no": a.New},
-			"cause":  cause,
-		}
-		if a.conflicted() {
-			detail["conflict"] = map[string]any{"archive_no": a.Generated, "item_id": a.Holder}
-		}
-		entries[i] = audit.Entry{ProjectID: &projectID, OperatorID: &operatorID, TargetType: audit.TargetArchiveItem, TargetID: a.ID, Action: "renumber", Detail: detail}
-		res.Changed = append(res.Changed, a.ID)
 	}
-	if err := writeArchiveNos(ctx, tx, operatorID, reused, ids, nos); err != nil {
-		return res, err
-	}
-	if err := audit.Write(ctx, tx, entries...); err != nil {
-		return res, err
-	}
-	return res, nil
+	return changed, reused, conflicts
 }
 
 // ArchiveNoReason 是档号为空的原因（详情接口读的时候算，不存）。

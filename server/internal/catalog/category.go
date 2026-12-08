@@ -233,7 +233,22 @@ func diffCategory(cur *catRow, in CategoryPatch, st *settings) (categoryDiff, er
 	return d, nil
 }
 
-// UpdateCategory 改名、改编码、改类型、移动。
+// changes 是触发重算档号的变化（审计的 cause.changes）。
+func (d categoryDiff) changes() []string {
+	var out []string
+	if d.move {
+		out = append(out, "move")
+	}
+	if d.codeChanged {
+		out = append(out, "category_code")
+	}
+	if d.typeChgd {
+		out = append(out, "category_type")
+	}
+	return out
+}
+
+// UpdateCategory 改名、改编码、改类型、移动。改编码、类型、移动（exclusive）拿归类树排他锁并重算子树的档号，只改名拿共享锁。
 func (s *Service) UpdateCategory(ctx context.Context, operatorID, projectID, id uuid.UUID, in CategoryPatch) (*UpdatedCategory, error) {
 	st, err := loadSettings(ctx, s.pool, projectID)
 	if err != nil {
@@ -261,23 +276,9 @@ func (s *Service) UpdateCategory(ctx context.Context, operatorID, projectID, id 
 
 	var out *UpdatedCategory
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockCatalogTree(ctx, tx, projectID, exclusive); err != nil {
-			return err
-		}
-		ids := []uuid.UUID{id}
-		if cur.ParentID != nil {
-			ids = append(ids, *cur.ParentID)
-		}
-		if d.move {
-			ids = append(ids, d.parentID)
-		}
-		locked, err := lockCategories(ctx, tx, projectID, ids...)
+		node, locked, err := lockForCategoryUpdate(ctx, tx, cur, d, exclusive)
 		if err != nil {
 			return err
-		}
-		node := locked[id]
-		if node == nil || node.Deleted {
-			return errCategoryNotFound
 		}
 		// 锁住之后按最新的值重新算一遍（拿锁之前别人可能改过）。
 		d, err := diffCategory(node, in, st)
@@ -295,74 +296,22 @@ func (s *Service) UpdateCategory(ctx context.Context, operatorID, projectID, id 
 		var newParent *catRow
 		if d.move {
 			newParent = locked[d.parentID]
-			if newParent == nil || newParent.Deleted {
-				return httpx.NotFound("目标归类节点")
-			}
-			if strings.HasPrefix(newParent.PathCode, node.PathCode) {
-				return httpx.Conflict(httpx.CodeTreeCycle, "不能把节点移到它自己或它下面的节点里")
-			}
 		}
-		if exclusive {
-			n, ex, err := subtreeItems(ctx, tx, projectID, node.PathCode, "locked")
-			if err != nil {
-				return err
-			}
-			if n > 0 {
-				return httpx.Conflict(httpx.CodeItemLocked, fmt.Sprintf(
-					"「%s」下面（含下级节点）有 %d 个已锁定的条目（例如「%s」第 %d 件），不能移动、改编码或改类型；先解锁这些条目",
-					node.CategoryName, n, ex.CategoryName, ex.ItemNo))
-			}
-		}
-		parentID := *node.ParentID
-		if d.move {
-			parentID = newParent.ID
-		}
-		if d.codeChanged || d.move {
-			if dup, err := siblingWithCode(ctx, tx, parentID, d.code, id); err != nil {
-				return err
-			} else if dup != uuid.Nil {
-				return codeConflict(d.code)
-			}
+		if err := checkCategoryUpdate(ctx, tx, projectID, node, newParent, d, exclusive); err != nil {
+			return err
 		}
 		beforeChain, err := categoryChain(ctx, tx, projectID, node.PathCode)
 		if err != nil {
 			return err
 		}
-		after := *node
-		after.CategoryName, after.CategoryCode, after.CategoryType = d.name, d.code, d.typ
-		if d.move {
-			path, childNo, ok, err := allocChildPath(ctx, tx, newParent.ID)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				return errTreeFull
-			}
-			if err := moveSubtreePaths(ctx, tx, projectID, node.PathCode, path); err != nil {
-				return err
-			}
-			after.PathCode, after.ParentID, after.SortNo = path, &newParent.ID, childNo
-		}
-		if err := updateCategoryRow(ctx, tx, &after); err != nil {
-			if db.UniqueViolation(err, "ux_archive_categories_code") {
-				return codeConflict(d.code)
-			}
+		after, err := writeCategoryUpdate(ctx, tx, projectID, node, newParent, d)
+		if err != nil {
 			return err
 		}
 		var rr renumberResult
 		if exclusive {
-			var changes []string
-			if d.move {
-				changes = append(changes, "move")
-			}
-			if d.codeChanged {
-				changes = append(changes, "category_code")
-			}
-			if d.typeChgd {
-				changes = append(changes, "category_type")
-			}
-			rr, err = renumberSubtree(ctx, tx, projectID, operatorID, after.PathCode, st,
-				map[string]any{"category_id": id, "changes": changes}, "修改节点的编码、类型或位置")
+			rr, err = renumberSubtree(ctx, tx, renumberScope{ProjectID: projectID, OperatorID: operatorID, Path: after.PathCode,
+				Settings: st, Cause: map[string]any{"category_id": id, "changes": d.changes()}, What: "修改节点的编码、类型或位置"})
 			if err != nil {
 				return err
 			}
@@ -371,21 +320,7 @@ func (s *Service) UpdateCategory(ctx context.Context, operatorID, projectID, id 
 		if err != nil {
 			return err
 		}
-		bs, as := categoryState(node, beforeChain.path()), categoryState(&after, afterChain.path())
-		for k, v := range bs {
-			if v == as[k] {
-				delete(bs, k)
-				delete(as, k)
-			}
-		}
-		as["renumbered"] = len(rr.Changed)
-		if rr.Conflicts > 0 {
-			as["archive_no_conflicts"] = rr.Conflicts
-		}
-		action := "update"
-		if d.move {
-			action = "move"
-		}
+		action, bs, as := categoryUpdateAudit(node, after, beforeChain.path(), afterChain.path(), rr)
 		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &projectID, OperatorID: audit.Operator(operatorID),
 			TargetType: audit.TargetArchiveCategory, TargetID: id, Action: action,
 			Detail: map[string]any{"before": bs, "after": as}}); err != nil {
@@ -407,6 +342,113 @@ func (s *Service) UpdateCategory(ctx context.Context, operatorID, projectID, id 
 		return nil, err
 	}
 	return out, nil
+}
+
+// lockForCategoryUpdate 拿归类树锁（exclusive 时排他），锁住节点、它现在的上级、要移去的节点的行，返回锁住的节点和全部锁住的行。
+func lockForCategoryUpdate(ctx context.Context, tx pgx.Tx, cur *catRow, d categoryDiff, exclusive bool) (*catRow,
+	map[uuid.UUID]*catRow, error) {
+	if err := project.LockCatalogTree(ctx, tx, cur.ProjectID, exclusive); err != nil {
+		return nil, nil, err
+	}
+	ids := []uuid.UUID{cur.ID}
+	if cur.ParentID != nil {
+		ids = append(ids, *cur.ParentID)
+	}
+	if d.move {
+		ids = append(ids, d.parentID)
+	}
+	locked, err := lockCategories(ctx, tx, cur.ProjectID, ids...)
+	if err != nil {
+		return nil, nil, err
+	}
+	node := locked[cur.ID]
+	if node == nil || node.Deleted {
+		return nil, nil, errCategoryNotFound
+	}
+	return node, locked, nil
+}
+
+// checkCategoryUpdate 在锁内检查修改能不能做：移动的目标节点要在、不能是自己或下级（409 tree_cycle）；改编码、类型、移动时
+// 子树里不能有已锁定的条目（409 item_locked；exclusive 是拿锁时按的，锁内重算的 d 可能不再要排他）；改编码、移动后同一上级
+// 下编码不能重复。newParent 不移动时为 nil。
+func checkCategoryUpdate(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, node, newParent *catRow, d categoryDiff,
+	exclusive bool) error {
+	parentID := *node.ParentID
+	if d.move {
+		if newParent == nil || newParent.Deleted {
+			return httpx.NotFound("目标归类节点")
+		}
+		if strings.HasPrefix(newParent.PathCode, node.PathCode) {
+			return httpx.Conflict(httpx.CodeTreeCycle, "不能把节点移到它自己或它下面的节点里")
+		}
+		parentID = newParent.ID
+	}
+	if exclusive {
+		n, ex, err := subtreeItems(ctx, tx, projectID, node.PathCode, "locked")
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			return httpx.Conflict(httpx.CodeItemLocked, fmt.Sprintf(
+				"「%s」下面（含下级节点）有 %d 个已锁定的条目（例如「%s」第 %d 件），不能移动、改编码或改类型；先解锁这些条目",
+				node.CategoryName, n, ex.CategoryName, ex.ItemNo))
+		}
+	}
+	if d.codeChanged || d.move {
+		if dup, err := siblingWithCode(ctx, tx, parentID, d.code, node.ID); err != nil {
+			return err
+		} else if dup != uuid.Nil {
+			return codeConflict(d.code)
+		}
+	}
+	return nil
+}
+
+// writeCategoryUpdate 写节点行：名称、编码、类型；移动时在新上级下分配 path_code、整棵子树改过去。返回改后的节点。
+func writeCategoryUpdate(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, node, newParent *catRow, d categoryDiff) (*catRow, error) {
+	after := *node
+	after.CategoryName, after.CategoryCode, after.CategoryType = d.name, d.code, d.typ
+	if d.move {
+		path, childNo, ok, err := allocChildPath(ctx, tx, newParent.ID)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			return nil, errTreeFull
+		}
+		if err := moveSubtreePaths(ctx, tx, projectID, node.PathCode, path); err != nil {
+			return nil, err
+		}
+		after.PathCode, after.ParentID, after.SortNo = path, &newParent.ID, childNo
+	}
+	if err := updateCategoryRow(ctx, tx, &after); err != nil {
+		if db.UniqueViolation(err, "ux_archive_categories_code") {
+			return nil, codeConflict(d.code)
+		}
+		return nil, err
+	}
+	return &after, nil
+}
+
+// categoryUpdateAudit 是改节点的审计：动作（换了上级是 move，其余 update），改前、改后只留变了的项，改后另带重算了几件
+// （renumbered）和撞号留空的件数（archive_no_conflicts，有才写）。
+func categoryUpdateAudit(before, after *catRow, beforePath, afterPath string, rr renumberResult) (action string, b, a map[string]any) {
+	b, a = categoryState(before, beforePath), categoryState(after, afterPath)
+	for k, v := range b {
+		if v == a[k] {
+			delete(b, k)
+			delete(a, k)
+		}
+	}
+	a["renumbered"] = len(rr.Changed)
+	if rr.Conflicts > 0 {
+		a["archive_no_conflicts"] = rr.Conflicts
+	}
+	action = "update"
+	if _, moved := b["parent_id"]; moved {
+		action = "move"
+	}
+	return action, b, a
 }
 
 // DeleteCategory 软删除节点的整棵子树。

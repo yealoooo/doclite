@@ -24,7 +24,7 @@ import (
 	"doclite/server/internal/storage"
 )
 
-// 存储迁移（M7-2）的测试支撑：在导出的测试环境（能上传、审核、归类、导出，执行器 e.start() 再启动）上，另外建存储配置
+// 存储迁移的测试支撑：在导出的测试环境（能上传、审核、归类、导出，执行器 e.start() 再启动）上，另外建存储配置
 // （第二个桶，或者同一个桶的另一个前缀）、发起迁移、等它结束、核对对象。
 //
 // 第二个桶：TEST_S3_BUCKET2（默认 doclite-migrate-test），不存在时用 S3 的 CreateBucket 建（SeaweedFS 的 weed mini 用

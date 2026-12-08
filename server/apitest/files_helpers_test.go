@@ -268,7 +268,7 @@ INSERT INTO archive_item_files (project_id, archive_item_id, file_id, page_no, l
 SELECT $1, it.id, $2, 1, it.created_by FROM it`, pid, fileID, source)
 }
 
-// openReview 给文件加一行 open 的分配（直接写库，分配接口在 M3-1），返回它的 id。
+// openReview 给文件加一行 open 的分配（直接写库），返回它的 id。
 func (e *Env) openReview(pid, fileID uuid.UUID) uuid.UUID {
 	e.t.Helper()
 	id := uuid.Must(uuid.NewV7())

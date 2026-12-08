@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// 审核状态的写（M3-1）：folder_files.review_status、review_round 属于这张表，由审核模块（internal/review）在它自己的
+// 审核状态的写：folder_files.review_status、review_round 属于这张表，由审核模块（internal/review）在它自己的
 // 事务里调用这里的方法改，不直接写 folder_files。调用方要已经按 requirements 3.6 拿了文件树共享锁、按 id 升序锁了
 // files 行（file.LockFiles），并在锁住之后重读过状态；这里只写，不再检查。
 

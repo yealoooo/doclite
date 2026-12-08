@@ -14,7 +14,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 性能抽测（M5-3，requirements 1.4 的目标），默认不跑：
+// 性能抽测（requirements 1.4 的目标），默认不跑：
 //
 //	cd server && go test -tags perf -run TestPerf -v -timeout 20m ./apitest/
 //
@@ -148,7 +148,7 @@ SELECT %s, $1, file_id, reviewer_id, $2,
   CASE WHEN review_status = 'rejected' THEN '{blur}'::text[] ELSE '{}'::text[] END,
   CASE WHEN review_status = 'pending' THEN NULL ELSE now() END
 FROM perf_plan WHERE review_status <> 'unassigned'`, perfID("0f", "n"), perfID("0d", "n")),
-		// 条目的来源文件夹（M9-1 起条目都要有）：第 1 个上层文件夹下另建 2400 个（只为满足约束，页不在里面）。
+		// 条目的来源文件夹（条目都要有）：第 1 个上层文件夹下另建 2400 个（只为满足约束，页不在里面）。
 		fmt.Sprintf(`INSERT INTO folders (id, project_id, parent_id, folder_name, path_code, sort_no, created_by)
 SELECT %s, $1, %s, '件 ' || k, $2 || '00001.' || lpad((50 + k)::text, 5, '0') || '.', 50 + k, $3
 FROM generate_series(1, %d) k`, perfID("0g", "k"), perfID("0a", "1"), perfExportItem+perfOtherItem),

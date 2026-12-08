@@ -18,7 +18,7 @@ import (
 //	PATCH  /api/image-flows/{id}  {flow_name?, steps?, show_button?, expected_updated_at} → 200 Flow
 //	DELETE /api/image-flows/{id}  → 204；有文件夹在用 409 invalid_state（details.folders）
 //
-// 文件夹自动处理（M20-2；菜单 403 → 项目 404 / 403 → 参数 400）：
+// 文件夹自动处理（菜单 403 → 项目 404 / 403 → 参数 400）：
 //
 //	GET /api/projects/{pid}/folder-image-flows  （image）→ 200 {items: [{folder_id, flow_id, flow_name}]}
 //	PUT /api/folders/{id}/image-flow            （image.flows）{mode, flow_id?} → 200 {folder_id, mode, flow_id, flow_name}

@@ -8,7 +8,7 @@ import (
 	"github.com/google/uuid"
 )
 
-// 预检、建任务的前提（M5-2，requirements 5.11"范围""预检"）。文件直接写库（没有快照），只测读和 409，不真正建任务。
+// 预检、建任务的前提（requirements 5.11"范围""预检"）。文件直接写库（没有快照），只测读和 409，不真正建任务。
 
 // precheckResult 是预检的响应。
 type precheckResult struct {

@@ -20,7 +20,7 @@ import (
 type ImageFields struct {
 	SnapshotID uuid.UUID `json:"snapshot_id"`
 	VersionNo  int       `json:"version_no"`
-	// SnapshotType 是 original、rescan、copy、edit、restore（batch 的是 M12 加的）。算不算修过不看它，看 ImageItem.Edited。
+	// SnapshotType 是 original、rescan、copy、edit、restore。算不算修过不看它，看 ImageItem.Edited。
 	SnapshotType string  `json:"snapshot_type"`
 	WidthPx      *int    `json:"width_px"`
 	HeightPx     *int    `json:"height_px"`

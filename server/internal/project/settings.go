@@ -18,7 +18,7 @@ import (
 //
 // 已知键：review.reject_reasons、review.rescan_reassign、archive_no.template、item_fields、
 // catalog.lock_requires_approved、export.require_locked_item、export.retention_days、
-// scan_hint.color_mode、scan_hint.dpi、scan_hint.format（M11-5，扫描参数建议：只是提示，三项都可以不填）。
+// scan_hint.color_mode、scan_hint.dpi、scan_hint.format（扫描参数建议：只是提示，三项都可以不填）。
 // 著录项（item_fields）和档号模板的校验按 3.4、5.9 写到的程度：模板用 archiveno.Parse；著录项的 key、label、type、
 // required、options、max_length、default。
 //

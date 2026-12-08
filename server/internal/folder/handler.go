@@ -13,18 +13,18 @@ import (
 //
 // scan 或 files（读、列、建文件夹；热文件夹要用）：
 //
-//	GET    /api/folders/{id}            → 200 FolderItem（本身和祖先链）
+//	GET    /api/folders/{id}            → 200 Item（本身和祖先链）
 //	GET    /api/folders/{id}/children   → 200 Children
 //	GET    /api/folders/{id}/search?q=&limit=  → 200 SearchResult（子树里按文件名搜，limit 默认 100、最多 200）
-//	POST   /api/folders  {parent_id, folder_name, remark?, if_exists?: "return"} → 201 FolderItem；同名且 if_exists 时 200
+//	POST   /api/folders  {parent_id, folder_name, remark?, if_exists?: "return"} → 201 Item；同名且 if_exists 时 200
 //
 // files（整理）：
 //
-//	PATCH  /api/folders/{id}  {folder_name?, remark?, parent_id?} → 200 FolderItem
+//	PATCH  /api/folders/{id}  {folder_name?, remark?, parent_id?} → 200 Item
 //	DELETE /api/folders/{id}                                       → 204
 //	PUT    /api/folders/{id}/order  {folder_file_ids}                → 204（文件夹里全部文件的新顺序）
-//	PATCH  /api/folder-files/{id}  {file_name?, folder_id?}        → 200 FolderFileUpdated
-//	POST   /api/folder-files/{id}/copy  {folder_id?}（可以没有请求体）→ 201 FolderFileCopied
+//	PATCH  /api/folder-files/{id}  {file_name?, folder_id?}        → 200 FileUpdated
+//	POST   /api/folder-files/{id}/copy  {folder_id?}（可以没有请求体）→ 201 FileCopied
 //	DELETE /api/folder-files/{id}                                  → 204
 //	POST   /api/folder-files:move  {ids, folder_id}                → 200 MoveResult
 //	POST   /api/folder-files:delete  {ids}                         → 204
@@ -186,12 +186,12 @@ func (h *Handler) updateFolderFile(w http.ResponseWriter, r *http.Request) error
 	if err != nil {
 		return err
 	}
-	var in FolderFileInput
+	var in FileInput
 	if err := httpx.ReadJSON(r, &in); err != nil {
 		return err
 	}
 	ctx := r.Context()
-	res, err := h.svc.UpdateFolderFile(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), id,
+	res, err := h.svc.UpdateFile(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), id,
 		in)
 	if err != nil {
 		return err
@@ -205,12 +205,12 @@ func (h *Handler) copyFolderFile(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	var in FolderFileInput
+	var in FileInput
 	if err := httpx.ReadOptionalJSON(r, &in); err != nil {
 		return err
 	}
 	ctx := r.Context()
-	res, err := h.svc.CopyFolderFile(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), id, in.FolderID)
+	res, err := h.svc.CopyFile(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), id, in.FolderID)
 	if err != nil {
 		return err
 	}
@@ -250,7 +250,7 @@ func (h *Handler) moveFolderFiles(w http.ResponseWriter, r *http.Request) error 
 	if err != nil {
 		return err
 	}
-	res, err := h.svc.MoveFolderFiles(ctx, uid, scope, req.FolderID)
+	res, err := h.svc.MoveFiles(ctx, uid, scope, req.FolderID)
 	if err != nil {
 		return err
 	}

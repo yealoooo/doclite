@@ -11,7 +11,7 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// Handler 是归类的接口（归类树、条目、著录、锁定；M9-1 的整个文件夹归档和封存；归类信息、看板）：
+// Handler 是归类的接口（归类树、条目、著录、锁定；整个文件夹归档和封存；归类信息、看板）：
 //
 // 能进项目即可：
 //

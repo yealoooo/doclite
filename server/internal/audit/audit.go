@@ -24,19 +24,19 @@ const (
 	TargetRole           = "role"
 	TargetProject        = "project"
 	TargetStorageProfile = "storage_profile"
-	// M4-1：归类节点、档案条目。
+	// 归类节点、档案条目。
 	TargetArchiveCategory = "archive_category"
 	TargetArchiveItem     = "archive_item"
 	TargetFolder          = "folder"
-	// M5-2：导出任务（create、cancel、download）。
+	// 导出任务（create、cancel、download）。
 	TargetExportTask = "export_task"
-	// M7-1：许可证（import、replace；target_id 是许可证的 license_id）。
+	// 许可证（import、replace；target_id 是许可证的 license_id）。
 	TargetLicense = "license"
-	// M20-1a：处理流程（create、update、delete；全局的，project_id 为空）。
+	// 处理流程（create、update、delete；全局的，project_id 为空）。
 	TargetImageFlow = "image_flow"
 )
 
-// M7-2：存储迁移改了位置的快照记 target_type file_snapshot、action storage_migrate（每个快照一条，storage 里一条 SQL
+// 存储迁移改了位置的快照记 target_type file_snapshot、action storage_migrate（每个快照一条，storage 里一条 SQL
 // 批量写）；迁移的开始、取消、结束记在源存储上（target_type storage_profile，action migrate_start、migrate_cancel、
 // migrate_end）。
 

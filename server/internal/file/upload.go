@@ -29,7 +29,7 @@ import (
 //  3. 文件夹已封存（归档了）409 folder_archived（这里不加锁先查一次，第 4 步锁住文件夹行之后再查）；事务外把原图和
 //     封面传到默认存储（key 按硬性规则 7）；
 //  4. 短事务：文件树共享锁 → 目标文件夹行（封存检查，领名字和 sort_no）→ 存储配置行（仍是 active 的默认）→ 内容锁 →
-//     锁内复查重 → 写 files、快照 v1 original、folder_files（待分配）、upload 日志 →（文件夹生效的流程不为空时，M20-2）处理记录
+//     锁内复查重 → 写 files、快照 v1 original、folder_files（待分配）、upload 日志 →（文件夹生效的流程不为空时）处理记录
 //     和后台任务 image_flow；
 //  5. 删临时文件；提交后发 files.changed、叫醒后台任务执行器。
 //
@@ -138,8 +138,8 @@ func (s *Service) LockStorage(ctx context.Context, tx pgx.Tx, st *Staged) error 
 }
 
 // LockReuse 在恢复旧版本的事务里（已锁住 files 行）拿被恢复的那一版 src 所在的存储配置行（不是 disabled，否则 409
-// storage_unavailable，同复制）和内容锁，锁内重读它，返回重读到的。存储迁移（M7-2）改快照位置也先拿这把内容锁，所以
-// 恢复出的新快照不会指向一个已经迁走的位置（同 folder.CopyFolderFile）；重读到的存储变了，再查一次它没有停用。
+// storage_unavailable，同复制）和内容锁，锁内重读它，返回重读到的。存储迁移改快照位置也先拿这把内容锁，所以
+// 恢复出的新快照不会指向一个已经迁走的位置（同 folder.CopyFile）；重读到的存储变了，再查一次它没有停用。
 func (s *Service) LockReuse(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, src *Snapshot) (*Snapshot, error) {
 	if err := s.lockReuse(ctx, tx, src.StorageProfileID); err != nil {
 		return nil, err
@@ -266,7 +266,7 @@ func (s *Service) Ingest(ctx context.Context, projectID, folderID, userID uuid.U
 		if err != nil {
 			return err
 		}
-		// 文件夹自动处理（M20-2）：按这一页所在文件夹生效的流程记处理记录、建后台任务。
+		// 文件夹自动处理：按这一页所在文件夹生效的流程记处理记录、建后台任务。
 		if queued, err = s.EnqueueAuto(ctx, tx, NewVersion{ProjectID: projectID, FolderID: folderID, FileID: fileID,
 			SnapshotID: snap.ID, VersionNo: snap.VersionNo, CreatedBy: userID}); err != nil {
 			return err

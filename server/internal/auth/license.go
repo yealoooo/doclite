@@ -11,7 +11,7 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// 许可证对登录和请求的限制（requirements 第 11 节，M7-1）。规则在 internal/license，这里只在登录和每个请求时问它：
+// 许可证对登录和请求的限制（requirements 第 11 节）。规则在 internal/license，这里只在登录和每个请求时问它：
 //   - 持有内置 admin 角色的人不受限制（会话照样计数）；
 //   - 别人登录：许可证没导入、验不过 403 `license_missing`，已到期 403 `license_expired`，在线会话数（含 admin 的）
 //     ≥ 席位数 403 `license_seats_full`；
