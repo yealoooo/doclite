@@ -3,6 +3,8 @@ package upload
 import (
 	"encoding/json"
 	"time"
+
+	"doclite/client/internal/serverapi"
 )
 
 // Status 是队列项的状态（web/src/lib/scan-queue.ts 的 ItemStatus）：等待写入完成、排队（含等重试的）、上传中、
@@ -33,7 +35,7 @@ const (
 	ErrCodeIncomplete     = "incomplete_file"
 	ErrCodeFolderRejected = "folder_rejected"
 	ErrCodeTargetNotFound = "target_not_found"
-	ErrCodeNetwork        = "network"
+	ErrCodeNetwork        = serverapi.CodeNetwork
 	ErrCodeInternal       = "shell_internal"
 )
 

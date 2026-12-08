@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"doclite/client/internal/semver"
+	"doclite/client/internal/serverapi"
 )
 
 // ProbeResult 是探测服务器的结果（web/src/lib/shell.ts 的 ProbeResult）。
@@ -45,7 +46,7 @@ func (p *Proxy) Probe(ctx context.Context, server string) *ProbeResult {
 	}
 	status, body, err := p.probeGet(ctx, server+"/api/health")
 	if err != nil {
-		return fail(DescribeNetError(err))
+		return fail(serverapi.DescribeNetError(err))
 	}
 	if status != http.StatusOK {
 		return fail(fmt.Sprintf("%s/api/health 返回 HTTP %d，不像是 Doclite 服务器", server, status))

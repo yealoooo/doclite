@@ -1,6 +1,6 @@
 package shell
 
-// M7-11：客户端的设置页（web 的 /settings，只在客户端里出现）用到的壳的功能（能力 settings，约定见 client/BRIDGE.md）：
+// 客户端的设置页（web 的 /settings，只在客户端里出现）用到的壳的功能（能力 settings，约定见 client/BRIDGE.md）：
 //   - local_dirs：数据目录、日志目录、本机图片缓存目录的路径和大小（只用来显示）；
 //   - open_local_dir {dir}：用系统的文件管理器（访达、资源管理器）打开其中一个。dir 只能是 data、logs、cache 三个名字之一，
 //     路径由壳自己算，页面给不了路径；
@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 
 	"doclite/client/internal/appdata"
-	"doclite/client/internal/proxy"
+	"doclite/client/internal/bridge"
 )
 
 // 本机目录的名字（open_local_dir 的 dir，local_dirs 的键）。
@@ -109,21 +109,21 @@ func dirSize(ctx context.Context, root, skip string) (int64, int) {
 	return size, count
 }
 
-// openLocalDir 是 open_local_dir：按名字算出目录，交给系统的文件管理器打开（自检时不打开，见 smokeRun.install）。
+// openLocalDir 是 open_local_dir：按名字算出目录，交给系统的文件管理器打开（自检时不打开，见 installSmoke）。
 func (s *Shell) openLocalDir(name string) error {
 	path, ok := localDirPath(s.cfg.DataDir, name)
 	if !ok {
-		return proxy.InvalidRequest("dir 只能是 data、logs、cache")
+		return bridge.InvalidRequest("dir 只能是 data、logs、cache")
 	}
 	info, err := os.Stat(path)
 	if err == nil && !info.IsDir() {
 		err = errors.New("不是目录")
 	}
 	if err != nil {
-		return proxy.InternalDetail("打不开这个目录", err)
+		return bridge.InternalDetail("打不开这个目录", err)
 	}
-	if err := s.openDir(path); err != nil {
-		return proxy.InternalDetail("没能打开文件管理器", err)
+	if err := s.desk.openDir(path); err != nil {
+		return bridge.InternalDetail("没能打开文件管理器", err)
 	}
 	s.log.Info("用文件管理器打开本机目录", "dir", name)
 	return nil
@@ -138,9 +138,9 @@ func (s *Shell) openDirInFileManager(path string) error {
 }
 
 // registerSettingsCommands 登记设置页的命令（registerCommands 调用）。
-func (s *Shell) registerSettingsCommands() {
-	handle(s, "local_dirs", func(ctx context.Context, _ noArgs) (any, error) { return s.localDirs(ctx), nil })
-	handle(s, "open_local_dir", func(_ context.Context, a struct {
+func (s *Shell) registerSettingsCommands(c commands) {
+	handle(c, "local_dirs", func(ctx context.Context, _ noArgs) (any, error) { return s.localDirs(ctx), nil })
+	handle(c, "open_local_dir", func(_ context.Context, a struct {
 		Dir string `json:"dir"`
 	}) (any, error) {
 		return nil, s.openLocalDir(a.Dir)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"doclite/client/internal/bridge"
 )
 
 func TestNormalizeServerURL(t *testing.T) {
@@ -35,8 +37,8 @@ func TestNormalizeServerURL(t *testing.T) {
 		"javascript:alert(1)", "http://host:abc",
 	} {
 		_, err := NormalizeServerURL(in)
-		var e *Error
-		if !errors.As(err, &e) || e.Kind != KindInvalidRequest {
+		var e *bridge.Error
+		if !errors.As(err, &e) || e.Kind != bridge.KindInvalidRequest {
 			t.Errorf("NormalizeServerURL(%q) 应返回 invalid_request，实际 %v", in, err)
 		}
 	}

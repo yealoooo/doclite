@@ -8,7 +8,8 @@ import (
 	"path/filepath"
 	"time"
 
-	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
+	"doclite/imaging/membudget"
 )
 
 // 重扫件上传（requirements 第 6 节"重扫件上传"，用户决定 2026-10-07 Q6）：不进队列。选一个文件 → 查文件尾完整 →
@@ -35,32 +36,24 @@ type UserError struct{ Msg string }
 
 func (e *UserError) Error() string { return e.Msg }
 
-// RescanCover 是封面的情况。
-type RescanCover struct {
+// CoverOutcome 是封面的情况（重扫件、修图保存的结果里的 cover）。
+type CoverOutcome struct {
 	Status string  `json:"status"`
 	Reason *string `json:"reason"`
 	MS     *int64  `json:"ms"`
 }
 
-// RescanFailure 是 server 返回的错误（status 0 表示连不上服务器）。
-type RescanFailure struct {
-	Status  int             `json:"status"`
-	Code    string          `json:"code"`
-	Message string          `json:"message"`
-	Details json.RawMessage `json:"details"`
-}
-
 // RescanOutcome 是 pick_and_rescan 的结果（web/src/lib/rescan.ts 的 ShellRescanOutcome）。
 type RescanOutcome struct {
-	Cancelled bool            `json:"cancelled"`
-	LocalName *string         `json:"local_name"`
-	Size      *int64          `json:"size"`
-	SHA256    *string         `json:"sha256"`
-	Cover     *RescanCover    `json:"cover"`
-	Attempts  int             `json:"attempts"`
-	Result    json.RawMessage `json:"result"`
-	Error     *RescanFailure  `json:"error"`
-	ElapsedMS int64           `json:"elapsed_ms"`
+	Cancelled bool               `json:"cancelled"`
+	LocalName *string            `json:"local_name"`
+	Size      *int64             `json:"size"`
+	SHA256    *string            `json:"sha256"`
+	Cover     *CoverOutcome      `json:"cover"`
+	Attempts  int                `json:"attempts"`
+	Result    json.RawMessage    `json:"result"`
+	Error     *serverapi.Failure `json:"error"`
+	ElapsedMS int64              `json:"elapsed_ms"`
 }
 
 // 重扫进度的阶段。
@@ -73,8 +66,16 @@ const (
 // RescanProgress 收进度（rescan:progress 事件）。
 type RescanProgress func(phase string, sent, size int64)
 
-// Rescan 把本机文件 path 作为 fileID 的重扫件上传（server 是要传到的服务器）。
-func (c *Client) Rescan(ctx context.Context, server, fileID, path string, progress RescanProgress) (*RescanOutcome, error) {
+// RescanRequest 是一次重扫件上传。
+type RescanRequest struct {
+	// Server 是要传到的服务器；FileID 是重扫的那一页；Path 是选的本机文件。
+	Server, FileID, Path string
+	Progress             RescanProgress
+}
+
+// Rescan 把本机文件 r.Path 作为 r.FileID 的重扫件上传：api 发请求，mem 是生成封面的内存预算。
+func Rescan(ctx context.Context, api *serverapi.Client, mem *membudget.Budget, r RescanRequest) (*RescanOutcome, error) {
+	server, fileID, path, progress := r.Server, r.FileID, r.Path, r.Progress
 	started := time.Now()
 	name := filepath.Base(path)
 	if !SupportedImage(name) {
@@ -99,7 +100,7 @@ func (c *Client) Rescan(ctx context.Context, server, fileID, path string, progre
 	}
 	sha, err := hashFile(path, size)
 	if err != nil {
-		if errors.Is(err, ErrFileChanged) {
+		if errors.Is(err, serverapi.ErrFileChanged) {
 			return nil, &UserError{msgChanged}
 		}
 		return nil, &UserError{msgUnreadable}
@@ -110,11 +111,11 @@ func (c *Client) Rescan(ctx context.Context, server, fileID, path string, progre
 	out.SHA256 = &sha
 
 	progress(PhaseCover, 0, size)
-	cv := MakeCover(ctx, c.mem, path)
+	cv := MakeCover(ctx, mem, path)
 	ms := cv.MS
-	out.Cover = &RescanCover{Status: CoverIncluded, MS: &ms}
+	out.Cover = &CoverOutcome{Status: CoverIncluded, MS: &ms}
 	if cv.Data == nil {
-		out.Cover = &RescanCover{Status: CoverNotGenerated, Reason: strPtr(cv.Reason)}
+		out.Cover = &CoverOutcome{Status: CoverNotGenerated, Reason: strPtr(cv.Reason)}
 	}
 
 	data := cv.Data
@@ -123,52 +124,54 @@ func (c *Client) Rescan(ctx context.Context, server, fileID, path string, progre
 		out.Attempts++
 		var last time.Time
 		progress(PhaseUploading, 0, size)
-		ing, err := c.uploadDroppingCover(ctx, server, "/api/files/"+fileID+"/rescan", UploadInput{
-			Path: path, FileName: name, SHA256: sha, Size: size, Cover: data,
-		}, func(sent int64) {
-			if now := time.Now(); now.Sub(last) >= rescanProgressEvery && sent < size {
-				last = now
-				progress(PhaseUploading, sent, size)
-			}
+		ing, err := sendDroppingCover(ctx, api, fileUpload{
+			Expect: server, Path: "/api/files/" + fileID + "/rescan",
+			File: path, FileName: name, SHA256: sha, Size: size, Cover: data,
+			Progress: func(sent int64) {
+				if now := time.Now(); now.Sub(last) >= rescanProgressEvery && sent < size {
+					last = now
+					progress(PhaseUploading, sent, size)
+				}
+			},
 		}, func(msg string) {
 			data = nil
-			out.Cover = &RescanCover{Status: CoverRejected, Reason: strPtr(msg), MS: &ms}
+			out.Cover = &CoverOutcome{Status: CoverRejected, Reason: strPtr(msg), MS: &ms}
 		})
 		if err == nil {
 			progress(PhaseUploading, size, size)
 			out.Result = ing.Raw
 			break
 		}
-		var ae *APIError
+		var ae *serverapi.APIError
 		if errors.As(err, &ae) {
 			if ae.Code == "conflict" && !conflictRetried {
 				conflictRetried = true
 				continue
 			}
-			out.Error = &RescanFailure{Status: ae.Status, Code: ae.Code, Message: ae.Message, Details: ae.Details}
+			out.Error = ae.Failure()
 			break
 		}
-		if errors.Is(err, ErrFileChanged) || changed(path, size, mtime) {
+		if errors.Is(err, serverapi.ErrFileChanged) || changed(path, size, mtime) {
 			return nil, &UserError{msgChanged}
 		}
 		var le *localError
 		if errors.As(err, &le) {
 			return nil, &UserError{msgUnreadable}
 		}
-		if errors.Is(err, proxy.ErrServerChanged) || errors.Is(err, errNoServer) {
+		if serverapi.ServerChanged(err) {
 			return nil, &UserError{"服务器地址换了，没有上传"}
 		}
-		// 连不上：先问一次 GET /api/me，会话失效（401）、要升级（426）或许可证挡住（403，M7-1）就报那个错误。
+		// 连不上：先问一次 GET /api/me，会话失效（401）、要升级（426）或许可证挡住（403）就报那个错误。
 		msg := err.Error()
-		var ne *NetError
+		var ne *serverapi.NetError
 		if errors.As(err, &ne) {
-			if me := c.probeSession(ctx, server); me != nil {
-				out.Error = &RescanFailure{Status: me.Status, Code: me.Code, Message: me.Message, Details: me.Details}
+			if me := api.ProbeSession(ctx, server); me != nil {
+				out.Error = me.Failure()
 				break
 			}
 			msg = ne.Msg
 		}
-		out.Error = &RescanFailure{Status: 0, Code: ErrCodeNetwork, Message: msg}
+		out.Error = &serverapi.Failure{Status: 0, Code: ErrCodeNetwork, Message: msg}
 		break
 	}
 	out.ElapsedMS = time.Since(started).Milliseconds()

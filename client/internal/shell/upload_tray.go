@@ -1,6 +1,6 @@
 package shell
 
-// M6-2：托盘上的上传队列和热文件夹（requirements 第 6 节"托盘和窗口"）：状态行加上热文件夹的状态（运行中、已暂停、
+// 托盘上的上传队列和热文件夹（requirements 第 6 节"托盘和窗口"）：状态行加上热文件夹的状态（运行中、已暂停、
 // 未设置；队列暂停时改成"已暂停：需要重新登录 / 客户端需要升级"），统计行是各状态的数量；菜单上的
 // "暂停热文件夹 / 继续热文件夹"（没设置时灰掉；继续失败时打开主窗口并发 tray:error，页面弹出原因）。
 
@@ -15,10 +15,10 @@ import (
 // uploadTrayLines 按上传队列和热文件夹改托盘的两行文字（tray.lines 调用）。用的是队列最近一次算出的统计，不查库。
 func (s *Shell) uploadTrayLines(status, counts string) (string, string) {
 	u := s.uploads
-	if u == nil || u.engine == nil {
+	if u == nil || u.queue == nil {
 		return status, counts
 	}
-	st := u.engine.LastStatus()
+	st := u.queue.LastStatus()
 	switch {
 	case st.Paused != nil && st.Paused.Reason == upload.PauseAuth:
 		status = "已暂停：需要重新登录"

@@ -1,3 +1,7 @@
+// Package proxy 是壳的会话代理（requirements 第 6 节"会话"）：页面经壳的命令访问已配置服务器上 `/api/` 下的路径，
+// 会话 Cookie 只在这里（Go 端）保存，页面拿不到令牌；`X-Client-Type: desktop`、`X-Client-Version` 由这里统一加。
+//
+// 纯逻辑（地址规整、请求核对、Cookie 罐、UTF-8 切分）和发请求的代码在同一个包里，纯逻辑有单元测试。
 package proxy
 
 import (
@@ -5,17 +9,19 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
+
+	"doclite/client/internal/bridge"
+	"doclite/client/internal/serverapi"
 )
 
 const (
 	// LoginPath、LogoutPath：登录成功、退出登录要特别处理（托盘状态、清空罐）。
-	LoginPath  = "/api/auth/login"
-	LogoutPath = "/api/auth/logout"
+	LoginPath  = serverapi.LoginPath
+	LogoutPath = serverapi.LogoutPath
 
 	// 普通请求的总时限。
 	fetchTimeout = 2 * time.Minute
@@ -26,7 +32,7 @@ const (
 )
 
 // Observer 在每个 `api_fetch` 请求有了响应后调用（status 是 HTTP 状态码，body 是响应体）。托盘据此显示
-// "需要重新登录""客户端需要升级"；以后取图的来源记录（M6-3）也从这里记 batch、snapshots 的响应。
+// "需要重新登录""客户端需要升级"；以后取图的来源记录也从这里记 batch、snapshots 的响应。
 type Observer func(req *Request, status int, body []byte)
 
 // Proxy 是会话代理。服务器地址和 Cookie 罐都在这里；页面只经它访问 server。
@@ -44,26 +50,15 @@ type Proxy struct {
 
 // New 建会话代理。jar 是已经按当前服务器打开的罐（服务器为空表示还没配置）。
 func New(version string, jar *Jar, log *slog.Logger) *Proxy {
-	newTransport := func() *http.Transport {
-		return &http.Transport{
-			// 内网直连 server，不走系统代理。
-			Proxy:                 nil,
-			DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-			MaxIdleConnsPerHost:   8,
-			IdleConnTimeout:       90 * time.Second,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: fetchTimeout,
-			// 不让 Go 自动加 Accept-Encoding: gzip 再解压：SSE 经解压器会被攒成大块，失去逐块转发的意义。
-			DisableCompression: true,
-		}
-	}
-	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	// 内网直连 server，不走系统代理；不让 Go 自动加 Accept-Encoding: gzip 再解压：SSE 经解压器会被攒成大块，失去逐块转发的意义。
+	transport := serverapi.TransportOptions{DialTimeout: 10 * time.Second, MaxIdleConnsPerHost: 8,
+		ResponseHeaderTimeout: fetchTimeout, DisableCompression: true}
 	return &Proxy{
 		version:      version,
 		log:          log,
 		jar:          jar,
-		fetchClient:  &http.Client{Transport: newTransport(), Timeout: fetchTimeout, CheckRedirect: noRedirect},
-		streamClient: &http.Client{Transport: newTransport(), CheckRedirect: noRedirect},
+		fetchClient:  serverapi.NewHTTPClient(transport, fetchTimeout),
+		streamClient: serverapi.NewHTTPClient(transport, 0),
 	}
 }
 
@@ -102,7 +97,7 @@ func (p *Proxy) notify(req *Request, status int, body []byte) {
 func (p *Proxy) newRequest(ctx context.Context, req *Request) (*http.Request, string, error) {
 	server := p.jar.Server()
 	if server == "" {
-		return nil, "", NotConfigured()
+		return nil, "", bridge.NotConfigured()
 	}
 	target, err := BuildURL(server, req)
 	if err != nil {
@@ -114,7 +109,7 @@ func (p *Proxy) newRequest(ctx context.Context, req *Request) (*http.Request, st
 	}
 	hr, err := http.NewRequestWithContext(ctx, req.Method, target, body)
 	if err != nil {
-		return nil, "", InvalidRequest("请求格式不对")
+		return nil, "", bridge.InvalidRequest("请求格式不对")
 	}
 	for name, value := range req.Headers {
 		hr.Header.Set(name, value)
@@ -160,17 +155,17 @@ func (p *Proxy) Fetch(ctx context.Context, req *Request) (*Response, error) {
 		if ctx.Err() == nil {
 			p.log.Warn("请求失败", "method", req.Method, "path", req.Path, "err", err)
 		}
-		return nil, Network(DescribeRequestError(ctx, err))
+		return nil, bridge.Network(serverapi.DescribeRequestError(ctx, err))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
 	p.afterResponse(server, req, resp)
 	if err != nil {
 		p.log.Warn("读响应失败", "method", req.Method, "path", req.Path, "status", resp.StatusCode, "err", err)
-		return nil, Network("读取服务器的响应时连接中断")
+		return nil, bridge.Network("读取服务器的响应时连接中断")
 	}
 	if len(data) > maxResponseBody {
-		return nil, Internal("服务器的响应太大")
+		return nil, bridge.Internal("服务器的响应太大")
 	}
 	p.log.Debug("api_fetch", "method", req.Method, "path", req.Path, "status", resp.StatusCode,
 		"ms", time.Since(started).Milliseconds())
@@ -196,7 +191,7 @@ func (p *Proxy) Stream(ctx context.Context, req *Request, emit func(StreamEvent)
 			p.afterResponse(server, req, nil)
 			if ctx.Err() == nil {
 				p.log.Warn("流式请求失败", "path", req.Path, "err", err)
-				_ = emit(StreamEvent{"event": "error", "kind": KindNetwork, "message": DescribeNetError(err)})
+				_ = emit(StreamEvent{"event": "error", "kind": bridge.KindNetwork, "message": serverapi.DescribeNetError(err)})
 			}
 			return
 		}
@@ -237,33 +232,9 @@ func (p *Proxy) Stream(ctx context.Context, req *Request, emit func(StreamEvent)
 				return
 			}
 			p.log.Info("api_stream 中断", "path", req.Path, "err", rerr)
-			_ = emit(StreamEvent{"event": "error", "kind": KindNetwork, "message": "和服务器的连接中断了"})
+			_ = emit(StreamEvent{"event": "error", "kind": bridge.KindNetwork, "message": "和服务器的连接中断了"})
 			return
 		}
 	}()
 	return nil
-}
-
-// DescribeNetError 把连不上的原因写成给人看的一句话（会话代理、壳自己发的请求、版面检测共用；不看 ctx 的见 [DescribeRequestError]）。
-func DescribeNetError(err error) string {
-	var ne net.Error
-	if errors.As(err, &ne) && ne.Timeout() {
-		return "连接服务器超时"
-	}
-	var dnsErr *net.DNSError
-	if errors.As(err, &dnsErr) {
-		return "找不到这个服务器（主机名不对，或网络不通）"
-	}
-	msg := err.Error()
-	switch {
-	case strings.Contains(msg, "connection refused"), strings.Contains(msg, "actively refused"):
-		return "服务器拒绝连接（服务没有运行，或端口不对）"
-	case strings.Contains(msg, "no route to host"), strings.Contains(msg, "network is unreachable"):
-		return "网络不通，连不到服务器"
-	case strings.Contains(msg, "no such host"):
-		return "找不到这个服务器（主机名不对，或网络不通）"
-	case strings.Contains(msg, "connection reset"), strings.Contains(msg, "EOF"), strings.Contains(msg, "broken pipe"):
-		return "和服务器的连接被断开"
-	}
-	return "无法连接服务器：" + msg
 }

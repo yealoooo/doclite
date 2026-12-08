@@ -27,7 +27,8 @@ type Cover struct {
 	MS     int64
 }
 
-// coverSlot：同时只生成一张封面（解码大图的内存峰值只有一份）。
+// coverSlot：同时只生成一张封面（解码大图的内存峰值只有一份）。内存预算管的是各处加起来不超过上限，不管个数：没有它时上传队列的
+// 两组、重扫件、图像处理页的一屏缩略图会在预算内同时解几张大图，抢走切块、修图的预算和 CPU。
 var coverSlot = make(chan struct{}, 1)
 
 var errCoverCanceled = errors.New("已取消，没有生成封面")
@@ -39,7 +40,7 @@ func MakeCover(ctx context.Context, mem *membudget.Budget, path string) Cover {
 	return MakeThumb(ctx, mem, path, cover.LongEdge)
 }
 
-// MakeThumb 同 [MakeCover]，长边是 longEdge（M17：本机图片的缩略图，长边 360）。
+// MakeThumb 同 [MakeCover]，长边是 longEdge（本机图片的缩略图，长边 360）。
 func MakeThumb(ctx context.Context, mem *membudget.Budget, path string, longEdge int) Cover {
 	started := time.Now()
 	data, err := makeCover(ctx, mem, path, longEdge)

@@ -97,7 +97,7 @@ func TestCoverAndTilesJPEGTIFF(t *testing.T) {
 	}
 }
 
-// BMP、GIF、WebP（M11-7）：经这个包解码、切块，最高一级（40×56 只有一块）和解码器直接解出的原图比较平均颜色；块的颜色
+// BMP、GIF、WebP：经这个包解码、切块，最高一级（40×56 只有一块）和解码器直接解出的原图比较平均颜色；块的颜色
 // 跟着文件头的颜色模式走（1 位黑白 → 1 位 PNG，灰度 → 灰度 JPEG）。带透明的块铺了白底，只看能切出来。
 func TestTilesBMPGIFWebP(t *testing.T) {
 	for _, c := range []struct {

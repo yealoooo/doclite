@@ -6,14 +6,14 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
-	"mime/multipart"
 	"os"
 	"path/filepath"
 	"slices"
 	"sort"
-	"strings"
 	"testing"
 	"time"
+
+	"doclite/client/internal/serverapi"
 )
 
 // 自然顺序：同一子文件夹按文件名的自然顺序串行上传（IMG_2 在 IMG_10 前）。
@@ -183,67 +183,16 @@ func TestRetryDelay(t *testing.T) {
 	}
 }
 
-// multipart：字段按序各一次 file_name、content_sha256、cover（可选）、file；Content-Length 和实际字节数一致；
-// 文件比说好的短报 ErrFileChanged。
-func TestMultipartBody(t *testing.T) {
-	sha := strings.Repeat("ab", 32)
-	file := bytes.Repeat([]byte("0123456789"), 10000)
-	for _, cover := range [][]byte{[]byte("\xFF\xD8cover\xFF\xD9"), nil} {
-		b, err := NewBody(`盒 "001"\IMG_1.jpg`, sha, cover, int64(len(file)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		data, err := io.ReadAll(b.Reader(bytes.NewReader(file)))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if int64(len(data)) != b.Length {
-			t.Fatalf("Content-Length %d，实际 %d", b.Length, len(data))
-		}
-		_, params, _ := strings.Cut(b.ContentType, "boundary=")
-		mr := multipart.NewReader(bytes.NewReader(data), params)
-		var names []string
-		values := map[string][]byte{}
-		for {
-			p, err := mr.NextPart()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			v, _ := io.ReadAll(p)
-			names = append(names, p.FormName())
-			values[p.FormName()] = v
-		}
-		want := []string{"file_name", "content_sha256", "cover", "file"}
-		if cover == nil {
-			want = []string{"file_name", "content_sha256", "file"}
-		}
-		if !slices.Equal(names, want) {
-			t.Fatalf("字段顺序 %v，应为 %v", names, want)
-		}
-		if string(values["file_name"]) != `盒 "001"\IMG_1.jpg` || string(values["content_sha256"]) != sha ||
-			!bytes.Equal(values["cover"], cover) || !bytes.Equal(values["file"], file) {
-			t.Fatal("字段内容不对")
-		}
-	}
-	b, _ := NewBody("a.jpg", sha, nil, 100)
-	if _, err := io.ReadAll(b.Reader(bytes.NewReader(make([]byte, 60)))); err != ErrFileChanged {
-		t.Fatalf("文件变短了应该报 ErrFileChanged，实际 %v", err)
-	}
-}
-
-// M7-1：许可证到期、没有有效许可证（403）和会话失效一样暂停整个队列，不算文件失败；别的 403 照旧永久失败。
+// 许可证到期、没有有效许可证（403）和会话失效一样暂停整个队列，不算文件失败；别的 403 照旧永久失败。
 func TestClassifyLicenseBlocked(t *testing.T) {
-	e := &Engine{}
+	e := &Queue{}
 	for _, code := range []string{"license_expired", "license_missing"} {
-		r := e.classifyAPI(&Item{}, &APIError{Status: 403, Code: code, Message: "x"})
+		r := e.classifyAPI(&Item{}, &serverapi.APIError{Status: 403, Code: code, Message: "x"})
 		if r.kind != resPause || r.pause != PauseAuth || r.message == "" {
 			t.Fatalf("%s：%+v", code, r)
 		}
 	}
-	if r := e.classifyAPI(&Item{}, &APIError{Status: 403, Code: "forbidden", Message: "x"}); r.kind != resFailed {
+	if r := e.classifyAPI(&Item{}, &serverapi.APIError{Status: 403, Code: "forbidden", Message: "x"}); r.kind != resFailed {
 		t.Fatalf("forbidden：%+v", r)
 	}
 }
@@ -297,7 +246,7 @@ func TestHotScanSkipsUploading(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	e := NewEngine(store, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nopEvents{})
+	e := NewQueue(store, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nopEvents{})
 	e.cancel() // 不调度、不发统计（统计要问会话代理）
 	ctx := context.Background()
 	const server, target = "http://127.0.0.1:1", "0190a5b2-0000-7000-8000-000000000001"

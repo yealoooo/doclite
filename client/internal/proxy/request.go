@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	"doclite/client/internal/bridge"
 )
 
 // Request 是页面交给 `api_fetch`、`api_stream` 的请求（web/src/lib/shell.ts 的 ShellRequest）。
@@ -62,30 +64,30 @@ const maxRequestBody = 16 << 20
 // 也不能用 `%2e`、`%2f`、`%5c` 绕开；拼好后再核对一次主机和路径没变。
 func BuildURL(server string, req *Request) (string, error) {
 	if !allowedMethods[req.Method] {
-		return "", InvalidRequest("不支持的请求方法：" + req.Method)
+		return "", bridge.InvalidRequest("不支持的请求方法：" + req.Method)
 	}
 	if err := checkPath(req.Path); err != nil {
 		return "", err
 	}
 	for name := range req.Headers {
 		if !allowedRequestHeaders[strings.ToLower(name)] {
-			return "", InvalidRequest("页面不能设置请求头 " + name)
+			return "", bridge.InvalidRequest("页面不能设置请求头 " + name)
 		}
 	}
 	if req.Body != nil && len(*req.Body) > maxRequestBody {
-		return "", InvalidRequest("请求体太大")
+		return "", bridge.InvalidRequest("请求体太大")
 	}
 	base, err := url.Parse(server)
 	if err != nil || base.Host == "" {
-		return "", NotConfigured()
+		return "", bridge.NotConfigured()
 	}
 	var qs strings.Builder
 	for _, kv := range req.Query {
 		if len(kv) != 2 {
-			return "", InvalidRequest("查询参数应为 [名, 值] 的数组")
+			return "", bridge.InvalidRequest("查询参数应为 [名, 值] 的数组")
 		}
 		if kv[0] == "" {
-			return "", InvalidRequest("查询参数的名字不能为空")
+			return "", bridge.InvalidRequest("查询参数的名字不能为空")
 		}
 		if qs.Len() > 0 {
 			qs.WriteByte('&')
@@ -100,16 +102,16 @@ func BuildURL(server string, req *Request) (string, error) {
 	}
 	u, err := url.Parse(full)
 	if err != nil {
-		return "", InvalidRequest("请求地址格式不对")
+		return "", bridge.InvalidRequest("请求地址格式不对")
 	}
 	if u.Scheme != base.Scheme || u.Host != base.Host || u.User != nil || u.EscapedPath() != req.Path {
-		return "", InvalidRequest("只能访问已配置服务器上 /api/ 下的路径")
+		return "", bridge.InvalidRequest("只能访问已配置服务器上 /api/ 下的路径")
 	}
 	return u.String(), nil
 }
 
 func checkPath(p string) error {
-	bad := InvalidRequest("只能访问已配置服务器上 /api/ 下的路径")
+	bad := bridge.InvalidRequest("只能访问已配置服务器上 /api/ 下的路径")
 	if !strings.HasPrefix(p, "/api/") || len(p) > 2048 {
 		return bad
 	}

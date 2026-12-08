@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 )
 
 // 来源记录（requirements 第 6 节"图片缓存"）：壳只用这个快照最近一次出现在 `POST /api/files/batch` 或
@@ -74,11 +74,11 @@ func (s *Sources) Observe(server, method, path string, status int, body []byte) 
 	defer s.mu.Unlock()
 	s.syncServer(server)
 	switch {
-	case method == http.MethodPost && path == proxy.LoginPath:
+	case method == http.MethodPost && path == serverapi.LoginPath:
 		if status >= 200 && status < 300 {
 			s.clearLocked()
 		}
-	case method == http.MethodPost && path == proxy.LogoutPath:
+	case method == http.MethodPost && path == serverapi.LogoutPath:
 		// 不论结果（代理这时已经清空了 Cookie 罐）。
 		s.clearLocked()
 	case status != http.StatusOK:

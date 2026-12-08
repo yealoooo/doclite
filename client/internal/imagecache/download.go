@@ -8,11 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	"doclite/client/internal/serverapi"
 )
 
 // 下载的上限（上一版 design §4.5 的细则）。
@@ -51,18 +52,10 @@ func ioError(err error) *httpError {
 	return &httpError{status: http.StatusInternalServerError, code: "io", message: "本机读写出错：" + err.Error()}
 }
 
+// newDownloadClient：存储在内网，不走系统代理（和会话代理一样）；原样拿字节（大小、sha256 要和快照记录一致），跟随跳转。
 func newDownloadClient() *http.Client {
-	return &http.Client{Transport: &http.Transport{
-		// 存储在内网，不走系统代理（和会话代理一样）。
-		Proxy:                 nil,
-		DialContext:           (&net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		MaxIdleConnsPerHost:   maxDownloads,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ResponseHeaderTimeout: idleTimeout,
-		// 原样拿字节（大小、sha256 要和快照记录一致）。
-		DisableCompression: true,
-	}}
+	return &http.Client{Transport: serverapi.NewTransport(serverapi.TransportOptions{DialTimeout: 10 * time.Second,
+		MaxIdleConnsPerHost: maxDownloads, ResponseHeaderTimeout: idleTimeout, DisableCompression: true})}
 }
 
 // flight 是一次下载（同一张图的并发请求共用）。done 关闭后 err、data、path、temp 不再变。

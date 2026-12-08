@@ -8,7 +8,7 @@ package shell
 //   - 会话：页面的接口请求不走这里的会话代理（devshell 把 /api/ 直接转给 web 入口），所以每次调命令时把页面带来的会话
 //     Cookie 放进这里的罐，壳这边发的请求（读版本、上传）用的就是页面的会话；
 //   - 系统对话框（选本机图片、选输出文件夹）换成脚本事先给的路径（SetPicks），没给就当取消；
-//   - 事件（imageedit:batch、imageedit:progress）不是 Wails 的事件（没有 Wails 的应用）：交给 NewDevBridge 的 emit，
+//   - 事件（imageedit:batch、imageedit:progress）不是 Wails 的事件（没有 Wails 的应用）：交给 DevBridgeOptions.Emit，
 //     devshell 经 /__devshell/events 推给页面。
 
 import (
@@ -20,15 +20,16 @@ import (
 	"sync"
 	"time"
 
+	"doclite/client/internal/editsvc"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
-	"doclite/client/internal/upload"
+	"doclite/client/internal/serverapi"
 	"doclite/imaging/membudget"
 )
 
 // DevBridge 是 devshell 里的修图桥。
 type DevBridge struct {
-	s      *Shell
+	svc    *editsvc.Service
 	bridge *Bridge
 	jar    *proxy.Jar
 	server string
@@ -38,35 +39,49 @@ type DevBridge struct {
 	outDir string
 }
 
-// NewDevBridge 搭一个只有修图命令的壳。server 是接口的入口（devshell 的 -web），dataDir 放批次记录，images 是 devshell
-// 的图片缓存（和页面取图用的同一个，来源记录共用），memory 是 devshell 进程共用的内存预算（切块和修图共用，同打包的壳）。
-// emit 收修图的事件（名字、数据；可为 nil），可能在别的协程里调用。
-func NewDevBridge(version, server, dataDir string, images *imagecache.Service, memory *membudget.Budget, log *slog.Logger,
-	emit func(name string, data any)) *DevBridge {
-	jar := proxy.OpenJar("", server)
-	sess := proxy.New(version, jar, log)
-	s := &Shell{cfg: Config{DataDir: dataDir}, log: log, proxy: sess, commands: map[string]command{}, images: images,
-		emitHook: emit}
-	// 和打包的壳一样用模型（M18-1；推理库解到 dataDir 下）。
-	s.initEngine(memory)
-	s.uploads = &uploadState{api: upload.NewClient(sess, memory)}
+// DevBridgeOptions 是 [NewDevBridge] 的参数。
+type DevBridgeOptions struct {
+	// Version 是发请求时报的客户端版本；Server 是接口的入口（devshell 的 -web）；DataDir 放批次记录和推理库。
+	Version string
+	Server  string
+	DataDir string
+	// Images 是 devshell 的图片缓存（和页面取图用的同一个，来源记录共用）；Memory 是 devshell 进程共用的内存预算（切块和
+	// 修图共用，同打包的壳）。
+	Images *imagecache.Service
+	Memory *membudget.Budget
+	Log    *slog.Logger
+	// Emit 收修图的事件（名字、数据；可为 nil），可能在别的协程里调用。
+	Emit func(name string, data any)
+}
+
+// NewDevBridge 搭一个只有修图命令的桥（同一份修图服务和命令，和打包的壳一样用模型）。
+func NewDevBridge(o DevBridgeOptions) *DevBridge {
+	jar := proxy.OpenJar("", o.Server)
+	sess := proxy.New(o.Version, jar, o.Log)
+	images := o.Images
 	// 壳这边读到的 batch、snapshots 也记来源（原图才取得到）。
 	sess.Observe(func(req *proxy.Request, status int, body []byte) {
 		images.Observe(sess.Server(), req.Method, req.Path, status, body)
 	})
-	d := &DevBridge{s: s, bridge: &Bridge{s: s}, jar: jar, server: server}
-	s.pickLocal = func(string) ([]string, error) {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		return d.local, nil
-	}
-	s.pickOutputDir = func() (string, error) {
-		d.mu.Lock()
-		defer d.mu.Unlock()
-		return d.outDir, nil
-	}
-	s.registerImageEditCommands()
-	s.startModels()
+	rt := newEditRuntime(o.DataDir, sess, o.Memory, o.Log)
+	svc := editsvc.New(editsvc.Config{DataDir: o.DataDir, Log: o.Log, API: serverapi.New(sess), Images: images,
+		Memory: o.Memory, Env: rt.env, Models: rt.models, Layout: rt.layout, Emit: o.Emit})
+	d := &DevBridge{svc: svc, jar: jar, server: o.Server}
+	cmds := commands{}
+	(&editCommands{svc: svc, log: o.Log,
+		pickLocal: func(string) ([]string, error) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.local, nil
+		},
+		pickOutputDir: func() (string, error) {
+			d.mu.Lock()
+			defer d.mu.Unlock()
+			return d.outDir, nil
+		},
+	}).register(cmds)
+	d.bridge = &Bridge{commands: cmds, log: o.Log}
+	go rt.models.Warm()
 	return d
 }
 
@@ -84,7 +99,7 @@ func (d *DevBridge) SetPicks(local *[]string, outDir *string) {
 }
 
 // Drop 模拟把这些路径拖进图像处理页（正式运行时是 Wails 的 WindowFilesDropped）。
-func (d *DevBridge) Drop(paths []string) { d.s.dropLocalImages(paths) }
+func (d *DevBridge) Drop(paths []string) { d.svc.Drop(paths) }
 
 // Invoke 调一个命令。cookie 是页面这次请求带的 Cookie 头：其中的会话 Cookie 放进罐里。
 func (d *DevBridge) Invoke(ctx context.Context, cookie, cmd string, args json.RawMessage) (any, error) {
@@ -100,10 +115,10 @@ func (d *DevBridge) Invoke(ctx context.Context, cookie, cmd string, args json.Ra
 // ServeImage 给出修图的预览图、本机图片的缩略图；不是这两种地址时返回 false。
 func (d *DevBridge) ServeImage(w http.ResponseWriter, r *http.Request) bool {
 	switch p := r.URL.Path; {
-	case strings.HasPrefix(p, editPreviewPrefix):
-		d.s.servePreview(w, r)
-	case strings.HasPrefix(p, localThumbPrefix):
-		d.s.serveLocalThumb(w, r)
+	case strings.HasPrefix(p, editsvc.PreviewPrefix):
+		d.svc.ServePreview(w, r)
+	case strings.HasPrefix(p, editsvc.LocalThumbPrefix):
+		d.svc.ServeLocalThumb(w, r)
 	default:
 		return false
 	}
@@ -111,4 +126,4 @@ func (d *DevBridge) ServeImage(w http.ResponseWriter, r *http.Request) bool {
 }
 
 // Close 停下正在跑的批。
-func (d *DevBridge) Close() { d.s.stopImageBatch() }
+func (d *DevBridge) Close() { d.svc.Shutdown() }

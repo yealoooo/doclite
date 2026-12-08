@@ -19,7 +19,7 @@ import (
 
 // fakeServer 是假的服务端：能力查询、检测接口的回答由测试定，记下各被问了几次、检测问的 what（没设 wantWhat 时应是 seals）。
 type fakeServer struct {
-	caps        func(w http.ResponseWriter) // nil：能找印章（没有照片：M21-3 之前的服务端）
+	caps        func(w http.ResponseWriter) // nil：能找印章（没有照片：还不能找照片的旧服务端）
 	detect      func(w http.ResponseWriter, img *raster.Raster)
 	wantWhat    string
 	capsCalls   atomic.Int32
@@ -76,7 +76,7 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 // setup 起假的服务端，建登录了的会话代理和检测器。
-func setup(t *testing.T, f *fakeServer) (*Detector, *proxy.Jar) {
+func setup(t *testing.T, f *fakeServer) (*Remote, *proxy.Jar) {
 	t.Helper()
 	f.t = t
 	srv := httptest.NewServer(f)
@@ -92,7 +92,7 @@ func page(w, h int) *raster.Raster {
 }
 
 // findSeals 只问印章。
-func findSeals(d *Detector, img *raster.Raster) ([]raster.FoundBox, bool, string) {
+func findSeals(d *Remote, img *raster.Raster) ([]raster.FoundBox, bool, string) {
 	f := d.DetectLayout(img, raster.LayoutWant{Seals: true}).Seals
 	return f.Boxes, f.OK, f.Reason
 }
@@ -269,7 +269,7 @@ func layoutCaps(w http.ResponseWriter) {
 		map[string]any{"name": "seals", "available": true}, map[string]any{"name": "photos", "available": true}}})
 }
 
-// 找照片（M21-3）：章和照片一起要时一个请求（what=seals,photos），各给各的；只要照片时 what=photos；能力里没有照片（旧服务端）时
+// 找照片：章和照片一起要时一个请求（what=seals,photos），各给各的；只要照片时 what=photos；能力里没有照片（旧服务端）时
 // 不问照片（问了整个请求 400），印章照样找；照片用不了时只有照片测不了。
 func TestDetectPhotos(t *testing.T) {
 	both := raster.LayoutWant{Seals: true, Photos: true}
@@ -326,7 +326,7 @@ func TestDetectPhotos(t *testing.T) {
 	}
 }
 
-// 连不上、超时（M21-3 审查）：同一个服务器 failTTL 以内不再发请求，直接测不了、原因同上一次（只找照片时说"照片"）；能力查询（界面
+// 连不上、超时：同一个服务器 failTTL 以内不再发请求，直接测不了、原因同上一次（只找照片时说"照片"）；能力查询（界面
 // 现问）不看它，问通了就清掉；Forget 也清掉。别的错（401、忙）不记。
 func TestNetFailRemembered(t *testing.T) {
 	var hang atomic.Bool

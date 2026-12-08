@@ -6,11 +6,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	"doclite/client/internal/appdata"
-	"doclite/client/internal/proxy"
+	"doclite/client/internal/bridge"
+	"doclite/client/internal/shell/smoke"
 )
 
 // 资产服务器的最外层：主机、来源不是资产服务器自己的请求拦下（桥只对同源页面开放）。
@@ -62,13 +62,11 @@ func TestCheckExternalURL(t *testing.T) {
 // 改服务器地址：首次配置不问；已经配置过、要改成别的地址时问用户（"从 A 改为 B"），取消就不改；地址没变不问；
 // 自检时不问。
 func TestChangeServerConfirm(t *testing.T) {
-	dir := t.TempDir()
-	log := slog.New(slog.DiscardHandler)
-	px := proxy.New("0.2.0", proxy.OpenJar(filepath.Join(dir, "cookies.json"), ""), log)
-	s := &Shell{cfg: Config{DataDir: dir}, log: log, proxy: px}
+	s := newTestShell(t, "")
+	dir, px := s.cfg.DataDir, s.proxy
 	var asked []string
 	answer := false
-	s.confirmServer = func(_ context.Context, from, to string) (bool, error) {
+	s.desk.confirmServer = func(_ context.Context, from, to string) (bool, error) {
 		asked = append(asked, from+" -> "+to)
 		return answer, nil
 	}
@@ -89,8 +87,8 @@ func TestChangeServerConfirm(t *testing.T) {
 		t.Fatalf("地址没变不该问：%v %v", err, asked)
 	}
 	err := s.changeServer(ctx, b)
-	var pe *proxy.Error
-	if !errors.As(err, &pe) || pe.Kind != proxy.KindInvalidRequest || len(asked) != 1 || asked[0] != a+" -> "+b {
+	var be *bridge.Error
+	if !errors.As(err, &be) || be.Kind != bridge.KindInvalidRequest || len(asked) != 1 || asked[0] != a+" -> "+b {
 		t.Fatalf("改地址要问，取消时报错：%v %v", err, asked)
 	}
 	if saved() != a || px.Server() != a {
@@ -100,7 +98,8 @@ func TestChangeServerConfirm(t *testing.T) {
 	if err := s.changeServer(ctx, b); err != nil || saved() != b || px.Server() != b || len(asked) != 2 {
 		t.Fatalf("确认了才改：%v %q %v", err, saved(), asked)
 	}
-	newSmokeRun(s, &SmokeOptions{}).install()
+	s.smoke = smoke.New(smokeHost{s}, &smoke.Options{}, smoke.Info{Log: s.log})
+	s.installSmoke()
 	if err := s.changeServer(ctx, c); err != nil || saved() != c || len(asked) != 2 {
 		t.Fatalf("自检时不该问：%v %q %v", err, saved(), asked)
 	}

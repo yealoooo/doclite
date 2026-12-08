@@ -1,6 +1,7 @@
 // Package shell 是 Wails 应用本身：主窗口、单实例、托盘、资产服务器（assets.go：嵌入的界面、客户端自带的页面、取图）、
-// 桥的白名单（runtimeguard.go）、给页面的命令（bridge.go）、流式请求（stream.go）、`--smoke` 自检（smoke.go）、
-// 导航保护（navguard_*.go）。
+// 桥的白名单（runtimeguard.go）、给页面的命令（bridge.go 和各功能的 *cmds.go、upload.go……）、流式请求（stream.go）、
+// 导航保护（navguard_*.go）。业务在别的包里：上传队列 internal/upload，取图和切块 internal/imagecache，修图 internal/editsvc，
+// `--smoke` 自检 internal/shell/smoke；这里只把它们接到 Wails 上。
 //
 // 页面和壳之间的约定写在 client/BRIDGE.md（web 和 client 之间唯一的约定）：页面调 `invoke(命令, 参数)`，失败时 reject
 // `{kind, message}`。Wails 下是一个绑定方法 `Bridge.Invoke(cmd, args)` 按命令名分发。
@@ -21,9 +22,11 @@ import (
 
 	"doclite/client/internal/appdata"
 	"doclite/client/internal/editenv"
+	"doclite/client/internal/editsvc"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
+	"doclite/client/internal/shell/smoke"
 	"doclite/imaging/docmodel"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
@@ -40,7 +43,7 @@ type Config struct {
 	Version string
 	DataDir string
 	// Smoke 不为 nil 表示以 --smoke 启动。
-	Smoke *SmokeOptions
+	Smoke *smoke.Options
 	// Background 为 true 时不抢焦点、不打扰用户：不激活应用，窗口透明且在最后面（同自检，见 prepareSmokeWindow），
 	// 再启动、点托盘的"打开"都不显示窗口。只给开发和自动测试用（DOCLITE_BACKGROUND=1）。
 	Background bool
@@ -58,6 +61,22 @@ type Config struct {
 	Proxy    *proxy.Proxy
 }
 
+// desktop 是会碰到用户桌面的几个动作（系统对话框、确认框、浏览器、文件管理器）：Run 里填上真的实现，`--smoke` 时换成不弹窗的
+// （smokecmds.go），测试里直接换掉。命令的实现里没有自检的分支。
+type desktop struct {
+	confirmServer func(ctx context.Context, from, to string) (bool, error) // 换服务器地址前问用户（bridge.go）
+	openDir       func(path string) error                                  // 用文件管理器打开目录（settings.go）
+	openURL       func(url string) error                                   // 用系统浏览器打开地址（bridge.go）
+	pickUpload    func(mode string) ([]string, error)                      // 上传按钮选文件或文件夹（upload.go）
+	pickHotDir    func() (string, error)                                   // 选热文件夹的监控目录（hotfolder.go）
+	pickRescan    func() (string, error)                                   // 选重扫件（rescan.go）
+	pickLocal     func(mode string) ([]string, error)                      // 图像处理选本机图片（editcmds.go）
+	pickOutputDir func() (string, error)                                   // 图像处理选本机的输出文件夹（editcmds.go）
+	// onServerChanged、closeCheck 只在自检时有：换了服务器地址的通知、模拟关窗的结果（tray_status 的 close_check）。
+	onServerChanged func(server string)
+	closeCheck      func() *smoke.CloseCheck
+}
+
 // Shell 是运行中的壳。
 type Shell struct {
 	cfg    Config
@@ -66,42 +85,24 @@ type Shell struct {
 	app    *application.App
 	window *application.WebviewWindow
 	tray   *tray
-	smoke  *smokeRun
-	// uploads 是上传队列、热文件夹、重扫件（M6-2，upload.go）。
-	uploads *uploadState
-	// images 是取图协议、本机图片缓存和切块（M6-3，images.go）。
-	images *imagecache.Service
-	// edit 是修图的预览和保存（M12-2，imageedit.go）。
-	edit *editState
-	// ops 是图像处理的操作：这一组本机图片、输出文件夹、检测结果的缓存（M17-2，imageops.go）。
-	ops *opsState
-	// memory 是进程共用的内存预算（封面、切块、修图；M19-1，models.go 的 initEngine）；models 是修图用的模型（M18-1）；
-	// engine 是修图引擎的环境（装着 models、memory 和 seals）。
+	smoke  *smoke.Run
+	desk   desktop
+
+	// api 是壳自己发给 server 的请求（上传、修图；和页面共用会话）。
+	api *serverapi.Client
+	// memory 是进程共用的内存预算（封面、切块、修图）；models、env 是修图用的模型和引擎的环境。
 	memory *membudget.Budget
 	models *docmodel.Models
-	engine *imageedit.Env
-	// layout 是版面检测器（找印章 M19-6、照片 M21-3，带会话调服务端；装在 engine 里，imageops_seals 也用它）。
-	layout *layoutdetect.Detector
+	env    *imageedit.Env
+	// uploads 是上传队列、热文件夹、重扫件（upload.go）；images 是取图协议、本机图片缓存和切块（images.go）；
+	// edit 是修图（editcmds.go）。
+	uploads *uploadState
+	images  *imagecache.Service
+	edit    *editsvc.Service
 
 	// navGuard：导航保护装上了（macOS）。navBlocked：这个平台必须有导航保护却没装上，界面不开（assets.go）。
 	navGuard   bool
 	navBlocked bool
-	// 会碰到用户桌面的几个动作（系统对话框、确认框、浏览器、文件管理器）：Run 里填上真的实现，`--smoke` 时
-	// smokeRun.install 换成不弹窗的（smoke.go），测试里直接换掉。命令的实现里没有自检的分支。
-	confirmServer func(ctx context.Context, from, to string) (bool, error) // 换服务器地址前问用户（bridge.go）
-	openDir       func(path string) error                                  // 用文件管理器打开目录（settings.go）
-	openURL       func(url string) error                                   // 用系统浏览器打开地址（bridge.go）
-	pickUpload    func(mode string) ([]string, error)                      // 上传按钮选文件或文件夹（upload.go）
-	pickHotDir    func() (string, error)                                   // 选热文件夹的监控目录（hotfolder.go）
-	pickRescan    func() (string, error)                                   // 选重扫件（rescan.go）
-	pickLocal     func(mode string) ([]string, error)                      // 图像处理选本机图片（imageops.go）
-	pickOutputDir func() (string, error)                                   // 图像处理选本机的输出文件夹（imageops.go）
-	// emitHook（可为 nil）：修图的事件（imageedit:batch、imageedit:progress）交给它，不发 Wails 的事件。正式运行时为 nil；
-	// devshell 没有 Wails 的应用，注入自己的（devbridge.go）。
-	emitHook func(name string, data any)
-	// onServerChanged、closeCheck 只在自检时有：换了服务器地址的通知、模拟关窗的结果（tray_status 的 close_check）。
-	onServerChanged func(server string)
-	closeCheck      func() *CloseCheck
 	// osVersion 是系统的名字和版本（shell_info 的 os_version，第一次用到时问 Wails，之后不变）。
 	osVersionOnce sync.Once
 	osVersion     *string
@@ -110,7 +111,7 @@ type Shell struct {
 	quitting atomic.Bool
 
 	// commands 是桥命令（建壳时登记完，之后只读）。
-	commands map[string]command
+	commands commands
 	mu       sync.Mutex
 	// 托盘显示的会话状态（由代理的响应推断）。
 	authRequired    bool
@@ -119,38 +120,87 @@ type Shell struct {
 
 // Run 建应用、窗口和托盘，运行到退出。返回退出码（自检用；正常退出是 0）。
 func Run(cfg Config) (int, error) {
+	s := newShell(cfg)
+	s.logFrontendSource()
+	if cfg.Smoke != nil {
+		s.smoke = smoke.New(smokeHost{s}, cfg.Smoke, smoke.Info{Version: cfg.Version, DataDir: cfg.DataDir, Log: s.log})
+		s.installSmoke()
+	}
+	s.openServices(membudget.New(editenv.MemoryLimit()))
+	s.registerCommands()
+	go s.models.Warm() // 后台先加载修图用的模型（第一次要把推理库解到数据目录）；加载不了时只记日志，自动类的检测用规则法
+	s.proxy.Observe(s.observeResponse)
+	s.installNavGuard()
+
+	s.app = application.New(s.appOptions())
+	s.app.HandleStream(apiStreamName, s.handleAPIStream)
+	s.app.OnShutdown(s.images.Close)
+	s.openMainWindow()
+	s.tray = newTray(s)
+	s.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) { s.started() })
+
+	if err := s.app.Run(); err != nil {
+		return 1, err
+	}
+	if s.smoke != nil {
+		return s.smoke.ExitCode(), nil
+	}
+	return 0, nil
+}
+
+// newShell 建壳，会碰到用户桌面的动作用真的实现。
+func newShell(cfg Config) *Shell {
 	s := &Shell{cfg: cfg, log: cfg.Log, proxy: cfg.Proxy}
+	s.desk = desktop{
+		confirmServer: s.confirmServerDialog, openDir: s.openDirInFileManager, openURL: s.openURLInBrowser,
+		pickUpload: s.pickForUpload, pickHotDir: s.pickHotDirDialog, pickRescan: s.pickRescanDialog,
+		pickLocal: s.pickLocalDialog, pickOutputDir: s.pickOutputDirDialog,
+	}
+	return s
+}
+
+// logFrontendSource 记下界面从哪里来（开发构建可以转给 vite 的开发服务器）。
+func (s *Shell) logFrontendSource() {
 	switch {
 	case devServerURL() != "":
 		s.log.Info("开发构建：界面转给 vite 的开发服务器", "url", devServerURL())
 	case os.Getenv("FRONTEND_DEVSERVER_URL") != "":
 		s.log.Warn("正式构建不认 FRONTEND_DEVSERVER_URL，只用嵌入的界面")
 	}
-	s.confirmServer, s.openDir, s.openURL = s.confirmServerDialog, s.openDirInFileManager, s.openURLInBrowser
-	s.pickUpload, s.pickHotDir, s.pickRescan = s.pickForUpload, s.pickHotDirDialog, s.pickRescanDialog
-	s.pickLocal, s.pickOutputDir = s.pickLocalDialog, s.pickOutputDirDialog
-	if cfg.Smoke != nil {
-		s.smoke = newSmokeRun(s, cfg.Smoke)
-		s.smoke.install()
-	}
-	s.initEngine(membudget.New(editenv.MemoryLimit()))
-	s.registerCommands()
-	s.startModels()
-	s.proxy.Observe(s.observeResponse)
+}
 
+// openServices 建壳里的业务：memory 是整个进程共用的内存预算（封面、切块、修图）。会话代理的观察者按顺序登记：上传队列、
+// 图片缓存（记来源）、修图（登录、退出）。
+func (s *Shell) openServices(memory *membudget.Budget) {
+	s.memory = memory
+	s.api = serverapi.New(s.proxy)
+	rt := newEditRuntime(s.cfg.DataDir, s.proxy, memory, s.log)
+	s.models, s.env = rt.models, rt.env
+	s.openUploads()
+	s.openImages()
+	s.edit = editsvc.New(editsvc.Config{DataDir: s.cfg.DataDir, Log: s.log, API: s.api, Images: s.images, Memory: memory,
+		Env: rt.env, Models: rt.models, Layout: rt.layout, Emit: s.emit})
+	s.proxy.Observe(func(req *proxy.Request, status int, body []byte) { observeSession(s.edit, req, status, body) })
+}
+
+// installNavGuard 装导航保护。这个平台上是必需的却没装上：失败就关闭，只开客户端自带的页面（assets.go）。
+func (s *Shell) installNavGuard() {
 	s.navGuard = installNavigationGuard(s.log)
-	// 导航保护在这个平台上是必需的却没装上：失败就关闭，只开客户端自带的页面（assets.go）。
 	s.navBlocked = navGuardRequired && !s.navGuard
 	if s.navBlocked {
 		s.log.Error("导航保护没装上：不打开界面，只显示客户端自带的说明页")
 	}
+}
 
+// appOptions 是 Wails 应用的设置。
+func (s *Shell) appOptions() application.Options {
+	cfg := s.cfg
 	opts := application.Options{
 		Name:        ProductName,
 		Description: "纸质档案数字化",
 		Icon:        cfg.AppIcon,
 		Logger:      cfg.WailsLog,
-		Services:    []application.Service{application.NewService(&Bridge{s: s})},
+		Services:    []application.Service{application.NewService(&Bridge{commands: s.commands, log: s.log})},
 		Assets: application.AssetOptions{
 			// 嵌入的界面、客户端自带的页面、取图（assets.go）；最外层核对主机和来源，再核对桥的调用在不在白名单里
 			// （runtimeguard.go）。中间件在 Wails 自己的 /wails/ 处理之前。
@@ -173,7 +223,7 @@ func Run(cfg Config) (int, error) {
 		},
 		OnShutdown: func() {
 			s.quitting.Store(true)
-			s.stopImageBatch()
+			s.edit.Shutdown()
 			s.stopUploads()
 			s.log.Info("壳退出")
 		},
@@ -181,7 +231,7 @@ func Run(cfg Config) (int, error) {
 			// macOS 上退出时 NSApplication 直接 exit(0)，app.Run 不会返回：自检的退出码只能在这里交出去
 			// （窗口、托盘图标这时已经清理完）。
 			if s.smoke != nil {
-				os.Exit(s.smoke.exitCode())
+				os.Exit(s.smoke.ExitCode())
 			}
 		},
 	}
@@ -195,23 +245,23 @@ func Run(cfg Config) (int, error) {
 			OnSecondInstanceLaunch: func(application.SecondInstanceData) { s.secondInstance() },
 		}
 	}
-	s.app = application.New(opts)
-	s.app.HandleStream(apiStreamName, s.handleAPIStream)
-	s.app.OnShutdown(s.images.Close)
+	return opts
+}
 
+// openMainWindow 建主窗口：先到客户端自带的关口页（没配置地址、连不上、要升级时就停在那里），没问题再进界面（shellpages）。
+func (s *Shell) openMainWindow() {
 	s.window = s.app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:      "main",
-		Title:     ProductName,
-		Width:     1360,
-		Height:    860,
-		MinWidth:  1024,
-		MinHeight: 640,
-		// 先到客户端自带的关口页（没配置地址、连不上、要升级时就停在那里），没问题再进界面（shellpages）。
+		Name:             "main",
+		Title:            ProductName,
+		Width:            1360,
+		Height:           860,
+		MinWidth:         1024,
+		MinHeight:        640,
 		URL:              "/shell/",
-		Hidden:           cfg.Smoke != nil || cfg.Background,
+		Hidden:           s.cfg.Smoke != nil || s.cfg.Background,
 		InitialPosition:  application.WindowCentered,
 		BackgroundColour: application.NewRGB(255, 255, 255),
-		// 文件拖放（M17-10）：只接从系统拖进来的文件，而且只在页面标了 data-file-drop-target 的地方（图像处理页）；
+		// 文件拖放：只接从系统拖进来的文件，而且只在页面标了 data-file-drop-target 的地方（图像处理页）；
 		// 页面里的 HTML5 拖放（归类页拖文件夹）不受影响。往壳里传文件上传仍走热文件夹和上传按钮。
 		EnableFileDrop: true,
 	})
@@ -220,35 +270,34 @@ func Run(cfg Config) (int, error) {
 		if t := ctx.DropTargetDetails(); t == nil || t.Attributes[dropTargetAttr] != dropTargetImage {
 			return
 		}
-		s.dropLocalImages(ctx.DroppedFiles())
+		s.edit.Drop(ctx.DroppedFiles())
 	})
 	s.window.RegisterHook(events.Common.WindowClosing, s.onWindowClosing)
 	s.app.Event.OnApplicationEvent(events.Mac.ApplicationShouldHandleReopen, func(*application.ApplicationEvent) {
 		// 点 Dock 图标：显示隐藏的窗口。
 		s.showWindow(true)
 	})
+}
 
-	s.tray = newTray(s)
-	s.app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
-		s.tray.started()
-		s.log.Info("壳已启动", "version", cfg.Version, "data_dir", cfg.DataDir, "server", s.proxy.Server(),
-			"smoke", cfg.Smoke != nil)
-		if cfg.Smoke != nil || cfg.Background {
-			s.prepareSmokeWindow()
-		}
-		if s.smoke != nil {
-			s.smoke.start()
-		}
-		s.startUploads()
-	})
+// 文件拖放的落点：页面在图像处理页的根元素上写 data-file-drop-target="image-local"。
+const (
+	dropTargetAttr  = "data-file-drop-target"
+	dropTargetImage = "image-local"
+)
 
-	if err := s.app.Run(); err != nil {
-		return 1, err
+// started：应用起来了。托盘、自检、上传队列开始。
+func (s *Shell) started() {
+	cfg := s.cfg
+	s.tray.started()
+	s.log.Info("壳已启动", "version", cfg.Version, "data_dir", cfg.DataDir, "server", s.proxy.Server(),
+		"smoke", cfg.Smoke != nil)
+	if cfg.Smoke != nil || cfg.Background {
+		s.prepareSmokeWindow()
 	}
 	if s.smoke != nil {
-		return s.smoke.exitCode(), nil
+		s.smoke.Start()
 	}
-	return 0, nil
+	s.startUploads()
 }
 
 // onWindowClosing：关窗缩到托盘（托盘建好了、不是在退出时）；否则照常关闭。托盘没建起来时关窗就退出
@@ -318,12 +367,8 @@ func platformName() string {
 	return runtime.GOOS
 }
 
-// emitEdit 把修图的事件发给页面：正式运行时是 Wails 的事件；有 emitHook（devshell）时交给它。
-func (s *Shell) emitEdit(name string, data any) {
-	if hook := s.emitHook; hook != nil {
-		hook(name, data)
-		return
-	}
+// emit 把事件发给页面（Wails 的事件；应用还没起来时不发）。
+func (s *Shell) emit(name string, data any) {
 	if app := s.app; app != nil {
 		app.Event.Emit(name, data)
 	}

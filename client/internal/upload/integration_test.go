@@ -6,7 +6,7 @@ package upload_test
 //
 //	DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test -tags integration ./internal/upload/ -run Integration -v
 //
-// 账号、项目见 internal/ittest。在项目根下建一个"M6-2 集成 <时间>"文件夹，传完后删掉（软删除）。
+// 账号、项目见 internal/ittest。在项目根下建一个"上传集成 <时间>"文件夹，传完后删掉（软删除）。
 // 样本取 client/testdata/samples，每次运行往里加一段注释（图片不变、内容各次不同，不会判为重复）。
 
 import (
@@ -27,6 +27,7 @@ import (
 
 	"doclite/client/internal/ittest"
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 	"doclite/client/internal/upload"
 	"doclite/imaging/membudget"
 )
@@ -91,7 +92,7 @@ func TestIntegrationUpload(t *testing.T) {
 	}
 	stamp := time.Now().Format("0102-150405.000")
 	if st := ittest.Fetch(t, p, http.MethodPost, "/api/folders", map[string]any{"parent_id": project.RootFolderID,
-		"folder_name": "M6-2 集成 " + stamp}, &target); st != 201 {
+		"folder_name": "上传集成 " + stamp}, &target); st != 201 {
 		t.Fatalf("建测试文件夹：HTTP %d", st)
 	}
 	t.Cleanup(func() { ittest.Fetch(t, p, http.MethodDelete, "/api/folders/"+target.ID, nil, nil) })
@@ -126,7 +127,7 @@ func TestIntegrationUpload(t *testing.T) {
 	}
 	defer store.Close()
 	rec := &recorder{progress: map[int64]int64{}}
-	e := upload.NewEngine(store, upload.NewClient(p, membudget.New(1<<30)), log, rec)
+	e := upload.NewQueue(store, serverapi.New(p), membudget.New(1<<30), log, rec)
 	added, skipped, err := e.Enqueue(context.Background(), local, target.ID)
 	if err != nil || len(added) != len(files) || len(skipped) != 0 {
 		t.Fatalf("加入队列：%v %v %v", added, skipped, err)

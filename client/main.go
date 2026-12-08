@@ -1,4 +1,4 @@
-// Doclite 桌面客户端（壳）。界面随客户端打包（M7-6）：web 的产物包按 WEB_VERSION 指定的版本嵌进来（Taskfile 的
+// Doclite 桌面客户端（壳）。界面随客户端打包：web 的产物包按 WEB_VERSION 指定的版本嵌进来（Taskfile 的
 // frontend 任务用 cmd/webartifact 解到 frontend/）；配置的"服务器地址"是 server 的接口地址，
 // 客户端只经它访问 /api。连接服务器、连不上、需要升级几页是客户端自带的（internal/shellpages）。
 // 壳负责会话代理、托盘、单实例、上传队列、热文件夹、本机图片缓存和大图切块（requirements 第 6 节）。
@@ -7,7 +7,7 @@
 // 用法：
 //
 //	Doclite            正常启动
-//	Doclite --smoke    自检（参数从环境变量读，见 internal/shell/smoke.go），结果是标准输出的一行 JSON，
+//	Doclite --smoke    自检（参数从环境变量读，见 internal/shell/smoke），结果是标准输出的一行 JSON，
 //	                   退出码 0 成功、1 失败、2 连不上、3 需要升级
 //
 // 环境变量：DOCLITE_DATA_DIR 换数据目录；DOCLITE_LOG_LEVEL=debug 记更多日志；DOCLITE_LOG_STDERR=1 日志同时写到
@@ -30,6 +30,7 @@ import (
 	"doclite/client/internal/appdata"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/shell"
+	"doclite/client/internal/shell/smoke"
 )
 
 // version 是客户端版本，构建时用 -ldflags "-X main.version=…" 写入（来源是 client/VERSION，见 Taskfile.yml）。
@@ -56,23 +57,23 @@ func main() {
 }
 
 func run() int {
-	smoke := false
+	smokeMode := false
 	for _, a := range os.Args[1:] {
 		if a == "--smoke" {
-			smoke = true
+			smokeMode = true
 		}
 	}
 
-	dataDir, err := appdata.Dir(smoke)
+	dataDir, err := appdata.Dir(smokeMode)
 	if err != nil {
-		return fatal(smoke, "找不到本机数据目录："+err.Error())
+		return fatal(smokeMode, "找不到本机数据目录："+err.Error())
 	}
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
-		return fatal(smoke, "建不了数据目录："+err.Error())
+		return fatal(smokeMode, "建不了数据目录："+err.Error())
 	}
 	logFile, err := appdata.OpenDailyLog(appdata.LogsDir(dataDir))
 	if err != nil {
-		return fatal(smoke, "打不开日志目录："+err.Error())
+		return fatal(smokeMode, "打不开日志目录："+err.Error())
 	}
 	defer logFile.Close()
 	log, wailsLog := newLoggers(logFile)
@@ -83,8 +84,8 @@ func run() int {
 		settings = appdata.Settings{}
 	}
 
-	var smokeOpts *shell.SmokeOptions
-	if smoke {
+	var smokeOpts *smoke.Options
+	if smokeMode {
 		server, err := proxy.NormalizeServerURL(os.Getenv("DOCLITE_SMOKE_SERVER"))
 		if err != nil {
 			return fatal(true, "DOCLITE_SMOKE_SERVER 不对："+err.Error())
@@ -93,14 +94,14 @@ func run() int {
 		if v, err := strconv.Atoi(os.Getenv("DOCLITE_SMOKE_TIMEOUT_SECS")); err == nil && v > 0 {
 			timeout = time.Duration(v) * time.Second
 		}
-		smokeOpts = &shell.SmokeOptions{
+		smokeOpts = &smoke.Options{
 			Server:   server,
 			Username: os.Getenv("DOCLITE_SMOKE_USERNAME"),
 			Password: os.Getenv("DOCLITE_SMOKE_PASSWORD"),
 			Timeout:  timeout,
 			Pages:    os.Getenv("DOCLITE_SMOKE_PAGES") == "1",
 		}
-		// 自检每次从头来：没有配置服务器地址（先走客户端自带的连接页，见 internal/shell/smoke.go），清空自己的会话。
+		// 自检每次从头来：没有配置服务器地址（先走客户端自带的连接页，见 internal/shell/smoke），清空自己的会话。
 		settings.ServerURL = ""
 		if err := appdata.SaveSettings(dataDir, settings); err != nil {
 			return fatal(true, "写自检的设置失败："+err.Error())
@@ -130,7 +131,7 @@ func run() int {
 	})
 	if err != nil {
 		log.Error("壳运行出错", "err", err)
-		if smoke {
+		if smokeMode {
 			return fatal(true, "壳运行出错："+err.Error())
 		}
 		return 1
@@ -186,8 +187,8 @@ func newLoggers(file io.Writer) (*slog.Logger, *slog.Logger) {
 }
 
 // fatal：启动就失败。自检时也按约定输出一行 JSON（退出码 1），正常启动时写到标准错误。
-func fatal(smoke bool, msg string) int {
-	if smoke {
+func fatal(smokeMode bool, msg string) int {
+	if smokeMode {
 		line, _ := json.Marshal(map[string]any{"outcome": "failed", "error": msg, "steps": []any{}, "client_version": version})
 		fmt.Println(string(line))
 	} else {

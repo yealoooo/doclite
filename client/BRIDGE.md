@@ -1247,7 +1247,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   "推理库加载不了（要 macOS 14 以上 / 可能缺 VC++ 2015–2022 运行库）""推理库初始化失败"），模型加载失败是"修图用的模型加载不了
   （详情见客户端日志）"，都不带路径；加载失败的结果一直留着（同一次运行里不重试）。devshell 里同样能用。
 - **shell 侧**：系统对话框经 `Shell.pickLocal`、`Shell.pickOutputDir`（`--smoke` 时不弹，当作取消）；退出登录（`POST /api/auth/logout`）、
-  换了用户、换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test -tags integration ./internal/shell/ -run IntegrationImageOps -v`。
+  换了用户、换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test -tags integration ./internal/editsvc/ -run IntegrationImageOps -v`。
 
 **实现说明**（M19-6"找印章"，客户端；不改上面的约定）：
 
@@ -1440,7 +1440,7 @@ StepRef = { version_no: number, type: string }
 
 - **代码**：几何（每一版的点 ↔ 原图）在 `imaging/imageedit/frame.go`（`Geometry`），两版的换算（`transform`）在
   `imaging/versions/align.go`，按像素比在 `imaging/versions/diff.go`（`Diff`），几步、位置、差异的 cause 在 `imaging/versions/history.go`、
-  `compare.go`（`History`、`Compare`、`Explain`），壳在 `client/internal/shell/versions.go`。生成修图结果的算法没动。
+  `compare.go`（`History`、`Compare`、`Explain`），壳在 `client/internal/editsvc/versions.go`。生成修图结果的算法没动。
 - **几步**：
   - 每步的 `change`、`detail` 只写在带着这一种参数变化的那一步上（同一种参数有两步时是最后那一步）；前面的那步 `change: none`、
     `detail: {}`。`detail.rotate`、`detail.angle` 在带着变化的 rotate/orient、deskew/deskew_by 上总是写（没变是 0 和现在的角度）；
@@ -1587,4 +1587,4 @@ StepRef = { version_no: number, type: string }
 
 ## 自检用的命令
 
-只在 `--smoke` 时有（能力 `smoke`），说明见 `internal/shell/smoke.go`、`smokeflow.go`：`smoke_config`（`stage: 'main' | 'page'`）、`smoke_report {report}`（完整的自检交回后回 `{next: 'edit_server'}`，界面随即去 `/shell/?edit`）、`smoke_shell_view`（客户端自带的页面报告状态）、`smoke_flow_prepare`、`smoke_flow_drop`、`smoke_external_check {url, fileName, size}`。自检里 `open_external`、两个系统对话框不弹出，改走自检准备好的文件和目录；`open_local_dir` 不打开文件管理器。
+只在 `--smoke` 时有（能力 `smoke`），说明见 `internal/shell/smoke/`（`smoke.go`、`flow.go`）：`smoke_config`（`stage: 'main' | 'page'`）、`smoke_report {report}`（完整的自检交回后回 `{next: 'edit_server'}`，界面随即去 `/shell/?edit`）、`smoke_shell_view`（客户端自带的页面报告状态）、`smoke_flow_prepare`、`smoke_flow_drop`、`smoke_external_check {url, fileName, size}`。自检里 `open_external`、两个系统对话框不弹出，改走自检准备好的文件和目录；`open_local_dir` 不打开文件管理器。

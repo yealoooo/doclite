@@ -47,7 +47,7 @@ func TestMessage(t *testing.T) {
 	}
 }
 
-// 内存预算是电脑内存的四分之一，至少 1.5 GiB（M21）；macOS、Windows 上读得出内存（别的系统按读不出来）。
+// 内存预算是电脑内存的四分之一，至少 1.5 GiB；macOS、Windows 上读得出内存（别的系统按读不出来）。
 func TestMemoryLimit(t *testing.T) {
 	for ram, want := range map[uint64]int64{0: 3 << 29, 4 << 30: 3 << 29, 8 << 30: 2 << 30, 16 << 30: 4 << 30, 1 << 63: 1 << 60} {
 		if got := memoryLimit(ram); got != want {

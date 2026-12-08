@@ -1,13 +1,13 @@
 package shell
 
 // 资产服务器（WebView 里页面的全部请求都到这里，页面地址是 macOS 的 wails://localhost、Windows 的
-// http://wails.localhost）。界面随客户端打包（M7-6）：web 的产物包按 client/WEB_VERSION 指定的版本嵌进可执行文件
+// http://wails.localhost）。界面随客户端打包：web 的产物包按 client/WEB_VERSION 指定的版本嵌进可执行文件
 // （Taskfile 的 frontend 任务、cmd/webartifact）。按路径分给：
 //
 //	/wails/       Wails 自己的运行时、桥（命令调用）、流、事件（Wails 在我们的处理器之前处理；没处理的回 404）。
 //	              桥的入口 /wails/runtime 先过白名单（runtimeguard.go）
-//	/shell/img/   取图、本机图片缓存、切块（internal/imagecache）；其中 /shell/img/edit/ 是修图的预览图（imageedit.go），
-//	              /shell/img/local/ 是本机图片的缩略图（imageops.go）
+//	/shell/img/   取图、本机图片缓存、切块（internal/imagecache）；其中 /shell/img/edit/ 是修图的预览图，
+//	              /shell/img/local/ 是本机图片的缩略图（internal/editsvc）
 //	/shell/       客户端自带的页面（internal/shellpages：连接服务器、连不上、需要升级）
 //	/api/         回 404：页面的接口请求一律走桥（api_fetch、api_stream），由会话代理带上 Cookie 和客户端头
 //	其余          嵌入的 web 产物（没有扩展名的路径回退到 index.html）
@@ -30,6 +30,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"doclite/client/internal/editsvc"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/shellpages"
 	"doclite/client/internal/webcsp"
@@ -68,12 +69,12 @@ func (s *Shell) assetHandler() http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
-		if strings.HasPrefix(p, editPreviewPrefix) {
-			s.servePreview(w, r)
+		if strings.HasPrefix(p, editsvc.PreviewPrefix) {
+			s.edit.ServePreview(w, r)
 			return
 		}
-		if strings.HasPrefix(p, localThumbPrefix) {
-			s.serveLocalThumb(w, r)
+		if strings.HasPrefix(p, editsvc.LocalThumbPrefix) {
+			s.edit.ServeLocalThumb(w, r)
 			return
 		}
 		if strings.HasPrefix(p, imagecache.Prefix) {

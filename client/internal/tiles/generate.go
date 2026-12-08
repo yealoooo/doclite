@@ -135,17 +135,15 @@ func (w *writer) level(lv *level, l int, top bool) error {
 		})
 	}
 	for range min(w.workers, cols*rows) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			enc := &tileEncoder{}
 			for j := range jobs {
-				if err := w.tile(ctx, enc, lv, l, j[0], j[1], top); err != nil {
+				if err := w.tile(ctx, enc, tileAt{lv: lv, l: l, x: j[0], y: j[1], top: top}); err != nil {
 					setErr(err)
 					return
 				}
 			}
-		}()
+		})
 	}
 loop:
 	for y := 0; y < rows; y++ {
@@ -176,7 +174,16 @@ type tileEncoder struct {
 	pal  *image.Paletted
 }
 
-func (w *writer) tile(ctx context.Context, enc *tileEncoder, lv *level, l, x, y int, top bool) error {
+// tileAt 是一块：第 l 级（像素在 lv 里）第 x 列第 y 行；top：最高一级（原尺寸）。
+type tileAt struct {
+	lv      *level
+	l, x, y int
+	top     bool
+}
+
+// tile 编码、写一块。
+func (w *writer) tile(ctx context.Context, enc *tileEncoder, at tileAt) error {
+	lv, l, x, y, top := at.lv, at.l, at.x, at.y, at.top
 	if ctx.Err() != nil {
 		if w.ctx.Err() != nil {
 			return timeoutError()

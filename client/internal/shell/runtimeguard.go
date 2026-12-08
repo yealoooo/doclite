@@ -1,6 +1,6 @@
 package shell
 
-// 桥的入口 /wails/runtime 的白名单（M7-6 审查）。
+// 桥的入口 /wails/runtime 的白名单。
 //
 // Wails 的运行时在 POST /wails/runtime 上不只有绑定方法（Call），还有 Browser.OpenURL、Clipboard、Dialog、Window、
 // Application.Quit 等对象；而且它不看请求方法，请求体为空时从查询串取参数（transport_http.go 的 processBody），
@@ -11,7 +11,7 @@ package shell
 //     和 Wails 看到的一致），只放行页面和客户端自带的页面实际用到的两种：
 //       Call（object 0）的 CallBinding（method 0），methodName 是 Bridge.Invoke —— 所有命令都走它；
 //       CancelCall（object 10，method 0）—— 运行时取消一个还在进行的 Call（CancellablePromise）。
-//       Window（object 6）的 FilesDropped（method 50，M17-10）—— 文件拖进窗口时运行时把路径和落点交回 Go。页面自己
+//       Window（object 6）的 FilesDropped（method 50）—— 文件拖进窗口时运行时把路径和落点交回 Go。页面自己
 //       也能发这个调用（等于自己给路径）：壳只在落点是图像处理页时收下，只当作"本机图片"登记（同对话框选的：只读
 //       图片、只在这一页用），每次写日志；
 //     别的对象、方法一律 403；
@@ -47,7 +47,7 @@ const (
 	wailsObjectCancelCall = 10
 	wailsMethodCall       = 0 // CallBinding
 	wailsMethodCancel     = 0 // 运行时的 CancelMethod
-	// Window（object 6）的 FilesDropped（method 50，M17-10）：系统把文件拖进窗口时，Wails 先把路径交给运行时的
+	// Window（object 6）的 FilesDropped（method 50）：系统把文件拖进窗口时，Wails 先把路径交给运行时的
 	// handlePlatformFileDrop，运行时找到落点的元素后经这个调用交回 Go（messageprocessor_window.go）。
 	wailsObjectWindow       = 6
 	wailsMethodFilesDropped = 50

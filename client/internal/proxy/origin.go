@@ -4,6 +4,8 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"doclite/client/internal/bridge"
 )
 
 // NormalizeServerURL 把用户填的服务器地址规整成 origin（`http://192.168.1.10:9080`）。
@@ -16,11 +18,11 @@ import (
 func NormalizeServerURL(raw string) (string, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return "", InvalidRequest("请填写服务器地址")
+		return "", bridge.InvalidRequest("请填写服务器地址")
 	}
 	for _, r := range s {
 		if r <= ' ' || r == 0x7f {
-			return "", InvalidRequest("服务器地址里不能有空格或控制字符")
+			return "", bridge.InvalidRequest("服务器地址里不能有空格或控制字符")
 		}
 	}
 	if !strings.Contains(s, "://") {
@@ -28,45 +30,45 @@ func NormalizeServerURL(raw string) (string, error) {
 	}
 	u, err := url.Parse(s)
 	if err != nil {
-		return "", InvalidRequest("服务器地址格式不对，例如 http://192.168.1.10:9080")
+		return "", bridge.InvalidRequest("服务器地址格式不对，例如 http://192.168.1.10:9080")
 	}
 	scheme := strings.ToLower(u.Scheme)
 	if scheme != "http" && scheme != "https" {
-		return "", InvalidRequest("服务器地址只能是 http 或 https")
+		return "", bridge.InvalidRequest("服务器地址只能是 http 或 https")
 	}
 	if u.User != nil {
-		return "", InvalidRequest("服务器地址里不能带用户名或密码")
+		return "", bridge.InvalidRequest("服务器地址里不能带用户名或密码")
 	}
 	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || strings.Contains(s, "#") {
-		return "", InvalidRequest("服务器地址里不能带 ? 或 #")
+		return "", bridge.InvalidRequest("服务器地址里不能带 ? 或 #")
 	}
 	if u.Path != "" && u.Path != "/" {
-		return "", InvalidRequest("只填服务器的地址和端口，不要带路径，例如 http://192.168.1.10:9080")
+		return "", bridge.InvalidRequest("只填服务器的地址和端口，不要带路径，例如 http://192.168.1.10:9080")
 	}
 	host := strings.ToLower(u.Hostname())
 	if host == "" {
-		return "", InvalidRequest("服务器地址里没有主机名")
+		return "", bridge.InvalidRequest("服务器地址里没有主机名")
 	}
 	port := u.Port()
 	if port != "" {
 		n := 0
 		for _, c := range port {
 			if c < '0' || c > '9' {
-				return "", InvalidRequest("端口号不对")
+				return "", bridge.InvalidRequest("端口号不对")
 			}
 			n = n*10 + int(c-'0')
 			if n > 65535 {
-				return "", InvalidRequest("端口号不对")
+				return "", bridge.InvalidRequest("端口号不对")
 			}
 		}
 		if n == 0 {
-			return "", InvalidRequest("端口号不对")
+			return "", bridge.InvalidRequest("端口号不对")
 		}
 		if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
 			port = ""
 		}
 	} else if strings.HasSuffix(u.Host, ":") {
-		return "", InvalidRequest("端口号不对")
+		return "", bridge.InvalidRequest("端口号不对")
 	}
 	hostport := host
 	if strings.Contains(host, ":") { // IPv6

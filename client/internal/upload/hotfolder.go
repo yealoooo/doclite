@@ -42,7 +42,7 @@ const (
 
 // HotFolder 是热文件夹。
 type HotFolder struct {
-	e   *Engine
+	e   *Queue
 	log *slog.Logger
 
 	// op 让开始、暂停、设置、停下、服务器换了一个一个来（托盘、页面、壳启动时的恢复可能同时调用）。
@@ -60,7 +60,7 @@ type HotFolder struct {
 }
 
 // NewHotFolder 读出配置（不开始运行，见 [HotFolder.Restore]）。
-func NewHotFolder(e *Engine, log *slog.Logger) (*HotFolder, error) {
+func NewHotFolder(e *Queue, log *slog.Logger) (*HotFolder, error) {
 	cfg, err := e.store.HotConfig(context.Background())
 	if err != nil {
 		return nil, err
@@ -368,7 +368,7 @@ func (h *HotFolder) serverChanged(done chan struct{}) {
 }
 
 // knownPaths 是已入队文件（path_key）的大小和修改时间。扫描、写完判定在监控协程里改它，上传队列删掉热文件夹的行时
-// 从别的协程拿掉（[Engine.forgetKnown]），所以带锁。
+// 从别的协程拿掉（[Queue.forgetKnown]），所以带锁。
 type knownPaths struct {
 	mu sync.Mutex
 	m  map[string]fileSig

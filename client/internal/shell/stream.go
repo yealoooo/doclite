@@ -5,6 +5,7 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
+	"doclite/client/internal/bridge"
 	"doclite/client/internal/proxy"
 )
 
@@ -28,7 +29,7 @@ func (s *Shell) handleAPIStream(c *application.StreamConn) {
 		return
 	}
 	if first.Req == nil {
-		_ = c.SendJSON(proxy.StreamEvent{"event": "error", "kind": proxy.KindInvalidRequest, "message": "缺少 req"})
+		_ = c.SendJSON(proxy.StreamEvent{"event": "error", "kind": bridge.KindInvalidRequest, "message": "缺少 req"})
 		return
 	}
 	ctx := c.Context()
@@ -41,9 +42,9 @@ func (s *Shell) handleAPIStream(c *application.StreamConn) {
 		return err
 	}
 	if err := s.proxy.Stream(ctx, first.Req, emit); err != nil {
-		var pe *proxy.Error
+		var pe *bridge.Error
 		if !errors.As(err, &pe) {
-			pe = proxy.InternalDetail("流式请求出错", err)
+			pe = bridge.InternalDetail("流式请求出错", err)
 		}
 		_ = c.SendJSON(proxy.StreamEvent{"event": "error", "kind": pe.Kind, "message": pe.Message})
 		return

@@ -4,13 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"doclite/client/internal/proxy"
+	"doclite/client/internal/bridge"
 )
 
 // settingsShell 是只登记了设置页命令的壳，openDir 记下要打开的目录（不真的打开）。
@@ -23,19 +22,20 @@ func settingsShell(t *testing.T) (*Shell, string, *[]string) {
 		}
 	}
 	var opened []string
-	s := &Shell{cfg: Config{DataDir: dir}, log: slog.New(slog.DiscardHandler), commands: map[string]command{}}
-	s.openDir = func(path string) error {
+	s := newTestShell(t, "")
+	s.cfg.DataDir = dir
+	s.desk.openDir = func(path string) error {
 		opened = append(opened, path)
 		return nil
 	}
-	s.registerSettingsCommands()
+	s.registerSettingsCommands(s.commands)
 	return s, dir, &opened
 }
 
 // open_local_dir 只认 data、logs、cache 三个名字，路径由壳自己算；别的一律 invalid_request，不打开任何东西。
 func TestOpenLocalDir(t *testing.T) {
 	s, dir, opened := settingsShell(t)
-	b := &Bridge{s: s}
+	b := &Bridge{commands: s.commands, log: s.log}
 	ctx := context.Background()
 
 	ok := map[string]string{
@@ -66,8 +66,8 @@ func TestOpenLocalDir(t *testing.T) {
 	*opened = nil
 	for _, args := range bad {
 		_, err := b.Invoke(ctx, "open_local_dir", json.RawMessage(args))
-		var pe *proxy.Error
-		if !errors.As(err, &pe) || pe.Kind != proxy.KindInvalidRequest {
+		var pe *bridge.Error
+		if !errors.As(err, &pe) || pe.Kind != bridge.KindInvalidRequest {
 			t.Errorf("%s 应该被拒绝（invalid_request）：%v", args, err)
 		}
 	}
@@ -80,8 +80,8 @@ func TestOpenLocalDir(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := b.Invoke(ctx, "open_local_dir", json.RawMessage(`{"dir":"cache"}`))
-	var pe *proxy.Error
-	if !errors.As(err, &pe) || pe.Kind != proxy.KindInternal || strings.Contains(pe.Message, dir) {
+	var pe *bridge.Error
+	if !errors.As(err, &pe) || pe.Kind != bridge.KindInternal || strings.Contains(pe.Message, dir) {
 		t.Fatalf("目录不在时应为不带路径的 internal：%v", err)
 	}
 	if len(*opened) != 0 {
@@ -107,7 +107,7 @@ func TestLocalDirs(t *testing.T) {
 	write("smoke/logs/doclite-2026-10-17.log", 7)
 	write("image-cache/ab/cd.jpg", 1000)
 
-	res, err := (&Bridge{s: s}).Invoke(context.Background(), "local_dirs", nil)
+	res, err := s.invoke("local_dirs", "")
 	if err != nil {
 		t.Fatal(err)
 	}

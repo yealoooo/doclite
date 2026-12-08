@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-// 修图（M12-2，internal/shell 的 imageedit.go）取原图：和取图地址、切块一样只认来源记录，先查缓存，没有就用记录里的
+// 修图（internal/editsvc）取原图：和取图地址、切块一样只认来源记录，先查缓存，没有就用记录里的
 // 预签名 URL 下载（同一张的并发请求共用一次下载），校验大小和 sha256。
 
 // OriginalError 是取原图失败：Status、Code 同取图地址（422 too_large；502 upstream、integrity；503 unavailable；

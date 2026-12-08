@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 )
 
 // 每个文件（requirements 第 6 节"每个文件"）：核对大小和修改时间 → 查编码方式（encoding.go，导出不了的不发请求）
@@ -23,7 +23,7 @@ import (
 // cover?、file）。本地文件不改不删。
 //
 // 失败的分类：400、403、413、415 永久失败；网络错误、5xx、408、429、别的 409 临时失败（自动重试，1 秒起翻倍，封顶
-// 5 分钟）；401、426 暂停整个队列（这一项放回排队，不算重试）；403 `license_expired`、`license_missing`（M7-1：许可证
+// 5 分钟）；401、426 暂停整个队列（这一项放回排队，不算重试）；403 `license_expired`、`license_missing`（许可证
 // 到期或没有有效的许可证）和 401 一样暂停（重新登录后自动继续），不算文件失败；400 invalid_cover 去掉封面再传一次；
 // 409 duplicate_content 记为"内容重复"；404：传到子文件夹的忘掉映射、按名字重建（最多三轮），传到目标文件夹本身的
 // 记失败 target_not_found（不自动重建选定的目标）。
@@ -65,7 +65,7 @@ func retry(code, msg string) *result  { return &result{kind: resRetry, code: cod
 func baseName(p string) string { return filepath.Base(p) }
 
 // process 处理队首的一项（在工作协程里）。
-func (e *Engine) process(it *Item) {
+func (e *Queue) process(it *Item) {
 	it.Status = StatusUploading
 	it.NextAttemptAt = nil
 	e.save(it)
@@ -77,7 +77,7 @@ func (e *Engine) process(it *Item) {
 	e.finish(it, r)
 }
 
-func (e *Engine) finish(it *Item, r *result) {
+func (e *Queue) finish(it *Item, r *result) {
 	now := nowMS()
 	e.logResult(it, r)
 	switch r.kind {
@@ -130,7 +130,7 @@ func (e *Engine) finish(it *Item, r *result) {
 }
 
 // logResult 记下每一项的结论（客户现场查问题靠日志）。
-func (e *Engine) logResult(it *Item, r *result) {
+func (e *Queue) logResult(it *Item, r *result) {
 	attrs := []any{"id", it.ID, "source", it.Source, "rel_dir", it.RelDir, "file", it.FileName}
 	switch r.kind {
 	case resDone:
@@ -157,7 +157,7 @@ func deref(p *string) string {
 }
 
 // afterSuccess：出现过"连不上服务器"之后第一次有文件入库或判重，把等这类错误重试的项提前到现在（只这一次）。
-func (e *Engine) afterSuccess() {
+func (e *Queue) afterSuccess() {
 	e.mu.Lock()
 	trouble := e.netTrouble
 	e.netTrouble = false
@@ -180,7 +180,7 @@ func (e *Engine) afterSuccess() {
 }
 
 // run 做一项的全部步骤，返回结论（成功时结果已经写进 it）。
-func (e *Engine) run(ctx context.Context, it *Item) *result {
+func (e *Queue) run(ctx context.Context, it *Item) *result {
 	server := it.ServerURL
 	if e.api.Server() != server {
 		return &result{kind: resRequeue}
@@ -223,7 +223,7 @@ func (e *Engine) run(ctx context.Context, it *Item) *result {
 }
 
 // checkAndUpload 预检、生成封面、上传。cover 跨重建文件夹的几轮复用（只生成一次）。
-func (e *Engine) checkAndUpload(ctx context.Context, it *Item, folderID string, cover **Cover) *result {
+func (e *Queue) checkAndUpload(ctx context.Context, it *Item, folderID string, cover **Cover) *result {
 	server := it.ServerURL
 	cctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	chk, err := e.api.Check(cctx, server, folderID, it.FileName, *it.SHA256, it.Size)
@@ -242,7 +242,7 @@ func (e *Engine) checkAndUpload(ctx context.Context, it *Item, folderID string, 
 	}
 
 	if *cover == nil {
-		c := MakeCover(ctx, e.api.mem, it.LocalPath)
+		c := MakeCover(ctx, e.mem, it.LocalPath)
 		*cover = &c
 		if c.Data != nil {
 			it.CoverStatus, it.CoverReason = strPtr(CoverIncluded), nil
@@ -259,13 +259,15 @@ func (e *Engine) checkAndUpload(ctx context.Context, it *Item, folderID string, 
 
 	var last time.Time
 	e.ev.Progress(it.ID, 0, it.Size)
-	ing, err := e.api.uploadDroppingCover(ctx, server, "/api/folders/"+folderID+"/files", UploadInput{
-		Path: it.LocalPath, FileName: it.FileName, SHA256: *it.SHA256, Size: it.Size, Cover: data,
-	}, func(sent int64) {
-		if now := time.Now(); sent >= it.Size || now.Sub(last) >= progressEvery {
-			last = now
-			e.ev.Progress(it.ID, sent, it.Size)
-		}
+	ing, err := sendDroppingCover(ctx, e.api, fileUpload{
+		Expect: server, Path: "/api/folders/" + folderID + "/files",
+		File: it.LocalPath, FileName: it.FileName, SHA256: *it.SHA256, Size: it.Size, Cover: data,
+		Progress: func(sent int64) {
+			if now := time.Now(); sent >= it.Size || now.Sub(last) >= progressEvery {
+				last = now
+				e.ev.Progress(it.ID, sent, it.Size)
+			}
+		},
 	}, func(msg string) {
 		e.log.Warn("服务器没收封面，去掉封面重传", "id", it.ID, "file", it.FileName, "message", msg)
 		it.CoverStatus, it.CoverReason = strPtr(CoverRejected), strPtr(msg)
@@ -286,7 +288,7 @@ func (e *Engine) checkAndUpload(ctx context.Context, it *Item, folderID string, 
 
 // resolveFolder 取或建这一项要传到的文件夹：根目录里的文件传到目标文件夹本身；子文件夹逐层按名字建
 // （if_exists: "return"），记住建出来的 folder_id（server 上改名、移动照传，删除后重建）。
-func (e *Engine) resolveFolder(ctx context.Context, it *Item) (string, *result) {
+func (e *Queue) resolveFolder(ctx context.Context, it *Item) (string, *result) {
 	if it.RelDir == "" {
 		return it.TargetFolderID, nil
 	}
@@ -307,7 +309,7 @@ func (e *Engine) resolveFolder(ctx context.Context, it *Item) (string, *result) 
 		f, err := e.api.CreateFolder(cctx, server, parent, name)
 		cancel()
 		if err != nil {
-			var ae *APIError
+			var ae *serverapi.APIError
 			if errors.As(err, &ae) {
 				switch {
 				case ae.Status == http.StatusNotFound && i == 0:
@@ -329,28 +331,28 @@ func (e *Engine) resolveFolder(ctx context.Context, it *Item) (string, *result) 
 }
 
 // classify 把请求的错误归类。upload 为 true 时是上传请求本身：网络出错先问一次 GET /api/me，是 401、426 就暂停。
-func (e *Engine) classify(ctx context.Context, it *Item, err error, upload bool) *result {
-	if errors.Is(err, proxy.ErrServerChanged) || errors.Is(err, errNoServer) {
+func (e *Queue) classify(ctx context.Context, it *Item, err error, upload bool) *result {
+	if serverapi.ServerChanged(err) {
 		return &result{kind: resRequeue}
 	}
-	if errors.Is(err, ErrFileChanged) {
+	if errors.Is(err, serverapi.ErrFileChanged) {
 		return e.changedDuringUpload(it)
 	}
 	var le *localError
 	if errors.As(err, &le) {
 		return e.localFailure(it, le.err)
 	}
-	var ae *APIError
+	var ae *serverapi.APIError
 	if errors.As(err, &ae) {
 		return e.classifyAPI(it, ae)
 	}
-	var ne *NetError
+	var ne *serverapi.NetError
 	if errors.As(err, &ne) {
 		if upload && ctx.Err() == nil {
 			if r := e.changedDuringUpload(it); r.kind != resFailed {
 				return r
 			}
-			if me := e.api.probeSession(ctx, it.ServerURL); me != nil {
+			if me := e.api.ProbeSession(ctx, it.ServerURL); me != nil {
 				return e.classifyAPI(it, me)
 			}
 		}
@@ -359,11 +361,11 @@ func (e *Engine) classify(ctx context.Context, it *Item, err error, upload bool)
 	return retry(ErrCodeInternal, err.Error())
 }
 
-func (e *Engine) classifyAPI(it *Item, ae *APIError) *result {
+func (e *Queue) classifyAPI(it *Item, ae *serverapi.APIError) *result {
 	switch {
 	case ae.Status == http.StatusUnauthorized:
 		return &result{kind: resPause, pause: PauseAuth, message: "登录已失效，上传已暂停。重新登录后自动继续"}
-	case licenseBlocked(ae):
+	case ae.LicenseBlocked():
 		return &result{kind: resPause, pause: PauseAuth, message: licensePauseMessage(ae)}
 	case ae.Status == http.StatusUpgradeRequired:
 		return &result{kind: resPause, pause: PauseUpgrade, message: "客户端版本过低，上传已暂停：" + ae.Message, details: ae.Details}
@@ -389,7 +391,7 @@ func (e *Engine) classifyAPI(it *Item, ae *APIError) *result {
 }
 
 // verifyLocal 核对本地文件还是入队时的大小和修改时间。
-func (e *Engine) verifyLocal(it *Item) *result {
+func (e *Queue) verifyLocal(it *Item) *result {
 	st, err := os.Stat(it.LocalPath)
 	if err != nil {
 		return e.localFailure(it, err)
@@ -407,7 +409,7 @@ func (e *Engine) verifyLocal(it *Item) *result {
 
 // changedDuringUpload：上传过程中出了问题，看本地文件是不是变了。变了：热文件夹的回到等待、上传按钮的临时失败；
 // 没变返回 resFailed（调用方接着按原来的错误处理）。
-func (e *Engine) changedDuringUpload(it *Item) *result {
+func (e *Queue) changedDuringUpload(it *Item) *result {
 	if r := e.verifyLocal(it); r != nil {
 		if r.kind == resRetry && r.code == ErrCodeFileChanged {
 			r.message = "文件在上传过程中被改动了"
@@ -418,20 +420,20 @@ func (e *Engine) changedDuringUpload(it *Item) *result {
 }
 
 // localFailure：读本地文件出错。不见了：热文件夹的从队列删掉，上传按钮的记失败；别的错误按临时失败。
-func (e *Engine) localFailure(it *Item, err error) *result {
+func (e *Queue) localFailure(it *Item, err error) *result {
 	if errors.Is(err, fs.ErrNotExist) {
 		if it.Source == SourceHotfolder {
 			return &result{kind: resRemove}
 		}
 		return failed(ErrCodeFileMissing, "本地文件不见了")
 	}
-	if errors.Is(err, ErrFileChanged) {
+	if errors.Is(err, serverapi.ErrFileChanged) {
 		return e.changedDuringUpload(it)
 	}
 	return retry(ErrCodeFileUnreadable, "读不了本地文件："+err.Error())
 }
 
-// hashFile 算文件前 size 个字节的 sha256（小写 hex）。文件比 size 短返回 [ErrFileChanged]。
+// hashFile 算文件前 size 个字节的 sha256（小写 hex）。文件比 size 短返回 [serverapi.ErrFileChanged]。
 func hashFile(path string, size int64) (string, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -444,18 +446,13 @@ func hashFile(path string, size int64) (string, error) {
 		return "", err
 	}
 	if n != size {
-		return "", ErrFileChanged
+		return "", serverapi.ErrFileChanged
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// licenseBlocked：403 `license_expired`、`license_missing`（M7-1：服务器的许可证到期或没有有效的许可证，非管理员的
-// 请求被拒）。和会话失效一样暂停整个队列，不是这个文件的问题。
-func licenseBlocked(ae *APIError) bool {
-	return ae.Status == http.StatusForbidden && (ae.Code == "license_expired" || ae.Code == "license_missing")
-}
-
-func licensePauseMessage(ae *APIError) string {
+// licensePauseMessage 是许可证挡住（[serverapi.APIError.LicenseBlocked]）时整个队列暂停的说明。
+func licensePauseMessage(ae *serverapi.APIError) string {
 	if ae.Code == "license_expired" {
 		return "服务器的许可证已到期，上传已暂停。管理员导入新的许可证后重新登录，自动继续"
 	}

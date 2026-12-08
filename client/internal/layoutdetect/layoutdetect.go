@@ -1,4 +1,4 @@
-// Package layoutdetect 是客户端的版面检测器（M19-6 印章，M21-3 照片；约定见 client/BRIDGE.md"图像处理的操作"的"找印章""找照片"）：
+// Package layoutdetect 是客户端的版面检测器（印章、照片；约定见 client/BRIDGE.md"图像处理的操作"的"找印章""找照片"）：
 // 实现共用模块的 imageedit.LayoutDetector，带会话调服务端的检测接口（POST /api/imaging/detect，what=seals、photos）找章框、照片框，
 // 合成操作时记进参数的 seals、photos（imaging/imageops），以后重新生成不再连服务端。章和照片要一起找时只发一个请求
 // （what=seals,photos，服务端只跑一次版面模型）。
@@ -7,11 +7,11 @@
 //     取会话代理当前的服务器和 Cookie 罐（请求头同页面，响应的 Set-Cookie 照样记）。
 //   - 送的图是交给它的预览缩小图，编码成 JPEG 质量 90（同一张图字节一样，比 PNG 小几倍）；服务端返回的框是这张图的像素。
 //   - 检测器接口没有 ctx：一次最多 [Timeout]。
-//   - 每次找之前先看最近一次能力查询的结果（[Detector.Status]，同一个服务器、[capsTTL] 以内；登录、退出、换服务器时 [Detector.Forget]）：
-//     服务端说不能、旧服务端（404）时直接测不了，不传图。能力里没列着照片（M21-3 之前的服务端）或照片用不了时不问照片——旧服务端
+//   - 每次找之前先看最近一次能力查询的结果（[Remote.Status]，同一个服务器、[capsTTL] 以内；登录、退出、换服务器时 [Remote.Forget]）：
+//     服务端说不能、旧服务端（404）时直接测不了，不传图。能力里没列着照片（还不能找照片的旧服务端）或照片用不了时不问照片——旧服务端
 //     不认识 photos，问了整个请求 400，印章也找不了。
-//   - 连不上、超时（M21-3 审查）：同一个服务器 [failTTL] 以内不再发请求，直接测不了（同一个原因）——服务器卡住、丢包时，换页、拖
-//     滑块、批量的下一页不用每次都等到超时。[Detector.Status]（界面现问）不看它，问通了就清掉。
+//   - 连不上、超时：同一个服务器 [failTTL] 以内不再发请求，直接测不了（同一个原因）——服务器卡住、丢包时，换页、拖
+//     滑块、批量的下一页不用每次都等到超时。[Remote.Status]（界面现问）不看它，问通了就清掉。
 //   - 测不了时返回给人看的原因（不带路径、令牌；印章、照片各说各的），日志记一条。
 package layoutdetect
 
@@ -22,10 +22,8 @@ import (
 	"errors"
 	"fmt"
 	"image/jpeg"
-	"io"
 	"log/slog"
 	"mime/multipart"
-	"net"
 	"net/http"
 	"net/textproto"
 	"slices"
@@ -33,13 +31,13 @@ import (
 	"sync"
 	"time"
 
-	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 	"doclite/imaging/raster"
 )
 
 const (
 	// Timeout 是找一次的总时限（连上、问能力、传图、排队、找）：服务端一页约 0.6～2 秒，版面模型一次跑一个、同时处理的满了直接
-	// 503，排几页也在 10 秒以内；M21-3 审查从 30 秒改成 15 秒：背景白化的预览也要等它，服务器卡住时别让人等太久。
+	// 503，排几页也在 10 秒以内；从 30 秒改成 15 秒：背景白化的预览也要等它，服务器卡住时别让人等太久。
 	Timeout = 15 * time.Second
 	// dialTimeout：连上服务器最多等多久（内网）。
 	dialTimeout = 5 * time.Second
@@ -88,7 +86,7 @@ var (
 // 只属于一样的原因。
 const (
 	ReasonNoFeature = "服务器没有找印章的功能"
-	// ReasonNoPhotos：能力里没有照片（M21-3 之前的服务端）。
+	// ReasonNoPhotos：能力里没有照片（还不能找照片的旧服务端）。
 	ReasonNoPhotos = "服务器没有找照片的功能"
 	// ReasonLocal、ReasonLocalPhotos：本机图片不连服务端找印章、照片（不问检测器，internal/detectcache 直接给）。
 	ReasonLocal       = "本机图片不连服务器找印章"
@@ -97,10 +95,9 @@ const (
 	ReasonNoDetector = "这个客户端不能找印章"
 )
 
-// Detector 带会话调服务端找印章、照片。可以并发用。
-type Detector struct {
-	sess    *proxy.Proxy
-	http    *http.Client
+// Remote 带会话调服务端找印章、照片（实现 imageedit.LayoutDetector）。可以并发用。
+type Remote struct {
+	api     *serverapi.Client
 	log     *slog.Logger
 	timeout time.Duration
 
@@ -129,24 +126,16 @@ type availability struct {
 	reason string
 }
 
-// New 建检测器：sess 是和页面共用的会话代理。
-func New(sess *proxy.Proxy, log *slog.Logger) *Detector {
-	tr := &http.Transport{
-		Proxy:                 nil, // 内网直连 server，不走系统代理（同会话代理）
-		DialContext:           (&net.Dialer{Timeout: dialTimeout, KeepAlive: 30 * time.Second}).DialContext,
-		MaxIdleConnsPerHost:   4,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 0,
-	}
-	return &Detector{
-		sess: sess, log: log, timeout: Timeout,
-		http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-	}
+// transport 是检测请求的传输：内网，连上最多等 dialTimeout；不另设等响应头的时限（总时限是 [Timeout]）。
+var transport = serverapi.TransportOptions{DialTimeout: dialTimeout, MaxIdleConnsPerHost: 4}
+
+// New 建检测器：sess 是和页面共用的会话（internal/proxy）。
+func New(sess serverapi.Session, log *slog.Logger) *Remote {
+	return &Remote{api: serverapi.NewWithTransport(sess, transport), log: log, timeout: Timeout}
 }
 
 // Forget 丢掉记下的能力和连不上的记录（登录、退出、换服务器时：下一次找之前重新问）。
-func (d *Detector) Forget() {
+func (d *Remote) Forget() {
 	d.mu.Lock()
 	d.caps, d.fail = nil, nil
 	d.mu.Unlock()
@@ -154,7 +143,7 @@ func (d *Detector) Forget() {
 
 // Status 是 imageops_seals：现问服务端现在能不能找印章（不能时 reason 是给人看的原因）。不看连不上的记录（界面现问），问通了就清掉
 // 它；确定的回答（连同能不能找照片）记下来，找的时候先看它。
-func (d *Detector) Status(ctx context.Context) (ok bool, reason string) {
+func (d *Remote) Status(ctx context.Context) (ok bool, reason string) {
 	ctx, cancel := context.WithTimeout(ctx, 35*time.Second) // 服务端后台还在加载时最多等 30 秒才回答
 	defer cancel()
 	caps, w := d.queryCaps(ctx)
@@ -165,7 +154,7 @@ func (d *Detector) Status(ctx context.Context) (ok bool, reason string) {
 }
 
 // failed 是 server 上还没过期的连不上、超时的原因（没有为空）。
-func (d *Detector) failed(server string) why {
+func (d *Remote) failed(server string) why {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if f := d.fail; f != nil && f.server == server && time.Now().Before(f.until) {
@@ -175,7 +164,7 @@ func (d *Detector) failed(server string) why {
 }
 
 // noteNet 记下一次请求的结果：连不上、超时（netFail 为 true）时记 failTTL，问通了就清掉。
-func (d *Detector) noteNet(server string, w why, netFail bool) {
+func (d *Remote) noteNet(server string, w why, netFail bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	switch {
@@ -187,7 +176,7 @@ func (d *Detector) noteNet(server string, w why, netFail bool) {
 }
 
 // cachedCaps 是 server 上记下的能力（没有、过期了为 nil）。
-func (d *Detector) cachedCaps(server string) *capsEntry {
+func (d *Remote) cachedCaps(server string) *capsEntry {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if c := d.caps; c != nil && c.server == server && time.Since(c.at) < capsTTL {
@@ -197,7 +186,7 @@ func (d *Detector) cachedCaps(server string) *capsEntry {
 	return nil
 }
 
-func (d *Detector) rememberCaps(c capsEntry) {
+func (d *Remote) rememberCaps(c capsEntry) {
 	c.at = time.Now()
 	d.mu.Lock()
 	d.caps = &c
@@ -206,12 +195,12 @@ func (d *Detector) rememberCaps(c capsEntry) {
 
 // queryCaps 带会话问 GET /api/imaging/capabilities：印章、照片各能不能找。确定的回答（能、不能、旧服务端）记下来、返回；连不上、
 // 没登录、服务端出错时不记，返回 nil 和原因（连不上、超时另记 failTTL）。
-func (d *Detector) queryCaps(ctx context.Context) (*capsEntry, why) {
-	server := d.sess.Server()
+func (d *Remote) queryCaps(ctx context.Context) (*capsEntry, why) {
+	server := d.api.Server()
 	switch {
 	case server == "":
 		return nil, whyNoServer
-	case !d.sess.HasSession():
+	case !d.api.HasSession():
 		return nil, whyNoLogin
 	}
 	status, body, err := d.do(ctx, server, http.MethodGet, "/api/imaging/capabilities", nil, "")
@@ -269,7 +258,7 @@ const (
 
 // DetectLayout 实现 imageedit.LayoutDetector：把 img 编码成 JPEG，带会话交给服务端的检测接口找 want 里服务端能找的几样（一个请求）。
 // 框是 img 的像素。
-func (d *Detector) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
+func (d *Remote) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	if !want.Seals && !want.Photos {
 		return raster.LayoutFound{}
 	}
@@ -295,7 +284,7 @@ func (d *Detector) DetectLayout(img *raster.Raster, want raster.LayoutWant) rast
 }
 
 // detect 是 DetectLayout 的过程：问了的每样各一个结果（测不了时 Reason 不为空）；status 是服务端的 HTTP 状态（没发出去为 0）。
-func (d *Detector) detect(ctx context.Context, img *raster.Raster, want raster.LayoutWant) (out raster.LayoutFound, status int) {
+func (d *Remote) detect(ctx context.Context, img *raster.Raster, want raster.LayoutWant) (out raster.LayoutFound, status int) {
 	var ask []string // 要问服务端的几样
 	if want.Seals {
 		ask = append(ask, kindSeals)
@@ -310,11 +299,11 @@ func (d *Detector) detect(ctx context.Context, img *raster.Raster, want raster.L
 		}
 		return out
 	}
-	server := d.sess.Server()
+	server := d.api.Server()
 	switch {
 	case server == "":
 		return fail(whyNoServer), 0
-	case !d.sess.HasSession():
+	case !d.api.HasSession():
 		return fail(whyNoLogin), 0
 	}
 	if w := d.failed(server); w != "" {
@@ -437,56 +426,27 @@ func pick(out *raster.LayoutFound, kind string) *raster.FoundSet {
 }
 
 // do 带会话发一个请求，读完响应（最多 maxResponse）。罐所属的服务器已经不是 server 时不发。
-func (d *Detector) do(ctx context.Context, server, method, path string, body []byte, contentType string) (int, []byte, error) {
-	var rd io.Reader
+func (d *Remote) do(ctx context.Context, server, method, path string, body []byte, contentType string) (int, []byte, error) {
+	r := serverapi.Request{Method: method, Path: path, Expect: server, MaxResponse: maxResponse}
 	if body != nil {
-		rd = bytes.NewReader(body)
+		r.Body, r.Length, r.ContentType = bytes.NewReader(body), int64(len(body)), contentType
 	}
-	hr, err := http.NewRequestWithContext(ctx, method, server+path, rd)
-	if err != nil {
-		return 0, nil, err
-	}
-	if body != nil {
-		hr.ContentLength = int64(len(body))
-		hr.Header.Set("Content-Type", contentType)
-	}
-	hr.Header.Set("Accept", "application/json")
-	attached, err := d.sess.Attach(hr)
-	if err != nil {
-		return 0, nil, err
-	}
-	if attached != server {
-		return 0, nil, proxy.ErrServerChanged
-	}
-	resp, err := d.http.Do(hr)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	d.sess.Absorb(server, resp)
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse))
-	if err != nil {
-		return resp.StatusCode, nil, err
-	}
-	return resp.StatusCode, data, nil
+	return d.api.Send(ctx, r)
 }
 
 // netWhy 是请求没有回答时的原因：超时、服务器换了、连不上；netFail 是连不上、超时（记 failTTL）。
-func (d *Detector) netWhy(ctx context.Context, err error) (w why, netFail bool) {
-	var pe *proxy.Error
+func (d *Remote) netWhy(ctx context.Context, err error) (w why, netFail bool) {
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return whyTimeout, true
-	case errors.Is(err, proxy.ErrServerChanged):
+	case errors.Is(err, serverapi.ErrServerChanged):
 		return whyChanged, false
-	case errors.As(err, &pe) && pe.Kind == proxy.KindNotConfigured:
+	case errors.Is(err, serverapi.ErrNoServer):
 		return whyNoServer, false
-	case errors.As(err, &pe):
-		return why(pe.Message), false
 	case errors.Is(err, context.Canceled):
 		return whyUnreachable, false
 	}
-	return why(string(whyUnreachable) + "：" + proxy.DescribeNetError(err)), true
+	return why(string(whyUnreachable) + "：" + serverapi.DescribeNetError(err)), true
 }
 
 // statusWhy 是服务端回了别的状态时的原因：401 没登录，403 没权限，503 忙，其余写 HTTP 状态。action 是在做什么（带 "{what}"）。

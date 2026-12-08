@@ -114,7 +114,7 @@ func TestCache(t *testing.T) {
 	}
 }
 
-// 找印章（M19-6）：按来源 + 转角缓存，测成了的（有章、没有章）一直记着，测不了的记 UnavailableTTL（M21-3 审查），没有检测器的
+// 找印章：按来源 + 转角缓存，测成了的（有章、没有章）一直记着，测不了的记 UnavailableTTL，没有检测器的
 // 下一次再问；没有章时仍是空的（合成写 seals: []）。本机图片在设了 SetLocal 时不问检测器；没设时照旧问。
 func TestCacheSeals(t *testing.T) {
 	c := NewCache(4)
@@ -150,7 +150,7 @@ func TestCacheSeals(t *testing.T) {
 		t.Fatalf("测不了的记 UnavailableTTL：%d 次", d.calls["seals"])
 	}
 
-	// 本机图片：没设时照旧问检测器（没装检测器的客户端，结果同 M18）；没有检测器的不记。
+	// 本机图片：没设时照旧问检测器（没装检测器的客户端，结果同没有版面检测时）；没有检测器的不记。
 	d.seals = nil
 	for range 2 {
 		seals(c.LocalDetector("local/x", d), 0)
@@ -192,7 +192,7 @@ func TestCacheSealsCompose(t *testing.T) {
 	}
 }
 
-// 找照片（M21-3）：同印章，按来源 + 转角各自缓存、只记测成了的；章和照片一起要时，已经记着的不再问，没记着的几样一次问；本机图片
+// 找照片：同印章，按来源 + 转角各自缓存、只记测成了的；章和照片一起要时，已经记着的不再问，没记着的几样一次问；本机图片
 // 不问检测器（测不了）。
 func TestCachePhotos(t *testing.T) {
 	c := NewCache(4)
@@ -235,7 +235,7 @@ func TestCachePhotos(t *testing.T) {
 	}
 }
 
-// 书脊阴影（M21-3）：按生成到书脊阴影之前的几何参数缓存，同样的参数只找一次，换了裁剪框重找。
+// 书脊阴影：按生成到书脊阴影之前的几何参数缓存，同样的参数只找一次，换了裁剪框重找。
 func TestCacheSpine(t *testing.T) {
 	c := NewCache(4)
 	d := &fakeDetector{noSpine: true}
@@ -257,7 +257,7 @@ func TestCacheSpine(t *testing.T) {
 	}
 }
 
-// 测不了的结果（M21-3 审查）：过了 UnavailableTTL、或者 Forget（登录、退出、换服务器）以后重新问；测成了的不受影响。
+// 测不了的结果：过了 UnavailableTTL、或者 Forget（登录、退出、换服务器）以后重新问；测成了的不受影响。
 func TestCacheUnavailableTTL(t *testing.T) {
 	c := NewCache(4)
 	now := time.Unix(1000, 0)
@@ -299,7 +299,7 @@ func (s *slowLayout) DetectLayout(deg int, want raster.LayoutWant) imageedit.Lay
 		Photos: imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.ScoredBox{}}}
 }
 
-// 问服务端时（M21-3 审查）：不占着这个来源的锁——同一来源别的检测照常做；同时要同一样的等这一次的结果，不再问一次。
+// 问服务端时：不占着这个来源的锁——同一来源别的检测照常做；同时要同一样的等这一次的结果，不再问一次。
 func TestCacheLayoutInFlight(t *testing.T) {
 	c := NewCache(4)
 	joined := make(chan struct{}, 1)

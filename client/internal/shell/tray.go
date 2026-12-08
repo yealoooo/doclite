@@ -6,14 +6,16 @@ import (
 	"sync"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+
+	"doclite/client/internal/shell/smoke"
 )
 
 // tray 是托盘图标（requirements 第 6 节"托盘和窗口"）。
 //
 // 提示文字第一行是状态："Doclite · 还没有连接服务器 / 客户端需要升级 / 未登录 / 登录已失效，需要重新登录 /
-// 已登录 <服务器>"；第二行是上传队列的统计（队列打不开时写"上传队列不可用"）。M6-2 的上传队列和热文件夹见
+// 已登录 <服务器>"；第二行是上传队列的统计（队列打不开时写"上传队列不可用"）。上传队列和热文件夹见
 // upload_tray.go（状态行加热文件夹的状态，统计行换成各状态的数量）。
-// 菜单：两行状态（不能点）、打开 Doclite、设置…（M7-11）、暂停 / 继续热文件夹、退出。关窗缩到托盘，只有"退出"真正退出。
+// 菜单：两行状态（不能点）、打开 Doclite、设置…、暂停 / 继续热文件夹、退出。关窗缩到托盘，只有"退出"真正退出。
 // macOS 上点一下图标弹菜单（菜单栏图标的习惯）；Windows 上左键打开窗口、右键弹菜单。
 type tray struct {
 	s    *Shell
@@ -25,7 +27,7 @@ type tray struct {
 	countsItem *application.MenuItem
 	statusLine string
 	countsLine string
-	// toggleItem 是"暂停 / 继续热文件夹"（M6-2，upload_tray.go），toggleShown 是它现在显示的状态。
+	// toggleItem 是"暂停 / 继续热文件夹"（upload_tray.go），toggleShown 是它现在显示的状态。
 	toggleItem  *application.MenuItem
 	toggleShown string
 }
@@ -42,7 +44,7 @@ func newTray(s *Shell) *tray {
 	t.countsItem = menu.Add(t.countsLine).SetEnabled(false)
 	menu.AddSeparator()
 	menu.Add("打开 Doclite").OnClick(func(*application.Context) { s.showWindow(true) })
-	// M7-11：打开窗口并跳到设置页（settings.go）。
+	// 打开窗口并跳到设置页（settings.go）。
 	menu.Add("设置…").OnClick(func(*application.Context) { s.openSettings() })
 	t.addToggleItem(menu)
 	menu.AddSeparator()
@@ -101,7 +103,7 @@ func (t *tray) lines() (status, counts string) {
 		status = "已登录 " + hostOf(server)
 	}
 	counts = countsUnavailable
-	// M6-2：热文件夹的状态、上传队列的统计（upload_tray.go）。
+	// 热文件夹的状态、上传队列的统计（upload_tray.go）。
 	status, counts = s.uploadTrayLines(status, counts)
 	return "Doclite · " + status, counts
 }
@@ -127,20 +129,14 @@ func (t *tray) refresh() {
 
 // TrayStatus 是 tray_status 的结果（web/src/lib/scan-queue.ts 的 TrayStatus）。
 type TrayStatus struct {
-	Created     bool        `json:"created"`
-	Error       *string     `json:"error"`
-	CloseToTray bool        `json:"close_to_tray"`
-	Tooltip     *string     `json:"tooltip"`
-	StatusLine  *string     `json:"status_line"`
-	CountsLine  *string     `json:"counts_line"`
-	Toggle      string      `json:"toggle"`
-	CloseCheck  *CloseCheck `json:"close_check"`
-}
-
-// CloseCheck 是 --smoke 时模拟关窗的结果。
-type CloseCheck struct {
-	OK    bool    `json:"ok"`
-	Error *string `json:"error"`
+	Created     bool              `json:"created"`
+	Error       *string           `json:"error"`
+	CloseToTray bool              `json:"close_to_tray"`
+	Tooltip     *string           `json:"tooltip"`
+	StatusLine  *string           `json:"status_line"`
+	CountsLine  *string           `json:"counts_line"`
+	Toggle      string            `json:"toggle"`
+	CloseCheck  *smoke.CloseCheck `json:"close_check"`
 }
 
 func (t *tray) status() TrayStatus {
@@ -160,8 +156,8 @@ func (t *tray) status() TrayStatus {
 		msg := "托盘还没建好"
 		st.Error = &msg
 	}
-	if t.s.closeCheck != nil {
-		st.CloseCheck = t.s.closeCheck()
+	if t.s.desk.closeCheck != nil {
+		st.CloseCheck = t.s.desk.closeCheck()
 	}
 	return st
 }

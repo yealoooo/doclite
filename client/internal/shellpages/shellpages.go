@@ -1,4 +1,4 @@
-// Package shellpages 是客户端自带的几页（M7-6）：启动关口、首次连接、连不上、需要升级、不能打开界面。简单的 HTML、
+// Package shellpages 是客户端自带的几页：启动关口、首次连接、连不上、需要升级、不能打开界面。简单的 HTML、
 // CSS、JS（pages/），embed 进客户端，不依赖 web；挂在资产服务器的 /shell/ 下，和界面同源、用同一个桥。页面逻辑见
 // pages/shell.js，约定见 client/BRIDGE.md。打包的壳（internal/shell）和截图脚本用的开发服务器（cmd/devshell）用同一份。
 package shellpages

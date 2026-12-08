@@ -12,7 +12,7 @@ import (
 	"doclite/client/internal/tiles"
 )
 
-// 比两版的差异（M22-2，internal/shell 的 versions.go）时，整张解码超过内存预算的大图用切块里合适的一层：不用整张解码，只读那一层
+// 比两版的差异（internal/editsvc 的 versions.go）时，整张解码超过内存预算的大图用切块里合适的一层：不用整张解码，只读那一层
 // 的块拼成灰度。
 
 // WithTileLevel 取一个快照切好的块（没切过的先切，同提前切块；切不了按切块的错误）里宽高都不小于 minW×minH 的最小一层（都小于时用
@@ -54,24 +54,31 @@ func (s *Service) WithTileLevel(ctx context.Context, fileID, snapshotID string, 
 		return true, err
 	}
 	defer s.memory.Release(need)
-	pix := make([]byte, w*h)
+	canvas := levelCanvas{pix: make([]byte, w*h), w: w, h: h}
 	cols, rows := tiles.Grid(w, h)
 	for ty := 0; ty < rows; ty++ {
 		for tx := 0; tx < cols; tx++ {
 			if ctx.Err() != nil {
 				return true, ctx.Err()
 			}
-			if err := readTile(tileFile(dir, level, tx, ty, meta.Format), meta.Format, pix, w, h, tx, ty); err != nil {
+			if err := readTile(tileFile(dir, level, tx, ty, meta.Format), meta.Format, canvas, tx, ty); err != nil {
 				return true, &OriginalError{Status: http.StatusInternalServerError, Code: "io", Message: "读不了切好的块：" + err.Error()}
 			}
 		}
 	}
-	use(w, h, pix)
+	use(w, h, canvas.pix)
 	return true, nil
 }
 
-// readTile 读一块（format 是 jpg 或 png），按亮度写进 w×h 的灰度 pix 里它的位置（块和相邻的块各重叠 1 像素，重叠的照写）。
-func readTile(path, format string, pix []byte, w, h, tx, ty int) error {
+// levelCanvas 是拼一层用的灰度画布（w×h）。
+type levelCanvas struct {
+	pix  []byte
+	w, h int
+}
+
+// readTile 读一块（format 是 jpg 或 png），按亮度写进画布里它的位置（第 tx 列第 ty 行；块和相邻的块各重叠 1 像素，重叠的照写）。
+func readTile(path, format string, c levelCanvas, tx, ty int) error {
+	pix, w, h := c.pix, c.w, c.h
 	f, err := os.Open(path)
 	if err != nil {
 		return err
