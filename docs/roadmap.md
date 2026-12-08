@@ -1607,3 +1607,11 @@
   后台任务只按 errors.Is 认 storage.ErrSecretUnreadable 重试；config 不再引用 imaging/layout（默认模型路径在 app）；
   folder.Item、FileUpdated…、catalog.ArchiveCounts 等去掉重复前缀（JSON 不变）；注释去掉里程碑编号；TestLicenseExpiry 不再空等。
   独立审查一轮（锁顺序、事务、迁移流水线、检查顺序、错误码）：没有问题。遗留：internal/imaging 和 imaging 模块同名没改；85–99 行的几个函数没拆。
+- **7b 完成**（2026-12-09，5ceb8ff）：新包 `raster`（基础类型和公共算法，docmodel、layout 只引用它）、`imgencode`（编码、G4、写 EXIF）、
+  `versions`（处理记录、对比、差异、对齐；从 imageedit、imageops 挪来）、`internal/parallel`、`internal/tifftag`；imageedit 12043 → 10228 行、
+  imageops 2392 → 1227 行。合并：亮度（逐字节相同的两份；其余公式不同的留着并注明）、连通域三份、TIFF 常量、Deskew.Degrees、Box；
+  版面检测结果统一成 `LayoutResult{Seals, Photos}`（JSON 不变）。改名：AutoDetector、layout.Model、内存估算统一 `*Memory`、
+  `docmodel.ErrLoadFailed`（errors.Is）。改小写 37 个。按阶段的上下文结构体（stage、speckle、cropPage、holePage、eraseRing），
+  cutsGlyph 9 → 4 个参数。注释里的里程碑编号全部去掉。测试按单元归位、助手进 testkit、墙钟断言去掉、模型固定输出只在 darwin/arm64 比精确值。
+  **逐字节核对**：41 张图 × 14 组操作 × 3 种环境（真模型、假版面、无模型），1955 行结果，每个阶段后都和改之前完全一样。冒烟 5 个都过。
+  没做：JPEG 段遍历、TIFF IFD 读取各一份（停止和出错规则不同，读文件头的那份跑 fuzz、每次上传都用）；withSeals、paste 仍 8 个参数。
