@@ -9,7 +9,7 @@
     "test": "vitest run",
     "release": "npm run build && node scripts/release.mjs",
     "preview": "vite preview",
-    "screenshots": "node scripts/screenshots.mjs",
+    "smoke": "node --disable-warning=ExperimentalWarning scripts/smoke.mjs",
     "seed": "node scripts/seed.mjs",
     "seed:files": "node scripts/seed-files.mjs"
   },

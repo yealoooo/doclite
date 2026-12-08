@@ -1,12 +1,12 @@
-// 截图脚本里的"壳模式"（M6-4）：让页面以为自己在 Wails 壳里，正式前端代码不用改。
+// 冒烟脚本里的"壳模式"（M6-4）：让页面以为自己在 Wails 壳里，正式前端代码不用改。
 //
 // 1. 地址：页面靠地址判断自己在不在壳里（web/src/lib/client.ts 的 isShell：macOS 的壳是 wails://localhost，Windows 的
 //    WebView2 是 http://wails.localhost）。脚本用 `shellOrigin(base)` = `http://wails.localhost:<端口>` 打开 devshell
 //    （client/cmd/devshell；Chrome 把 *.localhost 解析到本机，不用改 hosts）。devshell 做打包的壳的资产服务器做的事，
-//    只是界面从 vite 现取（截图测的是 web 的源码）：给这个地址的页面加 CSP、/shell/ 是客户端自带的页面（连接服务器、
+//    只是界面从 vite 现取（测的是 web 的源码）：给这个地址的页面加 CSP、/shell/ 是客户端自带的页面（连接服务器、
 //    连不上、需要升级）、/wails/runtime.js 是 Wails 的运行时、/api/ 转给 vite、/shell/img/（取图、本机缓存、切块）用
 //    客户端的 Go 代码现场做——和打包的壳是同一份实现。所以 --base 要指向 devshell，不是 vite 本身
-//    （见 README"跑截图脚本"）。
+//    （见 README"跑冒烟脚本"）。
 // 2. Wails 的桥在页面里模拟（`installWailsMock`，页面脚本运行前注入）。页面（web/src/lib/wails.ts）和客户端自带的页面
 //    都用 devshell 给的 /wails/runtime.js：
 //    - 命令：运行时的 Call.ByName 发 `POST /wails/runtime`，body `{object: 0, method: 0, args: {methodName, args: [命令, 参数]}}`。
@@ -22,39 +22,17 @@
 //      上传队列和热文件夹的空状态；prepare_tiles、cache_stats、cache_clear 转给 devshell 的真实实现；设置页的
 //      local_dirs（数据目录下的 logs、image-cache，大小是假的）、open_local_dir（和壳一样只认 data、logs、cache，
 //      记在 `window.__shell.openedDirs`，不打开任何东西）。抛出的错误带 code 时一起交给页面（和壳的 cause.code 一样）。
-//    - 修图（M17，能力 imageedit、imageops、imageops2、imageops3；M22-2 起 imageops5 的版本对比 imageops_history、imageops_compare、
-//      imageops_diff；M22-3 起 imageops6 的局部处理）不在页面里模拟：`installImageOpsBridge(page)`（在 installWailsMock 之后）把
-//      imageedit_*、imageops_* 全部转给 devshell 的真实现（`POST /__devshell/invoke`，client/internal/shell 的 DevBridge：
-//      合成、检测、预览、保存、批量都是客户端的 Go 代码，上传真的发到 server）。系统对话框用 `setDevshellPicks(base, …)` 事先
-//      给路径；事件 imageedit:batch、imageedit:progress 也是壳发的（devshell 把壳发事件的地方注入成发到 `GET /__devshell/events`，
-//      这里收到后派给页面）。见文件末尾。
-//      例外（M22-3）：`installLocalOpsMock(page, presets)`（在 installImageOpsBridge 之后）在页面里模拟改照片框、章框——photo_boxes、
-//      seal_boxes 不发给 devshell（预置的框不在真的参数里），其余的（含框选的四种操作）照常走真实现，结果里补上 photos、seals 和
-//      boxes 的那两项（m22-local 用）。
-// 3. 写法：
-//      import { installWailsMock, shellOrigin } from '../lib/wails-mock.mjs'
-//      init: (page) => installWailsMock(page, { serverUrl: 'http://192.168.1.10:9080' }, (scenario) => {
-//        // 在页面里执行（会被序列化，不能引用外部变量）：覆盖或补充命令
-//        Object.assign(window.__shell.commands, { upload_status: () => scenario.status })
-//      }, scenario)
-//    清单里的这一张写 `shell: true`，screenshots.mjs 就用 shellOrigin(base) 打开 path；脚本自己 goto 的地址也要用它。
-//    页面之外登录拿到的 Cookie 要设在 shellOrigin(base) 上（`useShellSession`）。
+//    - 修图（能力 imageedit、imageops：imageedit_*、imageops_*，含版本对比 imageops_history、imageops_compare、imageops_diff）不在
+//      页面里模拟：`installImageOpsBridge(page)`（在 installWailsMock 之后）把它们全部转给 devshell 的真实现（`POST /__devshell/invoke`，
+//      client/internal/shell 的 DevBridge：合成、检测、预览、保存都是客户端的 Go 代码，上传真的发到 server）。事件
+//      imageedit:batch、imageedit:progress 也是壳发的（devshell 把壳发事件的地方注入成发到 `GET /__devshell/events`，这里收到后
+//      派给页面）。见文件末尾。
+// 3. 写法：冒烟脚本用 scripts/lib/harness.mjs 的 `t.shellPage(用户, { init })`（壳模式的地址、会话 Cookie、这里的模拟和修图桥）；
+//    init(arg) 在通用的模拟之后在页面里执行（会被序列化，不能引用外部变量），用来覆盖或补充 window.__shell.commands。
 // 以后 Windows 上（M8）照样能用：只要本机有 Chrome、node 和 devshell。
 
-/**
- * 当前客户端的能力，见 client/BRIDGE.md（settings 是 M7-11 加的，imageedit 是 M12-2 加的，imageops2 是 M18 加的，imageops3 是 M19-6 加的，
- * imageops4 是 M21-3 加的，imageops5 是 M22-2 加的：版本对比的三个命令，imageops6 是 M22-3 加的：局部处理）。
- */
-export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops', 'imageops2', 'imageops3', 'imageops4', 'imageops5', 'imageops6']
-
-/** 没有局部处理的客户端（M22-3 之前）：编辑器里没有"整页 / 框选"、改照片框、改章框（m22-local 的旧客户端一张用）。 */
-export const BEFORE_IMAGEOPS6 = ALL_CAPABILITIES.filter((c) => c !== 'imageops6')
-
-/**
- * 没有版本对比的客户端（M22-2 之前）：对比只有并排和同位切换。M22-2 之前写的、断言老样子的对比的脚本（m2-viewer、m2-review、m2-accept
- * 的壳模式，经 viewer-shots.mjs 的 installShellMock）用它；要在没有 imageops5 时跑别的脚本，传 `capabilities: BEFORE_IMAGEOPS5`。
- */
-export const BEFORE_IMAGEOPS5 = BEFORE_IMAGEOPS6.filter((c) => c !== 'imageops5')
+/** 当前客户端的能力（同 client/internal/shell/bridge.go 的 capabilities，见 client/BRIDGE.md；2026-12-09 起不分档）。 */
+export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops']
 
 /** 壳模式的地址：把 base 的主机换成 wails.localhost（端口不变）。 */
 export function shellOrigin(base) {
@@ -342,23 +320,10 @@ function wailsBridgeMock(options) {
 
 // ---------- 修图（M17）：转给 devshell 的真实现 ----------
 
-/** 页面之外调 devshell 的地址（设置"系统对话框"选到什么、换一个空的数据目录）。 */
+/** 页面之外调 devshell 的地址（换一个空的数据目录）。 */
 async function devshellPost(base, path, body) {
   const res = await fetch(`${base}/__devshell/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body ?? {}) })
   if (!res.ok) throw new Error(`devshell ${path} → ${res.status} ${await res.text()}`)
-}
-
-/**
- * 设置"系统对话框"下一次选到什么：local 是选本机图片时的路径（几个文件，或一个文件夹；[] 是取消），outputDir 是输出文件夹
- * （'' 是取消）。不给的那一项不变。
- */
-export function setDevshellPicks(base, picks) {
-  return devshellPost(base, 'picks', picks)
-}
-
-/** 模拟从系统把这些路径（文件、文件夹）拖进图像处理页（正式运行时是壳的文件拖放，M17-10）。 */
-export function dropOnDevshell(base, paths) {
-  return devshellPost(base, 'drop', { paths })
 }
 
 /** 修图桥换一个空的数据目录（批次记录清空）：每个脚本开头调一次，不受上一次跑剩下的批次影响。 */
@@ -370,7 +335,7 @@ export function resetDevshellBridge(base) {
  * 修图的命令（imageedit_*、imageops_*）转给 devshell 的真实现；事件（imageedit:batch、imageedit:progress）也是壳发的：
  * 第一次调修图命令之前连上 devshell 的 `GET /__devshell/events`（SSE），收到的原样派给页面（`window.__shell.emit`）。
  * `window.__shell.opsCalls` 记下每次调用的 {cmd, args, result | error}，`window.__shell.opsEvents` 记下收到的事件
- * {name, data}（断言用）。`window.__shell.opsInvoke(cmd, args)` 是不记下的真调用（installLocalOpsMock 用）。
+ * {name, data}（断言用）。
  */
 export async function installImageOpsBridge(page) {
   await page.evaluateOnNewDocument(() => {
@@ -410,15 +375,12 @@ export async function installImageOpsBridge(page) {
       })().catch((e) => console.error('[imageops] 事件流连不上', e)))
 
     shell.opsCalls = []
-    shell.opsInvoke = async (cmd, args) => {
-      await listen()
-      return post('invoke', { cmd, args })
-    }
     const real = async (cmd, args) => {
       const rec = { cmd, args }
       shell.opsCalls.push(rec)
       try {
-        rec.result = await shell.opsInvoke(cmd, args)
+        await listen()
+        rec.result = await post('invoke', { cmd, args })
         return rec.result
       } catch (e) {
         rec.error = e
@@ -427,102 +389,11 @@ export async function installImageOpsBridge(page) {
     }
 
     for (const cmd of [
-      'imageedit_preview', 'imageedit_save', 'imageedit_detect', 'imageops_pick_local', 'imageops_local_clear', 'imageops_preview', 'imageops_save',
-      'imageops_pick_output_dir', 'imageops_take_drop', 'imageops_batch_start', 'imageedit_batch_status', 'imageedit_batch_pause', 'imageedit_batch_resume', 'imageedit_batch_undo',
-      // M18-4b 之前的客户端没有这条命令（devshell 回 unsupported，界面当成模型用不了）。
-      'imageops_models',
-      // M19-6：能不能找印章（壳现问 server 的能力查询）。
-      'imageops_seals',
-      // M22-2：版本对比（能力 imageops5）。
-      'imageops_history', 'imageops_compare', 'imageops_diff',
+      'imageedit_preview', 'imageops_pick_local', 'imageops_local_clear', 'imageops_preview', 'imageops_save', 'imageops_pick_output_dir',
+      'imageops_take_drop', 'imageops_batch_start', 'imageedit_batch_status', 'imageedit_batch_pause', 'imageedit_batch_resume', 'imageedit_batch_undo',
+      'imageops_models', 'imageops_seals', 'imageops_history', 'imageops_compare', 'imageops_diff',
     ]) {
       shell.commands[cmd] = (args) => real(cmd, args)
     }
   })
-}
-
-/**
- * 局部处理的预览（M22-3，能力 imageops6）在页面里模拟（m22-local 用；在 installImageOpsBridge 之后装）：`imageops_preview` 的 ops 里
- * 带 boxes 的 text_enhance、despeckle、sharpen、adjust 和 photo_boxes、seal_boxes 不发给 devshell（客户端的真实现不一定已经认它们），
- * 其余的照常走真实现（预览图、别的操作的结果都是真的），再按 client/BRIDGE.md"局部处理"补上：
- * - results：这几种都是 applied（value null），和 ops 一一对应；
- * - settings_after：框选的框按先后加到 `areas` 那一组后面；photo_boxes、seal_boxes 先去掉 remove（x、y、w、h 一样的），再加上 add；
- *   照片框超过 10 个、章框超过 20 个、框选的框四种合起来超过 30 个、框出了图是 invalid_ops；
- * - boxes：settings_after 里的照片框、章框、框选的框在预览上的位置。**几何当作不变**（看到的图的像素 = 原图坐标，mark 都是 box），
- *   所以脚本里用到这几种时前面不要转角、纠斜、裁掉。
- * presets：{ [fileId]: { photos?: Box[], seals?: Box[] } }，这一页的当前版本当作已经有这些照片框、章框（settings_before 和起点都有，
- * 不管真实现找没找到）。调用照样记进 `window.__shell.opsCalls`（args 是页面发的原样，result 是补过的）。
- */
-export async function installLocalOpsMock(page, presets = {}) {
-  await page.evaluateOnNewDocument((presets) => {
-    const shell = window.__shell
-    // 框选的四种操作走 devshell 的真实现（客户端的合成、生成）；只有照片框、章框在这里模拟（预置的框不在真的参数里）。
-    const isLocal = (op) => op.type === 'photo_boxes' || op.type === 'seal_boxes'
-    const invalid = (message) => {
-      throw { kind: 'invalid_request', code: 'invalid_ops', message }
-    }
-    const box = (b) => ({ x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.w), h: Math.round(b.h) })
-    const same = (a, b) => a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
-    const mark = (b) => ({ shape: 'box', removed: false, points: [[b.x, b.y], [b.x + b.w, b.y + b.h]] })
-
-    async function preview(args) {
-      const ops = args.ops ?? []
-      const res = await shell.opsInvoke('imageops_preview', { ...args, ops: ops.filter((op) => !isLocal(op)) })
-      const preset = presets[args.source?.fileId] ?? {}
-      const before = { ...res.settings_before }
-      const after = { ...res.settings_after }
-      if (preset.photos) before.photos = preset.photos.map(box)
-      if (preset.seals) before.seals = preset.seals.map(box)
-      let photos = preset.photos ? preset.photos.map(box) : (after.photos ?? null)
-      let seals = preset.seals ? preset.seals.map(box) : (after.seals ?? null)
-      const W = res.preview.output_width
-      const H = res.preview.output_height
-      const inside = (b) => b.w > 0 && b.h > 0 && b.x >= 0 && b.y >= 0 && b.x + b.w <= W && b.y + b.h <= H
-      const results = []
-      let j = 0
-      for (const op of ops) {
-        if (!isLocal(op)) {
-          results.push(res.results[j++])
-          continue
-        }
-        {
-          const add = (op.add ?? []).map(box)
-          const remove = op.remove ?? []
-          if (!add.length && !remove.length) invalid('photo_boxes、seal_boxes 至少要有一个框')
-          if (!add.every(inside)) invalid('框出了看到的图')
-          const cur = (op.type === 'photo_boxes' ? photos : seals) ?? []
-          const next = [...cur.filter((b) => !remove.some((r) => same(r, b))), ...add]
-          if (op.type === 'photo_boxes') {
-            if (next.length > 10) invalid('照片框最多 10 个')
-            photos = next
-          } else {
-            if (next.length > 20) invalid('章框最多 20 个')
-            seals = next
-          }
-        }
-        results.push({ status: 'applied', value: null })
-      }
-      if (photos) after.photos = photos
-      if (seals) after.seals = seals
-      const pb = (b) => ({ box: { x: b.x, y: b.y, w: b.w, h: b.h }, mark: mark(b) })
-      const boxes = {
-        photos: (after.photos ?? []).map(pb),
-        seals: (after.seals ?? []).map(pb),
-        areas: res.boxes?.areas ?? [],
-      }
-      return { ...res, changed: res.changed || ops.some(isLocal), settings_before: before, settings_after: after, results, boxes }
-    }
-
-    shell.commands.imageops_preview = async (args) => {
-      const rec = { cmd: 'imageops_preview', args }
-      shell.opsCalls.push(rec)
-      try {
-        rec.result = await preview(args ?? {})
-        return rec.result
-      } catch (e) {
-        rec.error = e
-        throw e
-      }
-    }
-  }, presets)
 }

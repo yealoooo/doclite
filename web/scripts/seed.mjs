@@ -31,7 +31,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { apiLogin } from './lib/api.mjs'
+import { apiLogin } from './lib/harness.mjs'
 import { makeScanPage } from './lib/scan-pages.mjs'
 
 const SAMPLES_DIR = fileURLToPath(new URL('./samples/', import.meta.url))

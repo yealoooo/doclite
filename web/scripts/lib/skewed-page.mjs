@@ -1,4 +1,4 @@
-// 合成一张"扫歪了、带黑边"的彩色扫描页（JPEG）：给修图的截图脚本用，让客户端真的检测得出东西（自动纠斜测得出角度、
+// 合成一张"扫歪了、带黑边"的彩色扫描页（JPEG）：给修图、版本对比的冒烟脚本用，让客户端真的检测得出东西（自动纠斜测得出角度、
 // 去黑边找得到纸边）。scan-pages.mjs 的页是端正、没有黑边的，自动的按钮在它们上面都是"没有可做的"。
 //
 // 黑色的底上一张发黄的纸（四周留黑边），整张纸连同上面的字行转 angle 度（正数顺时针）；字行是一段段深色的短横条。seal 时
@@ -8,9 +8,6 @@
 //   import { makeSkewedPage } from './lib/skewed-page.mjs'
 //   const p = makeSkewedPage({ seed: 'x#1', angle: -3 })   // → { jpeg: Buffer, cover: Buffer, width, height }
 //   const s = makeSkewedPage({ seed: 'x#3', angle: 2, seal: true })                  // 带一个红章
-//   const b = makeBwPage({ seed: 'x#2' })                  // → { png: Buffer, width, height }：1 位黑白的页
-
-import { crc32, deflateSync } from 'node:zlib'
 
 import jpeg from 'jpeg-js'
 
@@ -115,46 +112,4 @@ export function makeSkewedPage({ seed, angle = -3, width = 1240, height = 1754, 
     width,
     height,
   }
-}
-
-function pngChunk(type, body) {
-  const head = Buffer.alloc(8)
-  head.writeUInt32BE(body.length, 0)
-  head.write(type, 4, 'latin1')
-  const crc = Buffer.alloc(4)
-  crc.writeUInt32BE(crc32(Buffer.concat([head.subarray(4), body])) >>> 0, 0)
-  return Buffer.concat([head, body, crc])
-}
-
-/** 一张 1 位黑白的页（PNG，位深 1 的灰度）：白底上几行黑色的"字"。种子不同内容不同。没有封面。 */
-export function makeBwPage({ seed, width = 1240, height = 1754 }) {
-  const rand = rng(seed)
-  const stride = Math.ceil(width / 8)
-  const raw = Buffer.alloc((stride + 1) * height, 0xff)
-  const set = (x, y) => {
-    raw[y * (stride + 1) + 1 + (x >> 3)] &= ~(0x80 >> (x & 7))
-  }
-  for (let y = 0; y < height; y++) raw[y * (stride + 1)] = 0
-  for (let row = 0; row < 40; row++) {
-    const y0 = 160 + row * 36
-    let x = 150
-    const end = row % 7 === 6 ? 500 + Math.floor(rand() * 400) : width - 150
-    while (x < end - 20) {
-      const w = 18 + Math.floor(rand() * 60)
-      for (let y = y0; y < y0 + 11; y++) for (let k = x; k < Math.min(end, x + w); k++) set(k, y)
-      x += w + 9 + Math.floor(rand() * 6)
-    }
-  }
-  const ihdr = Buffer.alloc(13)
-  ihdr.writeUInt32BE(width, 0)
-  ihdr.writeUInt32BE(height, 4)
-  ihdr[8] = 1 // 位深
-  ihdr[9] = 0 // 灰度
-  const png = Buffer.concat([
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
-    pngChunk('IHDR', ihdr),
-    pngChunk('IDAT', deflateSync(raw)),
-    pngChunk('IEND', Buffer.alloc(0)),
-  ])
-  return { png, width, height }
 }

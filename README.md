@@ -7,7 +7,7 @@
 - [本机试用](#本机试用)
 - [本机开发](#本机开发)
 - [跑测试](#跑测试)
-- [跑截图脚本](#跑截图脚本)
+- [跑冒烟脚本](#跑冒烟脚本)
 - [桌面客户端](#桌面客户端)
 - [共用模块 imaging](#共用模块-imaging)
 - [服务端的图像接口（M19-2 起）](#服务端的图像接口m19-2-起)
@@ -95,6 +95,8 @@ docker compose -f server/dev/compose.yml up -d     # 127.0.0.1:8333，密钥 doc
 cd web && INIT_ADMIN_PASSWORD=<管理员密码> npm run seed -- --base http://127.0.0.1:9080
 ```
 
+手工试功能要一个多少页都行的文件夹时用 `seed:files`（合成的扫描页，带封面，路径不存在就逐层建，可以重跑；参数见 `web/scripts/seed-files.mjs` 开头）：`npm run seed:files -- --base http://127.0.0.1:9080 --user demo_scanner:demo123456 --project DEMO-A --folder "试 分配" --count 12`。
+
 **重建开发库**（旧数据不要了的时候；只动 `doclite_dev`）：
 
 1. 停掉连着 `doclite_dev` 的 server（9080）；
@@ -113,7 +115,7 @@ cd web && npm ci && npm run dev            # 另一个终端；浏览器打开 h
 
 - server 只提供 `/api`，`/api` 以外的路径一律 JSON 404，不托管网页。
 - web 用 vite 单独启动：`npm run dev`（5173，热更新）或 `npm run build && npm run preview`（4173，构建产物）。两种都把 `/api`（包括实时推送）代理给 `DOCLITE_SERVER`（默认 `http://127.0.0.1:9080`）；端口、监听地址用 vite 的参数：`DOCLITE_SERVER=http://127.0.0.1:29080 npm run preview -- --port 24173 --strictPort`（默认只监听 127.0.0.1，`--host` 监听所有地址）。
-- 交付不提供网页服务：web 只是界面的源码，编成产物包嵌进客户端；vite（dev、preview）只在改界面、跑截图脚本时用。
+- 交付不提供网页服务：web 只是界面的源码，编成产物包嵌进客户端；vite（dev、preview）只在改界面、跑冒烟脚本时用。
 - 端口约定：自己的 server 用 9080；并行的子任务用 29080–29082（server）和 24173–24175（vite preview），互不干扰。
 - 同一个库上开多个 server 时，只有一个执行导出（见[后台任务](#后台任务导出存储迁移)）；多个 server 的 `TMP_DIR` 要分开（启动时会清空 `TMP_DIR/uploads`）。
 
@@ -149,7 +151,7 @@ cd web && npm run build && npm test                                # vue-tsc 类
 
 `go test -list '.*' ./apitest/` 列出全部测试名（不连远程）。
 
-- 读图片文件头的 `imagehdr` 只有一份（`imaging/imagehdr`，server、client 都用；M19-2 删了 server 的副本），改了跑 `cd imaging && go test ./imagehdr/`，再跑 server 的上传 API 测试（`-run 'Upload'`）和导出的 `TestUploadCheckMatchesExport`；罕见编码的夹具 `imaging/imagehdr/testdata/encoding` 重新生成后复制到 `server/testdata/encoding`（导出测试和上传的 API 测试读它），`client/internal/upload/testdata/encoding` 是其中几个的副本。上传是否拒收以 server 为准。测试样本各带各的：`server/testdata/samples`、`imaging/testdata/samples`、`client/testdata/samples`（完整副本）、`web/scripts/samples`（截图脚本要的几个）。
+- 读图片文件头的 `imagehdr` 只有一份（`imaging/imagehdr`，server、client 都用；M19-2 删了 server 的副本），改了跑 `cd imaging && go test ./imagehdr/`，再跑 server 的上传 API 测试（`-run 'Upload'`）和导出的 `TestUploadCheckMatchesExport`；罕见编码的夹具 `imaging/imagehdr/testdata/encoding` 重新生成后复制到 `server/testdata/encoding`（导出测试和上传的 API 测试读它），`client/internal/upload/testdata/encoding` 是其中几个的副本。上传是否拒收以 server 为准。测试样本各带各的：`server/testdata/samples`、`imaging/testdata/samples`、`client/testdata/samples`（完整副本）、`web/scripts/samples`（seed 要的几个）。
 - **API 测试**（`server/apitest/`）连真实的 PostgreSQL 和 S3，启动时读 `server/.env`（已经设了的环境变量优先）。连接参数：`TEST_DATABASE_URL`（只拿它建库删库）、`TEST_S3_ENDPOINT`、`TEST_S3_ACCESS_KEY`、`TEST_S3_SECRET_KEY`、`TEST_S3_BUCKET`，存储迁移的第二个桶 `TEST_S3_BUCKET2`（默认 `doclite-migrate-test`，不存在时测试自己建）。连不上 S3 时测试直接报错。`TEST_LOG=1` 打出 server 日志。
 - **写法**：长场景用 `env.Step(t, "步骤名", func(t *testing.T) {…})` 分步（失败时报哪一步，后面的步骤跳过）；等后台任务、锁、事件之类异步的结果用 `eventually(t, 超时, 条件)`，不要固定 sleep；接口或日志能看到的事实（审计 `env.audits`/`auditDetail`、文件日志 `fileLogs`）经接口查，不直接查表。
 - **隔离**：第一次运行时建模板库 `doclite_test_tpl_<迁移哈希>`，每个测试从它克隆一个库（`doclite_test_<建库时间><随机>`）、用自己的 S3 前缀（`apitest/<日期>/<测试名>-<随机>/`），结束时删掉。几个 worktree 同时跑互不影响。
@@ -162,57 +164,29 @@ cd web && npm run build && npm test                                # vue-tsc 类
   cd server && go test -tags perf -run TestPerf -v -timeout 20m ./apitest/
   ```
 
-## 跑截图脚本
+## 跑冒烟脚本
 
-`web/scripts/shots/*.mjs` 是上一版留下的界面验收：用本机的 Chrome（puppeteer-core，不下载浏览器；找不到时设 `CHROME_PATH`）无头打开页面、操作、断言、截图。失败的那张打 ✗，脚本退出码 1。
+`web/scripts/shots/` 下 5 个端到端冒烟脚本，**只在定版本前跑**（CLAUDE.md"测试"；界面逻辑由 `npm test` 的单元测试管）。用本机的 Chrome（puppeteer-core，不下载浏览器；找不到时设 `CHROME_PATH`）无头操作页面，只测整套跑起来才测得了的东西：
 
-先分别起 server 和 web（见[本机开发](#本机开发)），`--base` 是 web 的地址：
-
-```sh
-cd server && go run ./cmd/server                        # 9080；要执行导出、迁移的脚本要它执行后台任务（同一个库别的 server 设 JOB_CONCURRENCY=0）
-cd web && npm run build && npm run preview              # 另一个终端：http://127.0.0.1:4173，/api 转给 9080
-cd web && INIT_ADMIN_PASSWORD=<管理员密码> npm run screenshots -- --spec scripts/shots/m0.mjs --base http://127.0.0.1:4173
-#   --base <URL>     web 的入口，默认 http://127.0.0.1:5173（npm run dev）
-#   --only a,b       只跑这几张（按 name）
-#   --out <目录>      截图放哪（默认 docs/screenshots/<里程碑>；截图不提交，跑完 git clean -fd docs/screenshots）
-```
-
-- `--base` 是 web 的入口：vite preview（`npm run preview`）或 dev（`npm run dev`），`/api` 由它们代理给 server；有壳模式截图的脚本要用 devshell（见下面）。server 只提供接口，不能当 `--base`。脚本在页面之外调接口也走这个地址。
-- 并行任务各用一组端口：`DOCLITE_SERVER=http://127.0.0.1:29080 npm run preview -- --port 24173 --strictPort`，`--base http://127.0.0.1:24173`。
-- 上传用的样本在 `web/scripts/samples/`（从 `server/testdata/samples` 复制的几个，清单见那里的 README），web 不读别的模块目录里的文件。
-- `INIT_ADMIN_PASSWORD`（`INIT_ADMIN_USERNAME`）是管理员的密码，和启动 server 用同一组变量；演示账号的密码 `demo123456`（`DEMO_PASSWORD` 可改）。`SHOTS_TMP` 是脚本的临时目录（默认系统临时目录）。
-- 几个较早的脚本直接 `psql` 读审计（M7-3 之后有 `GET /api/system/audit-logs`，新脚本用接口）：要 `psql` 在 PATH 里，`DATABASE_URL` 指向同一个库（远程的 `doclite_dev`，连接串在 `server/.env`）。
-
-**准备数据**：先有 `npm run seed` 的演示数据（见[演示数据和重建开发库](#演示数据和重建开发库)）；m1-organize、m1-scan、m1-accept、m3-dashboard、m3-catalog-info 直接用它，m2-accept 在它上面自己建要用的文件夹。另有几个较早的脚本要自己的文件夹（M2-5 到 M2-7……），脚本开头写了 `seed:files` 命令（那里的 `$S`、`$U` 是 bash 写法，zsh 里要把参数写全）：
+| 脚本 | 主流程 |
+|---|---|
+| `review` | 负责人按文件夹分配、改派 → 审核员在壳里只用键盘审（通过、驳回）→ 扫描员在"待重扫"里重扫 → 审核台不刷新收到推送 → 第 2 轮对比 v1 → v2 后通过 |
+| `scan` | 壳里的扫描上传：热文件夹选目标时新建文件夹、开始监听，上传队列（进度、已入库、失败重试），传上去的页在文件目录里 |
+| `viewer` | 看原图：G4 TIFF 真的切块、100% 只取看得到的块、"下一个"；版本历史：并排对比按换算联动，客户端算差异 |
+| `image-edit` | 修图：自动纠斜 + 去黑边，完成后 server 上出 v2；清理背景（预置流程）一次记下几步，处理记录对得上 |
+| `export` | 归类页把整个文件夹拖进归类节点归档 → 导出页预检、导出（后台任务）→ 下载的 zip 取得到 |
 
 ```sh
-npm run seed:files -- --base http://127.0.0.1:9080 --user demo_scanner:demo123456 --project DEMO-A --folder "M2-5 分配演示" --count 12
+cd web && npm run smoke                       # 搭好整套、跑 5 个、拆掉（约 25 秒，Go 和 vite 编译有缓存时）
+cd web && npm run smoke -- --only review,scan # 只跑这几个
+cd web && npm run smoke -- --keep             # 跑完不拆，打印各个地址和拆的命令（调脚本时用）
+cd web && npm run smoke -- --base http://127.0.0.1:24183 --only viewer   # 用已经在跑的一套（--keep 留下的），不搭不拆
 ```
 
-`seed:files` 往一个文件夹里传 N 张合成的扫描页（PNG + 客户端规格的封面，路径不存在就逐层建，按页码顺序上传，可以重跑；`--remark` 写原件位置）。m2-viewer 用「格式样本」，缺的样本第一次运行时自己建在「M2-4 查看器样本」下（对比样本、17 MB 的超出预算样本；m2-viewer 里 200 MB 的那几张另建约 210 MB 的「200 MB 切换」，建议在临时库上跑，或用 `--only` 跳过）。M9-3 删掉了依赖旧演示数据的 m1-files（2000 页的文件夹）和 m4-export（M4-5 的导出演示数据）。
-
-**几个特别的脚本**：
-
-- `m1-accept`：看封面、权限几张核对 seed 的「2025 文书档案」和 seed 的授权。M10-2 起浏览器里不能上传、不看原图（只显示封面），只测浏览器上传、浏览器看原图的脚本和截图（m1-upload-lan、m2-viewer-lan 等）删掉了，要上传的脚本改用接口传。
-- `m2-accept`：每跑一次在 DEMO-A 根下建一个新的「M2 验收演示 <时间>」（4 个盒 26 页）走一遍审核循环，可以重跑；大图两步用「M2-8 大图样本」（第一次运行时上传 G4 样本、生成 200 MB 的无压缩 TIFF，之后复用）；最后核对 seed 的文件夹计数没变。
-- `m9-catalog`（M9-2，归类页的主流程）：每跑一次在 DEMO-A 建一套新的「M9 归档演示 <时间>」文件夹和全宗 Z<时间>，走一遍归档（拖放、预览）→ 文件目录的封存提示 → 解除封存 → 在文件目录里改 → 重新归档（对比）→ 锁定、批量锁定；要 `npm run seed` 的 DEMO-A 和 demo_scanner（必填的著录项脚本自己填）。M3 的归类脚本（m3-catalog、m3-workbench、m3-accept）随待归类池、按页挂接一起删了。
-- `m12-image-edit`（M17-3，原地的编辑器和各入口）、`m12-image-batch`（M17-3，图像处理页 /image）：壳模式，`--base` 指向 devshell；要 `npm run seed` 的 DEMO-A 和演示账号。修图的桥命令（`imageedit_*`、`imageops_*`）**不在页面里模拟**：`wails-mock.mjs` 的 `installImageOpsBridge` 把它们转给 devshell（`POST /__devshell/invoke`），跑的是客户端的 Go 代码（合成、检测、预览、保存、批量；上传真的发到 server、下载到本机真的写文件）。事件 `imageedit:batch`、`imageedit:progress` 也是客户端的 Go 代码发的：devshell 把它们经 `GET /__devshell/events`（SSE）推给页面，页面里的桥收到后当 Wails 的事件派发（M17-3b；不再由页面按批次状态补发）。和打包的客户端不一样的只有系统对话框（选本机图片、选输出文件夹）：用 devshell 的替身，脚本事先给路径（`setDevshellPicks`）。每跑一次各在 DEMO-A 根下建一个「截图验证 M17-3 … <时间>」（扫歪了、带黑边的合成页，`scripts/lib/skewed-page.mjs`，让自动纠斜、去黑边测得出东西），`m12-image-batch` 另在 `SHOTS_TMP` 下建本机图片和输出两个目录，跑完都删掉。截图默认放 `docs/screenshots/m17`。M18-4c 起两个脚本也测印章增强、文字增强（`m18-*` 几张）：截图时的能力列表里有 `imageops2`，`imageops_models` 同样转给 devshell（客户端的真实现；devshell 启动时在后台加载推理库和模型，解到 `-cache` 下的数据目录）；说能用时文字增强完整跑一遍（加行、改档、预览变化、保存），说用不了（这台电脑上推理库加载不了）时只验证置灰和气泡里的原因。M19-6 起印章增强要服务端找章（`imageops_seals` 和找章都经 devshell 走客户端的真实现）：devshell 经 vite 连的 server **要放好版面模型**（`LAYOUT_MODEL_PATH`，见 `server/models/README.md`），否则印章增强置灰，`m18-edit-seal`、`m18-image-seal` 等几张不过；合成的彩色页（`scan-pages.mjs`）带红头和画得像章的红章，截图核对"章变了、红头一个像素不变"（`m19-*` 几张），"服务器上找印章用不了"一张是在页面里模拟 `imageops_seals` 的回答，批量里"某页找不了印章"一张是在页面里模拟一条批量事件。`m17-image-inplace` 在 A_02 上核对自动纠斜约 −2°：合成页的字是一段段短横条，文字检测模型偶尔在左边距找到几个小块、当成有把握的文字行，测偏（M18-5 时同类合成页约 1/6 测偏），失败了重跑一遍。M23-2 起两个脚本各有一张清理背景（`m23-edit-clean`、`m23-image-clean`）：断言的几步和提示按壳那一次预览的结果算（测不出哪几步看合成页），`m23-image-clean` 在盒 B 上保存到原位置，放在 `m17-image-folder`、`m17-image-failed` 之后。 M20-1 起两个脚本各有几张处理流程（`m20-*`）：流程按钮按服务器的 `GET /api/image-flows` 显示（清理背景的按钮是预置的那个流程，选择器 `[data-testid=ops-flow][data-preset=true]`）；`m20-image-flows` 用 admin（有"管理处理流程"）走一遍存为流程、管理（显示 / 不显示为按钮、预置的不能删）、改流程（拖校正几步和按 ↑ ↓ 挪、改名、保存流程后用接口核对步骤的先后；改流程时"管理流程…"不能点、离开先确认、原来操作里手画的框换页时去掉；别人刚改过的 409）、删除（先确认），建的流程以「截图验证流程」开头，做完删掉（失败时也删）；扫描员没有"···"；"旧服务器"两张在页面里让 `api_fetch` 对流程接口回 404（`shellInit` 的 `noFlows`），只剩内置的清理背景。`m0` 的 `admin-roles-image-flows` 核对角色的菜单树里"图像处理"下的"管理处理流程"（勾选联动，不保存）。
-- `m20-image-auto`（M20-2b，文件夹自动处理：/image 文件夹右键"自动处理 ▸"、树上的"自动"、左下角的结果、缩略图上的点、历史版本和文件日志里的"自动处理（流程名）"、管理流程里的"n 个文件夹在用"和删在用的流程）：壳模式，`--base` 指向 devshell；要 `npm run seed` 的 DEMO-A 和演示账号，**server 要在执行后台任务**（`JOB_CONCURRENCY` ≥ 1，自动处理是后台任务 `image_flow`；别的脚本起 server 时常设 0，跑这个要改）。每跑一次在 DEMO-A 根下建「截图验证 M20-2 自动处理 <时间>」（「自动」下面「跟上级」「不自动」，另有「在用」）和流程「截图验证自动 <时间>」，扫描员用接口传扫歪了的合成页，轮询 `GET /api/folders/{id}/image-flow-runs` 等后台处理完（最多 3 分钟）；跑完最后一张后把几个文件夹的设置改回跟上级、删掉流程和文件夹。`m20-image-auto-log` 用 `m20-image-auto` 传的页，要一起跑。截图默认放 `docs/screenshots/m20`。键盘打开文件夹的右键菜单（Shift+F10）脚本在无头 Chrome 里测过；Windows 的 WebView2 上的 Shift+F10 和菜单键（打包的客户端）要人工看一遍。
-- `m22-compare`（M22-2，处理记录和版本对比：编辑器的历史版本、对比的并排 / 滑动 / 洋葱皮 / 差异、审核台修过的页和重扫的页、看原图的对比）：壳模式，`--base` 指向 devshell，devshell 要是带 M22-2a 的客户端代码（`imageops_history`、`imageops_compare`、`imageops_diff` 同 m12 的修图命令一样经 `installImageOpsBridge` 转给 devshell 的真实现；截图时的能力列表 `ALL_CAPABILITIES` 里有 `imageops5`，最后一张用 `BEFORE_IMAGEOPS5` 看旧客户端的样子）；要 `npm run seed` 的 DEMO-A 和演示账号。每跑一次在 DEMO-A 根下建「截图验证 M22-2 对比 <时间>」传 3 页，在页面之外用 devshell 的 `imageops_save` 修出版本（和编辑器"完成"同一条路，edit_ops 里有 steps），跑完删掉。截图默认放 `docs/screenshots/m22`。没有 imageops5 时的老样子仍由 m2-viewer、m2-review、m2-accept 的壳模式断言（`viewer-shots.mjs` 的 `installShellMock` 用 `BEFORE_IMAGEOPS5`）。
-- `m22-local`（M22-3b，局部处理：文字增强（模型用不了时换成去噪）、亮度对比度的"整页 / 框选"，改照片框、改章框，历史版本里局部处理的几步，1 位黑白的页，旧客户端）：壳模式，`--base` 指向 devshell；要 `npm run seed` 的 DEMO-A 和演示账号。修图的命令照 m12 转给 devshell 的真实现（框选的四种操作也是，devshell 要是带 M22-3a 的客户端代码），**只有改照片框、章框在页面里模拟**（`wails-mock.mjs` 的 `installLocalOpsMock`：`photo_boxes`、`seal_boxes` 不发给 devshell，结果里补上 `photos`、`seals` 和预览的 `boxes` 的那两项，几何当作不变；L_01 当作已经有两个照片框、一个章框），历史版本那一张的处理记录（`imageops_history`、`imageops_compare`）也在页面里模拟；截图时的能力列表 `ALL_CAPABILITIES` 里有 `imageops6`，最后一张用 `BEFORE_IMAGEOPS6` 看旧客户端。每跑一次在 DEMO-A 根下建「截图验证 M22-3 局部处理 <时间>」传 4 页（L_03 在页面之外用 devshell 的 `imageops_save` 存出 v2），跑完删掉。截图默认放 `docs/screenshots/m22`。
-- `m2-review`（M17-4 按新的审核台改过：大图、图下方"驳回 / 通过"、一排缩略图、文件夹下拉和进度、"驳回"上方弹出的原因列表、ⓘ 详情栏、批量视图、E 原地修图）：`--base` 指向 devshell（壳的四张要它）；要「M2-6 审核演示」（`seed:files` 命令在脚本开头），会改状态的断言各自建临时文件夹、做完删掉。`m2-review-not-assignee` 一张靠拦掉页面的实时连接来测，经 devshell 时不稳（M17-1、M17-4 时不过，M17-6 时过了）：不过就用 vite preview 单跑这一张（`--only m2-review-not-assignee --base <vite preview 的地址>`）。`m2-review-stale-guards` 第 1 条（重扫后马上按 A）偶尔按得太早没审上，失败了单跑一遍。`shell-review-edit` 用上面 m12 的修图桥（devshell 的真实现）。
-- `m17-export`（M17-5a，导出页 /export：任务列表、落下的"新建导出"面板）：`--base` 是 vite（preview 或 dev）；要 `npm run seed` 的 DEMO-A，**server 要在执行后台任务**（导出在它里面执行；自己起的 server 设了 `JOB_CONCURRENCY=0` 时，由同一个库上执行后台任务的那个 server 执行）。每跑一次建一套「M17 导出演示 <时间>」文件夹和全宗 X<时间>（跑完删掉；导出任务本身留着），走一遍：从归类节点带范围进来 → 预检 → 导出 → 下载 → 行尾"…"菜单和明细 → 交付后变更 → 只补交有变更的 → 取消 → 按原来的范围重新导出。截图默认放 `docs/screenshots/m17-export`。
-- `m7-storage-migrate`：server 要在执行后台任务（迁移在它里面执行）；要有第二个桶 `doclite-migrate-test`（本机 S3 里已经建好）。脚本自己起一个转发到 SeaweedFS 的慢速代理当"源"存储的 server 地址（让迁移持续几秒），每跑一次在 DEMO-A 的「M7-2 迁移演示」下传一批文件，迁到「M7-2 迁移演示·目标」，跑完"源"迁空并停用。
-- 壳的部分（`m1-shell`、`m1-scan`、`m1-cache` 和 `m1-organize`、`m2-rescan`、`m2-viewer`、`m2-review`、`m2-accept` 里名字带 `shell` 的几张）：`--base` 要指向 **devshell**（见下面）。这几张用 `http://wails.localhost:<端口>` 打开页面（`lib/client.ts` 的 `isShell()` 认 Windows 上 WebView2 的这个地址，Chrome 把 `*.localhost` 解析到本机），在页面脚本运行前注入 Wails 桥的模拟（`scripts/lib/wails-mock.mjs`：拦下 `/wails/runtime` 的命令调用、`_wails.dispatchWailsEvent` 推事件、`_wails.streamFactory` 给实时通道），正式前端代码不改。
-- `m2-accept`：`M2_ACCEPT_SHELL_MOCK=1` 时壳模式审核那两步用上面的模拟（否则改在浏览器里做）；`M2_ACCEPT_SHELL=client/bin/Doclite.app/Contents/MacOS/Doclite`（先 `npm run release`、`wails3 package` 打一个新的）、`M2_ACCEPT_SERVER=<服务器地址>`（server 的接口地址，或 vite 的地址；不设时用 `--base`）时壳重扫、壳的大图两步跑打包的客户端 `--smoke`（`SHOTS_TMP` 下隔离的 `HOME` 和数据目录、后台模式，取图和切块用 seed 的文件夹），不设时壳重扫改用接口模拟、壳的大图跳过。
-
-**devshell**（`client/cmd/devshell`，截图脚本的开发服务器，不打包）：一个端口上做打包的客户端的资产服务器做的事，只是界面从 `-web` 指定的 web 入口（vite dev 或 preview）现取（截图测的是 web 的源码，不是嵌入的产物包）——`/shell/` 是客户端自带的页面（`internal/shellpages`）、`/wails/runtime.js` 是 Wails 的运行时、`/api/` 转给 web 入口（它再转给 server）、取图地址 `/shell/img/…` 用客户端的 Go 代码（`internal/imagecache`、`internal/tiles`）现场下载、缓存、切块；壳模式的地址和客户端一样加 CSP。桥（命令、事件、流）由截图脚本在页面里模拟；修图例外（M17）：`POST /__devshell/invoke` 调客户端的真实现（`internal/shell` 的 `DevBridge`，只在开发构建里），`GET /__devshell/events`（SSE）把客户端发的 `imageedit:batch`、`imageedit:progress` 事件推给页面（连上之前的不补；`rescan:progress` 和上传队列的事件不走这里，仍由脚本模拟），`POST /__devshell/picks` 设置系统对话框选到什么，`POST /__devshell/bridge_reset` 换一个空的数据目录。浏览器的那些截图也可以照常经它跑。
-
-```sh
-cd web && DOCLITE_SERVER=http://127.0.0.1:9080 npm run dev                 # 网页入口 5173（或 build + preview 4173）
-cd client && go run ./cmd/devshell -web http://127.0.0.1:5173 -listen 127.0.0.1:24173 -cache <临时目录>
-cd web && INIT_ADMIN_PASSWORD=<管理员密码> npm run screenshots -- --spec scripts/shots/m1-scan.mjs --base http://127.0.0.1:24173
-```
+- 只要 Docker 开着（`server/dev/compose.yml` 的 `test-pg` 和 `s3`）。`npm run smoke`（`web/scripts/smoke.mjs`）自己做：在 test-pg 上建库 `doclite_smoke_<随机>`；编译 worktree 的 server、`client/cmd/devshell` 和 web；server 在 29080（读 `server/.env`，库、`TMP_DIR`、`S3_PATH_PREFIX=smoke-<随机>/`、`JOB_CONCURRENCY=1`、初始管理员、版面模型由环境变量覆盖），`npm run seed`，vite preview 在 24173，devshell 在 24183；依次跑脚本；最后（失败、Ctrl-C 也）停进程、删库、删 S3 前缀、删临时目录。只动它自己建的库和前缀。
+- 端口、临时目录可以改：`SMOKE_SERVER_PORT`、`SMOKE_WEB_PORT`、`SMOKE_SHELL_PORT`、`SMOKE_TMP`；`--out <目录>` 把截图留下（默认随临时目录删掉）。失败的脚本给每个开着的页面截一张 `<脚本>-failed-<n>.png`，各进程的日志在临时目录的 `logs/`（`--keep` 时留着）。
+- `--base` 要指向 devshell（`/api` 经它转给 vite 再转给 server）：壳模式的页面用 `http://wails.localhost:<端口>` 打开（`lib/client.ts` 的 `isShell()` 认这个地址），Wails 的桥在页面里模拟（`scripts/lib/wails-mock.mjs`），修图和版本对比的命令经 devshell 的 `POST /__devshell/invoke` 跑客户端的真实现，取图、切块是 devshell 里客户端的 Go 代码。管理员的密码用 `INIT_ADMIN_PASSWORD`（默认 `change-me-now`，和 `npm run smoke` 建的库一致），演示账号 `demo123456`（`DEMO_PASSWORD`）。
+- 写法：公共的助手只有 `scripts/lib/harness.mjs` 一份（断言、等条件、接口客户端、上传、登录、等提示，脚本的上下文 `t`）；选元素用 `data-testid` 和 `data-*` 状态，不用固定的 sleep；非比文字不可时从源码常量取（没有别的 import 的 `.ts`，Node 能直接 import，例如 `review` 用 `src/lib/reject-reasons.ts`）。每个脚本自己建带时间戳的文件夹，结束时删掉（在已有的一套上跑也不留东西）。
 
 ## 桌面客户端
 
