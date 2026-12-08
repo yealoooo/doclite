@@ -172,8 +172,8 @@ func (d *Dewarp) zero() bool {
 	return true
 }
 
-// same：两个网格一样（nil 和 nil 一样）。
-func (d *Dewarp) same(o *Dewarp) bool {
+// Equal：两个网格一样（nil 和 nil 一样）。
+func (d *Dewarp) Equal(o *Dewarp) bool {
 	if d == nil || o == nil {
 		return d == o
 	}

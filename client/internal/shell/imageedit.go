@@ -5,8 +5,8 @@ package shell
 //   - imageedit_preview：从原图快照（只认来源记录，原图走本机图片缓存）解码一次，缩到长边约 2400 留在内存里（最近
 //     两张），每次在缩小图上按同一套算法算，编成 JPEG，经取图协议给页面（/shell/img/edit/<n>.jpg）。连续请求时只保证
 //     最后一个：新请求来了，旧的不再等（superseded）；解码不跟着取消，做完照样留下。
-//   - imageedit_save：从原图全尺寸生成、编码、算 sha、生成封面，带会话上传 POST /api/files/{fid}/edit（同重扫件，
-//     server 的拒绝原样交回）。同时只做一个；期间发 imageedit:progress。
+//   - 保存（[Shell.editSave]，imageops_save 用）：从原图全尺寸生成、编码、算 sha、生成封面，带会话上传 POST /api/files/{fid}/edit
+//     （同重扫件，server 的拒绝原样交回）。同时只做一个；期间发 imageedit:progress。
 //   - 解码和封面、切块同一套（imgdecode），共用进程的内存预算（s.memory，引擎环境 s.engine 里也是它）：超了 too_large。
 
 import (
@@ -32,6 +32,7 @@ import (
 	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
+	"doclite/imaging/cover"
 	"doclite/imaging/imageedit"
 )
 
@@ -58,8 +59,8 @@ type editState struct {
 	batchErr error
 
 	mu sync.Mutex
-	// preview、batchPreview、opsPreview 是最新的预览、批量预览、操作列表的预览请求（各自只保证最后一个）。
-	preview, batchPreview, opsPreview latestSlot
+	// preview、opsPreview 是最新的预览、操作列表的预览请求（各自只保证最后一个）。
+	preview, opsPreview latestSlot
 	// works 是最近解码的缩小图（新的在前），flights 是正在解码的。
 	works   []editWork
 	flights map[string]*editFlight
@@ -122,7 +123,7 @@ type EditTimings struct {
 	UploadMS   int64 `json:"upload_ms"`
 }
 
-// EditSaveOutcome 是 imageedit_save 的结果（client/BRIDGE.md），照 pick_and_rescan 的写法：server 收下时 result 是它的
+// EditSaveOutcome 是保存的结果（imageops_save 的结果里带着它，client/BRIDGE.md），照 pick_and_rescan 的写法：server 收下时 result 是它的
 // 响应（原样），拒绝时 error 是它的错误（原样，连不上 status 0、code network）。
 type EditSaveOutcome struct {
 	Result    json.RawMessage       `json:"result"`
@@ -219,54 +220,6 @@ func (s *Shell) registerImageEditCommands() {
 			return nil, editError(err)
 		}
 		return res, nil
-	})
-
-	handle(s, "imageedit_save", func(_ context.Context, a struct {
-		FileID            string          `json:"fileId"`
-		SnapshotID        string          `json:"snapshotId"`
-		ExpectedVersionNo int64           `json:"expectedVersionNo"`
-		Settings          json.RawMessage `json:"settings"`
-		BatchID           *string         `json:"batchId"`
-	}) (any, error) {
-		fid, sid := strings.ToLower(a.FileID), strings.ToLower(a.SnapshotID)
-		server := s.proxy.Server()
-		if server == "" {
-			return nil, proxy.NotConfigured()
-		}
-		if err := checkIDs(fid, sid); err != nil {
-			return nil, err
-		}
-		if a.ExpectedVersionNo < 1 {
-			return nil, proxy.InvalidRequest("expectedVersionNo 要是打开时的当前版本号")
-		}
-		batch := ""
-		if a.BatchID != nil {
-			if _, err := uuid.Parse(*a.BatchID); err != nil {
-				return nil, proxy.InvalidRequest("batchId 不对")
-			}
-			batch = strings.ToLower(*a.BatchID)
-		}
-		st, err := imageedit.ParseSettings(a.Settings)
-		if err != nil {
-			return nil, editError(err)
-		}
-		if !s.edit.saving.CompareAndSwap(false, true) {
-			return nil, editErr(proxy.KindInvalidRequest, "busy", "正在保存另一页，请等它保存完")
-		}
-		defer s.edit.saving.Store(false)
-		// 不跟页面的调用一起取消（同重扫件）：生成、上传都做完，页面重载了也不丢。
-		out, err := s.editSave(server, fid, sid, a.ExpectedVersionNo, st, nil, batch)
-		if err != nil {
-			s.log.Info("修图没有保存", "file_id", fid, "reason", err)
-			return nil, editError(err)
-		}
-		if out.Error != nil {
-			s.log.Info("修图上传失败", "file_id", fid, "status", out.Error.Status, "code", out.Error.Code)
-		} else {
-			s.log.Info("修图已保存", "file_id", fid, "format", out.Format, "bytes", out.Size, "ms", out.ElapsedMS,
-				"timings", out.Timings)
-		}
-		return out, nil
 	})
 }
 
@@ -497,15 +450,14 @@ func (s *Shell) servePreview(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
-// editSave 是保存：取原图 → 生成、编码、封面 → sha256 → 上传。steps 是处理记录（M22-1，imageops_save 才有；旧界面的
-// imageedit_save 是 nil）。返回的 error 是本机这一侧做不了（给页面的错误）；server 的回答在结果里。
-func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.Settings, steps []imageedit.Step,
-	batch string) (*EditSaveOutcome, error) {
+// editSave 是保存：取原图 → 生成、编码、封面 → sha256 → 上传。steps 是处理记录（M22-1）。返回的 error 是本机这一侧做不了
+// （给页面的错误）；server 的回答在结果里。
+func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.Settings, steps []imageedit.Step) (*EditSaveOutcome, error) {
 	started := time.Now()
 	progress := func(phase string, sent, size int64) {
 		s.emitEdit("imageedit:progress", map[string]any{"file_id": fid, "phase": phase, "sent": sent, "size": size})
 	}
-	ops, err := imageedit.EditOpsSteps(st, steps, batch)
+	ops, err := imageedit.EditOps(st, steps, "")
 	if err != nil {
 		return nil, err
 	}
@@ -524,13 +476,13 @@ func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.S
 
 	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
 	defer cancel()
-	var cover []byte
+	var coverData []byte
 	out.Cover = upload.RescanCover{Status: upload.CoverNotGenerated}
 	p, err := s.engine.Generate(ctx, orig.Path, st, imageedit.GenerateOptions{
 		Progress: func(phase string) { progress(phase, 0, 0) },
 		Cover: func(img image.Image) {
 			t := time.Now()
-			data, err := upload.EncodeCover(img, 1)
+			data, err := cover.Encode(img, 1)
 			ms := time.Since(t).Milliseconds()
 			out.Timings.CoverMS = ms
 			if err != nil {
@@ -538,7 +490,7 @@ func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.S
 				out.Cover.Reason = &reason
 				return
 			}
-			cover = data
+			coverData = data
 			out.Cover = upload.RescanCover{Status: upload.CoverIncluded, MS: &ms}
 		},
 	})
@@ -555,7 +507,7 @@ func (s *Shell) editSave(server, fid, sid string, expected int64, st imageedit.S
 
 	t = time.Now()
 	up, err := s.uploads.api.Edit(context.Background(), server, fid, upload.EditInput{
-		ExpectedVersionNo: expected, EditOps: ops, SHA256: out.SHA256, Cover: cover,
+		ExpectedVersionNo: expected, EditOps: ops, SHA256: out.SHA256, Cover: coverData,
 		FileName: "v." + p.Output.Format.Ext(), Data: p.Data,
 	}, func(sent, size int64) { progress("uploading", sent, size) })
 	if err != nil {

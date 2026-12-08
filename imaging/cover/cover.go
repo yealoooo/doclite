@@ -1,6 +1,6 @@
-// Package cover 生成封面（requirements 5.6"封面"，用户决定 2026-09-28；M20-2 从客户端的 client/internal/upload/cover.go 挪来，
-// 规则相同，服务端的处理流程用它；客户端暂时还用自己的那份）：JPEG，长边 400（原图更小时不放大），按转正后的方向、不写 EXIF 方向，
-// 透明部分铺白，质量 75，超过 256 KiB 依次降到 60、45。server 的校验在 server/internal/file/cover.go。
+// Package cover 生成封面（requirements 5.6"封面"，用户决定 2026-09-28；服务端的处理流程、客户端的上传和修图都用它）：JPEG，长边 400
+// （原图更小时不放大），按转正后的方向、不写 EXIF 方向，透明部分铺白，质量 75，超过 256 KiB 依次降到 60、45。server 的校验在
+// server/internal/file/cover.go。同样的做法可以换长边（[EncodeLongEdge]，客户端本机图片的缩略图）。
 //
 // 做法：先按 2ⁿ×2ⁿ 的方块取平均缩到封面的 2–4 倍并按方向转正、铺白（imgdecode 的 RowReader、PlaceRows，和修图、客户端的切块读像素、
 // 转正是同一套），再用 CatmullRom 缩到封面尺寸。
@@ -31,9 +31,12 @@ var qualities = []int{Quality, 60, 45}
 
 // Size 是转正后 w×h 的原图对应的封面尺寸：长边 min(400, 原图长边)，短边按比例四舍五入（至少 1）。
 // 和 server 的校验一致（长宽比：短边和 round(原图短边 × 封面长边 ÷ 原图长边) 相差不超过 1）。
-func Size(w, h int) (int, int) {
+func Size(w, h int) (int, int) { return sizeLongEdge(w, h, LongEdge) }
+
+// sizeLongEdge 同 [Size]，长边是 min(longEdge, 原图长边)。
+func sizeLongEdge(w, h, longEdge int) (int, int) {
 	long, short := max(w, h), min(w, h)
-	cl := min(LongEdge, long)
+	cl := min(longEdge, long)
 	cs := max(1, int((int64(short)*int64(cl)*2+int64(long))/(2*int64(long))))
 	if w >= h {
 		return cl, cs
@@ -44,6 +47,11 @@ func Size(w, h int) (int, int) {
 // Encode 把一张图（文件里存的方向；生成好的图是 1）缩小、按 orientation（EXIF / TIFF 的方向 1–8，不认识的按 1）转正、透明铺白，
 // 编成封面 JPEG。只读 img，不改它。
 func Encode(img image.Image, orientation int) ([]byte, error) {
+	return EncodeLongEdge(img, orientation, LongEdge)
+}
+
+// EncodeLongEdge 同 [Encode]，长边是 min(longEdge, 原图长边)（质量、大小上限不变）。
+func EncodeLongEdge(img image.Image, orientation, longEdge int) ([]byte, error) {
 	b := img.Bounds()
 	if b.Dx() <= 0 || b.Dy() <= 0 {
 		return nil, errors.New("图片是空的")
@@ -52,7 +60,7 @@ func Encode(img image.Image, orientation int) ([]byte, error) {
 		orientation = 1
 	}
 	ow, oh := imgdecode.OrientedSize(orientation, b.Dx(), b.Dy())
-	cw, ch := Size(ow, oh)
+	cw, ch := sizeLongEdge(ow, oh, longEdge)
 	small, err := shrink(img, orientation, 2*cw, 2*ch)
 	if err != nil {
 		return nil, err

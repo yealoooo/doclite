@@ -1,19 +1,18 @@
 package docmodel
 
 import (
+	"errors"
 	"fmt"
-	"image"
-	"image/color"
 	_ "image/jpeg"
 	"math"
 	"os"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/infer"
+	"doclite/imaging/internal/testkit"
 )
 
 var testModels *Models
@@ -33,7 +32,7 @@ func TestMain(m *testing.M) {
 func models(t *testing.T) *Models {
 	t.Helper()
 	if err := testModels.Warm(); err != nil {
-		if strings.Contains(err.Error(), "没有") && strings.Contains(err.Error(), "推理库") {
+		if errors.Is(err, infer.ErrNotEmbedded) {
 			t.Skip(err)
 		}
 		t.Fatal(err)
@@ -41,28 +40,9 @@ func models(t *testing.T) *Models {
 	return testModels
 }
 
-// loadRaster 读 testdata 里的 JPEG，转成 RGB 的 Raster。
+// loadRaster 读 testdata 里的样本，转成 RGB 的 Raster。
 func loadRaster(t *testing.T, name string) *imageedit.Raster {
-	t.Helper()
-	f, err := os.Open("testdata/" + name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	img, _, err := image.Decode(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := img.Bounds()
-	r := &imageedit.Raster{W: b.Dx(), H: b.Dy(), Ch: 3, Pix: make([]byte, b.Dx()*b.Dy()*3)}
-	for y := 0; y < r.H; y++ {
-		for x := 0; x < r.W; x++ {
-			c := color.RGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.RGBA)
-			i := (y*r.W + x) * 3
-			r.Pix[i], r.Pix[i+1], r.Pix[i+2] = c.R, c.G, c.B
-		}
-	}
-	return r
+	return testkit.LoadRaster(t, "testdata/"+name)
 }
 
 // rotateCW 把 r 顺时针转 deg（90 的倍数）。

@@ -9,6 +9,8 @@ import (
 	"mime/multipart"
 	"strconv"
 	"time"
+
+	"doclite/client/internal/proxy"
 )
 
 // 修图的上传（requirements 5.12，M12-2）：壳从原图生成修好的图（内存里），带会话 multipart 发到
@@ -103,7 +105,7 @@ func (c *Client) Edit(ctx context.Context, server, fileID string, in EditInput, 
 			out.Error = &RescanFailure{Status: ae.Status, Code: ae.Code, Message: ae.Message, Details: ae.Details}
 			return out, nil
 		}
-		if errors.Is(err, errServerChanged) || errors.Is(err, errNoServer) {
+		if errors.Is(err, proxy.ErrServerChanged) || errors.Is(err, errNoServer) {
 			return nil, &UserError{"服务器地址换了，没有上传"}
 		}
 		msg := err.Error()

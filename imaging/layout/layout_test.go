@@ -2,43 +2,38 @@ package layout
 
 import (
 	"errors"
-	"image"
-	"image/color"
 	_ "image/jpeg"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"testing"
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/infer"
+	"doclite/imaging/internal/testkit"
 )
 
 // 模型文件不在仓库里（model.go）：有模型的测试从环境变量 LAYOUT_MODEL_PATH 找（同服务端的配置项），没设或文件不在就跳过。
 // 下面前几个测试不要模型。
 
-// 没有文件、大小不对、内容不对：报不可用和原因（不用推理库）。
+// 没有文件、大小不对、内容不对：报不可用和原因的代码（不用推理库）。
 func TestOpenUnavailable(t *testing.T) {
 	dir := t.TempDir()
-	check := func(path, reason string) {
+	check := func(path, code string) {
 		t.Helper()
 		_, err := Open(nil, path, Options{})
 		var le *Error
-		if !errors.As(err, &le) || le.Reason != reason {
-			t.Fatalf("%s：%v，应为 %s", filepath.Base(path), err, reason)
-		}
-		if strings.Contains(le.Reason, dir) {
-			t.Fatalf("原因里有路径：%s", le.Reason)
+		if !errors.As(err, &le) || le.Code != code {
+			t.Fatalf("%s：%v，应为 %s", filepath.Base(path), err, code)
 		}
 	}
-	check(filepath.Join(dir, "none.onnx"), ReasonMissing)
+	check(filepath.Join(dir, "none.onnx"), CodeMissing)
 	small := filepath.Join(dir, "small.onnx")
 	if err := os.WriteFile(small, []byte("not a model"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	check(small, ReasonMismatch)
+	check(small, CodeMismatch)
 	// 大小对、内容不对（稀疏文件，不占磁盘）。
 	same := filepath.Join(dir, "same-size.onnx")
 	f, err := os.Create(same)
@@ -49,7 +44,7 @@ func TestOpenUnavailable(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.Close()
-	check(same, ReasonMismatch)
+	check(same, CodeMismatch)
 }
 
 // 后处理：分数不够、类别不认识、空的框不要；框夹到图里；同一类重叠的只留分数高的，不同类的不算重叠。
@@ -134,7 +129,7 @@ func openModel(t *testing.T) *Detector {
 	}
 	rt, err := infer.Open(t.TempDir())
 	if err != nil {
-		if strings.Contains(err.Error(), "没有") && strings.Contains(err.Error(), "推理库") {
+		if errors.Is(err, infer.ErrNotEmbedded) {
 			t.Skip(err)
 		}
 		t.Fatal(err)
@@ -147,35 +142,11 @@ func openModel(t *testing.T) *Detector {
 	return d
 }
 
-// loadRaster 读 JPEG，转成 RGB 的 Raster。
-func loadRaster(t *testing.T, path string) *imageedit.Raster {
-	t.Helper()
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	img, _, err := image.Decode(f)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b := img.Bounds()
-	r := &imageedit.Raster{W: b.Dx(), H: b.Dy(), Ch: 3, Pix: make([]byte, b.Dx()*b.Dy()*3)}
-	for y := 0; y < r.H; y++ {
-		for x := 0; x < r.W; x++ {
-			c := color.RGBAModel.Convert(img.At(b.Min.X+x, b.Min.Y+y)).(color.RGBA)
-			i := (y*r.W + x) * 3
-			r.Pix[i], r.Pix[i+1], r.Pix[i+2] = c.R, c.G, c.B
-		}
-	}
-	return r
-}
-
 // 合成的盖章页（红头文件，落款上压着一个红章；同 docmodel 的测试样本）：找到一个章，框和 M19-2 记下的差不多；把章涂白之后
 // 一个也没有（红头不当成章）。
 func TestDetectSeals(t *testing.T) {
 	d := openModel(t)
-	img := loadRaster(t, filepath.Join("..", "docmodel", "testdata", "scan-stamp.jpg"))
+	img := testkit.LoadRaster(t, filepath.Join("..", "docmodel", "testdata", "scan-stamp.jpg"))
 	found := d.DetectLayout(img, imageedit.LayoutWant{Seals: true})
 	seals := found.Seals.Boxes
 	if !found.Seals.OK || len(seals) != 1 {
@@ -236,7 +207,7 @@ func TestDetectSealsTiny(t *testing.T) {
 // 一次找两样（M21-3）：印章、照片一起问和分开问结果一样（只跑一次模型，各按各的门槛和规则分）。照片框由 photoBox 定（photoclass.go）。
 func TestDetectLayoutBoth(t *testing.T) {
 	d := openModel(t)
-	img := loadRaster(t, filepath.Join("..", "docmodel", "testdata", "scan-stamp.jpg"))
+	img := testkit.LoadRaster(t, filepath.Join("..", "docmodel", "testdata", "scan-stamp.jpg"))
 	both := d.DetectLayout(img, imageedit.LayoutWant{Seals: true, Photos: true})
 	seals := d.DetectLayout(img, imageedit.LayoutWant{Seals: true})
 	photos := d.DetectLayout(img, imageedit.LayoutWant{Photos: true})

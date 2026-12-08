@@ -58,7 +58,7 @@ func TestSealsSettings(t *testing.T) {
 		return st
 	}
 	ops := func(st Settings) string {
-		b, err := EditOps(st, "")
+		b, err := EditOps(st, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -150,11 +150,11 @@ func TestEditOpsSize(t *testing.T) {
 		steps[i] = Step{Type: "text_enhance", Status: "not_applicable"}
 	}
 	sizes := func(st Settings) (int, int) {
-		b, err := EditOps(st, batch)
+		b, err := EditOps(st, nil, batch)
 		if err != nil {
 			t.Fatal(err)
 		}
-		full, err := EditOpsSteps(st, steps, batch)
+		full, err := EditOps(st, steps, batch)
 		if err != nil {
 			t.Fatal(err)
 		}

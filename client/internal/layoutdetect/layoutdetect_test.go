@@ -248,12 +248,15 @@ func TestDetectNoSession(t *testing.T) {
 	}
 }
 
+// 服务端一直不回答：到时限算超时。
 func TestDetectTimeout(t *testing.T) {
+	release := make(chan struct{})
 	f := &fakeServer{detect: func(w http.ResponseWriter, _ *imageedit.Raster) {
-		time.Sleep(500 * time.Millisecond)
+		<-release
 		writeJSON(w, 200, map[string]any{})
 	}}
 	d, _ := setup(t, f)
+	t.Cleanup(func() { close(release) }) // 在关假 server 之前放走卡着的请求
 	d.timeout = 100 * time.Millisecond
 	if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != ReasonTimeout {
 		t.Fatalf("超时：%v %q", ok, reason)
@@ -328,26 +331,32 @@ func TestDetectPhotos(t *testing.T) {
 func TestNetFailRemembered(t *testing.T) {
 	var hang atomic.Bool
 	hang.Store(true)
+	release := make(chan struct{})
 	f := &fakeServer{caps: layoutCaps, wantWhat: "seals,photos", detect: func(w http.ResponseWriter, img *imageedit.Raster) {
 		if hang.Load() {
-			time.Sleep(300 * time.Millisecond)
+			<-release // 卡住，直到测试放走
 		}
 		writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
 			"seals": map[string]any{"status": "ok", "items": []any{}}, "photos": map[string]any{"status": "ok", "items": []any{}}}})
 	}}
 	d, _ := setup(t, f)
+	t.Cleanup(func() {
+		if hang.Load() {
+			close(release)
+		}
+	})
 	d.timeout = 100 * time.Millisecond
 	both := imageedit.LayoutWant{Seals: true, Photos: true}
 	if r := d.DetectLayout(page(50, 50), both); r.Seals.Reason != ReasonTimeout || r.Photos.Reason != "找照片超时（15 秒），这次没找" {
 		t.Fatalf("超时：%+v", r)
 	}
 	calls := f.detectCalls.Load()
-	started := time.Now()
 	if r := d.DetectLayout(page(50, 50), imageedit.LayoutWant{Photos: true}); r.Photos.OK ||
-		r.Photos.Reason != "找照片超时（15 秒），这次没找" || f.detectCalls.Load() != calls || time.Since(started) > 50*time.Millisecond {
-		t.Fatalf("记着超时时不该再发请求、不该等：%+v，检测 %d 次，等了 %v", r, f.detectCalls.Load()-calls, time.Since(started))
+		r.Photos.Reason != "找照片超时（15 秒），这次没找" || f.detectCalls.Load() != calls {
+		t.Fatalf("记着超时时不该再发请求：%+v，检测 %d 次", r, f.detectCalls.Load()-calls)
 	}
 	hang.Store(false)
+	close(release)
 	if ok, _ := d.Status(t.Context()); !ok {
 		t.Fatal("能力查询应当现问")
 	}

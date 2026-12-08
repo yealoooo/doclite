@@ -35,6 +35,8 @@ type Cache struct {
 	// gen 是 [Cache.Forget] 的次数：记着的测不了的结果是更早的就不算。
 	gen uint64
 	now func() time.Time
+	// onWait（测试用，可为 nil）：一次版面检测要等别人正在做的那一次时，开始等之前调用。
+	onWait func()
 }
 
 // localReasons 是本机图片找印章、照片测不了的原因。
@@ -289,6 +291,9 @@ func (c *cachedDetector) DetectLayout(deg int, want imageedit.LayoutWant) imagee
 		}
 		sc.mu.Unlock()
 		close(mine.done)
+	}
+	if c.c.onWait != nil && slices.ContainsFunc(parts, func(p *part) bool { return p.wait != nil }) {
+		c.c.onWait()
 	}
 	for _, p := range parts {
 		if p.wait != nil {

@@ -163,7 +163,7 @@ type result struct {
 	editOps []byte
 }
 
-// flowEditOps 是处理流程存的新版本的 edit_ops：同客户端保存（imageedit.EditOpsSteps 的 engine、settings、steps），另加 image_flow。
+// flowEditOps 是处理流程存的新版本的 edit_ops：同客户端保存（imageedit.EditOps 的 engine、settings、steps），另加 image_flow。
 type flowEditOps struct {
 	Engine    string             `json:"engine"`
 	Settings  imageedit.Settings `json:"settings"`

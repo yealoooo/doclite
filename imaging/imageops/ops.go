@@ -101,8 +101,6 @@ func (o Op) Boxed() bool { return areaTypes[o.Type] && o.Boxes != nil }
 // areaTypes 是可以框选的几种（M22-3）。
 var areaTypes = map[string]bool{TypeDespeckle: true, TypeTextEnhance: true, TypeSharpen: true, TypeAdjust: true}
 
-var levelRank = map[string]int{"small": 1, "medium": 2, "large": 3}
-
 // fields 是各种操作要有的字段（不多不少）。
 var fields = map[string][]string{
 	TypeRotate: {"by"}, TypeOrient: {}, TypeDeskew: {}, TypeDeskewBy: {"angle"}, TypeCropAuto: {"mode"},
@@ -218,7 +216,7 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 			}
 		}
 	case TypeDespeckle, TypeWhiten, TypeSeal, TypeTextEnhance, TypeSharpen:
-		if levelRank[op.Level] == 0 {
+		if imageedit.Level(op.Level).Rank() == 0 {
 			return op, invalid("%s 的 level 只能是 small、medium、large", op.Type)
 		}
 	case TypeBinarize:

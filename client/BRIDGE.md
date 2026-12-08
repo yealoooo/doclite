@@ -92,7 +92,7 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 
 ## 能力
 
-`shell_info` 的 `capabilities` 列出这个客户端有哪些功能。同一份 web 代码在浏览器里、在嵌入它的不同版本的客户端里都要能跑，所以界面按能力决定显示哪些本机功能：没有的隐藏，或者在用到时提示"请升级客户端"，不报错。界面已经知道没有的能力，对应的命令不发出去（web 的 `lib/wails.ts` 直接当 `unsupported` 处理）。
+`shell_info` 的 `capabilities` 列出这个客户端有哪些功能。界面按能力决定显示哪些本机功能：没有的隐藏，或者在用到时提示"请升级客户端"，不报错（同一份 web 代码在浏览器里跑时没有这些能力）。界面已经知道没有的能力，对应的命令不发出去（web 的 `lib/wails.ts` 直接当 `unsupported` 处理）。
 
 | 能力 | 命令 | 事件、流、地址 |
 |---|---|---|
@@ -105,19 +105,13 @@ Wails 的运行时在 `POST /wails/runtime` 上不只有绑定方法，还有 Br
 | `rescan` | `pick_and_rescan` | `rescan:progress` |
 | `images` | `cache_stats`、`cache_clear`、`cache_set_limit`、`prepare_tiles` | 取图地址 `/shell/img/…` |
 | `settings` | `local_dirs`、`open_local_dir` | `tray:open-settings` |
-| `imageops` | `imageops_*`（M17：操作列表、本机图片、存成新文件、写到本机） | 沿用 `imageedit` 的两个事件，缩略图地址 `/shell/img/local/` |
-| `imageops2` | `imageops_models`；`imageops` 的操作和 settings 多了 `seal`（印章增强）、`text_enhance`（文字增强）（M18） | |
-| `imageops3` | `imageops_seals`；印章增强、文字增强用服务端找的章框（M19-6：预览结果有 `unavailable`、`BatchPage` 有 `unavailable`，见"图像处理的操作"） | |
-| `imageops4` | 没有新命令：认 settings 的 `photos`（照片框，背景白化、去噪点保住照片，二值化在框里用误差扩散的点（M21-4），框由服务端找）；合成时去书脊阴影找不到给 `nothing`（M21-3，见"图像处理的操作"的"合成""找照片"） | |
-| `imageops5` | `imageops_history`、`imageops_compare`、`imageops_diff`：版本对比（M22-2，见"版本对比"） | |
-| `imageops6` | 没有新命令：局部处理（M22-3）——认 settings 的 `areas`（框选的框）、最多 10 个 `photos`；`despeckle`、`text_enhance`、`sharpen`、`adjust` 可以带 `boxes`（框选），新操作 `photo_boxes`、`seal_boxes`（手画、删照片框和章框）；预览结果带 `boxes`（现有的框在图上的位置），见"图像处理的操作"的"局部处理" | |
-| `imageedit` | `imageedit_preview`、`imageedit_save`、`imageedit_detect`、`imageedit_batch_*` | `imageedit:progress`、`imageedit:batch`，预览图地址 `/shell/img/edit/<n>.jpg` |
+| `imageops` | `imageops_*`：操作列表、本机图片、存成新文件、写到本机（M17），修图模型（`imageops_models`）、找印章和照片、版本对比（`imageops_history`、`imageops_compare`、`imageops_diff`）、局部处理（settings 的 `seals`、`photos`、`areas`，操作 `seal`、`text_enhance`、框选、`photo_boxes`、`seal_boxes`），见"图像处理的操作""版本对比" | 沿用 `imageedit` 的两个事件，缩略图地址 `/shell/img/local/` |
+| `imageedit` | `imageedit_preview`、`imageedit_batch_status`、`imageedit_batch_pause`、`imageedit_batch_resume`、`imageedit_batch_undo` | `imageedit:progress`、`imageedit:batch`，预览图地址 `/shell/img/edit/<n>.jpg` |
 | `smoke` | `smoke_*`（只在 `--smoke` 时有） | |
 
-0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
-`imageedit` 是 M12-2（修图）加的，M12-4 加了自动检测和批量的命令，M13、M14 加了 settings、检测、BatchOps 的几项（同一项能力；M12、M13、M14 之间的客户端没发出去过，界面不为它们做兼容）。`imageops2` 是 M18 加的：没有这项能力的客户端不认 `seal`、`text_enhance`（`invalid_ops` / `invalid_settings`），界面不显示这两个按钮。`imageops3` 是 M19-6 加的：有它的客户端找印章要连服务端（印章增强只加深服务端找到的章框里的），界面按 `imageops_seals` 和来源决定印章增强能不能点；没有它的客户端（M18、M19-1～M19-5）印章增强照 M18 按颜色，界面照 M18 显示。`imageops4` 是 M21-3 加的：有它的客户端合成背景白化（M21-4 起还有二值化）时找照片框（记进 `photos`），
-去书脊阴影在这一页上找不到时结果是 `nothing`（界面提示"这一页没找到书脊阴影"）；没有它的客户端去书脊阴影总是 `applied`，界面不用为它另做什么（`nothing` 的提示按操作的种类给，
-旧客户端不给出就不会出现）。`imageops5` 是 M22-2 加的（版本对比的三个命令），没有它界面的对比照旧只有并排和同位切换。`imageops6` 是 M22-3 加的（局部处理）：没有它的客户端不认 `areas`、多于 4 个的 `photos`、带 `boxes` 的那四种操作和 `photo_boxes`、`seal_boxes`（`invalid_settings` / `invalid_ops`），界面不显示"整页 / 框选"、改照片框、改章框。`shell_info` 本身不属于任何能力，总是有。
+0.2.0（第一个按能力协商的客户端）有上面除 `settings`、`imageedit`、`imageops`、`smoke` 以外的全部能力；`settings` 是 M7-11（客户端的设置页）加的，
+`imageedit` 是 M12-2（修图）加的，`imageops` 是 M17 加的。界面嵌在客户端里、跟客户端一起发版（M7-6），所以能力只分大类、不分档：M18～M22 按功能
+分出的 `imageops2`～`imageops6` 在 2026-12-09（M24-6）并进了 `imageops`（客户端不再报，界面只看 `imageops`）。`shell_info` 本身不属于任何能力，总是有。
 
 ## 命令
 
@@ -243,7 +237,8 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
 | 命令 | 参数 | 结果 |
 |---|---|---|
 | `imageedit_preview` | `{fileId, snapshotId, settings, beforeCrop?}` | `EditPreview` |
-| `imageedit_save` | `{fileId, snapshotId, expectedVersionNo, settings, batchId?}` | `EditSaveOutcome` |
+
+保存一页是 `imageops_save`（按操作列表合成之后照下面的"保存"做）；原来直接给 settings 的 `imageedit_save` 在 2026-12-09（M24-6）删了。
 
 - `snapshotId` 是**原图**的快照（当前版本的 `base_snapshot_id`；为空时就是当前版本自己）。每次都从原图按全部参数生成，
   不在上一版修过的图上叠加。快照要在来源记录里（同[取图地址](#取图地址)：图片信息先经 batch 或 snapshots 取得），否则
@@ -279,7 +274,7 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
                                                        // 中间、折页图纸中间的折缝）提亮到旁边纸面，字按同一比例提亮（不变浅成灰）；
                                                        // 阴影在哪儿、多宽每次从图上找（不记数值），找不到就不变；false 同 null；
                                                        // 1 位黑白的原图不做（开不开一样）。M21-3 起的找法、提亮见下面"书脊阴影"；
-                                                       // M21-3（能力 imageops4）起合成时在预览上找一次，找不到的操作记 nothing、不写进参数
+                                                       // M21-3 起合成时在预览上找一次，找不到的操作记 nothing、不写进参数
     despeckle?: 'small' | 'medium' | 'large' | null    // 去噪点：去掉孤立的小黑点，不碰文字笔画；点的大小按原图 DPI 换算
                                                        // （没有 DPI 按 300），各档的尺寸见下面"清理"；彩色图另去孤立的
                                                        // 黄褐色小斑（霉斑、锈斑，M21-3）
@@ -304,18 +299,18 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
                                                        // 加深框里的（背景白化"淡章不拉白"也只在框里），文字增强只有框里的印章色不加深、
                                                        // 框外的红字照常加深（色相不变）。和 erase 不同，[] 和 null 意思不一样。框由合成
                                                        // 操作时的印章检测找（见"图像处理的操作"的"合成"），界面不改框
-    photos?: { x, y, w, h: number }[] | null           // 照片框（M21-3，能力 imageops4）：照片在哪，背景白化、去噪点、二值化用。坐标系、换算（旋转、
-                                                       // 纠斜、弯曲矫正、裁剪）、校验同 seals，最多 4 个（能力 imageops6 起 10 个）。不写或 null = 没测过、[] = 测过没有照片：
+    photos?: { x, y, w, h: number }[] | null           // 照片框（M21-3）：照片在哪，背景白化、去噪点、二值化用。坐标系、换算（旋转、
+                                                       // 纠斜、弯曲矫正、裁剪）、校验同 seals，最多 4 个（M22-3 起 10 个）。不写或 null = 没测过、[] = 测过没有照片：
                                                        // 两种结果一样（背景白化、去噪点、二值化照旧，和没有这一项时逐字节一样）；有框 = 背景白化在框里
                                                        // 不按框里的像素估纸色（用框外四周的纸色），框里只按这个纸色去掉发黄、深浅和颜色不变（不拉白；
                                                        // 和纸一样亮的照常白化，框里夹着的纸和框外一样白），
                                                        // 框外约 1 mm 逐渐过渡到照常白化；去噪点不改框里的像素；二值化（M21-4，自动、手动都是）在框里
                                                        // 用误差扩散的点表现深浅（不按阈值切成大块的黑白），框外照常。[] 照写（同 seals）。框由合成时
-                                                       // 背景白化、二值化找照片得来（见"图像处理的操作"的"合成""找照片"）；能力 imageops6 起
+                                                       // 背景白化、二值化找照片得来（见"图像处理的操作"的"合成""找照片"）；M22-3 起
                                                        // 界面可以手画、删（photo_boxes，见"局部处理"）。章框同样（seal_boxes）。
-                                                       // 只有能力 imageops4 起的客户端认它：更早的客户端读到带 photos 的版本报 invalid_settings
+                                                       // 只有 M21-3 起的客户端认它：更早的客户端读到带 photos 的版本报 invalid_settings
                                                        // （这一页修不了），见"兼容规则"
-    areas?: {                                          // 局部处理的框（M22-3，能力 imageops6）：这四种操作只处理框里的（见下面"局部处理"）。
+    areas?: {                                          // 局部处理的框（M22-3）：这四种操作只处理框里的（见下面"局部处理"）。
       text_enhance?: { x, y, w, h: number, level: 'small' | 'medium' | 'large' }[]
       despeckle?:    { x, y, w, h: number, level: 'small' | 'medium' | 'large' }[]
       sharpen?:      { x, y, w, h: number, level: 'small' | 'medium' | 'large' }[]
@@ -374,13 +369,13 @@ EditPreview = {
 }
 ```
 
-**保存** `imageedit_save`：
+**保存**（`imageops_save`、批量的原位置用）：
 
 - 壳从原图全尺寸解码 → 生成 → 编码 → sha256 → 封面（同上传的规则，生成不了就不带）→ 带会话 multipart
   `POST /api/files/{fileId}/edit`，字段按序：`expected_version_no`（就是 `expectedVersionNo`，打开时的当前版本号）、`edit_ops`
   （壳组：`{"engine":"doclite-client/3","settings":<校验、规整后的 settings>,"steps"?,"batch_id"?}`，没开的项不写；engine 是算法版本，
   M18-4a 改了背景白化、去噪点的纸色，从 `doclite-client/1` 换成 `/2`；M21-3 改了书脊阴影、文字增强、去噪点，换成 `/3`；界面和
-  server 都不解释它；`steps` 是处理记录，只有 `imageops_save` 和按操作列表的批量写，见"图像处理的操作"的"处理记录"）、`content_sha256`、
+  server 都不解释它；`steps` 是处理记录，见"图像处理的操作"的"处理记录"；`batch_id` 只有批量写）、`content_sha256`、
   `cover`（可选）、`file`（文件名 `v.<jpg|png|tif>`）；
 - server 不收封面（400 `invalid_cover`）时去掉封面重传一次；server 的其他拒绝不重试，原样放进 `error`（例如 409 `conflict`
   "这一页已经有新版本（v3），请重新打开再修"），什么都没存；
@@ -593,125 +588,40 @@ ResolutionUnit），原图没写就不写。
 | `invalid_request` | `unsupported_format`、`unsupported`、`corrupt` | 原图解不了（格式、写法不支持，文件坏了） |
 | `invalid_request` | `canceled` | 超时（解码、生成超过 3 分钟）或页面取消了调用 |
 | `invalid_request` | `superseded` | 只有预览：有更新的预览请求，这一次的不要了（界面忽略） |
-| `invalid_request` | `busy` | 只有保存：正在保存另一页 |
+| `invalid_request` | `busy` | 只有保存（`imageops_save`）：正在保存另一页 |
 | `network` | `download_failed` | 原图取不到：存储连不上、地址过期、下载到的内容和记录对不上 |
 | `not_configured` | （不带） | 还没配置服务器地址 |
 | `internal` | （不带） | 本机读写出错等 |
 
-#### 自动检测、批量处理（M12-4）
+#### 批量处理（M12-4）
 
-requirements 5.12"图像处理页"。自动纠斜、自动去黑边在修图窗口的"自动"按钮和批量里用同一个函数，都在**缩小图**（同预览，长边约
-2400）上测，结果换算到全尺寸：同一张原图、同一组参数，窗口里点"自动"和批量里测出来的一样。测出来的记成具体数值（角度、框），
-`auto: true` 只用来显示。
+requirements 5.12"图像处理页"。开始一批是 `imageops_batch_start`（见"图像处理的操作"的"批量"：每页按操作列表合成、自动测，去向可以是原位置、
+文件夹、本机文件夹）；这里是各种去向共用的执行、状态、暂停、继续、撤销。自动的检测都在**缩小图**（同预览，长边约 2400）上测，结果换算到全尺寸：
+同一张原图、同样的操作，单页预览和批量里测出来的一样。测出来的记成具体数值（角度、框），`auto: true` 只用来显示。2026-12-09（M24-6）删了界面
+不用的 `imageedit_detect`、`imageedit_batch_preview`、`imageedit_batch_start` 和它们的参数 `BatchOps`。
 
 | 命令 | 参数 | 结果 |
 |---|---|---|
-| `imageedit_detect` | `{fileId, snapshotId, settings, detect: ('orient' \| 'deskew' \| 'dewarp' \| 'crop' \| 'holes')[]}` | `EditDetect` |
-| `imageedit_batch_preview` | `{fileId, ops}` | `BatchPreview` |
-| `imageedit_batch_start` | `{projectId, label, fileIds, ops}` | `BatchStatus` |
 | `imageedit_batch_status` | `{projectId, pages?: boolean, inplaceOnly?: boolean}`（`projectId` 可以是 null、`inplaceOnly` 见 imageops，M17） | `BatchStatus \| null` |
 | `imageedit_batch_pause` | `{batchId}` | `BatchStatus` |
 | `imageedit_batch_resume` | `{batchId, retryFailed?: boolean}` | `BatchStatus` |
 | `imageedit_batch_undo` | `{batchId}` | `BatchStatus` |
 
-**自动检测** `imageedit_detect`（修图窗口的"自动""自动去黑边""找装订孔"，弯曲矫正的"自动"）：`fileId`、`snapshotId` 同预览（原图的快照）；`settings` 是
-窗口里现在的参数，只用其中的 `rotate`、`deskew`、`dewarp`；`detect` 至少一项，不重复，按 orient → deskew → dewarp → crop、holes 的顺序测。
+**执行**（去向是原位置的批；文件夹、本机文件夹的不同之处见"图像处理的操作"的"批量"）：
 
-- `orient`（M13）：在原图（只按文件里的方向转正，不按 settings 转、不纠斜）上测文字的方向。`rotate` 是这一页应该用的
-  `settings.rotate`（相对原图的角度，不是在现在的基础上再转）；测不出（空白页、照片、以表格为主、竖排、证据不够）为 `null`。
-  `detect` 里还有别的项时，它们按测出的 `rotate`（`null` 时按 `settings.rotate`）来测；
-- `deskew`：在按 `settings.rotate`（或这次测出的方向）转过、**没纠斜**的图上测文字行的倾斜。`angle` 是要纠正的角度（正数顺时针，0.1 度一档，
-  −15～15，同 settings.deskew.angle）；测不出（空白页、照片、没有成行的字）为 `null`。界面拿到 |angle| < 0.3 时当作"已经是正的"；
-- `crop`：在按 `settings.rotate`、`settings.deskew`（`detect` 里也有 `deskew` 时用这次测出的角度，|angle| < 0.3 或测不出当 0）
-  转过的图上找纸面：纸边外有明显的深色边（黑边、扫描仪底板）才给框，框住纸面、不切到字；没有黑边、找不到纸边为 `null`；
-- `holes`（M13）：在和 `crop` 同样转过的图上找装订孔：靠近纸边、大小相近、排成一排的圆形深色孔（黑底板透过来的黑孔、灰色的
-  孔影）。每个孔一个框（全尺寸、旋转纠斜之后的整数坐标，比孔大一圈、盖住孔边的阴影）；没找到为 `[]`；
-- `dewarp`（M14）：在按 `settings.rotate`（或这次测出的方向）、`settings.deskew`（`detect` 里也有 `deskew` 时用这次测出的角度；
-  |angle| < 0.3 或测不出当 0）转过的图上测文字行的弯曲。`grid` 是这一页该用的 `settings.dewarp`；测不出（没有成行的横排字：空白页、
-  照片、以表格为主、竖排）或行本来就直（最大位移很小，标准见实现说明）为 `null`。宁可测不出，不把没弯的页拉坏；
-- `crop`、`holes` 在弯曲矫正之后的图上找（`detect` 里有 `dewarp` 时用这次测出的网格，否则用 `settings.dewarp`；这次的 `orient`、`deskew`
-  测出了和 `settings` 不一样的方向、角度而 `settings.dewarp` 有网格的，网格对不上了，同批量的合并按新的图重测一次再用——M14-4a，
-  结果里的 `dewarp` 仍按上面，没要就是 null）；
-- 原图解不了、取不到、太大，错误同预览。连续请求不互相取消。
-
-```ts
-EditDetect = {
-  orient: { rotate: 0 | 90 | 180 | 270 | null } | null   // detect 里没有 'orient' 时为 null（M13）
-  deskew: { angle: number | null } | null          // detect 里没有 'deskew' 时为 null
-  dewarp: { grid: { cols: number, rows: number, dy: number[] } | null } | null
-                                                   // detect 里没有 'dewarp' 时为 null；grid 同 settings.dewarp（M14）
-  crop: { x, y, w, h: number } | null              // 全尺寸、旋转纠斜之后的整数坐标（同 settings.crop，不带 mode）
-  holes: { x, y, w, h: number }[] | null           // detect 里没有 'holes' 时为 null，没找到是 []；坐标同 crop（M13）
-  full_width: number, full_height: number          // 测 crop、holes 用的那张图的全尺寸
-  elapsed_ms: number
-}
-```
-
-**批量的参数** `BatchOps`（只改打开的项，每页原来的其他参数保留；至少开一项，否则 `invalid_settings`）：
-
-```ts
-BatchOps = {
-  rotate?: 90 | 180 | 270              // 在每页原来的角度上再顺时针转（左转 = 270）；原来有裁剪框、擦除框的，框跟着转
-  orient?: true                        // 自动转正（M13）：每页在原图上测方向（同 detect 的 orient），rotate 写成测出的角度，框跟着
-                                       // 转（同上）；测不出 → 这一页的 rotate 不变。不能和 rotate 同时开（invalid_settings）
-  deskew?: true                        // 自动纠斜：每页在转过、没纠斜的图上测。|角度| < 0.3 → 不纠斜（deskew 写 null）；
-                                       // 测不出 → 这一页的 deskew 不变
-  dewarp?: true                        // 弯曲矫正（M14）：每页在转过、纠斜之后的图上测（同 detect 的 dewarp），写成测出的网格；
-                                       // 测不出、行本来就直 → 这一页不矫正（dewarp 写 null）
-  crop?: { mode: 'cut' | 'fill' }      // 自动去黑边：每页在转过、纠斜、弯曲矫正之后的图上测（同 detect）。找不到 → 这一页的 crop 不变
-  holes?: true                         // 去装订孔（M13）：每页在转过、纠斜、弯曲矫正之后的图上找（同 detect 的 holes），找到的写成
-                                       // auto: true 的擦除框，换掉这一页原来 auto 的框，手动的框保留（合起来超过 30 个时多出的
-                                       // auto 框不要）；没找到 → 这一页的 erase 不变
-  spine?: true                               // 每页开书脊阴影（M14）；1 位黑白的原图不写（对它没有效果，不算变化）；M21-3 起在这一页
-                                             // 书脊阴影那一步的输入（转过、纠斜、矫正、去黑边之后）上找不到时也不写（保持原来的）
-  despeckle?: 'small' | 'medium' | 'large'   // 每页的 despeckle 写成这一档（M12-5）
-  whiten?: 'small' | 'medium' | 'large'      // 同上（M12-5）；1 位黑白的原图不写（同 spine）；M21-3 起原来没有 photos 的页同时找一次
-                                             // 照片框（同"图像处理的操作"的"合成"，测不了照常写 whiten、不写 photos）
-  adjust?: { brightness: number, contrast: number }   // 每页的 adjust 写成这个（M13；两项不能都是 0）
-  grayscale?: true                           // 每页开灰度（M13）；原图不是彩色的页不写（不算变化）
-  sharpen?: 'small' | 'medium' | 'large'     // 每页的 sharpen 写成这一档（M14）；1 位黑白的原图不写（同 spine）
-  binarize?: { threshold: number }           // 每页的 binarize 写成这个（0 = 自动，每页自己算阈值）（M12-5）；M21-4 起原来没有
-                                             // photos、不是 1 位黑白的页同时找一次照片框（同 whiten）
-}
-```
-
-每页的合并：取这一页的当前版本（`GET /api/files/{fid}/snapshots`，壳自己发、带会话，同时记来源）→ 原图 = 当前版本的
-`base_snapshot_id`，为空就是当前版本自己 → settings = 当前版本 `edit_ops.settings`（当前版本是 original、rescan、copy 的为空）→
-按上面依次改 rotate（或自动转正）、deskew、dewarp、crop、erase（去装订孔）、spine、despeckle、whiten、adjust、grayscale、sharpen、
-binarize → 和原来的比较（不看 `auto`，擦除框不看先后）一样就跳过（`unchanged`）。这一页原来有 `dewarp`、这次没开 `dewarp`，而
-rotate 或 deskew 的角度变了的，原来的网格对不上了，按新的图重测一次（同开了 `dewarp`）。纠斜的角度或弯曲矫正的网格变了的（M14-4a），
-原来自动测出的框框的是挪动之前的内容：`crop` 是 `auto` 的，这次没开 `crop` 也按新的图重测（同开了 `crop`，方式不变；找不到 → 不变）；
-`erase` 里有 `auto` 的框，这次没开 `holes` 也重测（同开了 `holes`；没找到 → 不变）。手画的框（没有 `auto`）不动。
-
-**批量预览** `imageedit_batch_preview`（面板里"预览前 3 页"）：按上面合并一页、自动测，画出处理前（当前的 settings）、处理后两张预览，
-不保存。连续请求时只保证最后一个（旧的 `superseded`，同预览）；和 `imageedit_preview` 共用缩小图和"最近 4 张"的预览图。
-
-```ts
-BatchPreview = {
-  file_id: string
-  version_no: number                    // 读到的当前版本号
-  changed: boolean                      // false = 处理后参数没变，执行时会跳过
-  settings_before: object               // 当前版本的 settings（没有为 {}）
-  settings_after: object                // 合并、自动测之后的
-  before: EditPreview, after: EditPreview
-  elapsed_ms: number
-}
-```
-
-**执行** `imageedit_batch_start`：
-
-- `projectId` 是当前项目（UUID），`label` 是界面给的说明（文件夹路径，1–200 字，只用来显示），`fileIds` 1–2000 个、不重复、按界面
-  显示的顺序；壳生成 `batch_id`（UUIDv7），记录存客户端数据目录，立即返回，在后台按顺序处理，**同时最多 2 页**；
+- 壳生成 `batch_id`（UUIDv7），记录存客户端数据目录，立即返回，在后台按来源的顺序处理，**同时最多 2 页**；
 - 同一时间只跑一批：有一批在处理或撤销中（不分项目）时 `busy`。上一批暂停着也可以开新的（旧的不再显示，记录保留到被清理）；
-- 每页：合并（同上）→ 自动测 → 从原图生成、编码、封面 → `POST /api/files/{fid}/edit`（`expected_version_no` 是这一页开始时读到的
-  版本号，`edit_ops.batch_id` 是这一批的 id）。和修图窗口的保存互不占用（窗口保存照常，内存按预算排队）；
+- 每页：取当前版本（`GET /api/files/{fid}/snapshots`，壳自己发、带会话，同时记来源；原图 = 当前版本的 `base_snapshot_id`，为空就是
+  当前版本自己）→ 合成、自动测 → 和原来的 settings 比较（不看 `auto`，擦除框不看先后）一样就跳过（`unchanged`）→ 从原图生成、编码、
+  封面 → `POST /api/files/{fid}/edit`（`expected_version_no` 是这一页开始时读到的版本号，`edit_ops.batch_id` 是这一批的 id）。和单页的
+  保存互不占用（单页保存照常，内存按预算排队）；
 - 结果：成功 `done`；跳过 `skipped`，带原因：`unchanged`（参数没有变化）、`changed`（处理期间这一页出了新版本：409 `conflict`）、
   `deleted`（文件已删除：404）、`too_large`、`unsupported`（原图解不了：`unsupported_format`、`unsupported`、`corrupt`）、
   `source_unavailable`（原图取不到）；其余（连不上、server 5xx、其他拒绝）是 `failed`，带 `{code, message}`，可以重试；
 - 暂停：`imageedit_batch_pause` 不再开始新的页，正在处理的做完；401（会话过期、退出登录）、换服务器地址时壳自己暂停
   （`paused_reason` 为 `auth_required`、`server_changed`）；关掉客户端会停，下次启动时这一批是 `paused`（`closed`），没做完的页回到
   `pending`；
-- 继续：`imageedit_batch_resume` 接着做 `pending` 的页，`retryFailed: true` 时 `failed` 的也重做（重新读当前版本、重新合并）。
+- 继续：`imageedit_batch_resume` 接着做 `pending` 的页，`retryFailed: true` 时 `failed` 的也重做（重新读当前版本、重新合成）。
 
 **撤销** `imageedit_batch_undo`：只在这一批没在处理时（`paused`、`finished`、`undo_paused`）；`done` 的页按顺序（同时最多 2 页）
 `POST /api/files/{fid}/restore {snapshot_id: before.snapshot_id, expected_version_no: after.version_no}`：201 → `undo: 'done'`；
@@ -728,12 +638,11 @@ BatchStatus = {
   project_id: string
   server_url: string
   label: string
-  ops: BatchOps
   state: 'running' | 'paused' | 'finished' | 'undoing' | 'undo_paused' | 'undone'
   paused_reason: 'user' | 'closed' | 'auth_required' | 'server_changed' | null
   counts: { total, pending, processing, done, skipped, failed, undo_done, undo_skipped, undo_failed: number }
   created_at: number, finished_at: number | null, undone_at: number | null      // Unix 毫秒
-  pages?: BatchPage[]                   // 按 fileIds 的顺序
+  pages?: BatchPage[]                   // 按开始时 sources 的顺序
 }
 BatchPage = {
   file_id: string
@@ -752,10 +661,9 @@ BatchPage = {
 
 | kind | code | 意思 |
 |---|---|---|
-| `invalid_request` | `invalid_settings` | `ops` 不对、一项都没开 |
 | `invalid_request` | `busy` | 已经有一批在处理或撤销 |
 | `invalid_request` | `not_found` | `batchId` 不在本机记录里（或不是这个服务器的） |
-| `invalid_request` | `invalid_state` | 这一批现在不能这样做（例如处理中撤销、撤销后继续） |
+| `invalid_request` | `invalid_state` | 这一批现在不能这样做（例如处理中撤销、撤销后继续、继续旧版本客户端开的批） |
 
 **实现说明**（M12-4a，客户端；不改上面的约定）：
 
@@ -765,7 +673,7 @@ BatchPage = {
     0.1° 细找、抛物线插值后按 0.1° 取整。测不出：字太少（空白页）、最好的分数不到各角度中位数的 2 倍（照片、没有成行的字），
     或峰顶在 ±15° 的边上（|角度| > 14.75°：真正的峰多半在范围外，歪得超出 ±15°、照片和图案的纹路，M21-2）。有文字检测
     模型时和模型的文字行互相印证（requirements 5.14）：没把握的文字行（至少 3 行）和投影法差 2° 以上时测不出（M21-2）。
-    `imageedit_detect` 给的是测出的原值（含 |angle| < 0.3 的），"< 0.3 不纠"只在批量的合并里做；
+    合成时 |angle| < 0.3 当作已经是正的（写成不纠斜，见"图像处理的操作"的"合成"）；
   - 去黑边：纸面亮度 P（中间一块的 75% 分位）；比 0.75P 暗（或纠斜后补白的角）的算纸外。每行（列）从图边往里先跳过一圈不暗的
     边（扫描软件补的白框、盖板的白边，最宽长边的 2.5%，M21-2），再往里连着的纸外就是这一行的黑边。一条边算"有黑边"要：
     至少 4 成的行（列）上纸外的深色 ≥ 长边的 0.3%（缩小图上约 7 像素，300 dpi 原图约 1 mm）、纸边是陡的（离纸边 3% 以内有比 0.5P
@@ -775,9 +683,6 @@ BatchPage = {
     或黑边连着的像素，留 2 像素；孤立的一个像素是噪点、黑边外面白框里的不算，M21-2）；框边切过和黑边连着的字（压在黑条上的
     页码：伸进纸面 ≥ 长边的 0.3%、横着 ≥ 3 像素、长宽不超过长边的 1/25、至少 5 个比 0.5P 暗的像素）时这条边不裁（M21-2）；没黑边的边
     就是图边，四条边都不裁时为 null。换算到全尺寸时左上取下整、右下取上整。
-- **批量预览**取 snapshots 失败时：404 是 `invalid_request`、code `not_found`；server 的其他拒绝是 `invalid_request`，code、message
-  是 server 的；连不上是 `network`。`settings_after` 是规整后的写法（同 edit_ops 的 settings：`rotate` 总写，没开的项不写）。
-- **ops**：`rotate: 0`、`deskew: false` 和 null 都当没开；`BatchStatus.ops` 是规整后的（没开的项不写）。
 - **记录**：`<数据目录>/imageedit/batches/<batch_id>.json`（一批一个，写临时文件再改名），开始、暂停、继续、撤销、做完、退出时
   立即写，页的变化最多每 0.5 秒写一次；写不了时每 0.5 秒重试，开始一批时第一次就写不了是 `internal`（不开始）。最多留最近
   20 批，开新的一批时删最早的。
@@ -806,7 +711,6 @@ BatchPage = {
 - **failed 的 `error.code`**：server 的错误码原样（如 409 `storage_changed`、426 `client_upgrade_required`、5xx），另有壳的：
   `network`（连不上）、`canceled`（处理超过 3 分钟）、`invalid_settings`（这一页现在的参数这个客户端认不了）、`project_mismatch`
   （这一页不在这一批的项目里）、`source_lost`（见上）、`invalid_response`、`io`、`shell_internal`。
-- **批量预览**的 `settings_before`：当前版本没有参数（原始上传、重扫、复制，或恢复成没修过的那一版）时是 `{}`。
 
 **实现说明**（M13-2a，客户端；不改上面的约定。参数是在合成的公文扫描件上调的，常量在 `imaging/imageedit` 的 `orient.go`、
 `holes.go`、`erase.go`、`adjust.go`，拿到真实扫描件后和 M12 的一起重调）：
@@ -822,8 +726,7 @@ BatchPage = {
     方向上只有字距），"正"的票 ≥ 5 且 ≥ 3 倍（"倒" + "不像横排"）、另一个方向的票合计不超过它的 1/3 → 这个方向；"倒"同理
     → 再加 180°。测不出：空白页、照片、以表格为主、字很少（标点不到 5 个）、竖排（有没有标点都是）、标点居中的字体（苹果的
     黑体）、很小很浅的字。
-  - `imageedit_detect` 里 orient 测出时，`full_width`、`full_height` 是按测出的方向算的（测不出时按 `settings.rotate`）；
-    批量里测出的方向和这一页现在的 `rotate` 一样时 rotate 不变。
+  - 测出的方向和这一页现在的 `rotate` 一样时 rotate 不变（记 `nothing`）。
 - **找装订孔**（`holes`，同去黑边的图上，约 35 ms）：
   - 纸外同去黑边（比纸面暗、和图边或纠斜补白的角连着）；每行、每列的纸边是纸外以内的第一个像素。墨 = 比局部纸色（约 10 mm
     的格子里亮度的 90% 分位、3×3 格取最大）暗 max(14, 7%) 以上的像素，按 8 连通分块。
@@ -947,11 +850,10 @@ BatchPage = {
      哪一条挡的（`dewarpDetail`，测试用）。
   6. 检测用浮点（最小二乘、Cholesky 分解）：arm64 上编译器会把乘加融合成一条指令（FMA），x86 上不会，所以不同 CPU 上临界的页
      可能差一点（测得出、测不出，或网格差 1）；保存时按记下的网格生成（整数），是确定的。
-- **生效和检测的图**：`beforeCrop` 的预览、擦除框、裁剪框都在矫正之后；`imageedit_detect` 的 `crop`、`holes` 在矫正之后的图上找，
-  纸外的起点除了纠斜补白的角还有矫正挪出图补的白（同一套变换转一张全黑的图，变白的就是）。网格的去留只在合并里定：没开
-  `dewarp`、原来有网格而 rotate 或纠斜角度变了的按新的图重测（测不出就去掉），其余情况原来的网格原样留着；`imageedit_detect`
-  同一次里测出新的方向、角度时同样重测再给 `crop`、`holes` 用。合并、检测命令里转过、纠斜、矫正之后的缩小图和图外掩码按
-  （方向, 角度, 网格）留着上一次的（`Preview.Detector`），测纠斜、测弯曲、去黑边、找装订孔不重复转。
+- **生效和检测的图**：`beforeCrop` 的预览、擦除框、裁剪框都在矫正之后；`crop_auto`、`holes` 在矫正之后的图上找，
+  纸外的起点除了纠斜补白的角还有矫正挪出图补的白（同一套变换转一张全黑的图，变白的就是）。网格的去留在合成里定（`imageedit.Resettle`）：
+  没有 `dewarp` 操作、原来有网格而 rotate 或纠斜角度变了的按新的图重测（测不出就去掉），其余情况原来的网格原样留着。合成里转过、纠斜、
+  矫正之后的缩小图和图外掩码按（方向, 角度, 网格）留着上一次的（`Preview.Detector`），测纠斜、测弯曲、去黑边、找装订孔不重复转。
 - **书脊阴影**（`spine.go`，在裁剪之后的图上，预览和保存同一套，尺寸按毫米换算，全是整数）：
   1. 纸面亮度：1.5 mm 的格子，和背景白化的纸色格子同一套（M14-4a 起共用一个函数）：全白（≥ 253）的像素占一半以上的格子不到
      全图一半时不算、过半时算 255，其余格子取不全白的像素亮度的 90% 分位。
@@ -974,9 +876,9 @@ BatchPage = {
      颜色不变）。M21-3 以前的做法：每段平滑（段间 3 段的中位数，格间 3 格的平均，每一页——两页摊开的每一半——两头的格子不平均）；带里每格的系数 =
      这一段旁边纸面（同上的参考窗口的中位数；两页摊开的两半各用自己那边的）/ 这一段的纸面亮度，1–4 倍（256 的定点数），带外 1；每个像素的系数在格子中心之间、段中心之间线性插值（图边上在最外的
      格子中心外按直线延长），各通道乘同一个系数（超过 255 的取 255）。找不到时原样返回，输出逐像素和没开一样。1 位黑白的原图不做。
-  5. 合成时的"没找到"（M21-3，能力 `imageops4`）：`imageops` 的合成里记下了 `spine` 时，在预览的缩小图上按最后的参数生成到这一步的
-     输入（同 `Render`：转、纠斜、矫正、擦除、裁剪）用同一个找法（1–3）找一次，找不到记 `nothing`、不写进参数；批量（`BatchOps.spine`、
-     `imageops_batch_start` 里的 `spine`）每页一样。保存时在全尺寸上照旧再找，挨着门槛的页预览、保存可能不一样。
+  5. 合成时的"没找到"（M21-3）：`imageops` 的合成里记下了 `spine` 时，在预览的缩小图上按最后的参数生成到这一步的
+     输入（同 `Render`：转、纠斜、矫正、擦除、裁剪）用同一个找法（1–3）找一次，找不到记 `nothing`、不写进参数；批量
+     （`imageops_batch_start` 里的 `spine`）每页一样。保存时在全尺寸上照旧再找，挨着门槛的页预览、保存可能不一样。
 - **内存**：生成时每一步只同时留两张图（上一步的做完就不再引用，转正后的原图也是），几何一段按 2P 估，开不开弯曲矫正一样
   （M14-4a；原来转正后的图整个生成期间都留着，开了弯曲矫正按 3P 估，批量一律按开着估）。A3 600 dpi 彩色（7000 × 9900）纠斜 +
   弯曲矫正 + 书脊阴影，做弯曲矫正时活着的数据 595 MB → 397 MB。书脊阴影在自己的副本上提亮（上一步的图不能改时复制一份，2P）。
@@ -1004,7 +906,7 @@ BatchPage = {
 requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不再给一整组 settings，只给**一串操作**（用户在这张图上依次点的动作），
 壳把它们叠到这一页当前的参数上、自动的自己测、仍然从原图生成。单页预览、单页保存、批量用**同一份合成代码**（`imaging/imageops`）。
 来源除了项目里的页，还可以是用户选的本机图片；结果除了存成原位置的新版本，还可以当新文件传到一个文件夹、或写到本机文件夹。
-`imageedit` 的命令都留着（旧界面用的），新界面只用到其中的 `imageedit_batch_status / pause / resume / undo` 和两个事件。
+`imageedit` 的命令里界面还用 `imageedit_preview`（修图窗口）、`imageedit_batch_status / pause / resume / undo` 和两个事件。
 
 | 命令 | 参数 | 结果 |
 |---|---|---|
@@ -1012,11 +914,11 @@ requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不
 | `imageops_take_drop` | 无 | `LocalPick`（M17-10）：取走拖进图像处理页的文件、文件夹，登记成这一组本机图片；没有时 `cancelled: true` |
 | `imageops_local_clear` | 无 | `null` |
 | `imageops_preview` | `{source: Source, ops: Op[], fresh?: boolean}` | `OpsPreview` |
-| `imageops_save` | `{fileId, expectedVersionNo, ops}` | `EditSaveOutcome`（同 `imageedit_save`，另带 `changed: boolean`） |
+| `imageops_save` | `{fileId, expectedVersionNo, ops}` | `EditSaveOutcome`（见"修图"的"保存"），另带 `changed: boolean` |
 | `imageops_pick_output_dir` | 无 | `{cancelled: boolean, dir_token: string \| null, path: string \| null}` |
 | `imageops_batch_start` | `{projectId, label, sources: BatchSource[], ops, current: number \| null, dest: Dest}` | `BatchStatus` |
-| `imageops_models` | 无 | `{available: boolean, reason: string \| null}`（能力 `imageops2`，M18-4b）：修图用的模型（推理库、方向和文字检测模型）在这台电脑上能不能用。第一次调用时等模型加载完（第一次启动要把推理库解到数据目录，可能要一两秒），之后马上返回。`available: false` 时 `reason` 是给人看的原因（不带路径）；这时自动类的检测用规则法，文字增强用不了 |
-| `imageops_seals` | 无 | `{available: boolean, reason: string \| null}`（能力 `imageops3`，M19-6）：现在能不能找印章（印章增强要服务端的检测接口找章框）。只管服务端这一头，**每次调用都现问**已配置的服务器（不在整个运行期记死），见下面"找印章" |
+| `imageops_models` | 无 | `{available: boolean, reason: string \| null}`（M18-4b）：修图用的模型（推理库、方向和文字检测模型）在这台电脑上能不能用。第一次调用时等模型加载完（第一次启动要把推理库解到数据目录，可能要一两秒），之后马上返回。`available: false` 时 `reason` 是给人看的原因（不带路径）；这时自动类的检测用规则法，文字增强用不了 |
+| `imageops_seals` | 无 | `{available: boolean, reason: string \| null}`（M19-6）：现在能不能找印章（印章增强要服务端的检测接口找章框）。只管服务端这一头，**每次调用都现问**已配置的服务器（不在整个运行期记死），见下面"找印章" |
 
 ```ts
 Source      = { fileId: string } | { localId: string }
@@ -1059,9 +961,9 @@ Op =
   | { type: 'holes' }                                   // 去装订孔
   | { type: 'erase', boxes: { x, y, w, h: number }[] }  // 擦除框                                          【手动】
   | { type: 'despeckle' | 'whiten' | 'seal' | 'text_enhance' | 'sharpen', level: 'small' | 'medium' | 'large' }
-                                                        // seal：印章增强（M18-4a），text_enhance：文字增强（M18-4b）；这两个要能力 imageops2
+                                                        // seal：印章增强（M18-4a），text_enhance：文字增强（M18-4b）
   | { type: 'despeckle' | 'text_enhance' | 'sharpen', level: 'small' | 'medium' | 'large', boxes: Box[] }
-                                                        // 框选（M22-3，能力 imageops6）：只处理框里的，1–30 个框            【手动】
+                                                        // 框选（M22-3）：只处理框里的，1–30 个框                           【手动】
   | { type: 'grayscale' }
   | { type: 'binarize', threshold: number }             // 0 = 自动，1–255
   | { type: 'adjust', brightness: number, contrast: number }     // 在原来的值上再加
@@ -1077,22 +979,23 @@ Box = { x, y, w, h: number }
 **合成**（一页）：起点是这一页当前版本的 `edit_ops.settings`（没有就是空；本机图片总是空），原图是当前版本的 `base_snapshot_id`
 （为空就是它自己；本机图片就是那个文件）。依次叠每个操作，结果是一组普通的 settings（写法、校验、固定的生效顺序都同 `imageedit`）：
 
-- `rotate`、`orient`：同 `BatchOps.rotate` / `orient`（转角叠加或写成测出的角度，已有的裁剪框、擦除框跟着转；网格重测）；
-- `deskew`：测出的角度写进 `deskew`；|角度| < 0.3 → `deskew` 写成 null（同 `BatchOps.deskew`；原来就没有纠斜的记 `nothing`，原来有的记
+- `rotate`：在原来的角度上再转（右转 90、左转 270）；`orient`：在原图（只按文件里的方向转正）上测文字的方向，rotate 写成测出的角度
+  （测不出 → 不变）。已有的裁剪框、擦除框都跟着转，网格重测；
+- `deskew`：在转过、没纠斜的图上测，测出的角度写进 `deskew`；|角度| < 0.3 → `deskew` 写成 null（原来就没有纠斜的记 `nothing`，原来有的记
   `applied`）；测不出 → 不变；`deskew_by`：原来的角度（没有当 0）加上它，限制在 −15～15；
 - `crop_auto`、`crop`：换算到 settings 的坐标系（已有 `cut` 的裁剪框时加上它的左上角），再和已有的框**取交集**（`mode` 用这次的）；
   手画的 `crop` 交集为空是 `invalid_ops`；`crop_auto` 测出的框和已有的框没有交集时这个操作记 `nothing`、裁剪不变（自动的操作不让整页失败）；
 - `erase`、`holes`：换算坐标后加进 `erase`（`holes` 的带 `auto: true`，换掉原来 auto 的）。合起来最多 30 个：手画的 `erase` 多了是
-  `invalid_ops`；`holes` 多出的 auto 框不要（同批量的合并）；
+  `invalid_ops`；`holes` 多出的 auto 框不要；
 - `dewarp`：重测网格（**有这个操作时，合成的最后按最终的方向、角度再测一次**（M17-7）：后面的操作转到测不出的方向网格会被清掉，
-  再转回来要找得回来；最后测不出时这个操作记 `nothing`、不矫正）；`spine`：置为开（M21-3 起合成的最后再看找不找得到，见下面"书脊阴影"）；`grayscale`：只对彩色的原图置为开，灰度、1 位黑白的原图是 `not_applicable`（同 `BatchOps.grayscale`）；
+  再转回来要找得回来；最后测不出时这个操作记 `nothing`、不矫正）；`spine`：置为开（M21-3 起合成的最后再看找不找得到，见下面"书脊阴影"）；`grayscale`：只对彩色的原图置为开，灰度、1 位黑白的原图是 `not_applicable`；
 - `despeckle`、`whiten`、`seal`、`text_enhance`、`sharpen`：原来的档和这次的档取大的；`seal` 只对彩色的原图，灰度、1 位黑白的原图是
   `not_applicable`、不写（批量里同样）；`text_enhance` 对 1 位黑白的原图是 `not_applicable`、不写（模型用不了时照样写，生成时报
   `model_unavailable`）；`binarize`：写成这次的；
 - `adjust`：两项各自相加，限制在 −100～100；
 - **章框 `seals`**（M19-3）：叠完之后，记下了（`applied`）`seal` 或 `text_enhance`、参数里还没有 `seals`（起点没带）、原图是彩色时，在
   预览的缩小图按最后的 `rotate` 转正（没纠斜）的图上找一次印章，框换回原图转正后的全尺寸坐标、按分数留前 20 个：
-  - 壳没有印章检测器 → 不找、不写 `seals`（照 M18 按颜色）。没有能力 `imageops3` 的客户端都是这样；
+  - 壳没有印章检测器 → 不找、不写 `seals`（照 M18 按颜色）；
   - 测不了（本机图片、没登录、服务端没有这个能力、连不上……，见下面"找印章"）→ `seal` 记 `unavailable`、带 `reason`，不写进参数（`seal`
     保持起点的档）；`text_enhance` 照 M18 做（印章色都不加深）、不写 `seals`，不报错；
   - 找到了 → 写进 `seals`；
@@ -1100,12 +1003,12 @@ Box = { x, y, w, h: number }
   - 起点已经有 `seals` 时不再找；那是 `[]` 时 `seal` 同样记 `nothing`、不写进参数；
   - 以前存的印章增强（M18 的版本，参数里有 `seal`、没有 `seals`）：这次没记下 `seal`、`text_enhance` 时不找，重放照旧按颜色，存下的结果
     不变；这次又记下了其中一个时会找、写进 `seals`，之后那一档印章增强也只在框里（`[]` 时不加深）；
-- **书脊阴影**（M21-3，能力 `imageops4`）：记下了（`applied`）`spine` 时，合成的最后在预览的缩小图上、按最后的参数生成到书脊阴影这一步的输入
+- **书脊阴影**（M21-3）：记下了（`applied`）`spine` 时，合成的最后在预览的缩小图上、按最后的参数生成到书脊阴影这一步的输入
   （旋转、纠斜、弯曲矫正、擦除、裁剪之后，同生成时）找一次书脊阴影（同生成时的找法）：找到了 → 照旧 `applied`、置为开；找不到 → 这些 `spine`
   操作记 `nothing`（界面提示"这一页没找到书脊阴影"）、不写进参数（`spine` 保持起点的值）。起点已经开着、这次又点了的同样找：找不到同样记
   `nothing`，参数里照旧开着（保持起点的值，存过的结果不变）；找得到记 `applied`（参数没变，界面按"已经是这样了"处理）。1 位黑白的原图照旧
   `not_applicable`、不找。保存时在全尺寸上重新找，挨着门槛的页预览和保存可能不一样（M21-3a 的遗留，没变）；
-- **照片框 `photos`**（M21-3，能力 `imageops4`）：叠完之后，记下了（`applied`）`whiten` 或 `binarize`（M21-4）、参数里还没有 `photos`（起点没带）、
+- **照片框 `photos`**（M21-3）：叠完之后，记下了（`applied`）`whiten` 或 `binarize`（M21-4）、参数里还没有 `photos`（起点没带）、
   原图不是 1 位黑白时，
   在找章的同一张图（预览的缩小图按最后的 `rotate` 转正、没纠斜）上找一次照片，框换回原图转正后的全尺寸坐标、按分数留前 4 个（M22-3 起 10 个）：
   - 找到了 → 写进 `photos`；测了、没有照片 → 写 `photos: []`；
@@ -1113,11 +1016,11 @@ Box = { x, y, w, h: number }
     二值化照常做，结果仍是 `applied`、不带 `reason`、不报错，不写 `photos`；
   - 起点已经有 `photos`（框或 `[]`）时不再找；起点开着背景白化或二值化、这次两样都没点时不找（重放照旧，已经存下的结果不变）；
   - 同时要找章（见上一条）时**一起找**：一个请求 `what=seals,photos`，服务端只跑一次版面模型；
-- **局部处理**（M22-3，能力 `imageops6`）：带 `boxes` 的 `despeckle`、`text_enhance`、`sharpen`、`adjust`，和 `photo_boxes`、`seal_boxes`，见下面"局部处理"；
-- 纠斜角度、弯曲网格变了之后原来 `auto` 的裁剪框、装订孔框重测（同批量的合并，M14-4a）；1 位黑白的原图不写 `whiten`、`spine`、`sharpen`、`text_enhance`，灰度、1 位黑白的原图不写 `grayscale`、`seal`。
+- **局部处理**（M22-3）：带 `boxes` 的 `despeckle`、`text_enhance`、`sharpen`、`adjust`，和 `photo_boxes`、`seal_boxes`，见下面"局部处理"；
+- 纠斜角度、弯曲网格变了之后原来 `auto` 的裁剪框、装订孔框重测（M14-4a）；1 位黑白的原图不写 `whiten`、`spine`、`sharpen`、`text_enhance`，灰度、1 位黑白的原图不写 `grayscale`、`seal`。
 - 同一个来源、同样的前几个操作，自动测的结果要稳定：壳缓存检测结果（按来源 + 测之前的几何参数），界面每次都发完整的 `ops`，不自己记测出来的值。
 
-**找印章**（能力 `imageops3`，M19-6；requirements 5.12、5.14，`docs/design-models-ocr.md` 5.6）：只靠颜色分不开印章和红头、红笔字，印章在哪由
+**找印章**（M19-6；requirements 5.12、5.14，`docs/design-models-ocr.md` 5.6）：只靠颜色分不开印章和红头、红笔字，印章在哪由
 服务端的检测接口（`POST /api/imaging/detect`，`what=seals`；requirements 5.14"服务端图像接口"）找，结果记进参数的 `seals`，以后重新生成不再
 连服务端。客户端的预览、生成仍在本机算。
 
@@ -1146,7 +1049,7 @@ Box = { x, y, w, h: number }
 - **以前存的印章增强**（M18，参数里有 `seal`、没有 `seals`）重放照旧按颜色，已经存下的结果不变（见上面"合成"）。
 - `imageops_models` 只管本机的模型（文字增强等），和找印章无关。
 
-**找照片**（能力 `imageops4`，M21-3；requirements 5.12、5.14）：背景白化按约 3 mm 的格子估纸色，照片里的灰被当成纸、照片被拉白；二值化按阈值把
+**找照片**（M21-3；requirements 5.12、5.14）：背景白化按约 3 mm 的格子估纸色，照片里的灰被当成纸、照片被拉白；二值化按阈值把
 照片切成大块的黑白（M21-4 起框里用误差扩散的点）。照片在哪由服务端的
 检测接口找（`what=photos`，同一个版面模型），结果记进参数的 `photos`，以后重新生成不再连服务端。做法同"找印章"（同一个检测器、同一份能力查询的
 回答、同一个缓存），差别：
@@ -1159,7 +1062,7 @@ Box = { x, y, w, h: number }
 - 缓存同章框（来源 + 送去的图的转角，只记测成了的，有照片、没有照片都记）；本机图片不连服务端，一律测不了；
 - 界面不用改：没有按钮、不置灰（找不到照片和照片保护都在壳里）。
 
-**局部处理**（能力 `imageops6`，M22-3；requirements 5.12"局部处理"）：文字增强、去噪点、锐化、亮度对比度可以只处理框里的（框选）；去底色、
+**局部处理**（M22-3；requirements 5.12"局部处理"）：文字增强、去噪点、锐化、亮度对比度可以只处理框里的（框选）；去底色、
 黑白不框选，要保住的地方用照片框；印章增强只加深章框里的。照片框、章框可以手画、删。
 
 - **框选的框** `settings.areas`（写法见上面 settings）：
@@ -1206,15 +1109,15 @@ OpsPreview = {
   settings_before: object, settings_after: object
   results: { status: 'applied' | 'nothing' | 'not_applicable' | 'unavailable', value: number | null, reason?: string }[]
                                     // 和 ops 一一对应。nothing：自动的没测出东西（已经是正的、没有黑边、没有装订孔、没有成行的字、
-                                    // 印章增强没找到章；M21-3（能力 imageops4）起去书脊阴影没找到书脊阴影）；
+                                    // 印章增强没找到章、去书脊阴影没找到书脊阴影）；
                                     // orient、deskew 的 nothing 按 value 分：不为 null 是测出来了、和现在一样（已经是正的），null 是测不出；
                                     // not_applicable：对这张图没有意义（1 位黑白的去底色、灰度图的印章增强等）；
                                     // unavailable（M19-3）：要的检测这张图测不了（找不了印章时的 seal，见"找印章"），这一步跳过、不写进
-                                    // 参数，只有它带 reason（给人看的原因）；M19-6（能力 imageops3）起的客户端才给出；
+                                    // 参数，只有它带 reason（给人看的原因）；
                                     // value：测出的角度（orient、deskew）、阈值（binarize：手动是设的，自动是整页一个阈值的等价值，
                                     // M21-4 起实际按局部定），其余 null
   preview: EditPreview
-  boxes: PreviewBoxes             // M22-3（能力 imageops6）：settings_after 里的框在图上哪里；更早的客户端没有这个字段
+  boxes: PreviewBoxes             // M22-3：settings_after 里的框在图上哪里
   elapsed_ms: number
 }
 PreviewBoxes = {
@@ -1232,7 +1135,7 @@ PreviewBox = {
 ```
 
 **保存一页** `imageops_save`：合成（重读当前版本；版本号不是 `expectedVersionNo` 时不合成，返回 `error` 409 `conflict` 的样子，同 server 的）
-→ 同 `imageedit_save`，edit_ops 另带处理记录 `steps`（见下）。`changed: false` 时什么都不传，`result`、`error` 都是 null（`edit_ops` 照样是
+→ 保存（见"修图"的"保存"），edit_ops 带处理记录 `steps`（见下）。`changed: false` 时什么都不传，`result`、`error` 都是 null（`edit_ops` 照样是
 合成出来的那份）。进度事件同 `imageedit:progress`。
 
 **处理记录**（M22-1，requirements 5.12"处理记录和版本对比"）：存成 edit 新版本时（`imageops_save`、批量的 `inplace`）edit_ops 里写
@@ -1240,13 +1143,13 @@ PreviewBox = {
 `nothing`、`not_applicable`、`unavailable`，不带原因和值）；`undetected: true` 只在 orient、deskew 的 `nothing` 且没有测出值（`value` 为 null，
 测不出）时写（M22-5），以前存的没有。同一种操作合成一项（位置按第一次、结果按最后一次）；这一页跳过的【手动】操作
 （批量里不是 `current` 的页）不记；没有一项时不写。不带坐标：位置从这一版和它的上一版（`parent_snapshot_id`）的 settings 比出来。
-`folder`、`local` 的去向不写（新文件的 v1 是 original，没有 edit_ops）；旧的 `imageedit_save`、`imageedit_batch_start` 不写。
+`folder`、`local` 的去向不写（新文件的 v1 是 original，没有 edit_ops）；以前的 `imageedit_save`、`imageedit_batch_start`（M24-6 删了）存的版本没有。
 读 edit_ops 的一方只认自己要的键（settings、batch_id），多出 `steps` 照常。
 
 **批量** `imageops_batch_start`：`sources` 1–2000 个；`current` 是 `sources` 里的下标——**带【手动】的操作只对它生效**，其他页跳过这些操作
-（`current` 为 null 时所有页都跳过）。同一时间只跑一批（和 `imageedit_batch_start` 共用一个执行器、同一个 `busy`），同时最多 2 页。
+（`current` 为 null 时所有页都跳过）。同一时间只跑一批（`busy`），同时最多 2 页（见"修图"的"批量处理"）。
 
-- `inplace`：同 `imageedit_batch_start` 的做法（合成换成上面的），记录存盘、能继续、能撤销；
+- `inplace`：每页一个 edit 新版本（见"修图"的"批量处理"的"执行"），记录存盘、能继续、能撤销；
 - `folder`：每页合成 → 生成、编码、封面 → 走上传的接口传进 `folderId`（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
   server 说内容重复（项目里别处已有）→ `skipped`（`duplicate`）；同名同内容已经在这个文件夹里（`already_uploaded`：上一次其实传上去了，
   或重新跑了一遍）→ `done`，`output.file_id` 接口给了就带、拿不到为 null；连不上、5xx 自动重试最多 2 次；其他拒绝（409 `folder_archived`、文件名不合规等）→ `failed`，带 server 的 code、message。
@@ -1264,12 +1167,12 @@ PreviewBox = {
 
 ```ts
 BatchStatus += { dest: {type:'inplace'} | {type:'folder', folder_id} | {type:'local', path},   // 结果里是 snake_case（参数的 Dest 是 camelCase）
-                 op_list: Op[] | null }   // 用 imageops 开的批 ops 为 {}、op_list 不为 null
+                 op_list: Op[] | null }   // imageops_batch_start 开的批不为 null；以前的 imageedit_batch_start 开的旧批为 null
 BatchPage   += { local_id: string | null,          // file_id 在本机来源时为 ''
                  name: string | null,
                  output: { file_id: string | null, path: string | null } | null,   // folder：新文件的 id；local：写出的路径
                  unavailable: { type: string, reason: string }[] | null }
-                                                   // M19-6（能力 imageops3）：这一页上测不了、跳过的操作（现在只有 seal，见"找印章"），
+                                                   // M19-6：这一页上测不了、跳过的操作（现在只有 seal，见"找印章"），
                                                    // 每种操作一项；只在 done、skipped 的页上有，没有为 null（旧记录、旧客户端也是 null）
 // reason 另有 'duplicate'
 ```
@@ -1297,12 +1200,11 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   - 检测结果的缓存：按来源（项目里的页是 文件 id + 原图快照 id，本机图片是 `local_id`）+ 检测种类 + 测之前的方向、角度、网格记，
     留最近 64 个来源的，单页预览、保存、批量共用。检测本身是确定的（同一张缩小图、同样的参数结果一样），缓存只是不重测。找印章
     （M19-6）、找照片（M21-3）同样按来源（原图）+ 转角记，测成了的（有、没有）一直记着，`unavailable` 记 30 秒（见下面"找印章"的实现说明）。
-    BatchOps 的批量（`imageedit_batch_preview`、`imageedit_batch_start`）也经过它（M21-3 审查：批量预览时找到的照片框，执行时直接用）。
 - **预览、保存**：`imageops_preview` 读到的一页的当前版本留 10 秒（同一个 fileId 连续预览不每次都发 `GET snapshots`；最多留 64 页的）：
-  `imageops_save`、`imageedit_save` 传完（含 409）、批量处理或撤销完这一页、换服务器、退出登录时作废，原图不在来源记录里了也重读；
+  `imageops_save` 传完（含 409）、批量处理或撤销完这一页、换服务器、退出登录时作废，原图不在来源记录里了也重读；
   `imageops_save` 保存前总是重读，`imageops_preview` 带 `fresh: true` 时也重读（读到的记回去，接着的预览用它）。所以别人在这 10 秒里
   改了这一页，预览里的 `version_no` 可能还是旧的，保存时会得到 conflict。缩小图和 `imageedit_preview` 共用（最近两张）；
-  本机图片不连 server（没配置服务器地址也能预览）。`imageops_save` 和 `imageedit_save` 共用"同时只做一个"（`busy`）；版本号对不上、
+  本机图片不连 server（没配置服务器地址也能预览）。`imageops_save` 同时只做一个（`busy`）；版本号对不上、
   没有变化时结果里 `format`、`sha256` 等是空的，`cover.status` 是 `not_generated`，`edit_ops` 是 `{}`（没有变化时是合成后的）。
 - **本机图片**：
   - 选文件夹时只列直接放在里面的普通文件，隐藏、系统、临时文件（`.` 开头、`~$` 开头、`.tmp`、Thumbs.db、desktop.ini）和符号链接
@@ -1317,7 +1219,8 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
 - **批量**：
   - 参数：`dest.type` 是 `local` 时 `projectId` 可以是 null，其余要是项目 id；`name` 1–255 字，`inplace` 时可以不给；来源重复是
     `invalid_request`；`local` 以外的去向要求配置了服务器地址（`not_configured`）；
-  - `imageedit_batch_start` 开的批 `dest` 是 `{type: 'inplace'}`、`op_list: null`；
+  - 旧版本客户端用 `imageedit_batch_start`（M24-6 删了）开的批，记录还在本机时 `dest` 是 `{type: 'inplace'}`、`op_list: null`：查得到、
+    能撤销（只用各页处理前后的版本），继续是 `invalid_state`；
   - "换了用户"的判断：登录成功（`POST /api/auth/login` 2xx）而响应里的用户 id 和上一次登录的不一样；同一个用户会话过期后重新登录不算
     （暂停着的 `folder` 批可以继续）。退出登录不论结果都算；
   - 每页先按 `Prelim`（这一页现在的参数加上不用看图的几项，按彩色写上）定输出格式和内存预算，解码后在缩小图上 `Compose`；
@@ -1344,7 +1247,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   "推理库加载不了（要 macOS 14 以上 / 可能缺 VC++ 2015–2022 运行库）""推理库初始化失败"），模型加载失败是"修图用的模型加载不了
   （详情见客户端日志）"，都不带路径；加载失败的结果一直留着（同一次运行里不重试）。devshell 里同样能用。
 - **shell 侧**：系统对话框经 `Shell.pickLocal`、`Shell.pickOutputDir`（`--smoke` 时不弹，当作取消）；退出登录（`POST /api/auth/logout`）、
-  换了用户、换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test ./internal/shell/ -run IntegrationImageOps -v`。
+  换了用户、换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test -tags integration ./internal/shell/ -run IntegrationImageOps -v`。
 
 **实现说明**（M19-6"找印章"，客户端；不改上面的约定）：
 
@@ -1400,10 +1303,9 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
 - 实测（Apple M 系列，A4 300 dpi 彩色 2480×3508，整页去噪点、去底色、文字增强、锐化、亮度对比度、纠斜 1.5°，文字行已在缓存里）：不带框
   生成约 120 ms、预览约 58 ms；再加 4 种 7 个框约 175 ms、83 ms；4 种 6 个整页大小的框约 245 ms、118 ms。
 
-### 版本对比（能力 `imageops5`，M22-2）
+### 版本对比（能力 `imageops`，M22-2）
 
 requirements 5.12"处理记录和版本对比"：每版做了哪几步、在图上哪里，两版怎么对齐，差异在哪里。三个命令都只读、不改版本。
-没有 `imageops5` 的客户端：界面照旧只有并排和同位切换，不显示几步、位置、差异。
 
 | 命令 | 参数 | 结果 |
 |---|---|---|
@@ -1647,12 +1549,14 @@ StepRef = { version_no: number, type: string }
 
 - **server 和客户端**：server 的接口只增不改，兼容旧一版客户端；页面离不开的变化（例如 `api_fetch` 的约定变了、界面要用新接口而旧客户端嵌入的界面不会用）靠 server 的 `MIN_CLIENT_VERSION` 强制升级（低于它的客户端整页提示升级，自动更新在 M8）；
 - **界面和客户端**：客户端嵌入哪个版本的 web 由 `client/WEB_VERSION` 定，打包时就配好。界面仍按能力判断本机功能：用到新命令前先看 `capabilities`，没有就隐藏或提示升级客户端；万一发出去了，客户端回 `unsupported`，界面照常提示，不报错；
-- **客户端**不删、不改已有命令的参数和结果的意思；加字段可以（界面忽略不认识的字段）；
+- **客户端**不删、不改已有命令的参数和结果的意思；加字段可以（界面忽略不认识的字段）。例外（用户 2026-12-09，M24-6）：界面从来不调的
+  `imageedit_detect`、`imageedit_batch_preview`、`imageedit_batch_start`、`imageedit_save` 删了，能力 `imageops2`～`imageops6` 并进 `imageops`
+  （界面嵌在客户端里、一起发版，不会有调它们的界面）；
 - **settings 加键**：旧客户端不认识的键报 `invalid_settings`，读不了带这个键的版本（打不开这一页的修图、批量里这一页失败）。`seals`（M19-3，
-  能力 `imageops3` 起认）、`photos`（M21-3，能力 `imageops4` 起认）、`areas` 和多于 4 个的 `photos`（M22-3，能力 `imageops6` 起认）都是这样：M19-6 及以前的客户端读不了带 `photos` 的版本，M18 的客户端读不了
+  M19-6 起的客户端认）、`photos`（M21-3 起认）、`areas` 和多于 4 个的 `photos`（M22-3 起认）都是这样：M19-6 及以前的客户端读不了带 `photos` 的版本，M18 的客户端读不了
   带 `seals` 的版本（M19-3 当时没写，这里补上）。所以带新键的版本发出去时，server 的 `MIN_CLIENT_VERSION` 要提到认它的客户端版本（`photos`：
-  带 `imageops4` 的那一版），旧客户端整页提示升级；
-- **加功能**：新命令归进已有的一项能力（这项能力的含义没变时），或者加一项新能力；同时更新这份文档；
+  M21-3 的那一版），旧客户端整页提示升级；
+- **加功能**：新命令归进已有的一项能力，是新的一类本机功能时才加一项（不按版本分档）；同时更新这份文档；
 - 客户端的版本号在 `client/VERSION`，嵌入的界面的版本在 `client/WEB_VERSION`（来自 `web/package.json`），各自独立，设置页的"关于"里都显示。
 
 ## 信任边界
@@ -1676,7 +1580,7 @@ StepRef = { version_no: number, type: string }
 | `tray` | 读托盘状态 | |
 | `settings` | 读数据、日志、图片缓存三个目录的路径和大小；用系统的文件管理器打开其中一个 | 只认 `data`、`logs`、`cache` 三个名字，路径由壳算，页面给不了路径 |
 | `imageedit` | 按参数修一张图、预览，把修好的图作为新版本传到已配置的服务器；批量修、撤销一批（恢复到批量之前的版本） | 只认来源记录里的原图；上传的是壳自己生成的图，页面给不了本机文件和图片内容；批量只接受 file id，壳自己取当前版本；server 照常查权限和版本号 |
-| `imageops` | 同 `imageedit`，另外：读用户选的本机图片、把处理结果当新文件传到已配置服务器的某个文件夹、把处理结果写到用户选的本机文件夹；找印章、照片时（`imageops3`、`imageops4`）把项目里那一页的预览缩小图带会话传给已配置服务器的检测接口 | 本机图片和输出文件夹只能由用户在系统对话框里选，页面只拿到不透明的编号（和用来显示的文件名、路径）；写本机不覆盖已有文件；本机图片不传给服务器找印章、照片 |
+| `imageops` | 同 `imageedit`，另外：读用户选的本机图片、把处理结果当新文件传到已配置服务器的某个文件夹、把处理结果写到用户选的本机文件夹；找印章、照片时把项目里那一页的预览缩小图带会话传给已配置服务器的检测接口 | 本机图片和输出文件夹只能由用户在系统对话框里选，页面只拿到不透明的编号（和用来显示的文件名、路径）；写本机不覆盖已有文件；本机图片不传给服务器找印章、照片 |
 | `smoke` | 自检用的命令 | 只在 `--smoke` 进程里登记，正常启动时调了是 `unsupported` |
 
 **会把本机路径告诉页面的**（都是为了显示）：`shell_info.data_dir`、`local_dirs` 的三个 `path`（设置页）；`cache_stats.dir`，缓存不可用时 `cache_stats.error` 也可能带路径（设置页的"本机图片缓存"）；`hotfolder_pick_dir` 的结果、`hotfolder_status.config.watch_dir`、`upload_recent` 的 `local_path`、`pick_and_enqueue_upload` 的 `skipped[].path`、`pick_and_rescan` 的 `local_name`（扫描上传页、上传结果）；`upload_status`、热文件夹的 `error` 和上传失败的 `error_message` 可能带用户选的目录；`imageops_pick_output_dir` 的 `path`、`BatchStatus.dest.path`、`BatchPage.output.path`（图像处理写到本机，M17）。imageops 的错误 message、缩略图的错误体不带本机路径（原因只写日志）。`internal` 错误不带：原始错误只写进客户端日志。

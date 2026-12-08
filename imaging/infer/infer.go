@@ -61,6 +61,9 @@ func (e *Error) Error() string {
 
 func (e *Error) Unwrap() error { return e.Err }
 
+// ErrNotEmbedded：这个系统（GOOS/GOARCH）没有嵌入推理库（[Open] 的 [*Error] 包着它，用 errors.Is 判断；测试据此跳过要模型的用例）。
+var ErrNotEmbedded = errors.New("没有嵌入推理库")
+
 // Open 把嵌入的推理库解到 dir 下（已有且校验值对就直接用）并加载。一个进程只做一次：之后的调用（不管 dir）返回第一次的结果。
 // 失败时是 [*Error]。
 func Open(dir string) (*Runtime, error) {
@@ -70,7 +73,7 @@ func Open(dir string) (*Runtime, error) {
 
 func open(dir string) (*Runtime, error) {
 	if libGz == nil {
-		return nil, &Error{Reason: fmt.Sprintf("没有这个系统（%s/%s）的推理库", runtime.GOOS, runtime.GOARCH)}
+		return nil, &Error{Reason: fmt.Sprintf("没有这个系统（%s/%s）的推理库", runtime.GOOS, runtime.GOARCH), Err: ErrNotEmbedded}
 	}
 	path, err := extract(dir)
 	if err != nil {

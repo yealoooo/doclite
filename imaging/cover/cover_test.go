@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"doclite/imaging/imagehdr"
+	"doclite/imaging/imgdecode"
 )
 
 func decode(t *testing.T, data []byte) image.Image {
@@ -20,19 +21,21 @@ func decode(t *testing.T, data []byte) image.Image {
 	return img
 }
 
-// TestEncodeSize：长边缩到 400、短边按比例；原图更小时不放大；文件头不带方向，以 FF D9 结尾。
+// TestEncodeSize：长边缩到 400（或给的长边）、短边按比例；原图更小时不放大；文件头不带方向，以 FF D9 结尾。
 func TestEncodeSize(t *testing.T) {
-	for _, c := range []struct{ w, h, cw, ch int }{
-		{2480, 3508, 283, 400},
-		{3508, 2480, 400, 283},
-		{300, 120, 300, 120},
-		{5000, 3, 400, 1},
+	for _, c := range []struct{ w, h, long, cw, ch int }{
+		{2480, 3508, LongEdge, 283, 400},
+		{3508, 2480, LongEdge, 400, 283},
+		{300, 120, LongEdge, 300, 120},
+		{5000, 3, LongEdge, 400, 1},
+		{2480, 3508, 360, 255, 360},
+		{300, 120, 360, 300, 120},
 	} {
 		img := image.NewGray(image.Rect(0, 0, c.w, c.h))
 		for i := range img.Pix {
 			img.Pix[i] = byte(i)
 		}
-		data, err := Encode(img, 1)
+		data, err := EncodeLongEdge(img, 1, c.long)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -96,5 +99,31 @@ func TestEncodeOrientation(t *testing.T) {
 	luma := func(x, y int) uint8 { return color.GrayModel.Convert(out.At(x, y)).(color.Gray).Y }
 	if luma(90, 20) > 60 || luma(10, 20) < 200 || luma(50, 250) < 200 {
 		t.Errorf("右上 %d、左上 %d、下面 %d：黑块应在右上角，其余铺白", luma(90, 20), luma(10, 20), luma(50, 250))
+	}
+}
+
+// 修图引擎交给封面的彩色图是不复制的 imgdecode.RGB：同样的像素生成的封面和 RGBA 的逐字节一样。
+func TestEncodeRGBSameAsRGBA(t *testing.T) {
+	const w, h = 1300, 950
+	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
+	rgb := &imgdecode.RGB{Pix: make([]byte, 3*w*h), Stride: 3 * w, Rect: rgba.Rect}
+	for y := range h {
+		for x := range w {
+			c := color.RGBA{R: byte(x), G: byte(y * 3), B: byte(x ^ y), A: 255}
+			rgba.SetRGBA(x, y, c)
+			i := rgb.PixOffset(x, y)
+			rgb.Pix[i], rgb.Pix[i+1], rgb.Pix[i+2] = c.R, c.G, c.B
+		}
+	}
+	want, err := Encode(rgba, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := Encode(rgb, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Error("从 RGB 生成的封面和从 RGBA 生成的不一样")
 	}
 }

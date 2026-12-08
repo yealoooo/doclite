@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
-
-	"doclite/imaging/imagehdr"
 )
 
 // blurBox 是测试用的模糊（3×3 平均做两遍，约 σ 1.15 像素），模拟扫描的模糊。
@@ -226,43 +224,13 @@ func TestSharpenNarrow(t *testing.T) {
 	}
 }
 
-// sharpen 参数：settings、批量 ops 接受三档，Same 比较它，WithCleanup 写进去。
-func TestSharpenSettings(t *testing.T) {
-	st, err := ParseSettings([]byte(`{"rotate":0,"sharpen":"medium"}`))
-	if err != nil || st.Sharpen == nil || *st.Sharpen != "medium" {
-		t.Fatalf("%+v %v", st, err)
+// 锐化的档算在 Same 里、写进 edit_ops（解析、校验见 TestParseSettings）。
+func TestSharpenSame(t *testing.T) {
+	st := Settings{Sharpen: level("small")}
+	if Same(st, Settings{}) || !Same(st, st.Clone()) || Same(st, Settings{Sharpen: level("large")}) {
+		t.Fatal("Same 应当比锐化的档")
 	}
-	if _, err := ParseSettings([]byte(`{"sharpen":"huge"}`)); err == nil {
-		t.Fatal("不认识的档应该报错")
-	}
-	ops, err := ParseOps([]byte(`{"sharpen":"small"}`))
-	if err != nil || ops.Sharpen == nil || *ops.Sharpen != "small" {
-		t.Fatalf("%+v %v", ops, err)
-	}
-	merged := WithCleanup(Settings{}, ops, imagehdr.ColorColor)
-	if merged.Sharpen == nil || *merged.Sharpen != "small" || Same(merged, Settings{}) || !Same(merged, merged.clone()) {
-		t.Fatalf("合并后 %+v", merged)
-	}
-	ops2, _ := EditOps(merged, "")
-	if !bytes.Contains(ops2, []byte(`"sharpen":"small"`)) {
-		t.Fatalf("edit_ops 里没有 sharpen：%s", ops2)
-	}
-
-	// 1 位黑白的原图：锐化、背景白化、书脊阴影（和灰度）对它没有效果，批量不写，参数没变化（跳过）；去噪点、亮度对比度、
-	// 二值化照写。原来就有的不动。
-	all := Ops{Spine: true, Whiten: level("large"), Sharpen: level("large"), Grayscale: true}
-	cur := Settings{Rotate: 90, Whiten: level("small")}
-	if got := Merge(cur, all, 1000, 600, imagehdr.ColorBW, &fakeDetector{}); !Same(got, cur) || *got.Whiten != "small" ||
-		got.Sharpen != nil || got.Spine || got.Grayscale {
-		t.Fatalf("1 位黑白的原图合并后 %+v", got)
-	}
-	if got := Merge(cur, all, 1000, 600, imagehdr.ColorGray, &fakeDetector{}); *got.Whiten != "large" ||
-		*got.Sharpen != "large" || !got.Spine || got.Grayscale {
-		t.Fatalf("灰度原图合并后 %+v", got)
-	}
-	eff := Ops{Despeckle: level("small"), Adjust: &Adjust{Contrast: 20}, Binarize: &Binarize{}, Sharpen: level("small")}
-	if got := Merge(Settings{}, eff, 1000, 600, imagehdr.ColorBW, &fakeDetector{}); got.Despeckle == nil || got.Adjust == nil ||
-		got.Binarize == nil || got.Sharpen != nil {
-		t.Fatalf("1 位黑白的原图：有效果的几项要写 %+v", got)
+	if ops, _ := EditOps(st, nil, ""); !bytes.Contains(ops, []byte(`"sharpen":"small"`)) {
+		t.Fatalf("edit_ops 里没有 sharpen：%s", ops)
 	}
 }

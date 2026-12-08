@@ -109,8 +109,9 @@ type Shell struct {
 	// quitting：正在退出（托盘的"退出"、Cmd+Q、自检结束），这时关窗不再缩到托盘。
 	quitting atomic.Bool
 
-	mu       sync.Mutex
+	// commands 是桥命令（建壳时登记完，之后只读）。
 	commands map[string]command
+	mu       sync.Mutex
 	// 托盘显示的会话状态（由代理的响应推断）。
 	authRequired    bool
 	upgradeRequired bool

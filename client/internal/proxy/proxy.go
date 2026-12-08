@@ -157,11 +157,10 @@ func (p *Proxy) Fetch(ctx context.Context, req *Request) (*Response, error) {
 	resp, err := p.fetchClient.Do(hr)
 	if err != nil {
 		p.afterResponse(server, req, nil)
-		if ctx.Err() != nil {
-			return nil, Network("请求已取消")
+		if ctx.Err() == nil {
+			p.log.Warn("请求失败", "method", req.Method, "path", req.Path, "err", err)
 		}
-		p.log.Warn("请求失败", "method", req.Method, "path", req.Path, "err", err)
-		return nil, Network(DescribeNetError(err))
+		return nil, Network(DescribeRequestError(ctx, err))
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBody+1))
@@ -245,7 +244,7 @@ func (p *Proxy) Stream(ctx context.Context, req *Request, emit func(StreamEvent)
 	return nil
 }
 
-// DescribeNetError 把连不上的原因写成给人看的一句话（会话代理、上传队列共用）。
+// DescribeNetError 把连不上的原因写成给人看的一句话（会话代理、壳自己发的请求、版面检测共用；不看 ctx 的见 [DescribeRequestError]）。
 func DescribeNetError(err error) string {
 	var ne net.Error
 	if errors.As(err, &ne) && ne.Timeout() {

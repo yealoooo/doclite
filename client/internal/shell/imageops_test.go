@@ -97,7 +97,7 @@ func TestImageOpsLocal(t *testing.T) {
 		pv.Results[3].Value == nil || pv.Preview.ColorMode != "bw" {
 		t.Fatalf("预览：%+v，预览图 %+v", pv, pv.Preview)
 	}
-	// 局部处理（M22-3，能力 imageops6）：右转之后框选的亮度对比度、手画的照片框（本机图片找不了照片：当作没有框）；结果的 boxes 在
+	// 局部处理（M22-3）：右转之后框选的亮度对比度、手画的照片框（本机图片找不了照片：当作没有框）；结果的 boxes 在
 	// 这张预览对应的全尺寸输出上，就是画的地方。
 	res, err = invoke("imageops_preview", `{"source":{"localId":"`+rgb.LocalID+`"},"ops":[{"type":"rotate","by":90},
 		{"type":"adjust","brightness":-20,"contrast":0,"boxes":[{"x":10,"y":20,"w":300,"h":200}]},

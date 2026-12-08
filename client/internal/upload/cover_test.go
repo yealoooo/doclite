@@ -4,14 +4,13 @@ import (
 	"bytes"
 	"context"
 	"image"
-	"image/color"
 	"image/jpeg"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"doclite/imaging/cover"
 	"doclite/imaging/imagehdr"
-	"doclite/imaging/imgdecode"
 	"doclite/imaging/membudget"
 )
 
@@ -19,17 +18,17 @@ import (
 const samplesDir = "../../testdata/samples"
 
 // checkCover 按 server 的校验规则核对封面（server/internal/file/cover.go 的 ValidateCover）：JPEG、以 FF D9 结尾、
-// 不带方向、≤ 256 KiB、尺寸等于 CoverSize（长边 400 不放大，短边按比例四舍五入）。返回解码后的封面。
+// 不带方向、≤ 256 KiB、尺寸等于 cover.Size（长边 400 不放大，短边按比例四舍五入）。返回解码后的封面。
 func checkCover(t *testing.T, data []byte, w, h int) image.Image {
 	t.Helper()
-	if len(data) > MaxCoverBytes || len(data) < 2 || data[len(data)-2] != 0xFF || data[len(data)-1] != 0xD9 {
+	if len(data) > cover.MaxBytes || len(data) < 2 || data[len(data)-2] != 0xFF || data[len(data)-1] != 0xD9 {
 		t.Fatalf("封面不是完整的 JPEG 或太大（%d 字节）", len(data))
 	}
 	info, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
 	if err != nil || info.Format != imagehdr.JPEG || info.Orientation != 1 {
 		t.Fatalf("封面的文件头不对：%+v %v", info, err)
 	}
-	cw, ch := CoverSize(w, h)
+	cw, ch := cover.Size(w, h)
 	if info.Width != cw || info.Height != ch {
 		t.Fatalf("封面 %d×%d，应为 %d×%d（原图转正后 %d×%d）", info.Width, info.Height, cw, ch, w, h)
 	}
@@ -58,7 +57,7 @@ func boxLuma(img image.Image, b image.Rectangle, fx, fy float64) int {
 	return sum / n
 }
 
-// 封面尺寸：长边 400、不放大、短边按比例；方向 6 的 JPEG 转正后是竖的；透明铺白；JPEG 压缩的 TIFF 也有封面（颜色的
+// 本机图片的封面（解码、内存预算在这里，缩小、编码在 imaging/cover）：长边 400、不放大、短边按比例；方向 6 的 JPEG 转正后是竖的；透明铺白；JPEG 压缩的 TIFF 也有封面（颜色的
 // 比较见 imgdecode 的 consumers_test.go）；BMP、GIF、WebP 也有封面；多页 TIFF、多帧 GIF、动画 WebP 不带封面。转正、铺白
 // 和切块是同一套代码（tiles 的 TestOrientation）。
 func TestCoverSamples(t *testing.T) {
@@ -111,31 +110,5 @@ func TestCoverSamples(t *testing.T) {
 				t.Errorf("方向不对：左上角亮度 %d，右下角 %d", tl, br)
 			}
 		})
-	}
-}
-
-// 修图引擎交给封面的彩色图是不复制的 imgdecode.RGB（M21，原来是 RGBA）：同样的像素生成的封面逐字节一样。
-func TestEncodeCoverRGB(t *testing.T) {
-	const w, h = 1300, 950
-	rgba := image.NewRGBA(image.Rect(0, 0, w, h))
-	rgb := &imgdecode.RGB{Pix: make([]byte, 3*w*h), Stride: 3 * w, Rect: rgba.Rect}
-	for y := range h {
-		for x := range w {
-			c := color.RGBA{R: byte(x), G: byte(y * 3), B: byte(x ^ y), A: 255}
-			rgba.SetRGBA(x, y, c)
-			i := rgb.PixOffset(x, y)
-			rgb.Pix[i], rgb.Pix[i+1], rgb.Pix[i+2] = c.R, c.G, c.B
-		}
-	}
-	want, err := EncodeCover(rgba, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got, err := EncodeCover(rgb, 1)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, want) {
-		t.Error("从 RGB 生成的封面和从 RGBA 生成的不一样")
 	}
 }

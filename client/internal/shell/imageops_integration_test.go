@@ -1,11 +1,12 @@
+//go:build integration
+
 package shell
 
-// 连真 server 跑一遍 imageops 的批量（设置 DOCLITE_IT_SERVER 才跑，例如 http://127.0.0.1:29081）：
+// 连真 server 跑一遍 imageops 的批量（只在 -tags integration、设置 DOCLITE_IT_SERVER 时跑，例如 http://127.0.0.1:29081）：
 //
-//	DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test ./internal/shell/ -run IntegrationImageOps -v
+//	DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test -tags integration ./internal/shell/ -run IntegrationImageOps -v
 //
-// 账号默认 demo_scanner / demo123456（DOCLITE_IT_USERNAME、DOCLITE_IT_PASSWORD），项目默认第一个能进的（DOCLITE_IT_PROJECT
-// 指定项目编码）。在项目根下建一个"M17-2 集成 <时间>"文件夹，做完删掉（软删除）。图是现画的，每次运行内容不同（不会和以前
+// 账号、项目见 internal/ittest。在项目根下建一个"M17-2 集成 <时间>"文件夹，做完删掉（软删除）。图是现画的，每次运行内容不同（不会和以前
 // 传过的判为重复）。四步：本机 3 张 → 传进一个文件夹（再跑一遍不再传，传到别的文件夹被查重跳过）；本机 3 张 → 写到本机（再跑一遍出现"(1)"）；
 // 项目里 3 页 → 原位置（出 edit 版本，能撤销）；项目里 3 页 → 另一个文件夹（出现新文件，原页不动）。
 
@@ -29,6 +30,7 @@ import (
 
 	"doclite/client/internal/imagebatch"
 	"doclite/client/internal/imagecache"
+	"doclite/client/internal/ittest"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
 )
@@ -60,10 +62,7 @@ func itPage(seed int64) []byte {
 }
 
 func TestIntegrationImageOps(t *testing.T) {
-	server := os.Getenv("DOCLITE_IT_SERVER")
-	if server == "" {
-		t.Skip("没有设置 DOCLITE_IT_SERVER（连真 server 的集成测试）")
-	}
+	server := ittest.Server(t)
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), server), log)
 	s := &Shell{cfg: Config{DataDir: t.TempDir()}, log: log, proxy: sess, commands: map[string]command{}}
@@ -82,49 +81,10 @@ func TestIntegrationImageOps(t *testing.T) {
 
 	fetch := func(method, path string, body, out any) int {
 		t.Helper()
-		req := &proxy.Request{Method: method, Path: path, Headers: map[string]string{"accept": "application/json"}}
-		if body != nil {
-			raw, _ := json.Marshal(body)
-			text := string(raw)
-			req.Body = &text
-			req.Headers["content-type"] = "application/json"
-		}
-		resp, err := sess.Fetch(ctx, req)
-		if err != nil {
-			t.Fatalf("%s %s：%v", method, path, err)
-		}
-		if out != nil && resp.Status < 300 {
-			if err := json.Unmarshal([]byte(resp.Body), out); err != nil {
-				t.Fatalf("%s %s 的响应：%v", method, path, err)
-			}
-		}
-		return resp.Status
+		return ittest.Fetch(t, sess, method, path, body, out)
 	}
-	user, pass := os.Getenv("DOCLITE_IT_USERNAME"), os.Getenv("DOCLITE_IT_PASSWORD")
-	if user == "" {
-		user, pass = "demo_scanner", "demo123456"
-	}
-	if st := fetch(http.MethodPost, proxy.LoginPath, map[string]string{"username": user, "password": pass}, nil); st != 200 {
-		t.Fatalf("登录失败：HTTP %d", st)
-	}
-	type project struct {
-		ID           string `json:"id"`
-		ProjectCode  string `json:"project_code"`
-		Status       string `json:"status"`
-		RootFolderID string `json:"root_folder_id"`
-	}
-	var projects []project
-	fetch(http.MethodGet, "/api/projects", nil, &projects)
-	idx := slices.IndexFunc(projects, func(p project) bool {
-		if code := os.Getenv("DOCLITE_IT_PROJECT"); code != "" {
-			return p.ProjectCode == code
-		}
-		return p.Status == "active"
-	})
-	if idx < 0 {
-		t.Fatal("这个账号没有能进的项目")
-	}
-	proj := projects[idx]
+	ittest.Login(t, sess)
+	proj := ittest.FindProject(t, sess)
 	stamp := time.Now().Format("0102-150405.000")
 	mkdir := func(parent, name string) string {
 		t.Helper()

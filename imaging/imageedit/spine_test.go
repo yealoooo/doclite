@@ -27,10 +27,10 @@ func shadedPage(m func(x, y int) float64) *Raster {
 	return r
 }
 
-// 书脊阴影（M21-3，真实件上的几种情况）：贴着纸的短边（竖版页的上下页边）的暗带不当书脊；贴边、比纸面暗到一半以下的黑边不提亮
+// 书脊阴影在真实件上的几种情况：贴着纸的短边（竖版页的上下页边）的暗带不当书脊；贴边、比纸面暗到一半以下的黑边不提亮
 // （阴影从黑边后面开始）；两页摊开、只在下面一段的折缝找得到、提亮到旁边纸面，上面没有阴影的地方一个像素都不动；只在中间一段、
 // 不连着上下边的暗块不算；深的阴影提亮后纸面的颗粒不放大，红的笔画还是红的。
-func TestSpineM21(t *testing.T) {
+func TestSpineOnRealScanCases(t *testing.T) {
 	const mm = 300 / 25.4
 	shade := func(d, depth, width float64) float64 { return 1 - depth*math.Exp(-d/width) }
 

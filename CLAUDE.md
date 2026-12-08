@@ -94,7 +94,7 @@ imaging/                Go 模块 doclite/imaging，共用的纯库（M19-1；se
   membudget/              内存预算（调用方建，传给要用的地方）
   imageedit/              修图引擎：参数、按固定顺序生成、编码、自动检测；Env 是运行环境（模型、印章检测器、日志、内存预算、像素上限）
   imageops/               操作列表的解析和合成（Parse、Compose、Prelim）；按操作列表从原图生成（Job，M19-5，服务端处理接口用）
-  cover/                  生成封面（长边 400 的 JPEG，规则同客户端的；M20-2，服务端的处理流程用，客户端暂时还用自己的）
+  cover/                  生成封面（长边 400 的 JPEG；服务端的处理流程、客户端的上传和修图都用它，客户端的本机缩略图用可配的长边）
   infer/                  推理层（purego 调 ONNX Runtime；lib/ 是嵌入的推理库：macOS arm64、Windows x64、Linux x64）
   docmodel/               修图用的模型（方向、文字检测）和前后处理（models/ 是嵌入的模型文件）
   layout/                 服务端的版面模型（找印章，M19-2）：从调用方给的路径加载（不嵌入），只有 server 引用

@@ -23,9 +23,7 @@ type Bridge struct {
 // 失败时返回 *proxy.Error，页面收到的是 `{kind, message}`。这个客户端没有的命令（页面比客户端新）返回
 // `unsupported`，页面据此提示升级客户端。
 func (b *Bridge) Invoke(ctx context.Context, cmd string, args json.RawMessage) (any, error) {
-	b.s.mu.Lock()
-	fn, ok := b.s.commands[cmd]
-	b.s.mu.Unlock()
+	fn, ok := b.s.commands[cmd] // 启动时登记完，之后只读，不用锁
 	if !ok {
 		return nil, &proxy.Error{Kind: proxy.KindUnsupported, Message: "这个版本的客户端没有命令 " + cmd + "，请升级客户端"}
 	}
@@ -59,8 +57,12 @@ var jsonNull = json.RawMessage("null")
 // command 是一个命令的实现。
 type command func(ctx context.Context, args json.RawMessage) (any, error)
 
-// handle 登记一个命令（参数解成 A）。以后的任务（M6-2 上传队列、M6-3 缓存）在自己的文件里调用它登记命令。
+// handle 登记一个命令（参数解成 A）。各功能在自己的文件里调用它登记命令；都在页面能调用之前（建壳时）登记完。同一个名字
+// 登记两次是写错了：panic。
 func handle[A any](s *Shell, name string, fn func(ctx context.Context, args A) (any, error)) {
+	if _, dup := s.commands[name]; dup {
+		panic("桥命令重复登记：" + name)
+	}
 	s.commands[name] = func(ctx context.Context, raw json.RawMessage) (any, error) {
 		var a A
 		if err := json.Unmarshal(raw, &a); err != nil {
@@ -74,11 +76,10 @@ func handle[A any](s *Shell, name string, fn func(ctx context.Context, args A) (
 type noArgs struct{}
 
 // capabilities 是这个客户端的能力（shell_info 的 capabilities），页面按它决定显示哪些本机功能。每一项对应哪些命令、
-// 事件、地址见 client/BRIDGE.md；加命令时要么归进已有的一项，要么加一项新的（页面没看到这一项就隐藏或提示升级）。imageops4（M21-3）
-// 没有新命令：认 settings.photos（照片框），书脊阴影找不到时结果是 nothing。imageops5（M22-2）是版本对比的三个命令。imageops6（M22-3）
-// 没有新命令：局部处理（settings.areas、10 个照片框，框选的四种操作和 photo_boxes、seal_boxes，预览结果的 boxes）。
+// 事件、地址见 client/BRIDGE.md。界面嵌在客户端里、跟客户端一起发版（M7-6），所以能力只分大类、不分档（原来的 imageops2…6 在
+// 2026-12-09 并进 imageops）；加命令时归进已有的一项，或者是新的一类本机功能时加一项。
 var capabilities = []string{"api", "server", "pages", "external", "tray", "upload", "rescan", "images", "settings",
-	"imageedit", "imageops", "imageops2", "imageops3", "imageops4", "imageops5", "imageops6"}
+	"imageedit", "imageops"}
 
 func (s *Shell) registerCommands() {
 	s.commands = map[string]command{}

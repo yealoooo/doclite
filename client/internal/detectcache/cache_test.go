@@ -301,6 +301,8 @@ func (s *slowLayout) DetectLayout(deg int, want imageedit.LayoutWant) imageedit.
 // 问服务端时（M21-3 审查）：不占着这个来源的锁——同一来源别的检测照常做；同时要同一样的等这一次的结果，不再问一次。
 func TestCacheLayoutInFlight(t *testing.T) {
 	c := NewCache(4)
+	joined := make(chan struct{}, 1)
+	c.onWait = func() { joined <- struct{}{} }
 	s := &slowLayout{fakeDetector: fakeDetector{skew: 1.5}, started: make(chan struct{}, 1), release: make(chan struct{})}
 	both := imageedit.LayoutWant{Seals: true, Photos: true}
 	results := make(chan imageedit.LayoutResult, 2)
@@ -317,7 +319,7 @@ func TestCacheLayoutInFlight(t *testing.T) {
 		t.Fatal("问服务端时同一来源的别的检测被挡住了")
 	}
 	go func() { results <- c.Detector("p", s).DetectLayout(0, imageedit.LayoutWant{Photos: true}) }()
-	time.Sleep(50 * time.Millisecond) // 让它排上正在做的那一次
+	<-joined // 它排上了正在做的那一次
 	close(s.release)
 	r1, r2 := <-results, <-results
 	if s.layouts.Load() != 1 {

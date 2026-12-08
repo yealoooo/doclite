@@ -142,12 +142,12 @@ type OpsPreview struct {
 	SettingsAfter  imageedit.Settings `json:"settings_after"`
 	Results        []imageops.Result  `json:"results"`
 	Preview        *EditPreview       `json:"preview"`
-	// Boxes 是 settings_after 里的照片框、章框、局部处理的框在这张预览对应的全尺寸输出上的位置（M22-3，能力 imageops6）。
+	// Boxes 是 settings_after 里的照片框、章框、局部处理的框在这张预览对应的全尺寸输出上的位置（M22-3）。
 	Boxes     imageops.PreviewBoxes `json:"boxes"`
 	ElapsedMS int64                 `json:"elapsed_ms"`
 }
 
-// OpsSaveOutcome 是 imageops_save 的结果：同 imageedit_save，另带 changed（false 时什么都没传，result、error 都是 null）。
+// OpsSaveOutcome 是 imageops_save 的结果：保存的结果（EditSaveOutcome），另带 changed（false 时什么都没传，result、error 都是 null）。
 type OpsSaveOutcome struct {
 	EditSaveOutcome
 	Changed bool `json:"changed"`
@@ -279,7 +279,7 @@ func (s *Shell) registerImageOpsCommands() {
 			return nil, editErr(proxy.KindInvalidRequest, "busy", "正在保存另一页，请等它保存完")
 		}
 		defer s.edit.saving.Store(false)
-		// 不跟页面的调用一起取消（同 imageedit_save）。
+		// 不跟页面的调用一起取消（同重扫件）：生成、上传都做完，页面重载了也不丢。
 		out, err := s.opsSave(fid, a.ExpectedVersionNo, ops)
 		if err != nil {
 			s.log.Info("修图没有保存", "file_id", fid, "reason", err)
@@ -288,7 +288,7 @@ func (s *Shell) registerImageOpsCommands() {
 		return out, nil
 	})
 
-	// M18-4b（能力 imageops2）：修图用的模型能不能用（第一次等它加载完）。
+	// M18-4b：修图用的模型能不能用（第一次等它加载完）。
 	handle(s, "imageops_models", func(context.Context, noArgs) (any, error) {
 		ok, reason := s.modelsAvailable()
 		res := map[string]any{"available": ok, "reason": nil}
@@ -298,7 +298,7 @@ func (s *Shell) registerImageOpsCommands() {
 		return res, nil
 	})
 
-	// M19-6（能力 imageops3）：现在能不能找印章（现问服务端的能力查询；BRIDGE.md"找印章"）。
+	// M19-6：现在能不能找印章（现问服务端的能力查询；BRIDGE.md"找印章"）。
 	handle(s, "imageops_seals", func(ctx context.Context, _ noArgs) (any, error) {
 		res := map[string]any{"available": false, "reason": layoutdetect.ReasonNoDetector}
 		if s.layout != nil {
@@ -311,7 +311,7 @@ func (s *Shell) registerImageOpsCommands() {
 		return res, nil
 	})
 
-	// M22-2（能力 imageops5）：版本对比（versions.go）。
+	// M22-2：版本对比（versions.go）。
 	s.registerVersionCommands()
 
 	handle(s, "imageops_pick_output_dir", func(context.Context, noArgs) (any, error) {
@@ -772,7 +772,7 @@ func (s *Shell) opsPreview(ctx context.Context, src opsSource, rawOps json.RawMe
 	return res, nil
 }
 
-// opsSave 是 imageops_save：重读当前版本 → 合成 → 同 imageedit_save。版本号不是 expected 时不合成，结果里的 error 是 409
+// opsSave 是 imageops_save：重读当前版本 → 合成 → 保存（[Shell.editSave]）。版本号不是 expected 时不合成，结果里的 error 是 409
 // conflict 的样子（同 server 的）；参数没有变化时什么都不传。
 func (s *Shell) opsSave(fid string, expected int64, ops []imageops.Op) (*OpsSaveOutcome, error) {
 	started := time.Now()
@@ -798,13 +798,13 @@ func (s *Shell) opsSave(fid string, expected int64, ops []imageops.Op) (*OpsSave
 	}
 	steps := imageops.Steps(ops, results) // 处理记录（M22-1）
 	if imageedit.Same(pg.before, st) {
-		if raw, err := imageedit.EditOpsSteps(st, steps, ""); err == nil {
+		if raw, err := imageedit.EditOps(st, steps, ""); err == nil {
 			out.EditOps = raw
 		}
 		out.ElapsedMS = time.Since(started).Milliseconds()
 		return out, nil
 	}
-	saved, err := s.editSave(s.proxy.Server(), fid, pg.base, expected, st, steps, "")
+	saved, err := s.editSave(s.proxy.Server(), fid, pg.base, expected, st, steps)
 	if err != nil {
 		return nil, err
 	}

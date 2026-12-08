@@ -1,14 +1,10 @@
 package imageedit
 
 import (
-	"encoding/json"
-	"errors"
 	"math"
 	"math/rand"
 	"slices"
 	"testing"
-
-	"doclite/imaging/imagehdr"
 )
 
 // textPage 画一页"文字"：w×h 的纸（亮度 245）上一行行小黑块（像字，大小、笔画随机），左上角在 (ox, oy)，画在 canvas 上。
@@ -274,9 +270,8 @@ func (f *fakeDetector) DetectCrop(deg int, angle float64, dw *Dewarp) *Crop {
 	return &c
 }
 
-// 每页的合并：转（框跟着转，同 web 的 rotateCrop）、自动纠斜（< 0.3° 不纠、测不出不变）、自动去黑边（找不到不变）、
-// 去噪点、背景白化、二值化按 ops 写进去，只改打开的项；比较时不看 auto。
-func TestMerge(t *testing.T) {
+// 再转：框跟着转（同 web 的 rotateCrop），转四次回到原样、不改原来的；比较时不看 auto、0° 和不纠斜一样。
+func TestRotateSettingsAndSame(t *testing.T) {
 	// 原图 1000×600（转正后）。原来转了 90°（1000 宽变 600 宽）：W×H = 600×1000，框 (10, 20, 100, 200)。
 	cur := Settings{Rotate: 90, Deskew: &Deskew{Angle: 2}, Crop: &Crop{X: 10, Y: 20, W: 100, H: 200, Mode: CropFill}}
 	for _, tc := range []struct {
@@ -304,90 +299,11 @@ func TestMerge(t *testing.T) {
 		t.Fatalf("转四次 90° 应回到原样（且不改原来的）：%+v", back)
 	}
 
-	// 只开自动纠斜：测出 0.2° → 不纠斜；测出 −3.4° → 记成具体数值、auto；测不出 → 不变。框不动。
-	f := &fakeDetector{angle: 0.2, angleOK: true}
-	got := Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f)
-	if got.Deskew != nil || *got.Crop != *cur.Crop || got.Rotate != 90 {
-		t.Fatalf("0.2° 应不纠斜：%+v", got)
-	}
-	f = &fakeDetector{angle: -3.4, angleOK: true}
-	got = Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f)
-	if got.Deskew == nil || got.Deskew.Angle != -3.4 || !got.Deskew.Auto || len(f.calls) != 1 {
-		t.Fatalf("−3.4° 应纠斜：%+v %v", got, f.calls)
-	}
-	got = Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{})
-	if !Same(got, cur) {
-		t.Fatalf("测不出应不变：%+v", got)
-	}
-
-	// 转 + 自动纠斜 + 去黑边：去黑边在转过、纠斜之后的图上测（用这次测出的角度），框记成具体数值。
-	f = &fakeDetector{angle: 1.5, angleOK: true, box: &Crop{X: 5, Y: 6, W: 500, H: 900}}
-	got = Merge(cur, Ops{Rotate: 270, Deskew: true, Crop: &OpsCrop{Mode: CropCut}}, 1000, 600, imagehdr.ColorColor, f)
-	if got.Rotate != 0 || got.Deskew.Angle != 1.5 || f.cropDeg != 0 || f.cropTilt != 1.5 ||
-		*got.Crop != (Crop{X: 5, Y: 6, W: 500, H: 900, Mode: CropCut, Auto: true}) {
-		t.Fatalf("转、纠斜、去黑边：%+v %+v", got, f)
-	}
-	// 去黑边找不到：框不变（跟着转过的）。
-	got = Merge(cur, Ops{Rotate: 180, Crop: &OpsCrop{Mode: CropCut}}, 1000, 600, imagehdr.ColorColor, &fakeDetector{})
-	if *got.Crop != (Crop{X: 490, Y: 780, W: 100, H: 200, Mode: CropFill}) {
-		t.Fatalf("找不到黑边时框应不变：%+v", *got.Crop)
-	}
-
 	// 比较不看 auto；0° 和不纠斜一样。
 	a := Settings{Deskew: &Deskew{Angle: 0}, Crop: &Crop{X: 1, Y: 2, W: 3, H: 4, Mode: CropCut, Auto: true}}
 	b := Settings{Crop: &Crop{X: 1, Y: 2, W: 3, H: 4, Mode: CropCut}}
 	if !Same(a, b) || Same(a, Settings{}) || Same(b, Settings{Rotate: 90, Crop: b.Crop}) {
 		t.Fatal("Same 不对")
-	}
-
-	// 清理三项：按 ops 写进去（覆盖原来的档位），其他项不动；初始参数（WithCleanup）和合并的结果这三项一样。
-	withClean := cur
-	withClean.Whiten = level("small")
-	ops := Ops{Despeckle: level("medium"), Whiten: level("large"), Binarize: &Binarize{Threshold: 0}}
-	got = Merge(withClean, ops, 1000, 600, imagehdr.ColorColor, &fakeDetector{})
-	if *got.Despeckle != "medium" || *got.Whiten != "large" || got.Binarize == nil || got.Binarize.Threshold != 0 ||
-		*got.Crop != *cur.Crop || got.Rotate != 90 || *withClean.Whiten != "small" || Same(got, withClean) {
-		t.Fatalf("清理三项的合并：%+v", got)
-	}
-	if init := WithCleanup(withClean, ops, imagehdr.ColorColor); !Same(init, got) {
-		t.Fatalf("初始参数应和合并的结果一样：%+v", init)
-	}
-	if !Same(Merge(got, ops, 1000, 600, imagehdr.ColorColor, &fakeDetector{}), got) {
-		t.Fatal("已经是这几项的页应不变（跳过）")
-	}
-
-	// BatchOps 的写法。
-	ops, err := ParseOps(json.RawMessage(`{"rotate":270,"deskew":true,"crop":{"mode":"fill"},"despeckle":null}`))
-	if err != nil || ops.Rotate != 270 || !ops.Deskew || ops.Crop.Mode != CropFill || ops.Despeckle != nil {
-		t.Fatalf("ParseOps：%+v %v", ops, err)
-	}
-	ops, err = ParseOps(json.RawMessage(`{"despeckle":"small","whiten":"medium","binarize":{"threshold":128}}`))
-	if err != nil || *ops.Despeckle != "small" || *ops.Whiten != "medium" || ops.Binarize.Threshold != 128 {
-		t.Fatalf("ParseOps 清理三项：%+v %v", ops, err)
-	}
-	if raw, _ := json.Marshal(ops); string(raw) != `{"despeckle":"small","whiten":"medium","binarize":{"threshold":128}}` {
-		t.Fatalf("Ops 的 JSON：%s", raw)
-	}
-	if raw, _ := json.Marshal(Ops{Deskew: true}); string(raw) != `{"deskew":true}` {
-		t.Fatalf("Ops 的 JSON：%s", raw)
-	}
-	for raw, code := range map[string]string{
-		`{}`:                      CodeInvalidSettings,
-		`{"deskew":false}`:        CodeInvalidSettings,
-		`{"rotate":45}`:           CodeInvalidSettings,
-		`{"crop":{"mode":"x"}}`:   CodeInvalidSettings,
-		`{"deskew":true,"x":1}`:   CodeInvalidSettings,
-		`[]`:                      CodeInvalidSettings,
-		`{"whiten":"huge"}`:       CodeInvalidSettings,
-		`{"binarize":{"t":0}}`:    CodeInvalidSettings,
-		`{"despeckle":null}`:      CodeInvalidSettings,
-		`{"deskew":true} {"a":1}`: CodeInvalidSettings,
-	} {
-		_, err := ParseOps(json.RawMessage(raw))
-		var e *Error
-		if !errors.As(err, &e) || e.Code != code {
-			t.Errorf("%s：%v，应为 %s", raw, err, code)
-		}
 	}
 }
 

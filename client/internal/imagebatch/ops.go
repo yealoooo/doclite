@@ -1,8 +1,7 @@
 package imagebatch
 
-// M17：用操作列表开的批（BRIDGE.md"图像处理的操作（能力 imageops）"）：来源可以是本机图片，去向可以是原位置（同
-// imageedit_batch_start，只是每页的参数由 imageops.Compose 合成）、当新文件传到一个文件夹、写到本机文件夹。后两种不存盘、
-// 不能撤销。
+// M17：用操作列表开的批（BRIDGE.md"图像处理的操作（能力 imageops）"）：来源可以是本机图片，去向可以是原位置（每页一个 edit
+// 新版本）、当新文件传到一个文件夹、写到本机文件夹。后两种不存盘、不能撤销。
 
 import (
 	"context"
@@ -44,8 +43,7 @@ type OpsStart struct {
 	Dest    Dest
 }
 
-// StartOps 开始一批（imageops_batch_start）：核对参数、在后台按顺序处理，立即返回。和 [Executor.Start] 共用一个执行器
-// （同一时间只跑一批）。
+// StartOps 开始一批（imageops_batch_start）：核对参数、在后台按顺序处理，立即返回。同一时间只跑一批。
 func (e *Executor) StartOps(in OpsStart) (*Status, error) {
 	pid := strings.ToLower(in.ProjectID)
 	if _, err := uuid.Parse(pid); err != nil && !(pid == "" && in.Dest.Type == DestLocal) {

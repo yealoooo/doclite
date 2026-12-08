@@ -2,7 +2,6 @@ package imagebatch
 
 import (
 	"bytes"
-	"encoding/json"
 	"image"
 	"image/color"
 	"image/jpeg"
@@ -58,6 +57,7 @@ func colorPage(seed int) []byte {
 // 找不了印章（M19-6）：这一页照常处理（印章增强那一步跳过、不写进参数），BatchPage.unavailable 记下操作和原因；只有印章增强、
 // 别的没变时是"没有变化"跳过，同样记下。本机图片不问检测器（detectcache 直接给"本机图片不连服务器找印章"）。
 func TestOpsSealsUnavailable(t *testing.T) {
+	t.Parallel()
 	f := newFakeServer(t)
 	a, b := fileID(1), fileID(2)
 	f.add(a, colorPage(0))
@@ -103,21 +103,9 @@ func TestOpsSealsUnavailable(t *testing.T) {
 		Ops: opList(t, `[{"type":"seal","level":"medium"},{"type":"grayscale"}]`), Dest: Dest{Type: DestLocal, Path: out}}); err != nil {
 		t.Fatal(err)
 	}
-	for {
-		st, err := e.Status("", true)
-		if err != nil {
-			t.Fatal(err)
-		}
-		e.mu.Lock()
-		idle := e.run == nil
-		e.mu.Unlock()
-		if idle && st.State != StateRunning {
-			p := st.Pages[0]
-			if p.State != PageDone || !slices.Equal(p.Unavailable, []OpNote{{Type: "seal", Reason: "本机图片不连服务器找印章"}}) {
-				t.Fatalf("本机图片：%+v", p)
-			}
-			break
-		}
+	if p := wait(t, e).Pages[0]; p.State != PageDone ||
+		!slices.Equal(p.Unavailable, []OpNote{{Type: "seal", Reason: "本机图片不连服务器找印章"}}) {
+		t.Fatalf("本机图片：%+v", p)
 	}
 	if n := seals.calls.Load(); n != 2 {
 		t.Fatalf("本机图片不该问检测器：%d 次", n)
@@ -136,9 +124,9 @@ func (c *countLayout) DetectLayout(img *imageedit.Raster, want imageedit.LayoutW
 	return out
 }
 
-// 批量的 BatchOps（imageedit_batch_*，走 Merge）也经过共用的缓存（M21-3 审查）：找照片按来源只问一次服务端，同一页再批量一次（或
-// 批量预览之后再执行）直接用记着的结果，照片框一样。
-func TestBatchOpsPhotosCached(t *testing.T) {
+// 批量的背景白化经过共用的检测缓存：找照片按来源只问一次服务端，同一页再批量一次（或预览之后再执行）直接用记着的结果，照片框一样。
+func TestBatchPhotosCached(t *testing.T) {
+	t.Parallel()
 	f := newFakeServer(t)
 	a := fileID(1)
 	f.add(a, colorPage(0))
@@ -147,7 +135,7 @@ func TestBatchOpsPhotosCached(t *testing.T) {
 	lay := &countLayout{}
 	e.cfg.Engine = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit()), nil, slog.New(slog.DiscardHandler), lay)
 	e.cfg.Detect = detectcache.NewCache(8)
-	if _, err := e.Start(projectID, "白化", []string{a}, json.RawMessage(`{"whiten":"medium"}`)); err != nil {
+	if _, err := e.StartOps(inplace(t, "白化", `[{"type":"whiten","level":"medium"}]`, a)); err != nil {
 		t.Fatal(err)
 	}
 	st := wait(t, e)
@@ -156,7 +144,7 @@ func TestBatchOpsPhotosCached(t *testing.T) {
 		t.Fatalf("第一次：%+v %+v，问了 %d 次", p, p.Settings, lay.calls.Load())
 	}
 	first := p.Settings.Photos
-	if _, err := e.Start(projectID, "白化 2", []string{a}, json.RawMessage(`{"whiten":"large"}`)); err != nil {
+	if _, err := e.StartOps(inplace(t, "白化 2", `[{"type":"whiten","level":"large"}]`, a)); err != nil {
 		t.Fatal(err)
 	}
 	st = wait(t, e)

@@ -1,11 +1,12 @@
+//go:build integration
+
 package upload_test
 
-// 连真 server 跑一遍上传队列（设置 DOCLITE_IT_SERVER 才跑，例如 http://127.0.0.1:29081）：
+// 连真 server 跑一遍上传队列（只在 -tags integration、设置 DOCLITE_IT_SERVER 时跑，例如 http://127.0.0.1:29081）：
 //
-//	DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test ./internal/upload/ -run Integration -v
+//	DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test -tags integration ./internal/upload/ -run Integration -v
 //
-// 账号默认 demo_scanner / demo123456（DOCLITE_IT_USERNAME、DOCLITE_IT_PASSWORD），项目默认第一个能进的
-// （DOCLITE_IT_PROJECT 指定项目编码）。在项目根下建一个"M6-2 集成 <时间>"文件夹，传完后删掉（软删除）。
+// 账号、项目见 internal/ittest。在项目根下建一个"M6-2 集成 <时间>"文件夹，传完后删掉（软删除）。
 // 样本取 client/testdata/samples，每次运行往里加一段注释（图片不变、内容各次不同，不会判为重复）。
 
 import (
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"doclite/client/internal/ittest"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/upload"
 	"doclite/imaging/membudget"
@@ -78,78 +80,21 @@ func (r *recorder) AuthRequired()                     { r.mu.Lock(); r.auth++; r
 func (r *recorder) UpgradeRequired(json.RawMessage)   {}
 func (r *recorder) HotfolderChanged(upload.HotStatus) {}
 
-func fetch(t *testing.T, p *proxy.Proxy, method, path string, body any, out any) int {
-	t.Helper()
-	req := &proxy.Request{Method: method, Path: path, Headers: map[string]string{"accept": "application/json"}}
-	if body != nil {
-		b, _ := json.Marshal(body)
-		s := string(b)
-		req.Body = &s
-		req.Headers["content-type"] = "application/json"
-	}
-	resp, err := p.Fetch(context.Background(), req)
-	if err != nil {
-		t.Fatalf("%s %s：%v", method, path, err)
-	}
-	if out != nil && resp.Status < 300 {
-		if err := json.Unmarshal([]byte(resp.Body), out); err != nil {
-			t.Fatalf("%s %s 的响应：%v", method, path, err)
-		}
-	}
-	return resp.Status
-}
-
-func login(t *testing.T, p *proxy.Proxy) {
-	t.Helper()
-	user, pass := os.Getenv("DOCLITE_IT_USERNAME"), os.Getenv("DOCLITE_IT_PASSWORD")
-	if user == "" {
-		user, pass = "demo_scanner", "demo123456"
-	}
-	if st := fetch(t, p, http.MethodPost, proxy.LoginPath, map[string]string{"username": user, "password": pass}, nil); st != 200 {
-		t.Fatalf("登录失败：HTTP %d", st)
-	}
-}
-
 func TestIntegrationUpload(t *testing.T) {
-	server := os.Getenv("DOCLITE_IT_SERVER")
-	if server == "" {
-		t.Skip("没有设置 DOCLITE_IT_SERVER（连真 server 的集成测试）")
-	}
+	server := ittest.Server(t)
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	p := proxy.New("0.1.0", proxy.OpenJar("", server), log)
-	login(t, p)
-
-	var projects []struct {
-		ID           string `json:"id"`
-		ProjectCode  string `json:"project_code"`
-		Status       string `json:"status"`
-		RootFolderID string `json:"root_folder_id"`
-	}
-	fetch(t, p, http.MethodGet, "/api/projects", nil, &projects)
-	idx := slices.IndexFunc(projects, func(pr struct {
-		ID           string `json:"id"`
-		ProjectCode  string `json:"project_code"`
-		Status       string `json:"status"`
-		RootFolderID string `json:"root_folder_id"`
-	}) bool {
-		if code := os.Getenv("DOCLITE_IT_PROJECT"); code != "" {
-			return pr.ProjectCode == code
-		}
-		return pr.Status == "active"
-	})
-	if idx < 0 {
-		t.Fatal("这个账号没有能进的项目")
-	}
-	project := projects[idx]
+	ittest.Login(t, p)
+	project := ittest.FindProject(t, p)
 	var target struct {
 		ID string `json:"id"`
 	}
 	stamp := time.Now().Format("0102-150405.000")
-	if st := fetch(t, p, http.MethodPost, "/api/folders", map[string]any{"parent_id": project.RootFolderID,
+	if st := ittest.Fetch(t, p, http.MethodPost, "/api/folders", map[string]any{"parent_id": project.RootFolderID,
 		"folder_name": "M6-2 集成 " + stamp}, &target); st != 201 {
 		t.Fatalf("建测试文件夹：HTTP %d", st)
 	}
-	t.Cleanup(func() { fetch(t, p, http.MethodDelete, "/api/folders/"+target.ID, nil, nil) })
+	t.Cleanup(func() { ittest.Fetch(t, p, http.MethodDelete, "/api/folders/"+target.ID, nil, nil) })
 
 	// 本机文件：根目录一张（方向 6），"盒 001" 四张（自然顺序 IMG_1、IMG_2、IMG_3、IMG_10；IMG_3 是 JPEG 压缩的
 	// TIFF），"盒 002" 两张内容相同（b 判为重复）。
@@ -247,7 +192,7 @@ func TestIntegrationUpload(t *testing.T) {
 			FileName string `json:"file_name"`
 		} `json:"files"`
 	}
-	fetch(t, p, http.MethodGet, "/api/folders/"+target.ID+"/children", nil, &top)
+	ittest.Fetch(t, p, http.MethodGet, "/api/folders/"+target.ID+"/children", nil, &top)
 	if len(top.Folders) != 1 || top.Folders[0].FolderName != "扫描" || len(top.Files) != 1 || top.Files[0].FileName != "封面.jpg" {
 		t.Fatalf("目标文件夹里应该是子文件夹「扫描」和「封面.jpg」：%+v", top)
 	}
@@ -258,7 +203,7 @@ func TestIntegrationUpload(t *testing.T) {
 			SortNo   int    `json:"sort_no"`
 		} `json:"files"`
 	}
-	fetch(t, p, http.MethodGet, "/api/folders/"+box+"/children", nil, &children)
+	ittest.Fetch(t, p, http.MethodGet, "/api/folders/"+box+"/children", nil, &children)
 	var order []string
 	for _, f := range children.Files {
 		order = append(order, f.FileName)
@@ -276,7 +221,7 @@ func TestIntegrationUpload(t *testing.T) {
 			HeightPx int     `json:"height_px"`
 		} `json:"items"`
 	}
-	fetch(t, p, http.MethodPost, "/api/files/batch", map[string]any{"file_ids": fileIDs}, &batch)
+	ittest.Fetch(t, p, http.MethodPost, "/api/files/batch", map[string]any{"file_ids": fileIDs}, &batch)
 	covers := 0
 	for _, it := range batch.Items {
 		if it.CoverURL != nil {
@@ -294,7 +239,7 @@ func TestIntegrationUpload(t *testing.T) {
 	}
 
 	// 会话失效（退出登录）：队列暂停；重新登录后自动继续。
-	fetch(t, p, http.MethodPost, proxy.LogoutPath, nil, nil)
+	ittest.Fetch(t, p, http.MethodPost, proxy.LogoutPath, nil, nil)
 	extra := filepath.Join(dir, "扫描", "盒 001", "IMG_11.jpg")
 	os.WriteFile(extra, tagged(t, "jpeg-progressive.jpg", tag), 0o644)
 	st, _ := os.Stat(extra)
@@ -312,7 +257,7 @@ func TestIntegrationUpload(t *testing.T) {
 	if ps := e.Status(context.Background()).Paused; ps.Reason != upload.PauseAuth || rec.auth == 0 {
 		t.Fatalf("暂停的原因应该是 auth_required：%+v（事件 %d 次）", ps, rec.auth)
 	}
-	login(t, p)
+	ittest.Login(t, p)
 	e.LoginSucceeded()
 	stats = waitDone(len(files) + 1)
 	if stats.Done != 7 {

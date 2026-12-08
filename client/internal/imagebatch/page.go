@@ -15,8 +15,8 @@ import (
 	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/upload"
+	"doclite/imaging/cover"
 	"doclite/imaging/imageedit"
-	"doclite/imaging/imagehdr"
 	"doclite/imaging/imageops"
 )
 
@@ -122,7 +122,7 @@ func (s *Snapshot) Settings() (imageedit.Settings, error) {
 }
 
 // Snapshots 带会话取一页的全部版本（GET /api/files/{fid}/snapshots，发到 server；罐已经换了服务器时不发），同时把响应
-// 交给图片缓存记来源（原图才取得到）。批量预览（壳的 imageedit_batch_preview）也用它。
+// 交给图片缓存记来源（原图才取得到）。壳的单页预览、版本对比也用它。
 func (e *Executor) Snapshots(ctx context.Context, server, fileID string) (*Snapshots, error) {
 	path := "/api/files/" + fileID + "/snapshots"
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -142,12 +142,11 @@ func (e *Executor) Snapshots(ctx context.Context, server, fileID string) (*Snaps
 // pageJob 是交给工作协程的一页（记录里的值的副本）。
 type pageJob struct {
 	batchID, projectID, server, fileID string
-	ops                                imageedit.Ops
 	before, after                      *Version
 	// verify：撤销时这一页派出去过、记录却不是 done，先查 server 上有没有这一批的 edit。
 	verify bool
-	// M17（imageops 开的批）：opList 不为 nil 时按操作列表合成（manual：带【手动】的操作对这一页生效）；dest 是去向；
-	// 来源是本机图片时 fileID 为空，localID、localPath 是它的编号和路径；name 是这一页的文件名。
+	// opList 是这一批的操作列表（manual：带【手动】的操作对这一页生效）；dest 是去向；来源是本机图片时 fileID 为空，localID、
+	// localPath 是它的编号和路径；name 是这一页的文件名。
 	opList             []imageops.Op
 	manual             bool
 	dest               Dest
@@ -198,7 +197,7 @@ func ownDone(edit, parent *Snapshot, before *Version) outcome {
 	return out
 }
 
-// errUnchanged：合并、自动测之后参数和原来一样（跳过）。
+// errUnchanged：合成、自动测之后参数和原来一样（跳过）。
 var errUnchanged = errors.New("参数没有变化")
 
 // requestFailed 把 snapshots、restore 的错误换成结果（处理、撤销都用）：服务器换了、401 → 暂停；404 → 跳过（deleted）；
@@ -223,7 +222,7 @@ func (e *Executor) requestFailed(err error) outcome {
 	return failed("shell_internal", err.Error())
 }
 
-// processPage 处理一页：取当前版本 → 合并参数、自动测 → 生成 → 上传。
+// processPage 处理一页：取当前版本 → 合成参数、自动测 → 生成 → 上传。
 func (e *Executor) processPage(j pageJob) outcome {
 	if j.localPath != "" {
 		return e.generateAndDeliver(j, nil, imageedit.Settings{}, j.localPath)
@@ -298,52 +297,41 @@ func (e *Executor) fetchOriginal(j pageJob, snaps *Snapshots, cur *Snapshot) (*i
 	return orig, nil
 }
 
-// generateAndDeliver 从 path 的原图生成（合并或合成参数、自动测），按去向交出去：edit 新版本、新文件、本机文件。cur 是
+// generateAndDeliver 从 path 的原图生成（按操作列表合成参数、自动测），按去向交出去：edit 新版本、新文件、本机文件。cur 是
 // 这一页的当前版本（来源是本机图片时为 nil），cur0 是它现在的参数。
 func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.Settings, path string) outcome {
-	// 检测都经过共用的缓存（按来源：单页预览、批量预览、保存、批量共用，同一页的结果一样；找照片、印章只问一次服务端，M21-3 审查）。
+	// 检测都经过共用的缓存（按来源：单页预览、保存、批量共用，同一页的结果一样；找照片、印章只问一次服务端，M21-3 审查）。
 	// 本机图片找印章、照片不连服务端（M19-6）。
 	key, detector := "local/"+j.localID, e.cfg.Detect.LocalDetector
 	if cur != nil {
 		key, detector = j.fileID+"/"+cur.Base(), e.cfg.Detect.Detector
 	}
-	initial := imageedit.WithCleanup(cur0, j.ops, imagehdr.ColorColor)
-	prepare := func(pv *imageedit.Preview) (imageedit.Settings, error) {
-		st := imageedit.Merge(cur0, j.ops, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode, detector(key, pv.Detector()))
-		if imageedit.Same(st, cur0) {
-			return st, errUnchanged
-		}
-		return st, nil
-	}
 	// unavailable：合成时测不了、跳过的操作（M19-6：找不了印章时的印章增强），这一页照常处理，记进 BatchPage.unavailable。
 	// steps：这一页的处理记录（M22-1），存到原位置时写进 edit_ops。
 	var unavailable []OpNote
 	var steps []imageedit.Step
-	if j.opList != nil {
-		// M17：按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
-		initial = imageops.Prelim(cur0, j.opList)
-		prepare = func(pv *imageedit.Preview) (imageedit.Settings, error) {
-			st, results, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
-				detector(key, pv.Detector()))
-			unavailable, steps = unavailableOps(j.opList, results), imageops.Steps(j.opList, results)
-			if err == nil && j.dest.Type == DestInplace && imageedit.Same(st, cur0) {
-				err = errUnchanged
-			}
-			return st, err
+	// 按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
+	prepare := func(pv *imageedit.Preview) (imageedit.Settings, error) {
+		st, results, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
+			detector(key, pv.Detector()))
+		unavailable, steps = unavailableOps(j.opList, results), imageops.Steps(j.opList, results)
+		if err == nil && j.dest.Type == DestInplace && imageedit.Same(st, cur0) {
+			err = errUnchanged
 		}
+		return st, err
 	}
-	var cover []byte
+	var coverData []byte
 	ctx, cancel := context.WithTimeout(e.ctx, generateTimeout)
-	// 去噪点、背景白化、亮度对比度、灰度、锐化、二值化先合进初始参数（输出格式、内存预算按它定；还不知道原图的颜色，
-	// 几项都写上）。合并的结果里这几项一样，只是对原图没有效果的不写：灰度只写给彩色的原图，背景白化、锐化（和书脊阴影）
-	// 不写给 1 位黑白的原图——输出一样，不写才判得出"参数没有变化"，不出像素不变的新版本。
+	// 不用看图的几项（去噪点、背景白化、亮度对比度、灰度、锐化、二值化……）先合进初始参数（输出格式、内存预算按它定；还不知道
+	// 原图的颜色，几项都写上，imageops.Prelim）。合成的结果里这几项一样，只是对原图没有效果的不写——输出一样，不写才判得出"参数
+	// 没有变化"，不出像素不变的新版本。
 	opt := imageedit.GenerateOptions{Prepare: prepare}
 	if j.dest.Type != DestLocal {
-		opt.Cover = func(img image.Image) { cover, _ = upload.EncodeCover(img, 1) }
+		opt.Cover = func(img image.Image) { coverData, _ = cover.Encode(img, 1) }
 	}
-	p, err := e.cfg.Engine.Generate(ctx, path, initial, opt)
+	p, err := e.cfg.Engine.Generate(ctx, path, imageops.Prelim(cur0, j.opList), opt)
 	cancel()
-	out := e.deliver(j, cur, p, err, cover, steps)
+	out := e.deliver(j, cur, p, err, coverData, steps)
 	if out.state == PageDone || out.state == PageSkipped {
 		out.unavailable = unavailable
 	}
@@ -399,7 +387,7 @@ func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, err e
 	case DestLocal:
 		return e.deliverLocal(j, p)
 	}
-	ops, err := imageedit.EditOpsSteps(p.Settings, steps, j.batchID)
+	ops, err := imageedit.EditOps(p.Settings, steps, j.batchID)
 	if err != nil {
 		return failed("shell_internal", err.Error())
 	}

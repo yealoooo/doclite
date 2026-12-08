@@ -57,15 +57,12 @@ func (g *Geometry) Size() (int, int) {
 	return g.gw, g.gh
 }
 
-// OriginalSize 是原图转正后的尺寸。
-func (g *Geometry) OriginalSize() (int, int) { return g.w, g.h }
-
 // Dewarped：这一版展平过（叠着看只能大致对上）。
 func (g *Geometry) Dewarped() bool { return g.dewarp != nil }
 
 // SameFrame：两版 settings 的坐标系一样（同一张原图、转角、纠斜角、网格都一样；裁剪可以不同），框可以直接比、直接搬。
 func (g *Geometry) SameFrame(o *Geometry) bool {
-	return g.w == o.w && g.h == o.h && g.rotate == o.rotate && g.angle == o.angle && g.dewarp.same(o.dewarp)
+	return g.w == o.w && g.h == o.h && g.rotate == o.rotate && g.angle == o.angle && g.dewarp.Equal(o.dewarp)
 }
 
 // cutOffset 是裁掉的偏移（cut 时框的左上角，其余是 0）。

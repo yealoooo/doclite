@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -178,59 +179,68 @@ func TestGeometry(t *testing.T) {
 	}
 }
 
-// 参数：requirements 5.12 的写法；不认识的键、超出范围的值不行；edit_ops 的写法（没开的项不写）。
-func TestSettings(t *testing.T) {
-	st, err := ParseSettings(json.RawMessage(`{"rotate":90,"deskew":{"angle":-3.2,"auto":true},
-		"crop":{"x":120,"y":80,"w":4700,"h":6850,"mode":"cut","auto":true},"despeckle":null,"whiten":null,"binarize":null}`))
-	if err != nil {
-		t.Fatal(err)
+// 参数（requirements 5.12）：合法的解析出来、规整（空的 erase、0 的 adjust、位移全是 0 的 dewarp、false 的 grayscale、spine 和
+// null 不写）后写成 edit_ops；不认识的键、超出范围的值、个数超了是 invalid_settings；不认识的键列得出来（UnknownSettingsKeys）。
+func TestParseSettings(t *testing.T) {
+	const engine = `{"engine":"doclite-client/3","settings":`
+	for _, tc := range []struct{ raw, settings string }{
+		{`{"rotate":90,"deskew":{"angle":-3.2,"auto":true},"crop":{"x":120,"y":80,"w":4700,"h":6850,"mode":"cut","auto":true},` +
+			`"despeckle":null,"whiten":null,"binarize":null}`,
+			`{"rotate":90,"deskew":{"angle":-3.2,"auto":true},"crop":{"x":120,"y":80,"w":4700,"h":6850,"mode":"cut","auto":true}}`},
+		{`{"despeckle":"small","whiten":"large","seal":"medium","text_enhance":"small","binarize":{"threshold":0}}`,
+			`{"rotate":0,"despeckle":"small","whiten":"large","seal":"medium","text_enhance":"small","binarize":{"threshold":0}}`},
+		{`{"rotate":0,"sharpen":"medium"}`, `{"rotate":0,"sharpen":"medium"}`},
+		{`{"rotate":90,"erase":[{"x":150,"y":900,"w":260,"h":260,"auto":true},{"x":3100,"y":5200,"w":400,"h":120}],` +
+			`"adjust":{"brightness":10,"contrast":20},"grayscale":true}`,
+			`{"rotate":90,"erase":[{"x":150,"y":900,"w":260,"h":260,"auto":true},{"x":3100,"y":5200,"w":400,"h":120}],` +
+				`"adjust":{"brightness":10,"contrast":20},"grayscale":true}`},
+		{`{"rotate":90,"deskew":{"angle":-3.2},"dewarp":{"cols":3,"rows":2,"dy":[40,0,-12,25,0,-30]},` +
+			`"crop":{"x":1,"y":2,"w":3,"h":4,"mode":"fill"},"spine":true}`,
+			`{"rotate":90,"deskew":{"angle":-3.2},"dewarp":{"cols":3,"rows":2,"dy":[40,0,-12,25,0,-30]},` +
+				`"crop":{"x":1,"y":2,"w":3,"h":4,"mode":"fill"},"spine":true}`},
+		{`{"erase":[],"adjust":{"brightness":0,"contrast":0},"grayscale":false}`, `{"rotate":0}`},
+		{`{"dewarp":{"cols":2,"rows":2,"dy":[0,0,0,0]},"spine":false}`, `{"rotate":0}`},
+		{`{"dewarp":null,"spine":null}`, `{"rotate":0}`},
+	} {
+		st, err := ParseSettings(json.RawMessage(tc.raw))
+		if err != nil {
+			t.Errorf("%.60s：%v", tc.raw, err)
+			continue
+		}
+		if ops, _ := EditOps(st, nil, ""); string(ops) != engine+tc.settings+"}" {
+			t.Errorf("%.60s：edit_ops = %s", tc.raw, ops)
+		}
 	}
-	if st.Rotate != 90 || st.Deskew.Angle != -3.2 || !st.Deskew.Auto || st.Crop.W != 4700 || st.Crop.Mode != CropCut {
-		t.Fatalf("解析结果不对：%+v", st)
+	if ops, _ := EditOps(Settings{}, nil, "0199c3aa-0000-7000-8000-000000000001"); string(ops) !=
+		engine+`{"rotate":0},"batch_id":"0199c3aa-0000-7000-8000-000000000001"}` {
+		t.Errorf("带 batch_id 的 edit_ops = %s", ops)
 	}
-	ops, err := EditOps(st, "")
-	if err != nil {
-		t.Fatal(err)
+
+	grid := func(cols, rows, n int, v string) string {
+		return `{"dewarp":{"cols":` + strconv.Itoa(cols) + `,"rows":` + strconv.Itoa(rows) + `,"dy":[` +
+			strings.TrimSuffix(strings.Repeat(v+",", n), ",") + `]}}`
 	}
-	want := `{"engine":"doclite-client/3","settings":{"rotate":90,"deskew":{"angle":-3.2,"auto":true},` +
-		`"crop":{"x":120,"y":80,"w":4700,"h":6850,"mode":"cut","auto":true}}}`
-	if string(ops) != want {
-		t.Fatalf("edit_ops = %s", ops)
-	}
-	st, err = ParseSettings(json.RawMessage(`{"despeckle":"small","whiten":"large","seal":"medium","text_enhance":"small",` +
-		`"binarize":{"threshold":0}}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":0,"despeckle":"small",`+
-		`"whiten":"large","seal":"medium","text_enhance":"small","binarize":{"threshold":0}}}` {
-		t.Fatalf("edit_ops = %s", ops)
-	}
-	ops, _ = EditOps(Settings{}, "0199c3aa-0000-7000-8000-000000000001")
-	if string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":0},"batch_id":"0199c3aa-0000-7000-8000-000000000001"}` {
-		t.Fatalf("edit_ops = %s", ops)
-	}
-	for raw, code := range map[string]string{
-		`{"rotate":45}`:                                     CodeInvalidSettings,
-		`{"deskew":{"angle":15.5}}`:                         CodeInvalidSettings,
-		`{"crop":{"x":0,"y":0,"w":0,"h":10,"mode":"cut"}}`:  CodeInvalidSettings,
-		`{"crop":{"x":0,"y":0,"w":5,"h":10,"mode":"trim"}}`: CodeInvalidSettings,
-		`{"rotate":0,"sharpen":true}`:                       CodeInvalidSettings,
-		`null`:                                              CodeInvalidSettings,
-		`{"despeckle":"huge"}`:                              CodeInvalidSettings,
-		`{"whiten":"Medium"}`:                               CodeInvalidSettings,
-		`{"seal":"max"}`:                                    CodeInvalidSettings,
-		`{"text_enhance":"max"}`:                            CodeInvalidSettings,
-		`{"binarize":{"threshold":256}}`:                    CodeInvalidSettings,
-		`{"binarize":{"t":0}}`:                              CodeInvalidSettings,
+	for _, raw := range []string{
+		`null`, `{"rotate":45}`, `{"deskew":{"angle":15.5}}`,
+		`{"crop":{"x":0,"y":0,"w":0,"h":10,"mode":"cut"}}`, `{"crop":{"x":0,"y":0,"w":5,"h":10,"mode":"trim"}}`,
+		`{"rotate":0,"sharpen":true}`, `{"sharpen":"huge"}`, `{"despeckle":"huge"}`, `{"whiten":"Medium"}`, `{"seal":"max"}`,
+		`{"text_enhance":"max"}`, `{"binarize":{"threshold":256}}`, `{"binarize":{"t":0}}`,
+		`{"erase":[` + strings.Repeat(`{"x":0,"y":0,"w":1,"h":1},`, MaxErase) + `{"x":0,"y":0,"w":1,"h":1}]}`,
+		`{"erase":[{"x":0,"y":0,"w":0,"h":1}]}`, `{"erase":[{"x":-1,"y":0,"w":5,"h":1}]}`, `{"erase":{"x":0}}`,
+		`{"adjust":{"brightness":101,"contrast":0}}`, `{"adjust":{"brightness":0,"contrast":-101}}`,
+		`{"adjust":{"brightness":1.5,"contrast":0}}`, `{"adjust":{"gamma":1}}`, `{"grayscale":1}`,
+		grid(1, 2, 2, "0"), grid(26, 2, 52, "1"), grid(2, 26, 52, "1"), grid(15, 14, 210, "1"), grid(3, 2, 5, "1"),
+		grid(2, 2, 4, "1001"), grid(2, 2, 4, "-1001"), grid(2, 2, 4, "1.5"), `{"dewarp":{"cols":2,"rows":2}}`,
+		`{"dewarp":{"cols":2,"rows":2,"dy":[1,2,3,4],"auto":true}}`, `{"spine":1}`, `{"spine":"true"}`,
 	} {
 		_, err := ParseSettings(json.RawMessage(raw))
 		var e *Error
-		if !errors.As(err, &e) || e.Code != code {
-			t.Errorf("%s：%v，应为 %s", raw, err, code)
+		if !errors.As(err, &e) || e.Code != CodeInvalidSettings {
+			t.Errorf("%.70s：%v，应为 invalid_settings", raw, err)
 		}
 	}
-	// UnknownSettingsKeys（M19-5）：列出 ParseSettings 不认识的键（顶层的、里面的带路径），排序、去重；大小写同 encoding/json；
+
+	// UnknownSettingsKeys：列出 ParseSettings 不认识的键（顶层的、里面的带路径），排序、去重；大小写同 encoding/json；
 	// 认识的、不是合法 JSON 的是 nil。
 	for raw, want := range map[string]string{
 		`{"rotate":90,"Deskew":{"angle":1},"crop":{"x":1,"y":1,"w":2,"h":2,"mode":"cut"},"seals":[]}`:         "",

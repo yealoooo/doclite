@@ -13,22 +13,12 @@ import (
 	"slices"
 	"sync"
 	"testing"
-
-	"doclite/imaging/imageops"
 )
-
-func opList(t *testing.T, s string) []imageops.Op {
-	t.Helper()
-	ops, err := imageops.Parse(json.RawMessage(s))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return ops
-}
 
 // 本机来源的一批写到本机文件夹：每页自己测（自动纠斜），带【手动】的操作只对 current 那一页；文件名是原名换成输出格式的扩展名，
 // 重名的写成"名字 (1)"，不覆盖已有文件；这种批次不存盘、不能撤销。来源和去向对不上是 invalid_dest。
 func TestOpsLocalToLocal(t *testing.T) {
+	t.Parallel()
 	f := newFakeServer(t)
 	src, out, rec := t.TempDir(), t.TempDir(), t.TempDir()
 	write := func(dir, name string, data []byte) string {
@@ -69,22 +59,7 @@ func TestOpsLocalToLocal(t *testing.T) {
 	if _, err := e.Undo(st.BatchID); code(err) != CodeInvalidState {
 		t.Fatalf("写到本机的批次不能撤销：%v", err)
 	}
-	// 没给项目的批：状态按空的 projectId 查。
-	deadlineWait := func() *Status {
-		for {
-			st, err := e.Status("", true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			e.mu.Lock()
-			idle := e.run == nil
-			e.mu.Unlock()
-			if idle && st.State != StateRunning {
-				return st
-			}
-		}
-	}
-	st = deadlineWait()
+	st = wait(t, e)
 	if st.State != StateFinished || st.Counts.Done != 3 || st.Counts.Failed != 1 {
 		t.Fatalf("做完：%+v %+v", st.Counts, st.Pages)
 	}
@@ -129,7 +104,7 @@ func TestOpsLocalToLocal(t *testing.T) {
 	if _, err := e.StartOps(OpsStart{Label: "再来", Sources: sources[:1], Ops: ops, Dest: Dest{Type: DestLocal, Path: out}}); err != nil {
 		t.Fatal(err)
 	}
-	st = deadlineWait()
+	st = wait(t, e)
 	if p := st.Pages[0]; p.State != PageDone || filepath.Base(*p.Output.Path) != "a (2).jpg" || len(p.Settings.Erase) != 0 {
 		t.Fatalf("再跑一遍：%+v", p)
 	}
@@ -147,6 +122,7 @@ func TestOpsLocalToLocal(t *testing.T) {
 
 // 写本机：排他占名字（同名的文件、文件夹都不覆盖，换下一个）；写不了时不留临时文件、不留占的名字。
 func TestWriteLocal(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "a (1).jpg"), 0o755); err != nil { // 同名的文件夹也算占了
 		t.Fatal(err)
@@ -191,6 +167,7 @@ func TestWriteLocal(t *testing.T) {
 // 存成新文件（folder）：预检说内容重复 → skipped duplicate；同名同内容已经在这个文件夹 → done（没有文件 id）；上传时
 // 409 duplicate_content → skipped duplicate；连不上、5xx 自动重试最多 2 次，还不行才 failed。
 func TestOpsFolder(t *testing.T) {
+	t.Parallel()
 	f := newFakeServer(t)
 	f.folderRules = map[string]*folderRule{
 		"dup.jpg": {check: "dup"}, "already.jpg": {check: "already"}, "late.jpg": {uploadDup: true},
@@ -256,9 +233,9 @@ func TestOpsFolder(t *testing.T) {
 	}
 }
 
-// bigPage 是一张大得多的图（生成、编码比 page 慢得多）。
+// bigPage 是一张大一些的图（生成、编码比 page 慢：小图常常先做好，上传的先后才考得到）。
 func bigPage(seed int64) []byte {
-	const w, h = 2800, 4000
+	const w, h = 1400, 2000
 	img := image.NewGray(image.Rect(0, 0, w, h))
 	rng := rand.New(rand.NewSource(seed))
 	for i := range img.Pix {
@@ -274,6 +251,7 @@ func bigPage(seed int64) []byte {
 // 存成新文件（folder）：同时处理 2 页，但上传严格按来源的顺序——大图（慢）排在小图前面时，小图先做好也等大图传完。
 // 失败的页不挡后面的；"重试失败的"之后它排在已经传完的后面。
 func TestOpsFolderOrder(t *testing.T) {
+	t.Parallel()
 	f := newFakeServer(t)
 	f.folderRules = map[string]*folderRule{"p4.jpg": {fail500: 3}}
 	src := t.TempDir()
@@ -322,8 +300,9 @@ func TestOpsFolderOrder(t *testing.T) {
 	}
 }
 
-// 用操作列表开的原位置的批：合成换成 imageops，其余同 imageedit_batch_start（edit 新版本、没有变化的跳过、存盘、能撤销）。
+// 用操作列表开的原位置的批：每页 edit 新版本（带处理记录和 batch_id）、没有变化的跳过、存盘、能撤销。
 func TestOpsInplace(t *testing.T) {
+	t.Parallel()
 	f := newFakeServer(t)
 	a, same := fileID(1), fileID(2)
 	f.add(a, page(3, 1))

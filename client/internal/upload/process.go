@@ -14,6 +14,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"doclite/client/internal/proxy"
 )
 
 // 每个文件（requirements 第 6 节"每个文件"）：核对大小和修改时间 → 查编码方式（encoding.go，导出不了的不发请求）
@@ -328,7 +330,7 @@ func (e *Engine) resolveFolder(ctx context.Context, it *Item) (string, *result) 
 
 // classify 把请求的错误归类。upload 为 true 时是上传请求本身：网络出错先问一次 GET /api/me，是 401、426 就暂停。
 func (e *Engine) classify(ctx context.Context, it *Item, err error, upload bool) *result {
-	if errors.Is(err, errServerChanged) || errors.Is(err, errNoServer) {
+	if errors.Is(err, proxy.ErrServerChanged) || errors.Is(err, errNoServer) {
 		return &result{kind: resRequeue}
 	}
 	if errors.Is(err, ErrFileChanged) {

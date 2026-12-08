@@ -161,7 +161,7 @@ func directProcess(t *testing.T, env *imageedit.Env, data []byte, settings, ops 
 			results[i].Value = &v
 		}
 	}
-	editOps, err := imageedit.EditOps(p.Settings, "")
+	editOps, err := imageedit.EditOps(p.Settings, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}

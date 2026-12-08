@@ -77,7 +77,7 @@ func TestComposeSeals(t *testing.T) {
 				t.Errorf("%s：第 %d 个操作的原因 %q", tc.name, i+1, r.Reason)
 			}
 		}
-		raw, _ := imageedit.EditOps(st, "")
+		raw, _ := imageedit.EditOps(st, nil, "")
 		if has := strings.Contains(string(raw), `"seals"`); has != (tc.want != nil) {
 			t.Errorf("%s：edit_ops %s", tc.name, raw)
 		}

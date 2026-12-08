@@ -19,6 +19,7 @@ import (
 
 	"doclite/client/internal/tiles"
 	"doclite/client/internal/upload"
+	"doclite/imaging/cover"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/membudget"
@@ -53,7 +54,7 @@ func TestCoverAndTilesJPEGTIFF(t *testing.T) {
 			if cv.Data == nil {
 				t.Fatalf("没有生成封面：%s", cv.Reason)
 			}
-			want, err := upload.EncodeCover(c.ref, 1)
+			want, err := cover.Encode(c.ref, 1)
 			if err != nil {
 				t.Fatal(err)
 			}

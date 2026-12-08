@@ -19,28 +19,28 @@ import (
 	"doclite/imaging/infer"
 )
 
-// Error 是 [Open] 的错误：Reason 是给人看的原因（中文、不带路径；能力查询、检测结果里用），Err 是详情（可能带路径，只写日志）。
+// Error 是 [Open] 的错误：Code 是原因的代码（[CodeMissing] 等；调用方按它换成给人看的话），Err 是详情（可能带路径，只写日志）。
 type Error struct {
-	Reason string
-	Err    error
+	Code string
+	Err  error
 }
+
+// [Error] 的 Code。
+const (
+	CodeMissing   = "missing"    // 没有模型文件
+	CodeMismatch  = "mismatch"   // 模型文件的大小或校验值和记录的不一样
+	CodeNoRuntime = "no_runtime" // 没有推理库
+	CodeLoad      = "load"       // 加载不了（读文件、建会话、输入输出对不上）
+)
 
 func (e *Error) Error() string {
 	if e.Err == nil {
-		return e.Reason
+		return "版面模型不可用（" + e.Code + "）"
 	}
-	return e.Reason + "：" + e.Err.Error()
+	return "版面模型不可用（" + e.Code + "）：" + e.Err.Error()
 }
 
 func (e *Error) Unwrap() error { return e.Err }
-
-// [Error] 的 Reason。
-const (
-	ReasonMissing   = "没有版面模型文件"
-	ReasonMismatch  = "版面模型文件不对（大小或校验值和记录的不一样）"
-	ReasonNoRuntime = "推理库不可用"
-	ReasonLoad      = "版面模型加载不了（详情见日志）"
-)
 
 // Options 是 [Open] 的选项。
 type Options struct {
@@ -66,36 +66,36 @@ type Detector struct {
 	text TextFinder
 }
 
-// Open 读 path 的模型文件，核对大小和 SHA-256（[ModelSize]、[ModelSHA256]），用 rt（可为 nil：报 [ReasonNoRuntime]）建会话
+// Open 读 path 的模型文件，核对大小和 SHA-256（[ModelSize]、[ModelSHA256]），用 rt（可为 nil：报 [CodeNoRuntime]）建会话
 // （省内存的选项：infer.SessionOptions.LowMemory）。出错时是 [*Error]；文件不对时不用推理库，rt 为 nil 也照样核对。
 func Open(rt *infer.Runtime, path string, opt Options) (*Detector, error) {
 	st, err := os.Stat(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, &Error{Reason: ReasonMissing, Err: err}
+		return nil, &Error{Code: CodeMissing, Err: err}
 	}
 	if err != nil {
-		return nil, &Error{Reason: ReasonLoad, Err: err}
+		return nil, &Error{Code: CodeLoad, Err: err}
 	}
 	if st.Size() != ModelSize {
-		return nil, &Error{Reason: ReasonMismatch, Err: fmt.Errorf("%s 是 %d 字节，%s 应为 %d 字节", path, st.Size(), ModelName, ModelSize)}
+		return nil, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 是 %d 字节，%s 应为 %d 字节", path, st.Size(), ModelName, ModelSize)}
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, &Error{Reason: ReasonLoad, Err: err}
+		return nil, &Error{Code: CodeLoad, Err: err}
 	}
 	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != ModelSHA256 {
-		return nil, &Error{Reason: ReasonMismatch, Err: fmt.Errorf("%s 的 SHA-256 是 %x，%s 应为 %s", path, sum, ModelName, ModelSHA256)}
+		return nil, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 的 SHA-256 是 %x，%s 应为 %s", path, sum, ModelName, ModelSHA256)}
 	}
 	if rt == nil {
-		return nil, &Error{Reason: ReasonNoRuntime}
+		return nil, &Error{Code: CodeNoRuntime}
 	}
 	sess, err := rt.NewSessionWith(data, infer.SessionOptions{Threads: opt.Threads, LowMemory: true})
 	if err != nil {
-		return nil, &Error{Reason: ReasonLoad, Err: err}
+		return nil, &Error{Code: CodeLoad, Err: err}
 	}
 	if err := checkIO(sess); err != nil {
 		sess.Close()
-		return nil, &Error{Reason: ReasonLoad, Err: err}
+		return nil, &Error{Code: CodeLoad, Err: err}
 	}
 	log := opt.Log
 	if log == nil {

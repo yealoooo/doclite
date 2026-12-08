@@ -78,7 +78,7 @@ func TestComposePhotos(t *testing.T) {
 		if tc.name == "章和照片一起找" && (d.calls["seals"] != 1 || !reflect.DeepEqual(st.Seals, sealBox)) {
 			t.Errorf("%s：章 %v（问了 %d 次）", tc.name, st.Seals, d.calls["seals"])
 		}
-		raw, _ := imageedit.EditOps(st, "")
+		raw, _ := imageedit.EditOps(st, nil, "")
 		if has := strings.Contains(string(raw), `"photos"`); has != (tc.want != nil) {
 			t.Errorf("%s：edit_ops %s", tc.name, raw)
 		}
@@ -87,17 +87,6 @@ func TestComposePhotos(t *testing.T) {
 	compose(t, imageedit.Settings{}, `[{"type":"whiten","level":"small"},{"type":"rotate","by":270}]`, true, imagehdr.ColorColor, d)
 	if d.sealDeg != 270 {
 		t.Errorf("应当在最后的方向（270）上找，得到 %d", d.sealDeg)
-	}
-	// 批量（BatchOps）的背景白化、二值化每页同样找。
-	for _, ops := range []imageedit.Ops{{Whiten: str("medium")}, {Binarize: &imageedit.Binarize{}}} {
-		m := imageedit.Merge(imageedit.Settings{}, ops, w, h, imagehdr.ColorColor, &fakeDetector{photos: found})
-		if !reflect.DeepEqual(m.Photos, boxes) {
-			t.Errorf("批量：photos = %v", m.Photos)
-		}
-	}
-	if m := imageedit.Merge(imageedit.Settings{}, imageedit.Ops{Whiten: str("medium")}, w, h, imagehdr.ColorColor,
-		&fakeDetector{photos: down}); m.Photos != nil || m.Whiten == nil {
-		t.Errorf("批量测不了：%+v", m)
 	}
 }
 

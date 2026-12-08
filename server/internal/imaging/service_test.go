@@ -112,7 +112,7 @@ func TestCapabilitiesNoLayoutModel(t *testing.T) {
 		t.Fatalf("修图模型：%+v", caps[2])
 	}
 	for _, c := range caps[:2] {
-		if c.Available || c.Reason != layout.ReasonMissing || c.Model != layout.ModelName {
+		if c.Available || c.Reason != ReasonLayoutMissing || c.Model != layout.ModelName {
 			t.Fatalf("印章、照片检测：%+v", c)
 		}
 	}

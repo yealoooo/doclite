@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -60,7 +59,7 @@ type Config struct {
 	Emit func(Event)
 	// Changed（可为 nil）：项目里的一页处理完或撤销完了（它的当前版本可能变了；壳用它作废读到的当前版本的缓存）。
 	Changed func(fileID string)
-	// Detect 是自动检测结果的缓存（操作列表、BatchOps 的合并都用，和单页预览、批量预览共用；可为 nil）。
+	// Detect 是自动检测结果的缓存（合成操作列表用，和单页预览共用；可为 nil）。
 	Detect *detectcache.Cache
 	// Engine 是修图引擎的环境（和修图窗口共用进程的那一个：模型、内存预算）。
 	Engine *imageedit.Env
@@ -252,44 +251,6 @@ func (e *Executor) findLocked(id string) (*Batch, error) {
 	return nil, bridgeErr(CodeNotFound, "本机没有这一批的记录（批次记录只在跑这一批的电脑上，最多留最近 20 批）")
 }
 
-// Start 开始一批（imageedit_batch_start）：核对参数、记下记录、在后台按顺序处理，立即返回。
-func (e *Executor) Start(projectID, label string, fileIDs []string, rawOps json.RawMessage) (*Status, error) {
-	ops, err := imageedit.ParseOps(rawOps)
-	if err != nil {
-		var ie *imageedit.Error
-		if errors.As(err, &ie) {
-			return nil, bridgeErr(ie.Code, ie.Msg)
-		}
-		return nil, err
-	}
-	pid := strings.ToLower(projectID)
-	if _, err := uuid.Parse(pid); err != nil {
-		return nil, proxy.InvalidRequest("projectId 不是项目 id")
-	}
-	if n := utf8.RuneCountInString(strings.TrimSpace(label)); n < 1 || n > 200 {
-		return nil, proxy.InvalidRequest("label 要有 1–200 个字")
-	}
-	if len(fileIDs) < 1 || len(fileIDs) > MaxPages {
-		return nil, proxy.InvalidRequest("一批要有 1–2000 页")
-	}
-	seen := map[string]bool{}
-	pages := make([]*Page, 0, len(fileIDs))
-	now := nowMS()
-	for _, f := range fileIDs {
-		fid := strings.ToLower(f)
-		if _, err := uuid.Parse(fid); err != nil {
-			return nil, proxy.InvalidRequest("fileIds 里有不是文件 id 的")
-		}
-		if seen[fid] {
-			return nil, proxy.InvalidRequest("fileIds 里有重复的文件")
-		}
-		seen[fid] = true
-		pages = append(pages, &Page{FileID: fid, State: PagePending, UpdatedAt: now})
-	}
-
-	return e.startBatch(&Batch{ProjectID: pid, Label: label, Ops: ops, Dest: Dest{Type: DestInplace}, Pages: pages}, nil)
-}
-
 // startBatch 记下一批、开始在后台处理（b 的 id、服务器、状态、开始时间由它填）。before（可为 nil）在确定要开始（没有别的批
 // 在跑）之后、派第一页之前调用。
 func (e *Executor) startBatch(b *Batch, before func()) (*Status, error) {
@@ -321,8 +282,7 @@ func (e *Executor) startBatch(b *Batch, before func()) (*Status, error) {
 	e.batches = append(e.batches, b)
 	e.startRunLocked(b, false)
 	e.pruneLocked()
-	e.cfg.Log.Info("批量修图：开始", "batch_id", b.BatchID, "pages", len(b.Pages), "dest", b.Dest.Type, "ops", b.Ops,
-		"op_list", len(b.OpList))
+	e.cfg.Log.Info("批量修图：开始", "batch_id", b.BatchID, "pages", len(b.Pages), "dest", b.Dest.Type, "op_list", len(b.OpList))
 	e.batchChangedLocked(b)
 	st := b.status(false)
 	return &st, nil
@@ -403,6 +363,11 @@ func (e *Executor) Resume(id string, retryFailed bool) (*Status, error) {
 	switch b.State {
 	case StateUndoing, StateUndoPaused, StateUndone:
 		return nil, bridgeErr(CodeInvalidState, "这一批已经在撤销或撤销过了，不能再继续处理")
+	}
+	if b.legacy() {
+		return nil, bridgeErr(CodeInvalidState, "这一批是旧版本的客户端开始的，这个版本不能接着处理（可以撤销，再重新开一批）")
+	}
+	switch b.State {
 	case StateFinished:
 		// 做完的只能重做失败的页。
 		if !retryFailed || b.counts().Failed == 0 {
@@ -605,7 +570,7 @@ func (e *Executor) loop(r *run) {
 func (e *Executor) work(r *run, p *Page) {
 	e.mu.Lock()
 	b := r.b
-	job := pageJob{batchID: b.BatchID, projectID: b.ProjectID, server: b.ServerURL, ops: b.Ops, fileID: p.FileID,
+	job := pageJob{batchID: b.BatchID, projectID: b.ProjectID, server: b.ServerURL, fileID: p.FileID,
 		verify: r.undo && p.State != PageDone, opList: b.OpList, dest: b.Dest, localPath: p.localPath}
 	job.manual = b.Current != nil && *b.Current < len(b.Pages) && b.Pages[*b.Current] == p
 	if p.LocalID != nil {

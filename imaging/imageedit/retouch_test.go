@@ -3,8 +3,6 @@ package imageedit
 import (
 	"bytes"
 	"context"
-	"encoding/json"
-	"errors"
 	"path/filepath"
 	"testing"
 
@@ -152,113 +150,11 @@ func TestAdjustGray(t *testing.T) {
 	}
 }
 
-// 参数（M13 的几项）：规整（空的 erase、0 的 adjust、false 的 grayscale 不写）、范围、个数。
-func TestSettingsM13(t *testing.T) {
-	st, err := ParseSettings(json.RawMessage(`{"rotate":90,"erase":[{"x":150,"y":900,"w":260,"h":260,"auto":true},` +
-		`{"x":3100,"y":5200,"w":400,"h":120}],"adjust":{"brightness":10,"contrast":20},"grayscale":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ops, _ := EditOps(st, "")
-	if string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":90,"erase":[{"x":150,"y":900,"w":260,"h":260,"auto":true},`+
-		`{"x":3100,"y":5200,"w":400,"h":120}],"adjust":{"brightness":10,"contrast":20},"grayscale":true}}` {
-		t.Fatalf("edit_ops = %s", ops)
-	}
-	st, err = ParseSettings(json.RawMessage(`{"erase":[],"adjust":{"brightness":0,"contrast":0},"grayscale":false}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":0}}` {
-		t.Fatalf("规整后应不写：%s", ops)
-	}
-	many := `{"erase":[` + string(bytes.Repeat([]byte(`{"x":0,"y":0,"w":1,"h":1},`), 30)) + `{"x":0,"y":0,"w":1,"h":1}]}`
-	for _, raw := range []string{
-		many,
-		`{"erase":[{"x":0,"y":0,"w":0,"h":1}]}`,
-		`{"erase":[{"x":-1,"y":0,"w":5,"h":1}]}`,
-		`{"erase":{"x":0}}`,
-		`{"adjust":{"brightness":101,"contrast":0}}`,
-		`{"adjust":{"brightness":0,"contrast":-101}}`,
-		`{"adjust":{"brightness":1.5,"contrast":0}}`,
-		`{"adjust":{"gamma":1}}`,
-		`{"grayscale":1}`,
-	} {
-		_, err := ParseSettings(json.RawMessage(raw))
-		var e *Error
-		if !errors.As(err, &e) || e.Code != CodeInvalidSettings {
-			t.Errorf("%.60s：%v，应为 invalid_settings", raw, err)
-		}
-	}
-}
-
-// 每页的合并（M13 的几项）：自动转正（rotate 写成测出的，框跟着转；测不出不变）→ 纠斜（按测出的方向测）→ 去装订孔（按转过、
-// 纠斜之后的图找；换掉原来 auto 的框、手动的保留、最多 30 个；没找到不变）→ 亮度对比度、灰度（原图不是彩色的不写）。
-func TestMergeM13(t *testing.T) {
-	cur := Settings{Rotate: 90, Crop: &Crop{X: 10, Y: 20, W: 100, H: 200, Mode: CropFill},
-		Erase: []EraseBox{{X: 1, Y: 2, W: 3, H: 4}, {X: 50, Y: 60, W: 10, H: 10, Auto: true}}}
-	got := Merge(cur, Ops{Orient: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{orient: 270, orientOK: true})
-	want := RotateSettings(cur, 180, 1000, 600)
-	if got.Rotate != 270 || !Same(got, want) || *got.Crop != *want.Crop || got.Erase[0] != want.Erase[0] {
-		t.Fatalf("转正到 270°：%+v", got)
-	}
-	if got = Merge(cur, Ops{Orient: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{}); !Same(got, cur) {
-		t.Fatalf("测不出方向应不变：%+v", got)
-	}
-	f := &fakeDetector{orient: 0, orientOK: true, angle: 2, angleOK: true,
-		holes: []EraseBox{{X: 5, Y: 6, W: 7, H: 8, Auto: true}, {X: 900, Y: 6, W: 7, H: 8, Auto: true}}}
-	got = Merge(cur, Ops{Orient: true, Deskew: true, Holes: true}, 1000, 600, imagehdr.ColorColor, f)
-	manual := RotateSettings(cur, 270, 1000, 600).Erase[0]
-	if len(f.calls) != 3 || f.calls[0] != "orient" || f.calls[1] != "deskew" || f.calls[2] != "holes" || f.holesDeg != 0 ||
-		f.holesTilt != 2 || len(got.Erase) != 3 || got.Erase[0] != manual || got.Erase[1] != f.holes[0] || !got.Erase[2].Auto {
-		t.Fatalf("转正、纠斜、去装订孔：%v %+v", f.calls, got.Erase)
-	}
-	if got = Merge(cur, Ops{Holes: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{}); !Same(got, cur) || !got.Erase[1].Auto {
-		t.Fatalf("没找到孔应不变：%+v", got.Erase)
-	}
-	many := Settings{}
-	for i := range 29 {
-		many.Erase = append(many.Erase, EraseBox{X: i, Y: 0, W: 1, H: 1})
-	}
-	got = Merge(many, Ops{Holes: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{holes: f.holes})
-	if len(got.Erase) != MaxErase || got.Erase[29] != f.holes[0] {
-		t.Fatalf("合起来最多 30 个：%d", len(got.Erase))
-	}
-
-	ops := Ops{Adjust: &Adjust{Brightness: 5, Contrast: -10}, Grayscale: true}
-	got = Merge(cur, ops, 1000, 600, imagehdr.ColorColor, &fakeDetector{})
-	if *got.Adjust != *ops.Adjust || !got.Grayscale || !Same(WithCleanup(cur, ops, imagehdr.ColorColor), got) || Same(got, cur) {
-		t.Fatalf("亮度对比度、灰度：%+v", got)
-	}
-	if got = Merge(cur, Ops{Grayscale: true}, 1000, 600, imagehdr.ColorGray, &fakeDetector{}); got.Grayscale || !Same(got, cur) {
-		t.Fatal("原图不是彩色的页灰度不写（不算变化）")
-	}
-
-	// Same：擦除框不看先后、不看 auto；亮度对比度都是 0 同不调。
+// Same：擦除框不看先后、不看 auto；亮度对比度都是 0 同不调；灰度算。
+func TestSameEraseAndAdjust(t *testing.T) {
 	a := Settings{Erase: []EraseBox{{X: 1, Y: 1, W: 2, H: 2, Auto: true}, {X: 5, Y: 5, W: 1, H: 1}}, Adjust: &Adjust{}}
 	b := Settings{Erase: []EraseBox{{X: 5, Y: 5, W: 1, H: 1}, {X: 1, Y: 1, W: 2, H: 2}}}
 	if !Same(a, b) || Same(a, Settings{Erase: b.Erase[:1]}) || Same(b, Settings{Erase: b.Erase, Grayscale: true}) {
 		t.Fatal("Same 不对")
-	}
-
-	// BatchOps 的写法。
-	ops, err := ParseOps(json.RawMessage(`{"orient":true,"holes":true,"adjust":{"brightness":0,"contrast":30},"grayscale":true,"rotate":0}`))
-	if err != nil || !ops.Orient || !ops.Holes || ops.Adjust.Contrast != 30 || !ops.Grayscale {
-		t.Fatalf("ParseOps：%+v %v", ops, err)
-	}
-	if raw, _ := json.Marshal(ops); string(raw) != `{"orient":true,"holes":true,"adjust":{"brightness":0,"contrast":30},"grayscale":true}` {
-		t.Fatalf("Ops 的 JSON：%s", raw)
-	}
-	for _, raw := range []string{
-		`{"orient":true,"rotate":90}`,
-		`{"adjust":{"brightness":0,"contrast":0}}`,
-		`{"adjust":{"brightness":0,"contrast":120}}`,
-		`{"orient":false,"holes":false,"grayscale":false}`,
-		`{"holes":1}`,
-	} {
-		_, err := ParseOps(json.RawMessage(raw))
-		var e *Error
-		if !errors.As(err, &e) || e.Code != CodeInvalidSettings {
-			t.Errorf("%s：%v，应为 invalid_settings", raw, err)
-		}
 	}
 }

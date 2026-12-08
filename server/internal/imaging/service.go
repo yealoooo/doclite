@@ -73,7 +73,28 @@ const (
 	ReasonLoading      = "模型还在加载"
 	ReasonNoRuntimeDir = "没有配置推理库目录"
 	ReasonNoLayout     = "没有配置版面模型"
+	// 版面模型加载不了的原因（按 layout.Error 的 Code，[layoutReason]）。
+	ReasonLayoutMissing   = "没有版面模型文件"
+	ReasonLayoutMismatch  = "版面模型文件不对（大小或校验值和记录的不一样）"
+	ReasonLayoutNoRuntime = "推理库不可用"
+	ReasonLayoutLoad      = "版面模型加载不了（详情见日志）"
 )
+
+// layoutReason 是 layout.Open 的错误给人看的原因。
+func layoutReason(err error) string {
+	var le *layout.Error
+	if errors.As(err, &le) {
+		switch le.Code {
+		case layout.CodeMissing:
+			return ReasonLayoutMissing
+		case layout.CodeMismatch:
+			return ReasonLayoutMismatch
+		case layout.CodeNoRuntime:
+			return ReasonLayoutNoRuntime
+		}
+	}
+	return ReasonLayoutLoad
+}
 
 // editModelNames 是修图模型的名字（能力查询用）。
 const editModelNames = "PP-LCNet_x1_0_doc_ori + PP-OCRv6_tiny_det"
@@ -179,7 +200,7 @@ func (s *Service) load() {
 	case s.opts.Layout != nil: // 测试装的检测器：不加载版面模型
 	case err != nil:
 		var ie *infer.Error
-		s.layoutReason = layout.ReasonNoRuntime
+		s.layoutReason = ReasonLayoutNoRuntime
 		if errors.As(err, &ie) {
 			s.layoutReason = ie.Reason
 		}
@@ -190,11 +211,7 @@ func (s *Service) load() {
 		// 照片候选里数文字行用修图的文字检测模型（满是字的地图不算照片）；它用不了时只按像素判断（imaging/layout 的 photoclass.go）。
 		det, err := layout.Open(rt, s.opts.LayoutModel, layout.Options{Threads: max(1, runtime.NumCPU()/2), Log: s.log, Text: s.edit})
 		if err != nil {
-			var le *layout.Error
-			s.layoutReason = layout.ReasonLoad
-			if errors.As(err, &le) {
-				s.layoutReason = le.Reason
-			}
+			s.layoutReason = layoutReason(err)
 			s.log.Warn("图像接口：版面模型不可用，印章、照片检测不可用（见 server/models/README.md）", "path", s.opts.LayoutModel, "err", err)
 			break
 		}

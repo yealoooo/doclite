@@ -80,7 +80,7 @@ func TestVersionCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	objects["/o2"] = p.Data
-	editOps, _ := imageedit.EditOpsSteps(p.Settings, []imageedit.Step{{Type: "rotate", Status: "applied"},
+	editOps, _ := imageedit.EditOps(p.Settings, []imageedit.Step{{Type: "rotate", Status: "applied"},
 		{Type: "erase", Status: "applied"}, {Type: "whiten", Status: "applied"}}, "")
 
 	var srv *httptest.Server

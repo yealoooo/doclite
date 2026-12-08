@@ -291,7 +291,7 @@ func (d *previewDetector) textBoxes(deg int, angle float64, dw *Dewarp) ([]TextB
 	}
 	t := &d.text
 	if dw != nil {
-		if !t.hasWarped || t.wdeg != deg || t.wangle != angle || !t.wdw.same(dw) {
+		if !t.hasWarped || t.wdeg != deg || t.wangle != angle || !t.wdw.Equal(dw) {
 			r, _ := d.geometry(deg, angle, dw, false)
 			t.warped, t.warpedOK = m.TextBoxes(r)
 			t.wdeg, t.wangle, t.wdw, t.hasWarped = deg, angle, dw.clone(), true

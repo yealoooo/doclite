@@ -94,7 +94,7 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 	bilevel := mode == imagehdr.ColorBW
 	na := Result{Status: StatusNotApplicable}
 	level := func(p **string) {
-		if *p == nil || levelRank[op.Level] > levelRank[**p] {
+		if *p == nil || imageedit.Level(op.Level).Rank() > imageedit.Level(**p).Rank() {
 			v := op.Level
 			*p = &v
 		}
@@ -379,7 +379,7 @@ func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.Detector) (ima
 		case !ok:
 			return st, nothing(), nil
 		case math.Abs(a) < imageedit.DeskewMin:
-			// 已经是正的：写成不纠斜（同 BatchOps.deskew）；原来就没有纠斜的是 nothing。
+			// 已经是正的（|角度| < DeskewMin）：写成不纠斜；原来就没有纠斜的是 nothing。
 			if st.Deskew == nil {
 				return st, valued(StatusNothing, a), nil
 			}
@@ -450,7 +450,7 @@ func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.Detector) (ima
 			}
 		}
 		for _, e := range found {
-			if len(erase) >= imageedit.MaxErase { // 合起来超过上限：多出的 auto 框不要（同批量的合并）
+			if len(erase) >= imageedit.MaxErase { // 合起来超过上限：多出的 auto 框不要（同 imageedit.Resettle）
 				break
 			}
 			e.Auto = true

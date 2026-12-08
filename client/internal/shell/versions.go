@@ -1,6 +1,6 @@
 package shell
 
-// M22-2（能力 imageops5）：版本对比的三个命令（约定见 client/BRIDGE.md"版本对比"）：
+// M22-2：版本对比的三个命令（能力 imageops）（约定见 client/BRIDGE.md"版本对比"）：
 //   - imageops_history、imageops_compare：每次现读 GET snapshots（带会话，读到的记进来源记录），按参数比（imaging/imageops），不取图；
 //   - imageops_diff：同 imageops_compare，再取两版的图（本机缓存，没有就下载；整张解码超过内存预算的用切块里合适的一层），缩到约
 //     400 万像素按 imaging/imageedit 比，每处配上可能是哪一步（imageops.Explain）。算过的两版记最近 keepDiffs 对，换服务器、退出登录、

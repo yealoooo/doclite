@@ -98,7 +98,7 @@ func parseSettings(v string, st *imageedit.Settings) error {
 // 一直占着）：每写一块（writeChunk）之前把连接的写截止时间推到 idle 之后，idle 内一块都写不出去就放弃（net/http 随后关掉连接）；
 // 写完清掉截止时间（同一个连接上的下一个请求不受影响）。开始写之后的错误只记日志：状态码已经发出去了。
 func writeProcessed(w http.ResponseWriter, r *http.Request, p *imageops.Processed, idle time.Duration) error {
-	editOps, err := imageedit.EditOps(p.Settings, "")
+	editOps, err := imageedit.EditOps(p.Settings, nil, "")
 	if err != nil {
 		return err
 	}

@@ -43,19 +43,12 @@ func TestDZIMath(t *testing.T) {
 	}
 }
 
-// 逐级减半；封面的 Shrink 按 2ⁿ 的方块取平均后再转正。
-func TestHalveAndShrink(t *testing.T) {
+// 逐级减半：2×2 取平均，边上不满的按实际有的像素平均。
+func TestHalve(t *testing.T) {
 	src := &level{w: 3, h: 3, ch: 1, pix: []byte{0, 10, 20, 30, 40, 50, 60, 70, 80}}
 	got := halve(src)
 	if got.w != 2 || got.h != 2 || !bytes.Equal(got.pix, []byte{20, 35, 65, 80}) {
 		t.Errorf("halve = %d×%d %v", got.w, got.h, got.pix)
-	}
-	// 存的 4×2，方向 6 转正后 2×4；缩到不小于 1×2：2×2 的方块取平均（25、45），再转正成 1×2。
-	gray := image.NewGray(image.Rect(0, 0, 4, 2))
-	copy(gray.Pix, []byte{0, 10, 20, 30, 40, 50, 60, 70})
-	img, err := Shrink(context.Background(), gray, 6, 1, 2)
-	if g, ok := img.(*image.Gray); err != nil || !ok || g.Rect.Dx() != 1 || g.Rect.Dy() != 2 || !bytes.Equal(g.Pix, []byte{25, 45}) {
-		t.Errorf("Shrink = %v %v", img, err)
 	}
 }
 

@@ -36,9 +36,6 @@ type NetError struct {
 func (e *NetError) Error() string { return e.Msg }
 func (e *NetError) Unwrap() error { return e.Err }
 
-// errServerChanged：发请求前发现服务器换了（这一项属于原来的服务器，放回排队，换回来后接着传）。
-var errServerChanged = errors.New("服务器地址换了")
-
 // errNoServer：还没配置服务器。
 var errNoServer = errors.New("还没有配置服务器地址")
 
@@ -49,6 +46,8 @@ type Client struct {
 	http *http.Client
 	// mem 是生成封面时整张解码占的内存预算（[MakeCover]；和切块、修图共用进程的那一个）。
 	mem *membudget.Budget
+	// retryWait 是 [Client.UploadData] 每次重试前等的时间（个数就是最多重试几次）；默认 uploadDataBackoff。
+	retryWait []time.Duration
 }
 
 // NewClient 建客户端。上传原图可能要很久，不设总时限：等响应头最多 10 分钟（server 收完还要传 S3），发送时
@@ -64,11 +63,15 @@ func NewClient(sess *proxy.Proxy, mem *membudget.Budget) *Client {
 		ExpectContinueTimeout: 0,
 	}
 	return &Client{
-		sess: sess,
-		http: &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-		mem:  mem,
+		sess:      sess,
+		http:      &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		mem:       mem,
+		retryWait: uploadDataBackoff,
 	}
 }
+
+// SetRetryWait 换 [Client.UploadData] 重试前等的时间（测试里用 0，不真等；个数就是最多重试几次）。
+func (c *Client) SetRetryWait(waits ...time.Duration) { c.retryWait = waits }
 
 // Server 是当前服务器。
 func (c *Client) Server() string { return c.sess.Server() }
@@ -79,7 +82,7 @@ func (c *Client) HasSession() bool { return c.sess.HasSession() }
 // maxJSONResponse：JSON 响应的上限。
 const maxJSONResponse = 4 << 20
 
-// request 是一次请求。expect 不为空时，罐所属的服务器不是它就不发（errServerChanged）。
+// request 是一次请求。expect 不为空时，罐所属的服务器不是它就不发（proxy.ErrServerChanged）。
 type request struct {
 	method      string
 	path        string
@@ -96,7 +99,7 @@ func (c *Client) do(ctx context.Context, r request) (int, error) {
 		return 0, errNoServer
 	}
 	if r.expect != "" && r.expect != server {
-		return 0, errServerChanged
+		return 0, proxy.ErrServerChanged
 	}
 	hr, err := http.NewRequestWithContext(ctx, r.method, server+r.path, r.body)
 	if err != nil {
@@ -112,11 +115,11 @@ func (c *Client) do(ctx context.Context, r request) (int, error) {
 		return 0, err
 	}
 	if attached != server {
-		return 0, errServerChanged
+		return 0, proxy.ErrServerChanged
 	}
 	resp, err := c.http.Do(hr)
 	if err != nil {
-		return 0, &NetError{Msg: describeNetError(ctx, err), Err: err}
+		return 0, &NetError{Msg: proxy.DescribeRequestError(ctx, err), Err: err}
 	}
 	defer resp.Body.Close()
 	c.sess.Absorb(server, resp)
@@ -152,17 +155,6 @@ func parseAPIError(status int, data []byte) *APIError {
 	e.Code = fmt.Sprintf("http_%d", status)
 	e.Message = fmt.Sprintf("服务器返回 HTTP %d", status)
 	return e
-}
-
-// describeNetError：取消、60 秒没有进展另说，其余同会话代理（proxy.DescribeNetError）。
-func describeNetError(ctx context.Context, err error) string {
-	if ctx.Err() != nil {
-		if errors.Is(context.Cause(ctx), errStalled) {
-			return "上传中断：60 秒没有进展"
-		}
-		return "请求已取消"
-	}
-	return proxy.DescribeNetError(err)
 }
 
 func jsonBody(v any) (io.Reader, int64) {
@@ -236,8 +228,8 @@ type UploadInput struct {
 	Cover    []byte // nil 表示不带
 }
 
-// errStalled：发送原图时 60 秒没有进展。
-var errStalled = errors.New("上传 60 秒没有进展")
+// errStalled：发送原图时 60 秒没有进展（取消请求的原因，连不上的说法里照它说）。
+var errStalled = proxy.CancelReason("上传中断：60 秒没有进展")
 
 // stallTimeout：发送原图时这么久没有进展就断开重来。
 const stallTimeout = 60 * time.Second
@@ -278,13 +270,13 @@ func (c *Client) Upload(ctx context.Context, expect, path string, in UploadInput
 func (c *Client) UploadData(ctx context.Context, expect, folderID, fileName, sha string, cover, data []byte) (*Ingested, error) {
 	retries := 0
 	again := func() bool {
-		if retries >= len(uploadDataBackoff) {
+		if retries >= len(c.retryWait) {
 			return false
 		}
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(uploadDataBackoff[retries]):
+		case <-time.After(c.retryWait[retries]):
 		}
 		retries++
 		return true
@@ -323,7 +315,7 @@ func (c *Client) UploadData(ctx context.Context, expect, folderID, fileName, sha
 	}
 }
 
-// uploadDataBackoff 是 [Client.UploadData] 重试前等的时间。
+// uploadDataBackoff 是 [Client.UploadData] 重试前默认等的时间。
 var uploadDataBackoff = []time.Duration{500 * time.Millisecond, 1500 * time.Millisecond}
 
 // send 发一个 multipart 的 POST：content 是图片的内容（progress 数的就是它，可为 nil 的 progress），assemble 把它
@@ -475,5 +467,5 @@ func (c *Client) PostJSON(ctx context.Context, expect, path string, body any) (j
 
 // ServerChanged：err 是"服务器地址换了（或还没配置），没有发"。
 func ServerChanged(err error) bool {
-	return errors.Is(err, errServerChanged) || errors.Is(err, errNoServer)
+	return errors.Is(err, proxy.ErrServerChanged) || errors.Is(err, errNoServer)
 }

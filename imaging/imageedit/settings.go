@@ -4,8 +4,8 @@
 // 纯算法加编码，不依赖调用方（客户端、服务端都用，M19-1 起在共用模块 imaging）；解码、读像素、转正用 imaging/imgdecode，
 // 模型、内存预算（imaging/membudget）、像素上限由调用方建的 [Env] 给，没有全局状态。
 //
-// M12-2 有旋转、手动纠斜、裁剪和涂白；M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）和批量处理每页的
-// 参数合并（batch.go）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）；M13 加了自动转正（orient.go）、擦除和找装订孔
+// M12-2 有旋转、手动纠斜、裁剪和涂白；M12-4 加了自动纠斜、自动去黑边（detect.go，在预览的缩小图上测）；几何变了之后跟着重测、
+// 参数的比较在 resettle.go（操作列表的合成用，imaging/imageops）；M12-5 加了去噪点、背景白化、二值化（cleanup.go）；M13 加了自动转正（orient.go）、擦除和找装订孔
 // （erase.go、holes.go）、亮度对比度和灰度（adjust.go）；M14 加了弯曲矫正（dewarp.go）、书脊阴影（spine.go）、锐化（sharpen.go）、
 // 黑白存 TIFF G4（g4.go）、保留 ICC 和 EXIF（meta.go）；M18-4a 加了印章增强（seal.go），背景白化的纸色改成能跟上阴影
 // （cleanup.go，引擎版本因此换成 doclite-client/2）；M18-4b 加了文字增强（textenhance.go，用文字检测模型找文字行）；M19-3 加了
@@ -163,8 +163,28 @@ func errorf(code, format string, args ...any) *Error {
 
 func invalid(format string, args ...any) *Error { return errorf(CodeInvalidSettings, format, args...) }
 
-// levels 是去噪点、背景白化、印章增强（M18-4a）、文字增强（M18-4b）、锐化（M14）的档位。
-var levels = map[string]bool{"small": true, "medium": true, "large": true}
+// Level 是档位：去噪点、背景白化、印章增强、文字增强、锐化（整页的和局部处理的框）的 small、medium、large。参数里照旧写成字符串，
+// 校验、比大小都经过它（[Level.Rank]）。
+type Level string
+
+const (
+	LevelSmall  Level = "small"
+	LevelMedium Level = "medium"
+	LevelLarge  Level = "large"
+)
+
+// levelsByRank 是按 [Level.Rank] 排的档（下标 0 不是档）。
+var levelsByRank = [4]Level{"", LevelSmall, LevelMedium, LevelLarge}
+
+// Rank 是档的大小：small 1、medium 2、large 3（取大的时比它）；不是这三档是 0（校验用）。
+func (l Level) Rank() int {
+	for r := 1; r < len(levelsByRank); r++ {
+		if levelsByRank[r] == l {
+			return r
+		}
+	}
+	return 0
+}
 
 // ParseSettings 解析、校验页面给的 settings（JSON 对象）：不认识的键、类型不对、取值超出范围是 invalid_settings。
 // 裁剪框、擦除框是否在图内要知道图的尺寸，见 [Settings.Check]。结果是规整后的（空的 erase、两项都是 0 的 adjust、位移全是 0 的
@@ -205,7 +225,7 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 		}
 	}
 	for _, v := range []*string{st.Despeckle, st.Whiten, st.Seal, st.TextEnhance, st.Sharpen} {
-		if v != nil && !levels[*v] {
+		if v != nil && Level(*v).Rank() == 0 {
 			return Settings{}, invalid("去噪点、背景白化、印章增强、文字增强、锐化只能是 small、medium、large 或 null")
 		}
 	}
@@ -346,10 +366,6 @@ func (st Settings) OutputSize(w, h int) (int, int) {
 	return GeometrySize(w, h, st.Rotate)
 }
 
-// EditOps 组出上传时的 edit_ops：`{"engine","settings","batch_id"?}`（requirements 5.12）。settings 是校验过的、
-// 规整后的写法（没开的项不写）。带处理记录的用 [EditOpsSteps]。
-func EditOps(st Settings, batchID string) ([]byte, error) { return EditOpsSteps(st, nil, batchID) }
-
 // Step 是处理记录 edit_ops.steps 的一项（M22-1，requirements 5.12"处理记录和版本对比"）：操作的种类（client/BRIDGE.md 的
 // Op.type）和结果（applied、nothing、not_applicable、unavailable），不带坐标——位置从这一版和上一版的 settings 比出来。
 // Undetected（M22-5）：自动摆正、自动纠斜 nothing 且没有测出值（测不出，不是"已经是正的"）；其余不写，以前存的没有这个键。
@@ -360,8 +376,9 @@ type Step struct {
 	Undetected bool   `json:"undetected,omitempty"`
 }
 
-// EditOpsSteps 同 [EditOps]，另带处理记录：`{"engine","settings","steps"?,"batch_id"?}`；steps 为空不写。
-func EditOpsSteps(st Settings, steps []Step, batchID string) ([]byte, error) {
+// EditOps 组出上传时的 edit_ops：`{"engine","settings","steps"?,"batch_id"?}`（requirements 5.12）。settings 是校验过的、
+// 规整后的写法（没开的项不写）；steps 是处理记录，为空不写；batchID 为空不写。
+func EditOps(st Settings, steps []Step, batchID string) ([]byte, error) {
 	return json.Marshal(struct {
 		Engine   string   `json:"engine"`
 		Settings Settings `json:"settings"`

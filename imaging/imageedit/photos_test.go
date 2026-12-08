@@ -23,7 +23,7 @@ func TestPhotosSettings(t *testing.T) {
 		}
 		return st
 	}
-	ops := func(st Settings) string { b, _ := EditOps(st, ""); return string(b) }
+	ops := func(st Settings) string { b, _ := EditOps(st, nil, ""); return string(b) }
 	for _, raw := range []string{`{"whiten":"medium"}`, `{"whiten":"medium","photos":null}`} {
 		if st := parse(raw); st.Photos != nil || strings.Contains(ops(st), "photos") {
 			t.Errorf("%s：应当没有 photos，得到 %v %s", raw, st.Photos, ops(st))

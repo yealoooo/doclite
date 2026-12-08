@@ -729,7 +729,7 @@ func (sd cropSide) edge(band []cropObs, g []byte, shadowEnd, textLimit, q int) i
 }
 
 // Detector 是这张缩小图上的自动检测（[Detector] 的实现）。转过、纠斜、弯曲矫正之后的图和图外掩码按（方向, 角度, 网格）
-// 留着上一次的：同一次合并、同一次检测命令里先测纠斜、再测弯曲、再找黑边和装订孔，旋转、纠斜、矫正都只做一次（能从上一次
+// 留着上一次的：同一次合成里先测纠斜、再测弯曲、再找黑边和装订孔，旋转、纠斜、矫正都只做一次（能从上一次
 // 接着做的接着做）。一个 Detector 不并发用，用完就丢（不长期占着内存）；同一张 Preview 可以同时有几个。
 func (p *Preview) Detector() Detector { return &previewDetector{p: p} }
 
@@ -750,7 +750,7 @@ type previewDetector struct {
 // geometry 是缩小图按 deg、angle 转过、纠斜、按 dw 弯曲矫正之后的图；withOutside 时另给图外掩码（[outsideMask]）。
 // 返回的图、掩码是共用的，不能改。
 func (d *previewDetector) geometry(deg int, angle float64, dw *Dewarp, withOutside bool) (*Raster, []bool) {
-	if d.img == nil || d.deg != deg || d.angle != angle || !d.dw.same(dw) {
+	if d.img == nil || d.deg != deg || d.angle != angle || !d.dw.Equal(dw) {
 		var r *Raster
 		switch {
 		case d.img != nil && d.deg == deg && d.dw == nil && d.angle == angle: // 只差弯曲矫正

@@ -2,15 +2,11 @@ package imageedit
 
 import (
 	"bytes"
-	"encoding/json"
-	"errors"
 	"math"
 	"math/rand"
 	"slices"
 	"strings"
 	"testing"
-
-	"doclite/imaging/imagehdr"
 )
 
 // gridShift 是网格在 w×h 的图上 (x, y) 处的位移（像素；同生成的插值，浮点）。
@@ -397,161 +393,78 @@ func TestSpineShadow(t *testing.T) {
 	}
 }
 
-// 参数（M14）：dewarp 的形状和范围，位移全是 0 的、spine: false 不写；edit_ops 最坏的情况（30 个擦除框 + 200 个点的网格 +
-// 其他各项）不超过 4 KiB。
-func TestSettingsM14(t *testing.T) {
-	st, err := ParseSettings(json.RawMessage(`{"rotate":90,"deskew":{"angle":-3.2},"dewarp":{"cols":3,"rows":2,` +
-		`"dy":[40,0,-12,25,0,-30]},"crop":{"x":1,"y":2,"w":3,"h":4,"mode":"fill"},"spine":true}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ops, _ := EditOps(st, "")
-	if string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":90,"deskew":{"angle":-3.2},"dewarp":{"cols":3,"rows":2,`+
-		`"dy":[40,0,-12,25,0,-30]},"crop":{"x":1,"y":2,"w":3,"h":4,"mode":"fill"},"spine":true}}` {
-		t.Fatalf("edit_ops = %s", ops)
-	}
-	st, err = ParseSettings(json.RawMessage(`{"dewarp":{"cols":2,"rows":2,"dy":[0,0,0,0]},"spine":false}`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ops, _ = EditOps(st, ""); string(ops) != `{"engine":"doclite-client/3","settings":{"rotate":0}}` {
-		t.Fatalf("规整后应不写：%s", ops)
-	}
-	if st, _ = ParseSettings(json.RawMessage(`{"dewarp":null,"spine":null}`)); st.Dewarp != nil || st.Spine {
-		t.Fatalf("null：%+v", st)
-	}
-	grid := func(cols, rows, n int, v string) string {
-		return `{"dewarp":{"cols":` + itoa(cols) + `,"rows":` + itoa(rows) + `,"dy":[` +
-			strings.TrimSuffix(strings.Repeat(v+",", n), ",") + `]}}`
-	}
-	for _, raw := range []string{
-		grid(1, 2, 2, "0"), grid(26, 2, 52, "1"), grid(2, 26, 52, "1"), grid(15, 14, 210, "1"), grid(3, 2, 5, "1"),
-		grid(2, 2, 4, "1001"), grid(2, 2, 4, "-1001"), grid(2, 2, 4, "1.5"), `{"dewarp":{"cols":2,"rows":2}}`,
-		`{"dewarp":{"cols":2,"rows":2,"dy":[1,2,3,4],"auto":true}}`, `{"spine":1}`, `{"spine":"true"}`,
-	} {
-		_, err := ParseSettings(json.RawMessage(raw))
-		var e *Error
-		if !errors.As(err, &e) || e.Code != CodeInvalidSettings {
-			t.Errorf("%.70s：%v，应为 invalid_settings", raw, err)
-		}
-	}
-	// 最坏的情况：坐标都是 6 位数、网格 25×8 全是 −1000、每项都开、带 batch_id。
-	worst := Settings{Rotate: 270, Deskew: &Deskew{Angle: -14.9, Auto: true}, Spine: true, Grayscale: true,
-		Dewarp:    &Dewarp{Cols: 25, Rows: 8, DY: make([]int, 200)},
-		Crop:      &Crop{X: 123456, Y: 123456, W: 123456, H: 123456, Mode: CropCut, Auto: true},
-		Despeckle: level("medium"), Whiten: level("medium"), Adjust: &Adjust{Brightness: -100, Contrast: -100},
-		Sharpen: level("medium"), Binarize: &Binarize{Threshold: 255}}
-	for i := range worst.Dewarp.DY {
-		worst.Dewarp.DY[i] = -1000
-	}
-	for i := 0; i < MaxErase; i++ {
-		worst.Erase = append(worst.Erase, EraseBox{X: 123456, Y: 123456, W: 123456, H: 123456, Auto: true})
-	}
-	ops, _ = EditOps(worst, "0199c3aa-0000-7000-8000-000000000001")
-	if len(ops) > 4096 {
-		t.Fatalf("最坏的 edit_ops 有 %d 字节，超过 4 KiB", len(ops))
-	}
-}
-
-func itoa(v int) string { b, _ := json.Marshal(v); return string(b) }
-
-// 合并（M14）：开了弯曲矫正按转过、纠斜之后的图测（测不出写 null），去黑边、去装订孔在矫正之后的图上测；没开弯曲矫正时
-// 原来的网格保留，但转了方向、纠斜的角度变了的要重测；纠斜角度、网格变了时自动的框重测；书脊阴影写上；比较时网格按值比。
-func TestMergeM14(t *testing.T) {
+// 几何变了之后跟着重测（Resettle）：转了方向、改了纠斜的角度时原来的网格重测；角度或网格变了时原来自动测出的裁剪框（方式不变）、
+// 擦除框（手画的留着）按新的图重测，找不到的留着；几何没变、手画的框不测。比较时网格按值比、书脊阴影算。
+func TestResettle(t *testing.T) {
 	old := &Dewarp{Cols: 2, Rows: 2, DY: []int{1, 2, 3, 4}}
 	fresh := &Dewarp{Cols: 25, Rows: 8, DY: make([]int, 200)}
 	fresh.DY[7] = 30
 	cur := Settings{Rotate: 90, Deskew: &Deskew{Angle: 1.5}, Dewarp: old}
+	tilted := func(st Settings, angle float64) Settings {
+		st = st.Clone()
+		st.Deskew = &Deskew{Angle: angle, Auto: true}
+		return st
+	}
 
-	f := &fakeDetector{grid: fresh, box: &Crop{X: 1, Y: 1, W: 10, H: 10}}
-	got := Merge(cur, Ops{Dewarp: true, Crop: &OpsCrop{Mode: CropCut}, Spine: true}, 1000, 600, imagehdr.ColorColor, f)
-	if !got.Dewarp.same(fresh) || !got.Spine || f.dewarpDeg != 90 || !f.gridSeen.same(fresh) ||
-		strings.Join(f.calls, ",") != "dewarp,crop,spine" {
-		t.Fatalf("开了弯曲矫正：%+v，调用 %v", got, f.calls)
+	// 网格去留只在 Resettle 里定：RotateSettings 原样留着，转了方向、改了纠斜角度的算对不上。
+	if !RotateSettings(cur, 180, 1000, 600).Dewarp.Equal(old) || !dewarpStale(cur, 270, 1.5) || !dewarpStale(cur, 90, 0) ||
+		dewarpStale(cur, 90, 1.5) || dewarpStale(Settings{Rotate: 90}, 0, 3) {
+		t.Fatal("dewarpStale 不对")
 	}
-	// 书脊阴影找不到（M21-3）：不写，保持原来的（原来开着的照旧开着）。
-	for _, was := range []bool{false, true} {
-		c := cur.clone()
-		c.Spine = was
-		if got := Merge(c, Ops{Spine: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{noSpine: true}); got.Spine != was {
-			t.Errorf("找不到书脊阴影、原来 %v：%v", was, got.Spine)
-		}
-	}
-	if got = Merge(cur, Ops{Dewarp: true}, 1000, 600, imagehdr.ColorColor, &fakeDetector{}); got.Dewarp != nil {
-		t.Fatal("测不出时应不矫正")
-	}
-	// 没开弯曲矫正：只开清理时原来的网格不动；转了方向、改了纠斜的要重测。
-	f = &fakeDetector{grid: fresh}
-	if got = Merge(cur, Ops{Despeckle: level("small")}, 1000, 600, imagehdr.ColorColor, f); !got.Dewarp.same(old) || len(f.calls) != 0 {
-		t.Fatalf("只开清理：网格 %+v，调用 %v", got.Dewarp, f.calls)
-	}
-	for name, ops := range map[string]Ops{"转 90°": {Rotate: 90}, "纠斜": {Deskew: true}} {
-		f = &fakeDetector{grid: fresh, angle: -2.4, angleOK: true}
-		got = Merge(cur, ops, 1000, 600, imagehdr.ColorColor, f)
-		if !got.Dewarp.same(fresh) || !strings.Contains(strings.Join(f.calls, ","), "dewarp") {
+	for name, next := range map[string]Settings{"转 90°": RotateSettings(cur, 90, 1000, 600), "纠斜": tilted(cur, -2.4)} {
+		f := &fakeDetector{grid: fresh}
+		if got := Resettle(cur, next, f); !got.Dewarp.Equal(fresh) || !slices.Contains(f.calls, "dewarp") {
 			t.Errorf("%s 后应重测：网格 %+v，调用 %v", name, got.Dewarp, f.calls)
 		}
 	}
-	// 纠斜测出的和原来一样：不重测。
-	f = &fakeDetector{grid: fresh, angle: 1.5, angleOK: true}
-	if got = Merge(cur, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f); !got.Dewarp.same(old) || !Same(got, cur) {
-		t.Fatalf("纠斜角度没变：%+v", got)
+	f := &fakeDetector{grid: fresh}
+	if got := Resettle(cur, tilted(cur, 1.5), f); !got.Dewarp.Equal(old) || len(f.calls) != 0 {
+		t.Fatalf("纠斜角度没变不该重测：%+v，调用 %v", got.Dewarp, f.calls)
 	}
-	// 网格去留只在 Merge 里定：RotateSettings 原样留着，转了方向、改了纠斜角度的算对不上（DewarpStale）。
-	if !RotateSettings(cur, 180, 1000, 600).Dewarp.same(old) || !DewarpStale(cur, 270, 1.5) || !DewarpStale(cur, 90, 0) ||
-		DewarpStale(cur, 90, 1.5) || DewarpStale(Settings{Rotate: 90}, 0, 3) {
-		t.Fatal("DewarpStale 不对")
-	}
+
 	// 比较：网格按值、书脊阴影。
-	b := cur.clone()
+	b := cur.Clone()
 	b.Dewarp.DY[0] = 9
-	if Same(cur, b) || !Same(cur, cur.clone()) {
+	if Same(cur, b) || !Same(cur, cur.Clone()) {
 		t.Fatal("网格按值比")
 	}
-	b = cur.clone()
+	b = cur.Clone()
 	b.Spine = true
 	if Same(cur, b) {
 		t.Fatal("书脊阴影不一样")
 	}
-	// 纠斜的角度、网格变了（M14-4a）：原来自动测出的裁剪框、擦除框按新的图重测（裁剪的方式不变；手画的擦除框留着），
-	// 手画的裁剪框不动；几何没变时不测。
+
+	// 纠斜的角度变了：原来自动测出的裁剪框、擦除框按新的图重测（裁剪的方式不变；手画的擦除框留着）。
 	auto := Settings{Rotate: 90, Deskew: &Deskew{Angle: 1.5, Auto: true}, Dewarp: old,
 		Crop:  &Crop{X: 1, Y: 2, W: 300, H: 400, Mode: CropFill, Auto: true},
 		Erase: []EraseBox{{X: 5, Y: 5, W: 9, H: 9, Auto: true}, {X: 50, Y: 50, W: 5, H: 5}}}
 	hole := EraseBox{X: 20, Y: 30, W: 8, H: 8}
-	f = &fakeDetector{angle: -2.4, angleOK: true, grid: fresh, box: &Crop{X: 3, Y: 4, W: 200, H: 300}, holes: []EraseBox{hole}}
-	got = Merge(auto, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f)
+	f = &fakeDetector{grid: fresh, box: &Crop{X: 3, Y: 4, W: 200, H: 300}, holes: []EraseBox{hole}}
+	got := Resettle(auto, tilted(auto, -2.4), f)
 	hole.Auto = true
-	if strings.Join(f.calls, ",") != "deskew,dewarp,crop,holes" || !f.gridSeen.same(fresh) || f.cropTilt != -2.4 ||
+	if strings.Join(f.calls, ",") != "dewarp,crop,holes" || !f.gridSeen.Equal(fresh) || f.cropTilt != -2.4 ||
 		*got.Crop != (Crop{X: 3, Y: 4, W: 200, H: 300, Mode: CropFill, Auto: true}) ||
 		!slices.Equal(got.Erase, []EraseBox{{X: 50, Y: 50, W: 5, H: 5}, hole}) {
 		t.Fatalf("纠斜变了：%+v，调用 %v", got, f.calls)
 	}
-	// 只有网格变了（开了弯曲矫正）也重测；找不到框时原来的留着。
-	f = &fakeDetector{grid: fresh}
-	if got = Merge(auto, Ops{Dewarp: true}, 1000, 600, imagehdr.ColorColor, f); strings.Join(f.calls, ",") != "dewarp,crop,holes" ||
-		*got.Crop != *auto.Crop || !sameBoxes(got.Erase, auto.Erase) {
+	// 只有网格变了也重测；找不到框时原来的留着。
+	f = &fakeDetector{}
+	next := auto.Clone()
+	next.Dewarp = fresh.clone()
+	if got = Resettle(auto, next, f); strings.Join(f.calls, ",") != "crop,holes" || *got.Crop != *auto.Crop ||
+		!sameBoxes(got.Erase, auto.Erase) {
 		t.Fatalf("网格变了、找不到框：%+v，调用 %v", got, f.calls)
 	}
 	// 几何没变：不测；手画的裁剪框、只有手画的擦除框：不测。
-	f = &fakeDetector{grid: old.clone(), angle: 1.5, angleOK: true}
-	if Merge(auto, Ops{Deskew: true, Dewarp: true}, 1000, 600, imagehdr.ColorColor, f); strings.Join(f.calls, ",") != "deskew,dewarp" {
+	f = &fakeDetector{}
+	if Resettle(auto, auto.Clone(), f); len(f.calls) != 0 {
 		t.Fatalf("几何没变不该重测框：%v", f.calls)
 	}
-	manual := auto.clone()
+	manual := auto.Clone()
 	manual.Crop.Auto, manual.Erase = false, manual.Erase[1:]
-	f = &fakeDetector{angle: -2.4, angleOK: true, grid: fresh, box: &Crop{X: 3, Y: 4, W: 200, H: 300}}
-	if got = Merge(manual, Ops{Deskew: true}, 1000, 600, imagehdr.ColorColor, f); strings.Join(f.calls, ",") != "deskew,dewarp" ||
-		*got.Crop != *manual.Crop {
+	f = &fakeDetector{grid: fresh, box: &Crop{X: 3, Y: 4, W: 200, H: 300}}
+	if got = Resettle(manual, tilted(manual, -2.4), f); strings.Join(f.calls, ",") != "dewarp" || *got.Crop != *manual.Crop {
 		t.Fatalf("手画的框不该重测：%+v，调用 %v", got, f.calls)
-	}
-
-	ops, err := ParseOps(json.RawMessage(`{"dewarp":true,"spine":true}`))
-	if err != nil || !ops.Dewarp || !ops.Spine {
-		t.Fatalf("ParseOps：%+v %v", ops, err)
-	}
-	if _, err := ParseOps(json.RawMessage(`{"dewarp":false,"spine":null}`)); err == nil {
-		t.Fatal("一项都没开")
 	}
 }
 

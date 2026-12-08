@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"doclite/client/internal/proxy"
 )
 
 // 重扫件上传（requirements 第 6 节"重扫件上传"，用户决定 2026-10-07 Q6）：不进队列。选一个文件 → 查文件尾完整 →
@@ -153,7 +155,7 @@ func (c *Client) Rescan(ctx context.Context, server, fileID, path string, progre
 		if errors.As(err, &le) {
 			return nil, &UserError{msgUnreadable}
 		}
-		if errors.Is(err, errServerChanged) || errors.Is(err, errNoServer) {
+		if errors.Is(err, proxy.ErrServerChanged) || errors.Is(err, errNoServer) {
 			return nil, &UserError{"服务器地址换了，没有上传"}
 		}
 		// 连不上：先问一次 GET /api/me，会话失效（401）、要升级（426）或许可证挡住（403，M7-1）就报那个错误。

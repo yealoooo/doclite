@@ -126,7 +126,7 @@ func validAreas(a *Areas) error {
 			if bad(b.X, b.Y, b.W, b.H) {
 				return invalid("局部处理的框不对（x、y 不能是负数，宽高要大于 0）")
 			}
-			if !levels[b.Level] {
+			if Level(b.Level).Rank() == 0 {
 				return invalid("局部处理的框的档只能是 small、medium、large")
 			}
 		}
@@ -171,11 +171,6 @@ func (st Settings) areaKinds() int {
 	}
 	return k
 }
-
-// levelOrder 是档的大小（取大的用）。
-var levelOrder = map[string]int{"small": 1, "medium": 2, "large": 3}
-
-var levelNames = [4]string{"", "small", "medium", "large"}
 
 // ---- 这一步的图上的像素换回原图 ----
 
@@ -416,11 +411,11 @@ func (l *areaLayer) weights(ar *areaRow, y int, out []int32) (lo, hi int) {
 func levelLayers(page *string, list []AreaLevel, m *areaMap, rampMM10 int64) []*areaLayer {
 	pr := 0
 	if page != nil {
-		pr = levelOrder[*page]
+		pr = Level(*page).Rank()
 	}
 	var by [4]*areaLayer
 	for _, a := range list {
-		r := levelOrder[a.Level]
+		r := Level(a.Level).Rank()
 		if r <= pr {
 			continue
 		}
@@ -429,7 +424,7 @@ func levelLayers(page *string, list []AreaLevel, m *areaMap, rampMM10 int64) []*
 			continue
 		}
 		if by[r] == nil {
-			by[r] = &areaLayer{level: levelNames[r]}
+			by[r] = &areaLayer{level: string(levelsByRank[r])}
 		}
 		by[r].add(ab)
 	}
@@ -705,7 +700,7 @@ func (st Settings) areaBuffers(info imagehdr.Info, ch int) int64 {
 		top := ""
 		for _, b := range list {
 			out = append(out, b.Box())
-			if levelOrder[b.Level] > levelOrder[top] {
+			if Level(b.Level).Rank() > Level(top).Rank() {
 				top = b.Level
 			}
 		}

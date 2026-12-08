@@ -456,7 +456,7 @@ func (d *Detector) do(ctx context.Context, server, method, path string, body []b
 		return 0, nil, err
 	}
 	if attached != server {
-		return 0, nil, errServerChanged
+		return 0, nil, proxy.ErrServerChanged
 	}
 	resp, err := d.http.Do(hr)
 	if err != nil {
@@ -471,15 +471,13 @@ func (d *Detector) do(ctx context.Context, server, method, path string, body []b
 	return resp.StatusCode, data, nil
 }
 
-var errServerChanged = errors.New("服务器地址换了")
-
 // netWhy 是请求没有回答时的原因：超时、服务器换了、连不上；netFail 是连不上、超时（记 failTTL）。
 func (d *Detector) netWhy(ctx context.Context, err error) (w why, netFail bool) {
 	var pe *proxy.Error
 	switch {
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		return whyTimeout, true
-	case errors.Is(err, errServerChanged):
+	case errors.Is(err, proxy.ErrServerChanged):
 		return whyChanged, false
 	case errors.As(err, &pe) && pe.Kind == proxy.KindNotConfigured:
 		return whyNoServer, false

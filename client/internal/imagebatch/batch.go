@@ -1,9 +1,10 @@
-// Package imagebatch 是批量修图的执行器（requirements 5.12"图像处理页"，M12-4；约定见 client/BRIDGE.md 的
-// "自动检测、批量处理"）：
+// Package imagebatch 是批量修图的执行器（requirements 5.12"图像处理页"；约定见 client/BRIDGE.md 的"批量处理"和
+// "图像处理的操作"）：
 //
-//   - 一批是项目里的一组页（≤ 2000）和一组批量参数（imageedit.Ops）。同一时间只跑一批（处理或撤销），一批里同时最多
-//     处理 [Workers] 页；每页：取当前版本（壳自己带会话发 GET snapshots，同时记进图片的来源记录）→ 合并参数、在缩小图上
-//     自动测（imageedit.Merge）→ 从原图全尺寸生成、编码、封面 → POST edit（带 batch_id 和开始时读到的版本号）。
+//   - 一批是一组页（≤ 2000；项目里的页或本机图片）和一个操作列表（imaging/imageops），去向是原位置、文件夹或本机文件夹
+//     （[Executor.StartOps]）。同一时间只跑一批（处理或撤销），一批里同时最多处理 [Workers] 页；每页：取当前版本（壳自己带
+//     会话发 GET snapshots，同时记进图片的来源记录）→ 按操作列表合成参数、在缩小图上自动测（imageops.Compose）→ 从原图全尺寸
+//     生成、编码、封面 → 按去向交出去（原位置是 POST edit，带 batch_id 和开始时读到的版本号）。
 //   - 内存和修图窗口的保存、封面、切块共用一个预算（[Config.Engine] 的，Generate 里排队等），一页单独就超预算才算
 //     too_large。修图窗口的保存不受批量影响。
 //   - 批次记录存客户端数据目录（[Config.Dir]，一批一个 JSON 文件，写临时文件再改名），最多留最近 [MaxBatches] 批。
@@ -139,12 +140,12 @@ type Page struct {
 
 // Batch 是一批的记录（存在 Config.Dir/<batch_id>.json）。
 type Batch struct {
-	BatchID   string        `json:"batch_id"`
-	ProjectID string        `json:"project_id"`
-	ServerURL string        `json:"server_url"`
-	Label     string        `json:"label"`
-	Ops       imageedit.Ops `json:"ops"`
-	// Dest 是去向（M17；之前的记录没有，读出来当 inplace）。OpList 是 imageops 开的批的操作列表（这时 Ops 是空的），
+	BatchID   string `json:"batch_id"`
+	ProjectID string `json:"project_id"`
+	ServerURL string `json:"server_url"`
+	Label     string `json:"label"`
+	// Dest 是去向（M17；之前的记录没有，读出来当 inplace）。OpList 是操作列表（[Executor.StartOps] 开的批总有，可以是空的；
+	// 为 nil 的是旧版本客户端用 imageedit_batch_start 开的批，记录里是另一套参数 ops，读出来不认：只能撤销，见 [Batch.legacy]）。
 	// Current 是带【手动】的操作生效的那一页在 Pages 里的下标（没有为 nil）。
 	Dest         Dest          `json:"dest"`
 	OpList       []imageops.Op `json:"op_list"`
@@ -159,6 +160,10 @@ type Batch struct {
 
 // volatile：去向是 folder、local 的批次不存盘、不能撤销（BRIDGE.md）。
 func (b *Batch) volatile() bool { return b.Dest.Type != DestInplace }
+
+// legacy：旧版本客户端用 imageedit_batch_start（2026-12-09 删了）开的批，记录里没有操作列表。撤销只用各页处理前后的版本，照常能撤销；
+// 继续处理不行（那套参数这个客户端不再认）。
+func (b *Batch) legacy() bool { return b.OpList == nil }
 
 // Counts 是各状态的页数。
 type Counts struct {
@@ -179,7 +184,6 @@ type Status struct {
 	ProjectID    string        `json:"project_id"`
 	ServerURL    string        `json:"server_url"`
 	Label        string        `json:"label"`
-	Ops          imageedit.Ops `json:"ops"`
 	Dest         Dest          `json:"dest"`
 	OpList       []imageops.Op `json:"op_list"`
 	State        string        `json:"state"`
@@ -229,7 +233,7 @@ func (b *Batch) counts() Counts {
 
 // status 是批次的快照（调用方持有 Executor.mu）。
 func (b *Batch) status(pages bool) Status {
-	st := Status{BatchID: b.BatchID, ProjectID: b.ProjectID, ServerURL: b.ServerURL, Label: b.Label, Ops: b.Ops,
+	st := Status{BatchID: b.BatchID, ProjectID: b.ProjectID, ServerURL: b.ServerURL, Label: b.Label,
 		Dest: b.Dest, OpList: b.OpList,
 		State: b.State, PausedReason: copyStr(b.PausedReason), Counts: b.counts(), CreatedAt: b.CreatedAt,
 		FinishedAt: copyInt(b.FinishedAt), UndoneAt: copyInt(b.UndoneAt)}

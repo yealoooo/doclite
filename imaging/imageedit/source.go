@@ -246,10 +246,10 @@ type GenerateOptions struct {
 	// 有效：编码彩色 JPEG 时就地改掉；1 位黑白输出时是二值化后的灰度图），这时还占着内存预算（客户端用它生成封面）。可为 nil。
 	Cover func(img image.Image)
 	// Prepare（可为 nil）在解码之后、生成之前调用，拿到预览用的缩小图（长边 PreviewLongEdge，和 [Env.LoadPreview] 得到的
-	// 逐像素一样，所以在它上面自动测的结果和修图窗口里一样），返回最终的参数（批量处理：合并、自动测）。返回错误时不再生成
+	// 逐像素一样，所以在它上面自动测的结果和修图窗口里一样），返回最终的参数（批量处理：合成、自动测）。返回错误时不再生成
 	// （批量里"参数没有变化"用它跳过）。返回的参数的输出格式、处理的通道数要和 st 一样，st 没开清理（去噪点、背景白化、
 	// 印章增强、亮度对比度、灰度、锐化、二值化）时它也不能开，st 没开去噪点时它也不能开，st 的 areas 里没有的那一组它也不能有（M22-3）
-	// （输出格式、内存预算按 st 定；批量要先把这几项合进 st，见 [WithCleanup]，操作列表见 imageops.Prelim）。
+	// （输出格式、内存预算按 st 定；批量要先把这几项合进 st，见 imageops.Prelim）。
 	Prepare func(pv *Preview) (Settings, error)
 }
 
