@@ -1,10 +1,10 @@
-// Command devshell 是截图脚本（web/scripts/shots）用的开发服务器，不打包进客户端。它在一个端口上做打包的壳的
+// Command devshell 是冒烟脚本（web/scripts/shots，`npm run smoke` 自己起它）用的开发服务器，不打包进客户端。它在一个端口上做打包的壳的
 // 资产服务器做的事，只是界面从 -web 指定的 web 入口（vite）现取（截图测的是 web 的源码，不是嵌入的产物包），
 // 桥（/wails/runtime 的命令、事件、流）由截图脚本在页面里模拟（web/scripts/lib/wails-mock.mjs）。用法：
 //
 //	cd web && DOCLITE_SERVER=http://127.0.0.1:9080 npm run dev -- --port 5173 --strictPort
 //	cd client && go run ./cmd/devshell -web http://127.0.0.1:5173 -listen 127.0.0.1:24173 -cache <临时目录>
-//	cd web && npm run screenshots -- --spec scripts/shots/m1-shell.mjs --base http://127.0.0.1:24173
+//	cd web && npm run smoke -- --base http://127.0.0.1:24173 --only scan
 //
 // 地址：
 //   - 界面和 /api/：转给 -web（vite 的 dev 或 preview，/api 由它转给 server）。用 `http://wails.localhost:<端口>` 打开时

@@ -137,7 +137,8 @@ export default {
     await t.step('第 2 轮：看上次驳回的原因，按 C 对比 v1 → v2，按 A 通过 v2', async () => {
       await click(revPage, `[data-testid=review-row][data-file-id="${target.file_id}"]`)
       await waitCurrent(revPage, target.file_id)
-      const reasons = await revPage.$eval('[data-testid=review-hint] [data-testid=viewer-prev-reject] b', (e) => e.textContent.trim())
+      const hint = await revPage.waitForSelector('[data-testid=review-hint] [data-testid=viewer-prev-reject] b', { timeout: 10000 })
+      const reasons = await hint.evaluate((e) => e.textContent.trim())
       assert(reasons === rejectReasonsText(REJECT.reasons), `小条上的驳回原因：${reasons}`)
       await revPage.keyboard.press('c')
       await revPage.waitForSelector('[data-testid=version-compare]:not([data-geo=loading])', { timeout: 20000 })

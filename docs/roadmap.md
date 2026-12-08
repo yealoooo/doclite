@@ -1564,7 +1564,18 @@
 - 遗留：writePages、switchObject、finish、renumberSubtree 仍是 8–9 个参数；TestLicenseExpiry 还有一个 400 ms 的反向等待；
   internal/imaging 的两个处理测试各 3–5 秒（真在处理样本）。
 
-### [ ] M24-5 截图脚本瘦身（26 → 5 个冒烟，公共助手一份，文字从源码常量取）
+### [x] M24-5 截图脚本瘦身成 5 个冒烟（2026-12-09，d81e190）
+- `npm run smoke`（web/scripts/smoke.mjs）一条命令：在 test-pg 建 `doclite_smoke_<hex>` → 并行编 server、devshell、web → 起 server（29080，
+  S3 前缀 `smoke-<hex>/`，JOB_CONCURRENCY=1，版面模型）→ seed → vite preview（24173）、devshell（24183）→ 依次跑 5 个 → 不管成败都拆掉
+  （进程、库、S3 前缀、临时目录）。`--only`、`--keep`、`--base`、`--out`。失败时每个开着的页截一张 failed-N.png。
+- 留下 5 个：review（分配 → 壳里键盘审核、驳回 → 壳里重扫、实时推送 → 第 2 轮看驳回原因、对比、通过）、scan（热文件夹、上传队列、/files 封面）、
+  viewer（G4 TIFF 分块、版本历史并排对比联动、差异）、image-edit（壳里纠斜 + 去黑边存 v2、清理背景的处理记录）、export（拖进归类归档封存 →
+  锁定 → 预检 → 后台导出 → 下载 zip）。公共助手只有 `lib/harness.mjs`；要比的文字从 src 的常量取（如 rejectReasonsText）。
+- 删 21 个脚本、旧的 screenshots 运行器、4 个 lib 文件和 wails-mock 里的旧命令、分档模拟：+1436 / −16953 行。
+- **时间**：搭环境约 11 s、5 个脚本约 13 s，一共约 24 s（Go、npm 有编译缓存时）。合并后 review 第 2 轮读驳回原因没等加载，稳定失败 →
+  改成等它出现（脚本时序，不是 server 的问题），之后整套连跑两遍都过。
+- 发现的界面小问题（没改）：/files 右键"修图…"后马上取消，旧的右键菜单还在淡出时再右键别的文件，只关掉旧菜单、不出新菜单。
+
 ### [x] M24-6 client、imaging 清理僵尸和重复、测试提速（2026-12-09，a9ff844）
 - 删 4 个桥命令（imageedit_detect、imageedit_batch_preview、imageedit_batch_start、imageedit_save）、`Executor.Start` 和执行器里第二套操作模型；
   imaging `imageedit/batch.go` → `resettle.go`（删 Ops、ParseOps、Merge、WithCleanup）。旧批次记录（只有 ops、没有 op_list）能看、能撤销，

@@ -2,7 +2,7 @@
 
 常见扫描格式的真实图片文件（都能正常解码），server 的 API 测试（上传、多页 TIFF 拒绝）和导出测试（`internal/export/bundle`：原样嵌入、转换）用。下表是 `imagehdr.Parse` 应有的结果：读文件头的代码在共用模块 `imaging/imagehdr`（M19-2 起 server 也用它，server 原来的 `internal/platform/imagehdr` 删掉了），它的单元测试读 `imaging/testdata/samples`（这个目录的副本，表格一样）逐个核对。
 
-三个模块代码上互不依赖（M7-5），各带各的样本：`imaging/testdata/samples`、`client/testdata/samples` 是这个目录的完整副本（不含 `scans/`；imagehdr、封面、解码测试用，表格一样），`web/scripts/samples` 是截图脚本要的几个（`web/scripts/lib/upload-samples.mjs` 读）。
+三个模块代码上互不依赖（M7-5），各带各的样本：`imaging/testdata/samples`、`client/testdata/samples` 是这个目录的完整副本（不含 `scans/`；imagehdr、封面、解码测试用，表格一样），`web/scripts/samples` 是冒烟脚本要的几个。
 
 内容是合成的 A4 页面（页码、标题、模拟文字行、纸张噪点，左上角有一块深色"方向块"），彩色页另有蓝色页眉、黄色高亮和红色印章。
 

@@ -1,6 +1,6 @@
 package shell
 
-// M6-4：`--smoke` 的主流程（web/src/lib/smoke-flow.ts）：壳里上传、热文件夹、审核看大图、归类、导出下载。只在自检进程里，
+// M6-4：`--smoke` 的主流程（web/src/smoke/smoke-flow.ts）：壳里上传、热文件夹、审核看大图、归类、导出下载。只在自检进程里，
 // 设置了 DOCLITE_SMOKE_FLOW_SAMPLES 才跑：
 //
 //	DOCLITE_SMOKE_FLOW_SAMPLES  本机的样本文件夹（单页的 JPEG、PNG、TIFF、BMP、GIF、WebP，按文件名取前 2 × COUNT 个）
