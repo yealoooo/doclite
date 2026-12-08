@@ -1591,4 +1591,8 @@
 - **没做（留给 M24-7）**：亮度、连通域、TIFF 标签、JPEG 段的合并（公式不全一样或要新导出）；`docmodel.ReasonLoadFailed` 还是中文句子；
   server 测试里按"没有这个系统"跳过的两处；serverapi、editsvc 抽取。
 
-### [ ] M24-7 结构调整（client 抽修图服务和连服务器的客户端；imaging 拆基础类型、编码；imaging 测试按单元重组、模型测试放进 -short 之外；web 大页面抽逻辑）
+### [~] M24-7 结构调整（分四块：7b imaging ∥ 7c web ∥ 7d server → 7a client）
+- 7b imaging：基础类型和公共算法挪到叶子包、编码独立成包、只给客户端的版本对比放一起；合并逐字节相同的重复算法；统一命名和错误；测试按单元重组。
+- 7c web：大页面（CatalogView、ImageView、OpsPanel、ReviewAssignView、ItemDetail、FilesView）抽逻辑并测；文件命名统一；compare.ts、imageedit.ts 纯逻辑和桥分开；api/types.ts 按领域拆。
+- 7d server：剩下的长函数、参数多的函数；internal/imaging 和 imaging 模块同名；config 不引用 imaging/layout；注释里的里程碑编号。
+- 7a client（7b 之后）：从 shell 抽出修图服务；连服务器的客户端合成一个；业务包不依赖桥的错误类型；命名；自检挪子包。
