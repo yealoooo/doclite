@@ -1,3 +1,8 @@
+-- 建表和初始数据（28 张表、菜单、内置角色、预置的处理流程）。表和字段的注释就是字段说明。
+--
+-- 2026-12-10（M25-0，首次发布前）：开发阶段的 0001–0011 合成这一个文件，执行结果（表、约束、索引、初始数据）和按顺序执行原来
+-- 11 个文件一样。以后改表只新增 0002_…，不改这个文件（改了启动时报"校验和不一致"）。
+
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
 -- =====================================================================
@@ -191,20 +196,17 @@ CREATE TABLE file_snapshots (                           -- 快照：每个版本
                                                         -- 原始上传 / 自动处理 / 人工修图 / 重扫 / 恢复旧快照 / 复制
   base_snapshot_id   uuid REFERENCES file_snapshots(id),-- 渲染基准：最近一次 original 或 rescan
   parent_snapshot_id uuid REFERENCES file_snapshots(id),-- 在哪个快照的基础上操作的
-  edit_ops           jsonb,                             -- 从基准开始的完整操作序列，每一步是一次插件调用 {plugin, version, params}；restore / copy 记录来源快照
+  edit_ops           jsonb,                             -- 修图参数（JSON 对象，格式见 requirements 5.12）；restore 记录来源快照
   snapshot_name      text,                              -- 命名快照，比如"去污后"
   storage_profile_id uuid NOT NULL REFERENCES storage_profiles(id),  -- 存在哪个存储
-  storage_key        text NOT NULL,                     -- 原图：<前缀><项目编码>/<file_id>/v<版本号>.jpg，比如 doclite/WS2025/0199c3…/v2.jpg
+  storage_key        text NOT NULL,                     -- 原图：<前缀><项目编码>/<file_id>/v<版本号>.<jpg|png|tif|bmp|gif|webp>，比如 doclite/WS2025/0199c3…/v2.jpg
                                                         --   按 ID 存放：拖动、改名只改数据库，对象不动。key 生成后就固定，以后项目编码改了也不影响
                                                         --   恢复快照、复制文件时直接指向已有对象的 key，不复制字节
-  cover_key          text,                              -- 封面图（长边 400px，WebP）：和原图放在一起，<前缀><项目编码>/<file_id>/v<版本号>.cover.webp
-                                                        --   上传时由 server 生成，和原图存在同一个存储里；为空表示没生成出来（显示占位图）
-                                                        --   列表里显示它；打开大图时先用它占位，原图加载完再替换
-                                                        --   原图是 TIFF 时浏览器不能直接显示，由前端解码（UTIF.js），不另存副本
-                                                        -- 三个 key 都是完整的对象 key（已含前缀）：工作站 URL = public_endpoint / bucket / key + 预签名参数
+  cover_key          text,                              -- 封面图（长边 400 的 JPEG，客户端生成、server 只校验）：和原图放在一起，<前缀><项目编码>/<file_id>/v<版本号>.cover.jpg
+                                                        --   为空表示没有封面（显示占位图）。两个 key 都是完整的对象 key（已含前缀）
   content_sha256     bytea NOT NULL,
   file_size          bigint NOT NULL,
-  mime_type          text NOT NULL,                     -- image/jpeg | image/tiff | image/png
+  mime_type          text NOT NULL,                     -- image/jpeg | image/png | image/tiff | image/bmp | image/gif | image/webp
   upload_name        text,                              -- original / rescan 时上传的原始文件名
   width_px           int,                               -- 以下四项上传时从文件头读出，不解码整张图
   height_px          int,
@@ -218,6 +220,7 @@ CREATE TABLE file_snapshots (                           -- 快照：每个版本
 );
 CREATE INDEX ix_file_snapshots_object ON file_snapshots (storage_profile_id, storage_key);  -- 彻底删除前检查 key 是否还有人用
 CREATE INDEX ix_file_snapshots_sha    ON file_snapshots (content_sha256);                  -- 上传查重
+CREATE INDEX ix_file_snapshots_usage  ON file_snapshots (storage_profile_id) INCLUDE (file_size);  -- 存储用量（只读索引，不扫整张表）
 
 -- =====================================================================
 -- 六、审核（1 张）
@@ -242,6 +245,10 @@ CREATE TABLE file_reviews (                             -- 文件审核：项目
 CREATE UNIQUE INDEX ux_file_reviews_open ON file_reviews (file_id) WHERE status = 'open';  -- 一个文件同时只分配给一个人
 CREATE INDEX ix_file_reviews_reviewer ON file_reviews (reviewer_id, status);             -- 审核员的待办列表
 CREATE INDEX ix_file_reviews_file     ON file_reviews (file_id, assigned_at);
+CREATE INDEX ix_file_reviews_reviewer_project ON file_reviews (reviewer_id, project_id)
+  WHERE status <> 'cancelled';                                                           -- 我的审核：某人在某项目里没取消的分配
+CREATE INDEX ix_file_reviews_project_open ON file_reviews (project_id, reviewer_id) INCLUDE (file_id)
+  WHERE status = 'open';                                                                 -- 可以分配的人、改派列表：一个项目进行中的分配
 
 -- =====================================================================
 -- 七、归类（3 张）：归类树和文件目录是两棵独立的树，用同一套路径编码规则
@@ -277,20 +284,36 @@ CREATE TABLE archive_items (                            -- 档案条目：案卷
   archive_no     text,                                  -- 档号：按模板生成，也允许手改
   title          text NOT NULL DEFAULT '',              -- 题名
   extra_fields   jsonb NOT NULL DEFAULT '{}',           -- 其他著录项（字段定义在项目设置里）：责任者 / 文号 / 日期 / 密级 …
-  status         text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','done','locked')),  -- 草稿 / 著录完成 / 定稿
+  status         text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','locked')),  -- 未锁定 / 已锁定
   row_version    int  NOT NULL DEFAULT 1,               -- 乐观锁
   created_by     uuid NOT NULL REFERENCES users(id),
   updated_by     uuid REFERENCES users(id),
   created_at     timestamptz NOT NULL DEFAULT now(),
   updated_at     timestamptz NOT NULL DEFAULT now(),
   deleted_at     timestamptz,
+  source_folder_id uuid,                                -- 来源文件夹：条目由它整个归档而来，页 = 它里面的文件（硬性规则 4）
+  source_status    text NOT NULL DEFAULT 'sealed'
+    CHECK (source_status IN ('sealed','modifying')),    -- sealed 封存（文件夹不能改结构）/ modifying 修改中（解除封存，改完重新归档）
+  unsealed_by      uuid REFERENCES users(id),           -- 最近一次解除封存的人（重新归档后清空，历史在审计里）
+  unsealed_at      timestamptz,                         -- 最近一次解除封存的时间
+  unseal_reason    text,                                -- 解除封存的原因（选填，≤ 200 字）
   UNIQUE (id, project_id),
-  FOREIGN KEY (category_id, project_id) REFERENCES archive_categories (id, project_id)
+  FOREIGN KEY (category_id, project_id) REFERENCES archive_categories (id, project_id),
+  CONSTRAINT archive_items_source_folder_fk
+    FOREIGN KEY (source_folder_id, project_id) REFERENCES folders (id, project_id),  -- 来源文件夹必须在同一个项目
+  CONSTRAINT archive_items_source_required
+    CHECK (deleted_at IS NOT NULL OR source_folder_id IS NOT NULL)                   -- 未删除的条目一定有来源文件夹
 );
 CREATE UNIQUE INDEX ux_archive_items_no ON archive_items (project_id, archive_no) WHERE archive_no IS NOT NULL AND deleted_at IS NULL;
 CREATE INDEX ix_archive_items_category ON archive_items (category_id, item_no) WHERE deleted_at IS NULL;
 CREATE INDEX ix_archive_items_fields   ON archive_items USING gin (extra_fields jsonb_path_ops);
 CREATE INDEX ix_archive_items_title    ON archive_items USING gin (title gin_trgm_ops);
+CREATE INDEX ix_archive_items_category_deleted ON archive_items (category_id, item_no)
+  WHERE deleted_at IS NOT NULL;                         -- 件号不回收：和 ix_archive_items_category 合起来覆盖全部条目
+CREATE UNIQUE INDEX ux_archive_items_source ON archive_items (source_folder_id)
+  WHERE deleted_at IS NULL;                             -- 一个文件夹只对应一个未删除的条目
+CREATE INDEX ix_archive_items_modifying ON archive_items (project_id, unsealed_at DESC NULLS LAST, id)
+  WHERE source_status = 'modifying' AND deleted_at IS NULL;  -- 修改中的件
 
 CREATE TABLE archive_item_files (                       -- 条目挂接的文件：只存 file_id，不管快照，也不管文件在哪个文件夹
   project_id      uuid NOT NULL,
@@ -306,6 +329,7 @@ CREATE TABLE archive_item_files (                       -- 条目挂接的文件
   FOREIGN KEY (archive_item_id, project_id) REFERENCES archive_items (id, project_id),
   FOREIGN KEY (file_id, project_id)         REFERENCES folder_files (file_id, project_id)
 );
+CREATE INDEX ix_archive_item_files_project ON archive_item_files (project_id, file_id) INCLUDE (archive_item_id);  -- 看板：一个项目的挂接
 
 -- =====================================================================
 -- 八、导出（2 张）：只能从归类发起，只导出已归类的文件
@@ -346,7 +370,7 @@ CREATE INDEX ix_export_task_files_file ON export_task_files (file_id);
 CREATE TABLE background_jobs (                          -- 后台任务队列：由 server 进程里的任务线程领取执行
   id             uuid PRIMARY KEY,
   project_id     uuid REFERENCES projects(id),
-  job_type       text NOT NULL,                         -- 第一版只有 export 导出；以后加 storage_migrate 存储迁移
+  job_type       text NOT NULL,                         -- export 导出 / storage_migrate 存储迁移 / image_flow 按流程处理一页
   payload        jsonb NOT NULL,
   status         text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','running','done','failed','canceled')),
   priority       smallint NOT NULL DEFAULT 0,           -- 数字大的先执行
@@ -364,6 +388,7 @@ CREATE TABLE background_jobs (                          -- 后台任务队列：
   finished_at    timestamptz
 );
 CREATE INDEX ix_background_jobs_ready ON background_jobs (priority DESC, run_after) WHERE status = 'queued';
+CREATE INDEX ix_background_jobs_active ON background_jobs (job_type) WHERE status IN ('queued', 'running');  -- 启动时找没做完的，不扫全表
 
 CREATE TABLE ocr_results (                              -- OCR 结果（后续版本启用）：按内容缓存，同一 sha256 只识别一次
   content_sha256     bytea NOT NULL,
@@ -383,7 +408,7 @@ CREATE TABLE file_logs (                                -- 文件操作日志：
                 'upload','rescan','rename','move','copy','delete',        -- 上传 / 重扫 / 改名 / 移动 / 复制 / 删除
                 'assign_review','reassign_review','approve','reject','reopen',  -- 分配审核 / 改派 / 通过 / 驳回 / 撤回通过
                 'link','unlink','export',                                 -- 挂接到条目 / 移出条目 / 被导出
-                'edit','restore')),                                       -- 插件阶段：修图 / 恢复旧快照（审核后也可以编辑）
+                'edit','restore')),                                       -- 修图 / 恢复旧版本（审核后也可以编辑）
   operator_id uuid NOT NULL REFERENCES users(id),
   detail      jsonb NOT NULL DEFAULT '{}',              -- 当时的关键信息，名字也存一份：{"reviewer":"张审核"}、{"from":"盒 003","to":"盒 004"}、{"reasons":["blur"]}
   created_at  timestamptz NOT NULL DEFAULT now()
@@ -403,14 +428,70 @@ CREATE TABLE audit_logs (                               -- 其他操作日志：
 );
 CREATE INDEX ix_audit_logs_target  ON audit_logs (target_type, target_id, id);
 CREATE INDEX ix_audit_logs_project ON audit_logs (project_id, id);
+CREATE INDEX ix_audit_logs_created ON audit_logs USING brin (created_at);  -- 审计：按时间筛选
 
 -- =====================================================================
--- 初始数据：菜单和内置角色
+-- 十、处理流程（3 张）：把图像处理的一串操作起个名字；文件夹自动处理
+-- =====================================================================
+CREATE TABLE image_flows (                              -- 处理流程：把图像处理里的一串操作组合起来、起个名字（全局一份，不分项目）
+  id          uuid PRIMARY KEY,
+  flow_name   text NOT NULL,                            -- 1～30 个字符（去首尾空白），未删除的不重名
+  steps       jsonb NOT NULL CHECK (jsonb_typeof(steps) = 'array'),  -- 操作列表（5.12 的操作 / BRIDGE.md 的 Op），1～20 步，同一种只一步；
+                                                        -- 校正几步按这里的先后合成。存的是校验过的原样（server 不改写）
+  show_button boolean NOT NULL DEFAULT true,            -- 显示为操作栏上的按钮
+  is_preset   boolean NOT NULL DEFAULT false,           -- 预置的（"清理背景"）：能改、能不显示，不能删
+  created_by  uuid REFERENCES users(id),                -- NULL 表示系统（迁移写入的预置流程）
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_by  uuid REFERENCES users(id),                -- 最后改的人；没改过为 NULL
+  updated_at  timestamptz NOT NULL DEFAULT now(),       -- 版本：PATCH 的 expected_updated_at 原样传回它
+  deleted_at  timestamptz                               -- 软删除
+);
+CREATE UNIQUE INDEX ux_image_flows_name ON image_flows (flow_name) WHERE deleted_at IS NULL;
+
+CREATE TABLE folder_image_flows (                       -- 文件夹自动处理的设置：上传、重扫进这个文件夹（含下级）的页按哪个流程处理
+  folder_id      uuid PRIMARY KEY,
+  project_id     uuid NOT NULL REFERENCES projects(id),
+  image_flow_id  uuid REFERENCES image_flows(id),       -- NULL 表示明确不自动处理；没有行 = 跟上级，根文件夹没有行 = 不自动处理。
+                                                        -- 生效的 = 自己或最近的有行的上级（按 path_code 的前缀）；在用的流程不能删
+  updated_by     uuid NOT NULL REFERENCES users(id),    -- 最后改的人
+  updated_at     timestamptz NOT NULL DEFAULT now(),
+  FOREIGN KEY (folder_id, project_id) REFERENCES folders (id, project_id)   -- 文件夹必须在这个项目
+);
+CREATE INDEX ix_folder_image_flows_project ON folder_image_flows (project_id);
+CREATE INDEX ix_folder_image_flows_flow    ON folder_image_flows (image_flow_id) WHERE image_flow_id IS NOT NULL;  -- 删流程时查在用的、folder_count
+
+CREATE TABLE image_flow_runs (                          -- 按流程处理一页的记录：上传、重扫入库时记一行（queued），后台任务 image_flow 做完改状态
+  id                 uuid PRIMARY KEY,
+  project_id         uuid NOT NULL REFERENCES projects(id),
+  folder_id          uuid NOT NULL,                      -- 入库时页所在的文件夹（之后移动了不改；看结果按页现在所在的文件夹）
+  file_id            uuid NOT NULL REFERENCES files(id),
+  image_flow_id      uuid NOT NULL REFERENCES image_flows(id),
+  flow_name          text NOT NULL,                      -- 入库时流程的名字（之后改名、删除不影响）
+  source_snapshot_id uuid NOT NULL REFERENCES file_snapshots(id),  -- 触发的那一版（上传的 v1、重扫的新版本）
+  source_version_no  int  NOT NULL,
+  result_snapshot_id uuid REFERENCES file_snapshots(id), -- 处理后存的新版本（edit 快照）；只有 done 有
+  status             text NOT NULL DEFAULT 'queued' CHECK (status IN ('queued','done','unchanged','skipped','failed')),
+                                                        -- 排队 / 存了新版本 / 不用处理（一步都没做成、参数也没变）/ 跳过（原因见 reason）/ 失败
+  missing            jsonb NOT NULL DEFAULT '[]' CHECK (jsonb_typeof(missing) = 'array'),
+                                                        -- 没做的步骤：[{type, status, reason?}]，status 是 nothing / not_applicable / unavailable
+  reason             text,                               -- 跳过、失败的原因（给人看）
+  created_at         timestamptz NOT NULL DEFAULT now(),
+  finished_at        timestamptz,                        -- 不再是 queued 的时刻
+  FOREIGN KEY (folder_id, project_id) REFERENCES folders (id, project_id),
+  CHECK ((status = 'done') = (result_snapshot_id IS NOT NULL)),
+  CHECK ((status = 'queued') = (finished_at IS NULL))
+);
+CREATE INDEX ix_image_flow_runs_file ON image_flow_runs (file_id, id DESC);   -- 每页最近的一条（看结果按文件夹里的页逐个取）
+
+-- =====================================================================
+-- 初始数据：菜单、内置角色、预置的处理流程
 -- =====================================================================
 INSERT INTO menus (menu_code, parent_code, menu_name, menu_type, route_path, sort_no) VALUES
   ('dashboard',       NULL,     '项目看板',   'menu',  '/dashboard',       10),
   ('files',           NULL,     '文件目录',   'menu',  '/files',           20),
   ('scan',            NULL,     '扫描上传',   'menu',  '/scan',            30),
+  ('image',           NULL,     '图像处理',   'menu',  '/image',           35),
+  ('image.flows',     'image',  '管理处理流程', 'menu', NULL,              36),  -- 没有路由：不进导航，只在角色的菜单勾选里出现
   ('review',          NULL,     '我的审核',   'menu',  '/review',          40),
   ('review_assign',   NULL,     '审核分配',   'menu',  '/review-assign',   45),
   ('catalog',         NULL,     '归类',       'menu',  '/catalog',         50),
@@ -420,7 +501,6 @@ INSERT INTO menus (menu_code, parent_code, menu_name, menu_type, route_path, sor
   ('system.roles',    'system', '角色与权限', 'menu',  '/system/roles',    92),
   ('system.projects', 'system', '项目',       'menu',  '/system/projects', 93),
   ('system.storage',  'system', '存储配置',   'menu',  '/system/storage',  94),
-  ('system.plugins',  'system', '插件能力',   'menu',  '/system/plugins',  95),  -- 只读：看当前版本带了哪些插件
   ('system.license',  'system', '许可证',     'menu',  '/system/license',  96),
   ('system.audit',    'system', '审计日志',   'menu',  '/system/audit',    97);
 
@@ -433,8 +513,14 @@ INSERT INTO roles (id, role_code, role_name, is_builtin) VALUES
 
 INSERT INTO role_menus (role_id, menu_code)
 SELECT r.id, m.menu_code FROM roles r JOIN menus m ON m.menu_type = 'menu' AND (
-     r.role_code = 'admin'
-  OR (r.role_code = 'manager'   AND m.menu_code IN ('dashboard','files','scan','review','review_assign','catalog','export'))
-  OR (r.role_code = 'scanner'   AND m.menu_code IN ('files','scan'))
-  OR (r.role_code = 'reviewer'  AND m.menu_code IN ('files','review'))
-  OR (r.role_code = 'cataloger' AND m.menu_code IN ('files','catalog')));
+     r.role_code = 'admin'                              -- admin 是全部菜单；以后的迁移新增菜单要同时给它
+  OR (r.role_code = 'manager'   AND m.menu_code IN ('dashboard','files','scan','image','review','review_assign','catalog','export'))
+  OR (r.role_code = 'scanner'   AND m.menu_code IN ('files','scan','image'))
+  OR (r.role_code = 'reviewer'  AND m.menu_code IN ('files','image','review'))
+  OR (r.role_code = 'cataloger' AND m.menu_code IN ('files','image','catalog')));
+
+-- 预置的"清理背景"：能改、能不显示，不能删。
+INSERT INTO image_flows (id, flow_name, steps, show_button, is_preset) VALUES
+  ('019afc00-0000-7000-8000-000000000001', '清理背景',
+   '[{"type":"orient"},{"type":"deskew"},{"type":"crop_auto","mode":"cut"},{"type":"holes"},{"type":"spine"},{"type":"despeckle","level":"medium"},{"type":"whiten","level":"medium"}]',
+   true, true);

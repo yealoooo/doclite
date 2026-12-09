@@ -68,20 +68,13 @@
 
 ## 3. 数据模型
 
-### 3.1 建表 SQL 直接沿用
+### 3.1 建表 SQL
 
-- `/Users/yanlong/project/doclite-project/bak/doclite-v3/server/migrations/0001_init.sql`：25 张表 + 菜单和内置角色初始数据，约束在 PG 16 验证过，字段注释即说明；需要 `pg_trgm`。
-- 同目录 `0002_review_indexes.sql`（我的审核的部分索引）、`0003_item_no_index.sql`（已删除条目的件号索引）。
-- **`0004`（2026-10-19，整个文件夹归档）**：archive_items 加 `source_folder_id`（引用 folders，未删除条目里唯一的部分索引）、`source_status`（sealed / modifying）、`unsealed_by`、`unsealed_at`、`unseal_reason`；status 的 done 改成 draft，CHECK 改为 draft / locked。**不处理旧数据**【用户 2026-10-19：旧数据不用管，开发库直接重建】：开发库 `doclite_dev` 删掉重建，再用精简的演示数据脚本造数据（只要够功能测试，见 roadmap M9-3）。
-- **`0005_perf_indexes.sql`（M10-1，只加索引）**：`archive_item_files (project_id, file_id) INCLUDE (archive_item_id)`（看板按项目取挂接）、`file_reviews (project_id, reviewer_id) INCLUDE (file_id) WHERE status = 'open'`（可以分配的人、改派列表按项目取进行中的分配）。
-- **`0006_drop_plugins_menu.sql`（M10-7）**：删掉菜单 `system.plugins`（只有占位页），角色授权随外键级联删除。
-- **`0007_modifying_audit_indexes.sql`（M11-1，只加索引，用户 2026-10-25 同意）**：`archive_items (project_id, unsealed_at DESC NULLS LAST, id) WHERE source_status = 'modifying' AND deleted_at IS NULL`（修改中的件）、`audit_logs USING brin (created_at)`（审计日志按时间筛选，直接按 created_at 过滤）。
-- **`0008_snapshot_usage_index.sql`（M11-6，只加索引，用户 2026-10-26 同意）**：`file_snapshots (storage_profile_id) INCLUDE (file_size)`（存储用量只读索引，不扫整张快照表）。
-- **`0009_image_menu.sql`（M12-1，只加数据）**：菜单 `image` 图像处理（`/image`，sort_no 35，在扫描上传之后），给 5 个内置角色。
+- `server/migrations/0001_init.sql`：28 张表 + 菜单、内置角色、预置处理流程（"清理背景"）的初始数据，表和字段的注释即说明；需要 `pg_trgm`。最早沿用上一版的 0001（25 张表，约束在 PG 16 验证过），开发阶段陆续加了 0002–0011（审核、件号、看板、修改中、审计、存储用量的索引；整个文件夹归档给 archive_items 加来源文件夹和封存状态、状态改成 draft / locked；去掉插件能力菜单；菜单 image、image.flows；处理流程的三张表）。**首次发布前合成了这一个文件**【用户 2026-12-10】，执行结果和按顺序执行原来 11 个一样；开发库 `doclite_dev` 的 `schema_migrations` 改记成这一个。以后改表新增 `0002_…`，不改它。
 - 参考 SQL：`/Users/yanlong/project/doclite-project/bak/doclite-v3/docs/sql/key-queries.sql`（查重、path_code 分配、移动、分配、通过、软删除、导出预检、任务领取等）。
-- 0001 中 `cover_key` 注释"WebP、server 生成"、`edit_ops` 注释"每一步是一次插件调用"已过时（edit_ops 的格式见 5.12）。预留不写：快照类型 auto、案卷（volume）、page_label、pdf_ocr/ofd、ocr_results（快照类型 edit、restore 由修图使用，M12）。
+- 预留不写：快照类型 auto、案卷（volume）、page_label、pdf_ocr/ofd、ocr_results（快照类型 edit、restore 由修图使用，M12）。
 
-### 3.2 25 张表
+### 3.2 28 张表
 
 | 表 | 用途 |
 |---|---|
@@ -99,12 +92,13 @@
 | file_snapshots | 版本：存储、key、封面 key、sha256、大小、mime、宽高、DPI、颜色、upload_name、类型；原图（base）、上一版（parent）、修图参数 edit_ops（5.12） |
 | file_reviews | 一次分配和结果：审核人、分配人、open/done/cancelled、结果、所审快照、原因、说明 |
 | archive_categories | 归类树：类型、业务编码、名称 |
-| archive_items | 条目（件）：节点、件号、档号、题名、extra_fields、draft（未锁定）/locked（已锁定）、row_version；来源文件夹、封存状态 sealed/modifying 和解除封存的人、时间、原因（迁移 0004） |
+| archive_items | 条目（件）：节点、件号、档号、题名、extra_fields、draft（未锁定）/locked（已锁定）、row_version；来源文件夹、封存状态 sealed/modifying 和解除封存的人、时间、原因 |
 | archive_item_files | 挂接：条目、file_id（唯一）、页号 |
 | export_tasks / export_task_files | 导出任务；每页当时的快照和页号 |
 | background_jobs | 任务队列：payload、状态、尝试、心跳、进度 |
 | ocr_results | 二期 |
-| image_flows | 处理流程（迁移 0010 加，M20-1，见 5.14"处理流程"）：名字、步骤、显示为按钮、是否预置；软删除 |
+| image_flows | 处理流程（M20-1，见 5.14"处理流程"）：名字、步骤、显示为按钮、是否预置；软删除 |
+| folder_image_flows / image_flow_runs | 文件夹自动处理的设置（M20-2，见 5.14"文件夹自动处理"）；按流程处理一页的记录 |
 | file_logs / audit_logs | 文件日志；其他变更审计 |
 
 ### 3.3 原则
@@ -153,7 +147,7 @@
 
 ## 4. 权限和角色
 
-菜单码：dashboard 项目看板、files 文件目录、scan 扫描上传、image 图像处理（M12，迁移 0009）、image.flows 管理处理流程（M20-1，迁移 0010，挂在 image 下、没有路由，默认只给 admin）、review 我的审核、review_assign 审核分配、catalog 归类、export 导出；system 组下 system.users 用户、system.roles 角色与权限、system.projects 项目、system.storage 存储配置、system.license 许可证、system.audit 审计日志（原来的 system.plugins 插件能力占位页由迁移 0006 去掉，用户 2026-10-19）。路由 `/dashboard`、`/files`、`/scan`、`/image`、`/review`、`/review-assign`、`/catalog`、`/export`、`/system/*`。
+菜单码：dashboard 项目看板、files 文件目录、scan 扫描上传、image 图像处理（M12）、image.flows 管理处理流程（M20-1，挂在 image 下、没有路由，默认只给 admin）、review 我的审核、review_assign 审核分配、catalog 归类、export 导出；system 组下 system.users 用户、system.roles 角色与权限、system.projects 项目、system.storage 存储配置、system.license 许可证、system.audit 审计日志（原来的 system.plugins 插件能力占位页已去掉，用户 2026-10-19）。路由 `/dashboard`、`/files`、`/scan`、`/image`、`/review`、`/review-assign`、`/catalog`、`/export`、`/system/*`。
 
 | 内置角色 | 菜单 | 职责 |
 |---|---|---|
@@ -199,7 +193,7 @@
 ### 5.4 存储配置（M0）
 
 - 界面 /system/storage：卡片列表、新增编辑、测试连接、设默认、删除。
-- **用量**（M11-5，2026-10-25）：列表（以及 GET {id}、新建、修改、设默认的响应）每个存储带 `snapshot_count`、`snapshot_bytes`：`file_snapshots` 里 storage_profile_id 是它的全部行数和 file_size 之和（恢复、复制的快照指向已有对象也照算，不算封面），列表一次分组查询，走迁移 0008 的索引。卡片上有快照时显示"已用 1.62 TB（按快照统计）· 812,344 个快照"，没有时"还没有文件"。`in_use` 不变。
+- **用量**（M11-5，2026-10-25）：列表（以及 GET {id}、新建、修改、设默认的响应）每个存储带 `snapshot_count`、`snapshot_bytes`：`file_snapshots` 里 storage_profile_id 是它的全部行数和 file_size 之和（恢复、复制的快照指向已有对象也照算，不算封面），列表一次分组查询，走 `ix_file_snapshots_usage` 索引。卡片上有快照时显示"已用 1.62 TB（按快照统计）· 812,344 个快照"，没有时"还没有文件"。`in_use` 不变。
 - 字段见建表 SQL：endpoint 是 server 访问地址，public_endpoint 是工作站访问地址（预签名按它签，空时同 endpoint）；path_prefix 默认 `doclite/`；url_expire_hours 1–168，默认 24。
 - secret_key 用 `MASTER_KEY`（32 字节 base64，缺了不启动）AES-256-GCM 加密，绑定行 id，任何输出都不含它；解不开 → 500 `secret_unreadable`，界面提示重填。PATCH 不传或空串 = 不改。
 - 首次启动无存储配置时用 `S3_*` 环境变量登记默认的"SeaweedFS（随系统部署）"。
@@ -681,7 +675,7 @@
 
 > 流程 = 把用户在图像处理里的一串操作组合起来、起个名字，简化操作。"清理背景"是预置的一个。M20-1 做流程和按钮，M20-2 做文件夹自动处理；以后流程最后可以接文字识别（等 M19-7）。
 
-- **存在哪**：服务器上，全局一份（不分项目）。表 `image_flows`（迁移 0010）：`flow_name`（1～30 字，未删除的不重名）、`steps`（操作列表，写法同 5.12 的操作 / BRIDGE.md 的 Op）、`show_button`（显示为操作栏上的按钮）、`is_preset`（预置的"清理背景"：能改、能不显示，不能删）、建改人和时间、`deleted_at`。"清理背景"由迁移写入，步骤同 5.12 的清理背景。
+- **存在哪**：服务器上，全局一份（不分项目）。表 `image_flows`：`flow_name`（1～30 字，未删除的不重名）、`steps`（操作列表，写法同 5.12 的操作 / BRIDGE.md 的 Op）、`show_button`（显示为操作栏上的按钮）、`is_preset`（预置的"清理背景"：能改、能不显示，不能删）、建改人和时间、`deleted_at`。"清理背景"由迁移写入，步骤同 5.12 的清理背景。
 - **能进流程的操作**：除了要在图上画、只对那一页有意义的——裁剪（手画框）、擦除、照片框、章框、带框选（`boxes`）的、手拖的角度（`deskew_by`）——都能进；会改变原貌的（锐化、黑白、文字增强、印章增强）也能进，也能自动处理【用户 2026-12-08："我只是设置这套流程要做什么图像处理，就是组合了一套用户的行为，简化操作流程"】。一个流程 1～20 步，同一种操作只能有一步。server 用 `imaging/imageops` 的 Parse 校验，再挡掉上面那几种（400 `invalid_input`）。
 - **顺序**【用户 2026-12-08 同意总控的建议】：校正几步（旋转、自动摆正、自动纠斜、展平书页、去黑边、去装订孔、去书脊阴影）按存的先后合成（后一步在前一步做完的图上测），改流程时可以拖动；清理和调颜色的几步生成时按引擎的固定顺序，排在哪都一样，不让拖。`steps` 里就是这个先后。
 - **用**（M20-1）：编辑器、/image 的操作栏最上面是显示为按钮的流程（"清理背景"在第一个），点一下 = 一次加上这几步，规则同 5.12 的清理背景（整个算一步撤销、已经有同一种操作的不加、做不了的跳过、编辑器里测不出的不记、/image 里测不出的记行标"这一页没有"；提示的开头换成流程的名字）。保存时范围选全部 = 整批按流程处理，不另做功能。已经有的框选（`boxes`）行不算"同一种"，照样加整页的那一步（M20-1b）。旧服务器（没有流程接口）只显示内置的"清理背景"。
@@ -690,8 +684,8 @@
   - "管理流程…"：每个流程一行，开关"显示为按钮"、"改"、"删除"（预置的没有删除；删前确认，M20-2 起写出哪些文件夹在用，在用的不能删）。
   - "改"：在当前这一页上进入改流程——上面一条"改流程 · 名字"带"取消""保存流程"；操作行就是这个流程的步骤（取预览看效果），可以删行、改档、加按钮、拖校正几步的先后；这时页面的"保存…"不可用。改了流程不影响已经存下的版本。
 - **文件夹自动处理**（M20-2；细化 2026-12-08）：
-  - **设置**：/image 左边的文件夹右键"自动处理 → 不自动处理 / 跟上级（流程名）/ 各个流程"（要 `image.flows`）。表 `folder_image_flows`（迁移 0011）：`folder_id`（主键）、`project_id`、`flow_id`（空 = 明确不自动处理）、改的人和时间；没有行 = 跟上级，根文件夹没有行 = 不自动处理。生效的流程 = 自己或最近的有行的上级（按 `path_code` 的前缀）。设了自己的流程的文件夹在树上标"自动"。改设置只影响之后上传、重扫的页；写 `audit_logs`（`target_type` `folder`，`action` `image_flow`）。
-  - **什么时候处理**：上传（`POST folders/{id}/files`）、重扫（`files/{fid}/rescan`）的新版本入库时，在同一个事务里按这一页所在文件夹生效的流程记一行处理记录（表 `image_flow_runs`，迁移 0011）、建一个后台任务 `image_flow`（每页一个）。复制、修图、恢复不触发。
+  - **设置**：/image 左边的文件夹右键"自动处理 → 不自动处理 / 跟上级（流程名）/ 各个流程"（要 `image.flows`）。表 `folder_image_flows`：`folder_id`（主键）、`project_id`、`flow_id`（空 = 明确不自动处理）、改的人和时间；没有行 = 跟上级，根文件夹没有行 = 不自动处理。生效的流程 = 自己或最近的有行的上级（按 `path_code` 的前缀）。设了自己的流程的文件夹在树上标"自动"。改设置只影响之后上传、重扫的页；写 `audit_logs`（`target_type` `folder`，`action` `image_flow`）。
+  - **什么时候处理**：上传（`POST folders/{id}/files`）、重扫（`files/{fid}/rescan`）的新版本入库时，在同一个事务里按这一页所在文件夹生效的流程记一行处理记录（表 `image_flow_runs`）、建一个后台任务 `image_flow`（每页一个）。复制、修图、恢复不触发。
   - **怎么处理**（后台任务，`internal/imageflow`）：开始时再查——页已删除、流程已删除、当前版本不再是触发的那一版（中间有人修过、重扫过）、审核已经有结果（已通过、已驳回）的都**跳过**，记原因；未分配、待审核（分了但还没审）的都处理【总控定，用户 2026-12-08 同意（"好的，按你定的来"）：被驳回的页重扫后会马上重新分配，只算"未分配"的话重扫的页都处理不到】。处理：从 S3 取这一版的原图到临时文件，调图像接口的 service（`imageapi.Service.Process`，同处理接口，起点是这一版的参数——上传、重扫的版本是空的），名额满了、内存预算不够时等着（不算一次失败；接口照旧不等、回 503，总控 M20-2a 审查）；生成封面（规则同客户端，见下）；经 review 的保存修图（`Service.Edit`）存成新版本：`snapshot_type` `edit`，`edit_ops` 同客户端（`engine`、`settings`、`steps`），另加 `image_flow: {flow_id, flow_name, run_id}`；操作人记触发的那一版的上传人（`file_logs.operator_id` 必填），日志的 `detail` 带 `image_flow`，界面显示"自动处理（流程名）"。一步都没做成（测不出、用不上、测不了）、参数也没变的不存新版本，记"不用处理"。保存时版本对不上（刚好有人修了）跳过。
   - **没做的步骤**（M20-2c，总控 2026-12-08）：只记要人看的——自动摆正、自动纠斜测不出（`nothing` 且 value 为 null，"测不出这一页的方向""测不出倾斜"）和做不了的（`unavailable`，带原因），记进处理记录（类型、状态、原因），界面的说法同编辑器；这一页本来就没有、已经是正的不算（`nothing` 带 value 的、没找到黑边、装订孔、书脊阴影、章、本来就是平的，和所有 `not_applicable` 都不记）。
   - **封面**：客户端生成封面的做法（长边 400、CatmullRom、JPEG 质量 75→60→45 直到 ≤ 256 KiB）挪到共用模块 `imaging`（新包），server 生成时用；客户端暂不改（以后可以换成同一份）。
@@ -703,7 +697,7 @@
     - `PUT folders/{id}/image-flow`（image.flows，能进项目）`{mode: "flow"|"inherit"|"none", flow_id?}` → 200 `{folder_id, mode, flow_id, flow_name}`；流程不存在或已删除 400 `invalid_input`。
     - `GET folders/{id}/image-flow-runs`（image，能进项目）→ `{flow: {flow_id, flow_name, from_folder_id}|null, counts: {queued, done, unchanged, missing, skipped, failed}, items: [{file_id, run_id, status, missing: [{type, status, reason?}], reason?, finished_at, current}]}`（这个文件夹直接放着的页各自最近的一条；`items` 只列有没做的步骤、跳过、失败的；`current`：这条记录说的还是这一页现在的版本，之后有人修过、恢复过、重扫过就是 false，界面不再标点）。
   - 硬性规则 11、13 在 M20-2 改（用户 2026-12-08 同意）：11 加"例外：处理流程的后台任务调图像接口的 service 按流程生成新版本和封面，经保存修图同一条路存"；13 加"按流程处理"。
-- **权限**：新菜单码 `image.flows`"管理处理流程"（迁移 0010，挂在"图像处理"下、没有路由，不进导航，只在角色的菜单勾选里出现）；默认只给 admin【用户 2026-12-08】，可以在角色里再给。读流程只要登录（原地编辑器也要显示按钮）。
+- **权限**：新菜单码 `image.flows`"管理处理流程"（挂在"图像处理"下、没有路由，不进导航，只在角色的菜单勾选里出现）；默认只给 admin【用户 2026-12-08】，可以在角色里再给。读流程只要登录（原地编辑器也要显示按钮）。
 - **接口**（M20-1）：
   - `GET image-flows`（登录）→ `{items: [{id, flow_name, steps, show_button, is_preset, created_at, updated_at}]}`，预置的在前，其余按建的先后。
   - `POST image-flows`（image.flows）`{flow_name, steps, show_button}` → 201 同一项；重名 409 `conflict`。

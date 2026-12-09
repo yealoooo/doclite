@@ -193,7 +193,7 @@ func TestMigrations(t *testing.T) {
 	env := NewEnv(t)
 	ctx := context.Background()
 	versions := QueryValue[[]string](env, "SELECT array_agg(version ORDER BY version) FROM schema_migrations")
-	if strings.Join(versions, ",") != "0001_init,0002_review_indexes,0003_item_no_index,0004_folder_archive,0005_perf_indexes,0006_drop_plugins_menu,0007_modifying_audit_indexes,0008_snapshot_usage_index,0009_image_menu,0010_image_flows,0011_folder_image_flows" {
+	if strings.Join(versions, ",") != "0001_init" {
 		t.Fatalf("schema_migrations：%v", versions)
 	}
 	ran, err := db.Migrate(ctx, env.Pool, migrations.FS, testLogger())
@@ -201,12 +201,11 @@ func TestMigrations(t *testing.T) {
 		t.Fatalf("再执行一次应什么都不做：%v %v", ran, err)
 	}
 	// 执行过的文件被改过：拒绝启动。
-	env.Exec("UPDATE schema_migrations SET checksum = 'x' WHERE version = '0002_review_indexes'")
+	env.Exec("UPDATE schema_migrations SET checksum = 'x' WHERE version = '0001_init'")
 	if _, err := db.Migrate(ctx, env.Pool, migrations.FS, testLogger()); err == nil || !strings.Contains(err.Error(), "被改过") {
 		t.Fatalf("校验和不一致应报错：%v", err)
 	}
 	// 库里有程序不认识的迁移：拒绝启动。
-	env.Exec("DELETE FROM schema_migrations WHERE version = '0002_review_indexes'")
 	env.Exec("INSERT INTO schema_migrations (version, checksum) VALUES ('9999_future', 'x')")
 	if _, err := db.Migrate(ctx, env.Pool, migrations.FS, testLogger()); err == nil || !strings.Contains(err.Error(), "不认识") {
 		t.Fatalf("不认识的迁移应报错：%v", err)
