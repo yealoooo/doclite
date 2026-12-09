@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"doclite/client/internal/bridge"
+	"doclite/client/internal/editbatch"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/raster"
 	"doclite/imaging/versions"
@@ -90,10 +91,7 @@ func (s *Service) readVersions(ctx context.Context, fileID bridge.ID) (*pageVers
 	if server == "" {
 		return nil, bridge.NotConfigured()
 	}
-	if s.batch == nil {
-		return nil, s.batchUnavailable()
-	}
-	snaps, err := s.batch.Snapshots(ctx, server, fid)
+	snaps, err := editbatch.FetchSnapshots(ctx, s.api, s.images, server, fid)
 	if err != nil {
 		return nil, snapshotsError(ctx, err)
 	}

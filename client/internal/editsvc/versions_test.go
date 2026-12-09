@@ -208,3 +208,30 @@ func TestVersionCompare(t *testing.T) {
 }
 
 func ptrS(v string) *string { return &v }
+
+// 批次记录的目录建不了时，批量命令报"批量修图不可用"，单页的版本历史照常能用（不经批量的执行器取版本）。
+func TestVersionHistoryWithoutBatch(t *testing.T) {
+	const fid = "0190a5b2-0000-7000-8000-000000000102"
+	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/files/"+fid+"/snapshots" {
+			rw.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(rw).Encode(map[string]any{"file_id": fid, "project_id": "0190a5b2-0000-7000-8000-0000000000a1",
+			"snapshots": []any{map[string]any{"snapshot_id": "0190a5b2-0000-7000-8000-0000000001b1", "version_no": 1,
+				"snapshot_type": "original", "width_px": 100, "height_px": 140, "dpi": 100, "original_url": nil,
+				"base_snapshot_id": nil, "parent_snapshot_id": nil, "edit_ops": nil}}})
+	}))
+	defer srv.Close()
+	s := newTestService(t, testOptions{server: srv.URL, noBatch: true})
+	if s.batch != nil {
+		t.Fatal("数据目录是文件时执行器应建不了")
+	}
+	if _, err := s.Batches(); err == nil {
+		t.Fatal("批量命令应报批量修图不可用")
+	}
+	hist, err := s.History(context.Background(), bridge.ParseID(fid))
+	if err != nil || len(hist.Versions) != 1 {
+		t.Fatalf("版本历史：%v %+v", err, hist)
+	}
+}

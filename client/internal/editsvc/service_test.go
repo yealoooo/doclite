@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -24,6 +25,8 @@ type testOptions struct {
 	layout bool
 	// log 为 nil 时不记日志。
 	log *slog.Logger
+	// noBatch：数据目录是个文件，批次记录的目录建不了（批量的执行器为 nil）。
+	noBatch bool
 }
 
 // testService 是测试用的修图服务和它的会话。
@@ -44,7 +47,14 @@ func newTestService(t *testing.T, o testOptions) testService {
 	images := imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server,
 		Memory: mem})
 	t.Cleanup(images.Close)
-	cfg := Config{DataDir: t.TempDir(), Log: log, API: serverapi.New(sess), Images: images, Memory: mem,
+	dataDir := t.TempDir()
+	if o.noBatch {
+		dataDir = filepath.Join(dataDir, "file")
+		if err := os.WriteFile(dataDir, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := Config{DataDir: dataDir, Log: log, API: serverapi.New(sess), Images: images, Memory: mem,
 		Env: editenv.NewEnv(mem, nil, log)}
 	if o.layout {
 		cfg.Layout = layoutdetect.New(sess, log)

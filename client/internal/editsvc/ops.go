@@ -133,9 +133,6 @@ func (s *Service) loadPage(ctx context.Context, src Source, fresh bool) (*opsPag
 	if server == "" {
 		return nil, bridge.NotConfigured()
 	}
-	if s.batch == nil {
-		return nil, s.batchUnavailable()
-	}
 	snaps, err := s.currentVersions(ctx, server, fid, fresh)
 	if err != nil {
 		return nil, snapshotsError(ctx, err)
@@ -167,7 +164,7 @@ func (s *Service) currentVersions(ctx context.Context, server, fid string, fresh
 			}
 		}
 	}
-	snaps, err := s.batch.Snapshots(ctx, server, fid)
+	snaps, err := editbatch.FetchSnapshots(ctx, s.api, s.images, server, fid)
 	if err != nil {
 		o.forgetCurrent(fid)
 		return nil, err

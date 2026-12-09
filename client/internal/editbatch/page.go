@@ -122,22 +122,26 @@ func (s *Snapshot) Settings() (imageedit.Settings, error) {
 	return imageedit.ParseSettings(raw)
 }
 
-// Snapshots 带会话取一页的全部版本（GET /api/files/{fid}/snapshots，发到 server；罐已经换了服务器时不发），同时把响应
-// 交给图片缓存记来源（原图才取得到）。壳的单页预览、版本对比也用它。
-func (e *Executor) Snapshots(ctx context.Context, server, fileID string) (*Snapshots, error) {
+// FetchSnapshots 带会话取一页的全部版本（GET /api/files/{fid}/snapshots，发到 server；罐已经换了服务器时不发），同时把
+// 响应交给图片缓存记来源（原图才取得到）。批量处理和壳的单页预览、版本对比都用它（后两者不依赖批量的执行器）。
+func FetchSnapshots(ctx context.Context, api *serverapi.Client, images *imagecache.Service, server, fileID string) (*Snapshots, error) {
 	path := "/api/files/" + fileID + "/snapshots"
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	body, err := e.cfg.API.GetJSON(ctx, server, path)
+	body, err := api.GetJSON(ctx, server, path)
 	if err != nil {
 		return nil, err
 	}
-	e.cfg.Images.Observe(server, http.MethodGet, path, http.StatusOK, body)
+	images.Observe(server, http.MethodGet, path, http.StatusOK, body)
 	var s Snapshots
 	if err := json.Unmarshal(body, &s); err != nil {
 		return nil, fmt.Errorf("服务器的响应格式不对：%w", err)
 	}
 	return &s, nil
+}
+
+func (e *Executor) snapshots(ctx context.Context, server, fileID string) (*Snapshots, error) {
+	return FetchSnapshots(ctx, e.cfg.API, e.cfg.Images, server, fileID)
 }
 
 // pageJob 是交给工作协程的一页（记录里的值的副本）。
@@ -228,7 +232,7 @@ func (e *Executor) processPage(j pageJob) outcome {
 	if j.localPath != "" {
 		return e.generateAndDeliver(j, nil, imageedit.Settings{}, j.localPath)
 	}
-	snaps, err := e.Snapshots(e.ctx, j.server, j.fileID)
+	snaps, err := e.snapshots(e.ctx, j.server, j.fileID)
 	if err != nil {
 		return e.requestFailed(err)
 	}
@@ -439,7 +443,7 @@ func (e *Executor) deliverEdit(j pageJob, cur *Snapshot, p *imageedit.Product, c
 			return outcome{pause: PauseAuthRequired}
 		case f.Status == http.StatusConflict && f.Code == "conflict":
 			// 可能是这一批自己上一次的请求晚一步提交了（重试、响应丢了）：重读一次，是这一批的 edit 就算做完。
-			again, err := e.Snapshots(e.ctx, j.server, j.fileID)
+			again, err := e.snapshots(e.ctx, j.server, j.fileID)
 			if err != nil {
 				return e.requestFailed(err)
 			}
@@ -459,7 +463,7 @@ func (e *Executor) deliverEdit(j pageJob, cur *Snapshot, p *imageedit.Product, c
 // done）先查 server 上有没有这一批的 edit：没有就不用撤销；有就补成 done，是当前版本时照常恢复，之后又被人改过时不动。
 func (e *Executor) undoPage(j pageJob) outcome {
 	if j.verify {
-		snaps, err := e.Snapshots(e.ctx, j.server, j.fileID)
+		snaps, err := e.snapshots(e.ctx, j.server, j.fileID)
 		var ae *serverapi.APIError
 		switch {
 		case errors.As(err, &ae) && ae.Status == http.StatusNotFound:
@@ -508,7 +512,7 @@ func (e *Executor) restore(j pageJob) outcome {
 	if errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "conflict" {
 		// 上次撤销到这一页时客户端退出了（restore 已经做了，记录没来得及写）：当前版本是紧接着这一批的版本、恢复到处理前
 		// 那一版的 restore，算撤销成功。否则是之后又被人改过，不动。
-		snaps, err := e.Snapshots(e.ctx, j.server, j.fileID)
+		snaps, err := e.snapshots(e.ctx, j.server, j.fileID)
 		if err != nil {
 			return e.requestFailed(err)
 		}
