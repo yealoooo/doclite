@@ -32,8 +32,6 @@ async function waitEditor(page, fileId) {
 
 /** /files 右键一页 →"修图…"。 */
 async function openEditor(page, fileId) {
-  // 上一次的右键菜单还在淡出时（编辑器开得快、关得也快），右键只会关掉它，不出新菜单。
-  await page.waitForFunction(() => !document.querySelector('[data-testid=context-menu]'), { timeout: 5000 })
   await click(page, `[data-file-id="${fileId}"]`, { button: 'right' })
   await click(page, '[data-testid=menu-edit-image]')
   await waitEditor(page, fileId)

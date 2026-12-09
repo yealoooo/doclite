@@ -186,6 +186,12 @@
   [tabindex="0"]:focus-visible {
     @apply ring-3 ring-ring/40 outline-none;
   }
+  /* 菜单、浮层关上以后还要淡出一小会儿：这时不接鼠标，否则盖在下面的东西上（比如紧接着右键旁边的文件，
+     点到的是淡出中的旧菜单，新菜单出不来）。 */
+  [data-reka-popper-content-wrapper]:has(> [data-state="closed"]),
+  [data-reka-popper-content-wrapper] > [data-state="closed"] {
+    pointer-events: none;
+  }
 }
 
 /*
