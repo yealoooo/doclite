@@ -2,20 +2,21 @@
 // 归类页的左栏"文件目录"（requirements 5.9"界面 /catalog"，Mockup v3.1 的左栏）：浏览文件目录、选文件夹拖到右边归档。
 // 只读：整理（上传、删除、调顺序）在「文件目录」页做。要 files 或 scan 菜单（页面判断，没有时不挂这个组件）。
 //
-// M17-5（requirements 5.13）：顶上一行是当前文件夹的路径下拉（PathDropdown，点开是目录树），右边灰字是这一层的归档
-// 进度；下面是一条细横条（封存、修改中）和子文件夹的列表。
-// - 目录树（FolderTree，按需加载，在路径下拉里）+ 当前文件夹（地址栏 `?folder=`，没有时是根文件夹）。树上修改中的文件夹
-//   和含有它的文件夹（已加载的子文件夹里有修改中的）带橙色的笔。
+// 布局是 TreeSplit（和右栏一样）：顶上一行灰字"文件目录"、这一层的归档进度、收起 / 展开目录树、"在文件目录页打开"；下面
+// 常驻的目录树、可拖动的分隔条、当前文件夹的路径（点一段跳上去），再下面是当前文件夹的内容。
+// - 目录树（FolderTree，按需加载）+ 当前文件夹（地址栏 `?folder=`，没有时是根文件夹）：点树上的文件夹就打开它；换了文件夹
+//   （地址栏、双击子文件夹）时树展开到它、滚到看得见。树上修改中的文件夹和含有它的文件夹（已加载的子文件夹里有修改中的）
+//   带橙色的笔。
 // - 打开的文件夹已归档时路径下面一条细横条（SealBanner thin：已封存、修改中）。
 // - 子文件夹一行一个：名称，右边灰字——没归档的"n 页"、已归档的"节点名 件号"（已锁定带锁）、修改中的橙字；盒子显示
 //   "n 个文件夹 · 已归档 n/m"（要它的子文件夹已经加载过）。单击选中、Ctrl/⌘ 加选、Shift 区间、Esc 取消、双击打开；选中的可以拖到
 //   右边（drag.ts），也可以点中间的"归档 →"。只能选文件夹。
 // - 文件（当前文件夹直接放的）用 FileGrid 的小格子显示（按顺序、可以双击看原图），不能选去归档、不能拖。
 // - 实时：页面把 folders.changed、files.changed 转给 `onFoldersChanged`、`onFilesChanged`。
-// 截图脚本用的属性：根 data-testid=folder-pane（data-folder-id、data-state）；子文件夹行 pane-folder（data-folder-id、
-// data-selected、data-archive）；文件区 pane-files。
+// 截图脚本用的属性：根 data-testid=folder-pane（data-folder-id、data-state）；路径 pane-crumb；树 pane-tree-box、收起按钮
+// pane-tree-toggle；子文件夹行 pane-folder（data-folder-id、data-selected、data-archive）；文件区 pane-files。
 import { ExternalLinkIcon, LoaderCircleIcon, LockIcon, PencilLineIcon } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { probeFolder } from '@/api/folders'
@@ -35,7 +36,8 @@ import { type Entry, fileKey, folderKey } from '@/components/files/entries'
 import FileGrid from '@/components/files/FileGrid.vue'
 
 import { FOLDERS_MIME, folderDrag, setDragLabel } from './drag'
-import PathDropdown from './PathDropdown.vue'
+import PathCrumbs from './PathCrumbs.vue'
+import TreeSplit from './TreeSplit.vue'
 
 const props = defineProps<{
   projectId: string
@@ -116,11 +118,7 @@ watch(
 
 watch(currentId, (id) => void browser.open(id), { immediate: true })
 
-/** 顶上的路径下拉（里面是目录树）。 */
-const treeOpen = ref(false)
-
 function go(id: string | null) {
-  treeOpen.value = false
   emit('update:folderId', id && id !== props.rootFolderId ? id : null)
 }
 
@@ -222,24 +220,24 @@ defineExpose({
 })
 
 const folderKeyOf = folderKey
+
+/** 路径：根 → 当前（还没取到时是项目名）。 */
+const pathItems = computed(() =>
+  crumbs.value.length ? crumbs.value.map((c) => ({ id: c.id, name: c.folder_name })) : [{ id: props.rootFolderId, name: props.projectName }],
+)
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-1 flex-col" data-testid="folder-pane" :data-folder-id="folder?.id" :data-state="state">
-    <div class="flex h-11 shrink-0 items-center gap-2 border-b px-4">
-      <PathDropdown v-model:open="treeOpen" name="pane">
-        <template #label>
-          <span data-testid="pane-crumb">{{ crumbs.map((c) => c.folder_name).join(' / ') || props.projectName }}</span>
-        </template>
-        <div class="min-h-0 flex-1 overflow-y-auto">
-          <FolderTree :tree="tree" :selected-id="folder?.id ?? currentId" @select="go">
-            <template #suffix="{ folder: f }">
-              <span v-if="treeFolderModifying(f, tree.childrenOf(f))" class="flex shrink-0 text-warn" title="里面有修改中的文件夹（改完要重新归档）" data-testid="tree-modifying-dot"><PencilLineIcon class="size-3" aria-hidden="true" /><span class="sr-only">修改中</span></span>
-            </template>
-          </FolderTree>
-        </div>
-      </PathDropdown>
-      <span class="flex-1" />
+  <TreeSplit
+    name="pane"
+    label="文件目录"
+    :selected-key="folder?.id ?? null"
+    selected-selector="[data-selected-folder]"
+    data-testid="folder-pane"
+    :data-folder-id="folder?.id"
+    :data-state="state"
+  >
+    <template #header>
       <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
         <template v-if="subfolders.length">
           <span v-if="currentSummary" data-testid="pane-summary">已归档 {{ currentSummary.done }}/{{ currentSummary.total }}</span>
@@ -247,6 +245,8 @@ const folderKeyOf = folderKey
         </template>
         <span v-else-if="folder && children">{{ files.length }} 页</span>
       </span>
+    </template>
+    <template #actions>
       <Button
         v-if="props.canFiles && folder"
         variant="ghost"
@@ -256,7 +256,18 @@ const folderKeyOf = folderKey
         data-testid="pane-open-files"
         @click="emit('openFiles', folder.id)"
       ><ExternalLinkIcon /></Button>
-    </div>
+    </template>
+    <template #tree>
+      <FolderTree :tree="tree" :selected-id="folder?.id ?? currentId" @select="go">
+        <template #suffix="{ folder: f }">
+          <span v-if="treeFolderModifying(f, tree.childrenOf(f))" class="flex shrink-0 text-warn" title="里面有修改中的文件夹（改完要重新归档）" data-testid="tree-modifying-dot"><PencilLineIcon class="size-3" aria-hidden="true" /><span class="sr-only">修改中</span></span>
+        </template>
+      </FolderTree>
+    </template>
+    <template #path>
+      <PathCrumbs :items="pathItems" data-testid="pane-crumb" @select="go" />
+    </template>
+
     <SealBanner
       v-if="folder?.archive"
       thin
@@ -335,5 +346,5 @@ const folderKeyOf = folderKey
         />
       </div>
     </template>
-  </div>
+  </TreeSplit>
 </template>

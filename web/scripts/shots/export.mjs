@@ -1,6 +1,6 @@
 // 冒烟：归档 → 导出（原 m9-catalog、m17-export 合并，只留主流程）。admin 在浏览器里：
 // 1. 接口造数据：「冒烟 归档 <时间>/盒」下 3 个子文件夹各 2 页，全部通过；归类树 全宗 S<时间> / WS / 2025 / Y / BGS；
-// 2. /catalog 选中盒子，拖到右栏路径下拉里的「办公室」→ 归档预览 3 件 → 归档并封存 → 列表 3 件、件号 1–3、已封存；
+// 2. /catalog 选中盒子，拖到右栏归类树上的「办公室」→ 归档预览 3 件 → 归档并封存 → 列表 3 件、件号 1–3、已封存；
 // 3. 接口填必填著录项、锁定 3 件；/export?new=category&ids=<办公室>（归类节点上"导出"的地址）→ 面板落下、预检 3 件都就绪 →
 //    导出 → 后台任务真的执行完（data-status=done）→ 点"下载"，下载接口给的预签名地址真的取得到 zip。
 
@@ -9,21 +9,16 @@ import { ADMIN, assert, click, open, scanBytes, stamp, uploadPage, waitToast } f
 const SUBS = 3
 const PAGES = 2
 
-/** 合成 HTML5 拖放（无头 Chrome 里原生拖放不好驱动，事件和真实的一样走页面的处理函数）；拖着经过路径下拉时它自动落下。 */
+/** 合成 HTML5 拖放（无头 Chrome 里原生拖放不好驱动，事件和真实的一样走页面的处理函数）。 */
 async function dragTo(page, fromSel, toSel) {
   const ok = await page.evaluate(
-    async (a, b) => {
+    (a, b) => {
       const from = document.querySelector(a)
       const to = document.querySelector(b)
       if (!from || !to) return false
       const dt = new DataTransfer()
       const fire = (el, type) => el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }))
       fire(from, 'dragstart')
-      const opener = to.closest('[data-testid$=-path-panel]')?.parentElement?.querySelector('[data-testid$=-path]')
-      if (opener) {
-        fire(opener, 'dragenter')
-        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
-      }
       fire(to, 'dragenter')
       fire(to, 'dragover')
       fire(to, 'drop')

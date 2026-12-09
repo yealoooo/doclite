@@ -2,14 +2,16 @@
 // 归类页 /catalog（requirements 5.9"界面 /catalog"，5.13 的布局；菜单码 catalog）：左边文件目录、右边归档目录，中间
 // 一个"归档"按钮（这一页唯一的蓝色按钮）。只能整个文件夹归档。
 //
-// - **左：文件目录**（FolderPane，要 files 或 scan 菜单，没有时写原因）：顶上是当前文件夹的路径下拉（里面是目录树，地址栏
-//   `?folder=`）；子文件夹一行一个、右边灰字是归档状态；打开已归档的文件夹时路径下面一条细横条（已封存 / 修改中）。选中的
-//   文件夹拖到右边的路径下拉上（自动落下归类树，放到节点上）、件列表，或者点中间的"归档"（放到右边当前的节点），打开
-//   归档预览（ArchiveDialog）。
-// - **右：归档目录**：顶上是当前节点的路径下拉（PathDropdown，里面是归类树 CategoryTree，选一个节点就切过去；树上右键和
-//   右边的"…"菜单：新建、改名称编码类型、移动、删除、重新生成档号、导出）+ 当前节点的件列表（ItemList：件号、题名、页数、
-//   锁；勾选后底部浮出选择栏，批量锁定）；双击打开一件（ItemDetail，替换列表，"‹ 返回"回到列表）。根下直接放的件在
-//   归类树浮层里单列一行。
+// 两栏是同一个骨架（TreeSplit）：顶上一行（灰色小标题、统计、收起 / 展开目录树的按钮、操作），下面常驻一棵能展开、上下
+// 滚动的树，一条可以上下拖动的分隔条（树默认占 40%，拖到最上面或点按钮就收起，按栏记在本机），分隔条下面是选中节点的
+// 路径（点一段跳上去），再下面是选中节点的内容。
+// - **左：文件目录**（FolderPane，要 files 或 scan 菜单，没有时写原因）：目录树（地址栏 `?folder=`）；当前文件夹的子文件夹
+//   一行一个、右边灰字是归档状态；打开已归档的文件夹时路径下面一条细横条（已封存 / 修改中）。选中的文件夹拖到右边树上的
+//   节点、件列表，或者点中间的"归档"（放到右边当前的节点），打开归档预览（ArchiveDialog）。右边的树收起时，拖着经过右栏
+//   顶上一行或路径，树临时展开，拖完收回去。
+// - **右：归档目录**：归类树（CategoryTree，点一个节点就切过去；树上右键和右上角的"…"菜单：新建、改名称编码类型、移动、
+//   删除、重新生成档号、导出）+ 当前节点的件列表（ItemList：件号、题名、页数、锁；勾选后底部浮出选择栏，批量锁定）；双击
+//   打开一件（ItemDetail，替换列表，"‹ 返回"回到列表）。根下直接放的件在树的最上面单列一行。
 // - **解除封存**（components/catalog/UnsealDialog）、**重新归档**（ResealDialog，先给对比）从左栏横条、件详情、
 //   "修改中 n 件"清单打开。
 // - **不让人忘**：工具栏右边"修改中 n 件"（橙字；useModifying），点开列出件、文件夹、谁、原因（ModifyingDialog）。
@@ -104,8 +106,9 @@ import { useDiscardConfirm } from './useDiscardConfirm'
 import { useItemList } from './useItemList'
 import { useModifying } from './useModifying'
 import ModifyingDialog from './ModifyingDialog.vue'
-import PathDropdown from './PathDropdown.vue'
+import PathCrumbs from './PathCrumbs.vue'
 import ResealDialog from './ResealDialog.vue'
+import TreeSplit from './TreeSplit.vue'
 
 const OriginalViewerDialog = defineAsyncComponent(() => import('@/views/files/OriginalViewerDialog.vue'))
 
@@ -223,11 +226,7 @@ function go(categoryId: string | null, itemId: string | null = null, replace = f
   return setQuery({ category: categoryId, item: itemId }, replace)
 }
 
-/** 右栏顶上的路径下拉（里面是归类树）。 */
-const treeOpen = ref(false)
-
 function selectCategory(id: string) {
-  treeOpen.value = false
   if (id === categoryQuery.value && !itemQuery.value) return
   void go(id)
 }
@@ -410,7 +409,7 @@ const dropOnList = ref(false)
 
 function onTreeDragOver(ev: DragEvent) {
   if (!isFolderDrag(ev)) return
-  const el = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-category-id]')
+  const el = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-testid=tree-category]')
   const id = el?.dataset.categoryId ?? null
   dropTarget.value = id
   if (!id) return
@@ -768,6 +767,15 @@ onBeforeUnmount(() => {
   discard.dispose()
 })
 
+/** 右栏分隔条下面的路径：顶层 → 当前节点。 */
+const categoryPath = computed(() => {
+  if (atRoot.value) return [{ id: tree.rootId.value!, name: '直接放在顶层的件' }]
+  const c = category.value
+  if (!c) return []
+  const names = (id: string) => ({ id, name: tree.nodes.get(id)?.category_name ?? '…' })
+  return [...tree.ancestorsOf(c.id).map(names), { id: c.id, name: c.category_name }]
+})
+
 const templateError = computed(() => settings.value?.archive_no_template_error ?? null)
 // 顶栏的档号规则：模板的中文写法，悬停看示例和原始模板。
 const templateLabel = computed(() => templateLabelOf(settings.value, parsedTemplate.value))
@@ -867,19 +875,61 @@ const templateHint = computed(() => templateHintOf(settings.value, parsedTemplat
 
       <!-- 右：归档目录 -->
       <section class="flex min-w-0 flex-[1.15] flex-col">
-        <div class="flex h-11 shrink-0 items-center gap-2 border-b px-4">
-          <PathDropdown v-model:open="treeOpen" name="category" open-on-drag>
-            <template #label>
-              <span data-testid="catalog-crumb">
-                <template v-if="atRoot">直接放在顶层的件</template>
-                <template v-else-if="category">{{ tree.pathText(category.id) || category.category_name }}</template>
-                <template v-else>选择节点</template>
-              </span>
-            </template>
+        <TreeSplit
+          name="category"
+          label="归档目录"
+          :selected-key="categoryQuery"
+          selected-selector="[data-selected-category],[data-testid=tree-root-items][aria-current]"
+          peek-on-folder-drag
+        >
+          <template #header>
+            <span v-if="category && !itemQuery" class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
+              <span data-testid="item-total" :data-count="listTotal">{{ listTotal.toLocaleString() }} 件</span>
+              <span class="sr-only" data-testid="item-count-draft" :data-count="listCounts.draft">未锁定 {{ listCounts.draft }}</span>
+              <span :class="listCounts.locked ? '' : 'sr-only'" data-testid="item-count-locked" :data-count="listCounts.locked">· 已锁定 {{ listCounts.locked }}</span>
+              <span v-if="listCounts.modifying" class="text-warn" data-testid="item-count-modifying" :data-count="listCounts.modifying">修改中 {{ listCounts.modifying }}</span>
+            </span>
+          </template>
+          <template #actions>
+            <DropdownMenu v-if="treeState === 'ready'">
+              <DropdownMenuTrigger as-child>
+                <Button variant="ghost" size="icon-sm" title="更多" aria-label="节点操作" data-testid="category-more"><EllipsisIcon /></Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent class="w-60" data-testid="category-more-menu">
+                <DropdownMenuItem :disabled="!opNode" data-testid="category-new-child" @select="askCreate(opNode)">
+                  <PlusIcon />新建下级节点…
+                </DropdownMenuItem>
+                <DropdownMenuItem data-testid="category-new-top" @select="askCreate(null)">
+                  <FolderPlusIcon />新建顶层节点…
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem :disabled="!opNode" data-testid="category-edit" @select="askEdit(opNode)">
+                  <PencilIcon />改名称、编码、类型…
+                </DropdownMenuItem>
+                <DropdownMenuItem :disabled="!opNode" data-testid="category-move" @select="askMove(opNode)">
+                  <ArrowRightLeftIcon />移动到…
+                </DropdownMenuItem>
+                <DropdownMenuItem :disabled="!opNode" data-testid="category-renumber" @select="opNode && askRenumber(opNode.id)">
+                  <RefreshCwIcon />重新生成这个节点的档号…
+                </DropdownMenuItem>
+                <DropdownMenuItem v-if="canExport" :disabled="!opNode" data-testid="category-export" @select="opNode && goExport('category', opNode.id)">
+                  <FileOutputIcon />导出这个节点…
+                </DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" :disabled="!opNode" data-testid="category-delete" @select="askDelete(opNode)">
+                  <Trash2Icon />删除节点…
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem data-testid="renumber-project" @select="askRenumber(null)">
+                  <RefreshCwIcon />重新生成整个项目的档号…
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </template>
+          <template #tree>
             <ContextMenu :modal="false">
               <ContextMenuTrigger as-child>
                 <div
-                  class="min-h-24 flex-1 overflow-y-auto"
+                  class="min-h-full"
                   data-testid="category-tree-area"
                   @contextmenu.capture="onTreeContextMenu"
                   @dragover="onTreeDragOver"
@@ -902,6 +952,7 @@ const templateHint = computed(() => templateHintOf(settings.value, parsedTemplat
                       title="直接放在顶层（没有归到任何节点下）的件"
                       data-testid="tree-root-items"
                       :data-items="tree.rootDirectCount.value"
+                      :aria-current="atRoot ? 'true' : undefined"
                       @click="tree.rootId.value && selectCategory(tree.rootId.value)"
                     >
                       <span class="min-w-0 flex-1 truncate">（直接放在顶层的件）</span>
@@ -909,7 +960,7 @@ const templateHint = computed(() => templateHintOf(settings.value, parsedTemplat
                     </button>
                     <CategoryTree :tree="tree" :selected-id="categoryQuery" :drop-target-id="dropTarget" @select="selectCategory" />
                     <div v-if="!tree.topLevel.value.length" class="p-3 text-xs text-muted-foreground" data-testid="category-tree-empty">
-                      还没有归类节点
+                      还没有归类节点，<button type="button" class="text-primary hover:underline" data-testid="tree-new-top" @click="askCreate(null)">新建顶层节点…</button>
                     </div>
                   </template>
                 </div>
@@ -941,59 +992,12 @@ const templateHint = computed(() => templateHintOf(settings.value, parsedTemplat
                 </ContextMenuItem>
               </ContextMenuContent>
             </ContextMenu>
-            <button
-              type="button"
-              class="mt-1 flex shrink-0 items-center gap-2 rounded-md border-t px-2.5 py-1.5 text-left text-compact text-foreground hover:bg-fill"
-              data-testid="tree-new-top"
-              @click="askCreate(null)"
-            >
-              <FolderPlusIcon class="size-4 text-muted-foreground" />新建顶层节点…
-            </button>
-          </PathDropdown>
-          <span class="flex-1" />
-          <span v-if="category && !itemQuery" class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-            <span data-testid="item-total" :data-count="listTotal">{{ listTotal.toLocaleString() }} 件</span>
-            <span class="sr-only" data-testid="item-count-draft" :data-count="listCounts.draft">未锁定 {{ listCounts.draft }}</span>
-            <span :class="listCounts.locked ? '' : 'sr-only'" data-testid="item-count-locked" :data-count="listCounts.locked">· 已锁定 {{ listCounts.locked }}</span>
-            <span v-if="listCounts.modifying" class="text-warn" data-testid="item-count-modifying" :data-count="listCounts.modifying">修改中 {{ listCounts.modifying }}</span>
-          </span>
-          <DropdownMenu v-if="treeState === 'ready'">
-            <DropdownMenuTrigger as-child>
-              <Button variant="ghost" size="icon-sm" title="更多" aria-label="节点操作" data-testid="category-more"><EllipsisIcon /></Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent class="w-60" data-testid="category-more-menu">
-              <DropdownMenuItem :disabled="!opNode" data-testid="category-new-child" @select="askCreate(opNode)">
-                <PlusIcon />新建下级节点…
-              </DropdownMenuItem>
-              <DropdownMenuItem data-testid="category-new-top" @select="askCreate(null)">
-                <FolderPlusIcon />新建顶层节点…
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem :disabled="!opNode" data-testid="category-edit" @select="askEdit(opNode)">
-                <PencilIcon />改名称、编码、类型…
-              </DropdownMenuItem>
-              <DropdownMenuItem :disabled="!opNode" data-testid="category-move" @select="askMove(opNode)">
-                <ArrowRightLeftIcon />移动到…
-              </DropdownMenuItem>
-              <DropdownMenuItem :disabled="!opNode" data-testid="category-renumber" @select="opNode && askRenumber(opNode.id)">
-                <RefreshCwIcon />重新生成这个节点的档号…
-              </DropdownMenuItem>
-              <DropdownMenuItem v-if="canExport" :disabled="!opNode" data-testid="category-export" @select="opNode && goExport('category', opNode.id)">
-                <FileOutputIcon />导出这个节点…
-              </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" :disabled="!opNode" data-testid="category-delete" @select="askDelete(opNode)">
-                <Trash2Icon />删除节点…
-              </DropdownMenuItem>
-              <DropdownMenuSeparator />
-              <DropdownMenuItem data-testid="renumber-project" @select="askRenumber(null)">
-                <RefreshCwIcon />重新生成整个项目的档号…
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
+          </template>
+          <template #path>
+            <PathCrumbs :items="categoryPath" placeholder="还没有选节点" data-testid="catalog-crumb" @select="selectCategory" />
+          </template>
 
-        <!-- 件详情 / 件列表 -->
-        <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <!-- 件详情 / 件列表 -->
           <ItemDetail
             v-if="itemQuery && project.currentId"
             :key="itemQuery"
@@ -1092,7 +1096,7 @@ const templateHint = computed(() => templateHintOf(settings.value, parsedTemplat
           <div v-else class="flex flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground" data-testid="catalog-empty">
             还没有选节点
           </div>
-        </div>
+        </TreeSplit>
       </section>
     </div>
 

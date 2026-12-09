@@ -43,7 +43,7 @@ export function useCategoryOps(opts: {
   const menuNode = ref<ArchiveCategory | null>(null)
 
   function onTreeContextMenu(ev: MouseEvent) {
-    const el = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-category-id]')
+    const el = (ev.target as HTMLElement | null)?.closest<HTMLElement>('[data-testid=tree-category]')
     const id = el?.dataset.categoryId
     menuNode.value = id ? (tree.nodes.get(id) ?? null) : null
   }
