@@ -250,9 +250,15 @@ GROUP BY r.reviewer_id`, unnamed, projectID, lo, hi)
 	return out, rows.Err()
 }
 
-// openAssignments 是范围里 open 的分配（reviewer 不为 nil 时只要这个人的），按 keyset 取 limit 行。
-func openAssignments(ctx context.Context, q db.Querier, projectID uuid.UUID, lo, hi string, reviewer *uuid.UUID,
-	after *keyset, limit int) ([]OpenAssignment, error) {
+// openFilter 是查 open 的分配的范围：项目里 path_code 在 [lo, hi) 的文件夹下，reviewer 不为 nil 时只要这个人的。
+type openFilter struct {
+	projectID uuid.UUID
+	lo, hi    string
+	reviewer  *uuid.UUID
+}
+
+// openAssignments 是范围里 open 的分配，按 keyset 取 limit 行。
+func openAssignments(ctx context.Context, q db.Querier, of openFilter, after *keyset, limit int) ([]OpenAssignment, error) {
 	cPath, cSort, cFile := after.args()
 	rows, err := q.Query(ctx, `SELECT r.id, r.file_id, ff.id, ff.folder_id, ff.file_name, ff.sort_no, ff.review_round, f.path_code,
   r.reviewer_id, u.display_name, r.assigned_by, r.assigned_at
@@ -263,7 +269,7 @@ JOIN users u ON u.id = r.reviewer_id
 WHERE r.project_id = $1 AND r.status = 'open'
   AND ($4::uuid IS NULL OR r.reviewer_id = $4::uuid)
   AND ($5::text IS NULL OR (f.path_code, ff.sort_no, ff.file_id) > ($5::text, $6::int, $7::uuid))
-ORDER BY f.path_code, ff.sort_no, ff.file_id LIMIT $8`, unnamed, projectID, lo, hi, reviewer, cPath, cSort, cFile, limit)
+ORDER BY f.path_code, ff.sort_no, ff.file_id LIMIT $8`, unnamed, of.projectID, of.lo, of.hi, of.reviewer, cPath, cSort, cFile, limit)
 	if err != nil {
 		return nil, err
 	}

@@ -50,22 +50,50 @@ func Serve(w http.ResponseWriter, r *http.Request, bus *Bus, projectID uuid.UUID
 	sub := bus.Subscribe(projectID)
 	defer sub.Close()
 
-	rc := http.NewResponseController(w)
-	h := w.Header()
+	st := &stream{w: w, rc: http.NewResponseController(w), log: log, projectID: projectID}
+	if !st.start(r) {
+		return
+	}
+	st.pump(r.Context(), bus, sub, opts)
+}
+
+// stream 是一条 SSE 连接的写端。
+type stream struct {
+	w         http.ResponseWriter
+	rc        *http.ResponseController
+	log       *slog.Logger
+	projectID uuid.UUID
+}
+
+// start 写响应头并刷出去；刷不出去（客户端已经断开等）返回 false。
+func (st *stream) start(r *http.Request) bool {
+	h := st.w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
 	h.Set("X-Accel-Buffering", "no")
-	w.WriteHeader(http.StatusOK)
-	if err := rc.Flush(); err != nil {
+	st.w.WriteHeader(http.StatusOK)
+	if err := st.rc.Flush(); err != nil {
 		if r.Context().Err() != nil {
 			// 写连接失败时 net/http 会取消请求的 context：客户端已经断开，不是服务端的问题。
-			log.Debug("SSE 连上就被客户端断开", "project_id", projectID, "error", err)
+			st.log.Debug("SSE 连上就被客户端断开", "project_id", st.projectID, "error", err)
 		} else {
-			log.Warn("SSE 不能刷出响应", "error", err)
+			st.log.Warn("SSE 不能刷出响应", "error", err)
 		}
-		return
+		return false
 	}
+	return true
+}
 
+// write 写一段并刷出去，失败返回 false。
+func (st *stream) write(data []byte) bool {
+	if _, err := st.w.Write(data); err != nil {
+		return false
+	}
+	return st.rc.Flush() == nil
+}
+
+// pump 把订阅到的事件写出去，按时保活、复核，直到客户端断开、复核不通过、会话到期或总线关闭。
+func (st *stream) pump(ctx context.Context, bus *Bus, sub *Subscription, opts StreamOptions) {
 	keep := time.NewTicker(opts.KeepAlive)
 	defer keep.Stop()
 	recheck := time.NewTicker(opts.RecheckEvery)
@@ -76,14 +104,6 @@ func Serve(w http.ResponseWriter, r *http.Request, bus *Bus, projectID uuid.UUID
 		defer t.Stop()
 		expire = t.C
 	}
-
-	write := func(data []byte) bool {
-		if _, err := w.Write(data); err != nil {
-			return false
-		}
-		return rc.Flush() == nil
-	}
-	ctx := r.Context()
 	for {
 		select {
 		case <-ctx.Done():
@@ -95,18 +115,18 @@ func Serve(w http.ResponseWriter, r *http.Request, bus *Bus, projectID uuid.UUID
 		case ev := <-sub.C:
 			data, err := json.Marshal(ev)
 			if err != nil {
-				log.Error("SSE 事件序列化失败", "error", err)
+				st.log.Error("SSE 事件序列化失败", "error", err)
 				return
 			}
 			buf := make([]byte, 0, len(data)+8)
 			buf = append(buf, "data: "...)
 			buf = append(buf, data...)
 			buf = append(buf, "\n\n"...)
-			if !write(buf) {
+			if !st.write(buf) {
 				return
 			}
 		case <-keep.C:
-			if !write([]byte(": ping\n\n")) {
+			if !st.write([]byte(": ping\n\n")) {
 				return
 			}
 		case <-recheck.C:
@@ -114,7 +134,7 @@ func Serve(w http.ResponseWriter, r *http.Request, bus *Bus, projectID uuid.UUID
 			err := opts.Recheck(cctx)
 			cancel()
 			if err != nil {
-				log.Debug("SSE 复核不通过，断开", "project_id", projectID, "reason", err)
+				st.log.Debug("SSE 复核不通过，断开", "project_id", st.projectID, "reason", err)
 				return
 			}
 		}

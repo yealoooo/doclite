@@ -1,4 +1,4 @@
-package imaging
+package imageapi
 
 import (
 	"bytes"
@@ -21,8 +21,8 @@ import (
 	"doclite/imaging/raster"
 )
 
-// 服务端图像接口（requirements 5.14、第 8 节；M19-4，M21-3 加了照片）：GET imaging/capabilities、POST imaging/detect。处理接口 POST imaging/process
-// （M19-5）在 imaging_process_test.go。
+// 服务端图像接口（requirements 5.14、第 8 节；印章、照片）：GET imaging/capabilities、POST imaging/detect。处理接口 POST imaging/process
+// 在 process_http_test.go。
 //
 // 要版面模型的测试（TestImagingSeals）从环境变量 LAYOUT_MODEL_PATH 找模型（模型文件不在仓库里，见 server/models/README.md），
 // 没设或文件不在就跳过；其余的不要模型，总要跑（"找到了"的响应用假的检测器测：TestImagingDetectFound）。推理库解到各个测试自己的
@@ -164,7 +164,7 @@ func TestImagingDetect(t *testing.T) {
 	detect(c, "seals", sampleBytes(t, "tiff-multipage-2p.tif")).ExpectError(http.StatusBadRequest, "invalid_image")
 	detect(c, "seals", []byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<<>>\nendobj\n")).
 		ExpectError(http.StatusUnsupportedMediaType, "unsupported_media_type")
-	// TIFF 解压炸弹（M19-4 审查）：1 位黑白 2000×2000，一个 Deflate 条带解出每像素 8 字节（应有的 64 倍）——不解，400，不 500。
+	// TIFF 解压炸弹：1 位黑白 2000×2000，一个 Deflate 条带解出每像素 8 字节（应有的 64 倍）——不解，400，不 500。
 	detect(c, "seals", deflateBombTIFF(t, 2000, 2000)).ExpectError(http.StatusBadRequest, "invalid_image")
 
 	// 同时处理的满了（IMAGING_CONCURRENCY=1，先占着唯一的名额）：503 busy、Retry-After；还回去就能做。
@@ -233,7 +233,7 @@ func previewMemory(t *testing.T, data []byte) int64 {
 	return src.PreviewMemory()
 }
 
-// fakeLayout 是假的版面检测器（imaging.Options.Layout）：记下给它的图的宽高、每次问了什么（数版面模型"跑"了几次），印章返回
+// fakeLayout 是假的版面检测器（imageapi.Options.Layout）：记下给它的图的宽高、每次问了什么（数版面模型"跑"了几次），印章返回
 // found，照片返回 photos。
 type fakeLayout struct {
 	mu     sync.Mutex
@@ -274,8 +274,8 @@ func (f *fakeLayout) runs() []raster.LayoutWant {
 }
 
 // TestImagingDetectFound（不要模型，装假的检测器）："找到了"的响应：status ok、model；检测器拿到的是转正、缩到长边 2400 的预览，
-// 框换回这张图的全尺寸坐标（左上取下整、右下取上整），分数三位小数、从高到低，最多 20 个，宽是 0 的不要。照片（M21-3）同一个写法，
-// 最多 10 个（M22-3 起；原来 4 个）；印章、照片一起问时版面模型只跑一次。
+// 框换回这张图的全尺寸坐标（左上取下整、右下取上整），分数三位小数、从高到低，最多 20 个，宽是 0 的不要。照片同一个写法，
+// 最多 10 个；印章、照片一起问时版面模型只跑一次。
 func TestImagingDetectFound(t *testing.T) {
 	t.Parallel()
 	fake := &fakeLayout{}
@@ -322,7 +322,7 @@ func TestImagingDetectFound(t *testing.T) {
 		t.Errorf("EXIF 方向 6：%d×%d，检测器拿到 %v", got.Width, got.Height, size)
 	}
 
-	// 照片（M21-3）：what=photos 只问照片，结果同一个写法、最多 10 个（M22-3 起；原来 4 个）；what=seals,photos 版面模型只跑一次，两样都给。
+	// 照片：what=photos 只问照片，结果同一个写法、最多 10 个；what=seals,photos 版面模型只跑一次，两样都给。
 	fake.mu.Lock()
 	fake.photos = nil
 	for i := range 12 {
@@ -380,7 +380,7 @@ func deflateBombTIFF(t *testing.T, w, h int) []byte {
 }
 
 // TestImagingSeals（要版面模型）：能力查询报能用；合成的盖章页（红头文件，落款上压着红章）找到一个章、框在章上（红头不当成章）；
-// 把章涂白之后一个也没有（只剩红头）；同一页存成横的、EXIF 方向 6，宽高和框按转正后的算。照片（M21-3）：照片页找到照片，盖章页没有。
+// 把章涂白之后一个也没有（只剩红头）；同一页存成横的、EXIF 方向 6，宽高和框按转正后的算。照片：照片页找到照片，盖章页没有。
 func TestImagingSeals(t *testing.T) {
 	t.Parallel()
 	model := os.Getenv("LAYOUT_MODEL_PATH")
@@ -399,7 +399,7 @@ func TestImagingSeals(t *testing.T) {
 	}
 
 	stamp := sampleBytes(t, "scans/scan-stamp.jpg")
-	// 模型的框在 (760, 1292)–(1011, 1538)（imaging/layout 的测试在同一张图上记下的），分数 0.93 左右；每边放宽 8%（M19-6）是
+	// 模型的框在 (760, 1292)–(1011, 1538)（imaging/layout 的测试在同一张图上记下的），分数 0.93 左右；每边放宽 8% 是
 	// (740, 1272)–(1031, 1558)。
 	want := sealItem{X: 740, Y: 1272, W: 291, H: 286}
 	check := func(name string, data []byte) {
@@ -425,7 +425,7 @@ func TestImagingSeals(t *testing.T) {
 	if s := got.Results.Seals; s == nil || s.Status != "ok" || s.Items == nil || len(s.Items) != 0 {
 		t.Fatalf("章涂掉以后（只剩红头）：%+v", got)
 	}
-	// 照片（M21-3）：照片页（合成的，照片占了大半页）找到一张照片、框盖住大半页；盖章页没有照片。印章、照片一起问。
+	// 照片：照片页（合成的，照片占了大半页）找到一张照片、框盖住大半页；盖章页没有照片。印章、照片一起问。
 	got = Decode[detectResult](detect(c, "seals,photos", sampleBytes(t, "scans/scan-photo.jpg")).Expect(http.StatusOK))
 	if p := got.Results.Photos; p == nil || p.Status != "ok" || p.Model != "PP-DocLayoutV3" || len(p.Items) != 1 ||
 		p.Items[0].W*p.Items[0].H < 1240*1754/2 || got.Results.Seals == nil || len(got.Results.Seals.Items) != 0 {

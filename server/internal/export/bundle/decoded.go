@@ -207,77 +207,82 @@ func imageRaster(img image.Image, w, h int, name string) (*raster, error) {
 		r.alphaBPC = 8
 	}
 	if p, ok := img.(*image.Paletted); ok {
-		lookup := make([]byte, 3*len(p.Palette))
-		alphas := make([]uint32, len(p.Palette))
-		for i, c := range p.Palette {
-			n := color.NRGBAModel.Convert(c).(color.NRGBA)
-			lookup[3*i], lookup[3*i+1], lookup[3*i+2] = n.R, n.G, n.B
-			alphas[i] = uint32(n.A)
-		}
-		r.cs = indexed(lookup)
-		for r.bpc > 1 && len(p.Palette) <= 1<<(r.bpc/2) {
-			r.bpc /= 2
-		}
-		r.fill = func(y int, colorOut, alphaOut []uint32) {
-			row := p.Pix[y*p.Stride : y*p.Stride+w]
-			for x, idx := range row {
-				if colorOut != nil {
-					colorOut[x] = uint32(idx)
-				}
-				if alphaOut != nil {
-					alphaOut[x] = alphas[idx]
-				}
-			}
-		}
+		setPaletted(r, p)
 		return r, nil
 	}
 	r.cs = csRGB
 	switch m := img.(type) {
-	case *image.RGBA, *image.NRGBA:
+	case *image.RGBA:
 		// RGBA 是预乘过的（x/image/bmp 只给不透明的 24 位用），带透明时 SMask 加 /Matte。
-		var pix []byte
-		var stride int
-		if v, ok := m.(*image.RGBA); ok {
-			pix, stride, r.matte = v.Pix, v.Stride, true
-		} else {
-			v := m.(*image.NRGBA)
-			pix, stride = v.Pix, v.Stride
-		}
-		r.fill = func(y int, colorOut, alphaOut []uint32) {
-			row := pix[y*stride:]
-			for x := range w {
-				px := row[4*x : 4*x+4]
-				if colorOut != nil {
-					colorOut[3*x], colorOut[3*x+1], colorOut[3*x+2] = uint32(px[0]), uint32(px[1]), uint32(px[2])
-				}
-				if alphaOut != nil {
-					alphaOut[x] = uint32(px[3])
-				}
-			}
-		}
-	case *image.YCbCr, *image.NYCbCrA:
-		var yc *image.YCbCr
-		var a []byte
-		var aStride int
-		if v, ok := m.(*image.NYCbCrA); ok {
-			yc, a, aStride = &v.YCbCr, v.A, v.AStride
-		} else {
-			yc = m.(*image.YCbCr)
-		}
-		r.fill = func(y int, colorOut, alphaOut []uint32) {
-			for x := range w {
-				if colorOut != nil {
-					yi, ci := yc.YOffset(x, y), yc.COffset(x, y)
-					cr, cg, cb := color.YCbCrToRGB(yc.Y[yi], yc.Cb[ci], yc.Cr[ci])
-					colorOut[3*x], colorOut[3*x+1], colorOut[3*x+2] = uint32(cr), uint32(cg), uint32(cb)
-				}
-				if alphaOut != nil {
-					alphaOut[x] = uint32(a[y*aStride+x])
-				}
-			}
-		}
+		r.matte = true
+		r.fill = rgbaFill(m.Pix, m.Stride, w)
+	case *image.NRGBA:
+		r.fill = rgbaFill(m.Pix, m.Stride, w)
+	case *image.YCbCr:
+		r.fill = ycbcrFill(m, nil, 0, w)
+	case *image.NYCbCrA:
+		r.fill = ycbcrFill(&m.YCbCr, m.A, m.AStride, w)
 	default:
 		return nil, corruptf("%s 解出来的类型不对", name)
 	}
 	return r, nil
+}
+
+// setPaletted：调色板图 → Indexed（位数按调色板大小缩到够用），透明度按调色板里每色的 alpha。
+func setPaletted(r *raster, p *image.Paletted) {
+	lookup := make([]byte, 3*len(p.Palette))
+	alphas := make([]uint32, len(p.Palette))
+	for i, c := range p.Palette {
+		n := color.NRGBAModel.Convert(c).(color.NRGBA)
+		lookup[3*i], lookup[3*i+1], lookup[3*i+2] = n.R, n.G, n.B
+		alphas[i] = uint32(n.A)
+	}
+	r.cs = indexed(lookup)
+	for r.bpc > 1 && len(p.Palette) <= 1<<(r.bpc/2) {
+		r.bpc /= 2
+	}
+	w := r.w
+	r.fill = func(y int, colorOut, alphaOut []uint32) {
+		row := p.Pix[y*p.Stride : y*p.Stride+w]
+		for x, idx := range row {
+			if colorOut != nil {
+				colorOut[x] = uint32(idx)
+			}
+			if alphaOut != nil {
+				alphaOut[x] = alphas[idx]
+			}
+		}
+	}
+}
+
+// rgbaFill 按行取 RGBA、NRGBA 的像素（每像素 4 字节）。
+func rgbaFill(pix []byte, stride, w int) func(y int, colorOut, alphaOut []uint32) {
+	return func(y int, colorOut, alphaOut []uint32) {
+		row := pix[y*stride:]
+		for x := range w {
+			px := row[4*x : 4*x+4]
+			if colorOut != nil {
+				colorOut[3*x], colorOut[3*x+1], colorOut[3*x+2] = uint32(px[0]), uint32(px[1]), uint32(px[2])
+			}
+			if alphaOut != nil {
+				alphaOut[x] = uint32(px[3])
+			}
+		}
+	}
+}
+
+// ycbcrFill 按行把 YCbCr 换成 RGB；a 是 NYCbCrA 的透明度（YCbCr 没有，只在带透明时才会要 alphaOut）。
+func ycbcrFill(yc *image.YCbCr, a []byte, aStride, w int) func(y int, colorOut, alphaOut []uint32) {
+	return func(y int, colorOut, alphaOut []uint32) {
+		for x := range w {
+			if colorOut != nil {
+				yi, ci := yc.YOffset(x, y), yc.COffset(x, y)
+				cr, cg, cb := color.YCbCrToRGB(yc.Y[yi], yc.Cb[ci], yc.Cr[ci])
+				colorOut[3*x], colorOut[3*x+1], colorOut[3*x+2] = uint32(cr), uint32(cg), uint32(cb)
+			}
+			if alphaOut != nil {
+				alphaOut[x] = uint32(a[y*aStride+x])
+			}
+		}
+	}
 }

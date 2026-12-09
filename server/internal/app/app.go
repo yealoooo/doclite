@@ -19,8 +19,8 @@ import (
 	"doclite/server/internal/export"
 	"doclite/server/internal/file"
 	"doclite/server/internal/folder"
+	"doclite/server/internal/imageapi"
 	"doclite/server/internal/imageflow"
-	"doclite/server/internal/imaging"
 	"doclite/server/internal/license"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
@@ -59,8 +59,8 @@ type Options struct {
 	License license.Options
 	// StorageMigrate 是存储迁移执行的配置（每页取几个对象、几个并行），只给测试调；TmpDir 总是 Upload.TmpDir。
 	StorageMigrate storage.MigrateOptions
-	// Imaging 是图像接口的配置：零值不加载推理库和模型（测试默认如此，各项能力不可用）。
-	Imaging imaging.Options
+	// ImageAPI 是图像接口的配置：零值不加载推理库和模型（测试默认如此，各项能力不可用）。
+	ImageAPI imageapi.Options
 }
 
 // App 是组装好的 server。
@@ -88,8 +88,8 @@ type App struct {
 	License *license.Service
 	// Migrations 是存储迁移（后台任务 storage_migrate）。
 	Migrations *storage.Migrator
-	// Imaging 是图像接口（推理库、模型、引擎的运行环境、同时处理的个数和内存预算、能力查询、检测）。
-	Imaging *imaging.Service
+	// ImageAPI 是图像接口（推理库、模型、引擎的运行环境、同时处理的个数和内存预算、能力查询、检测）。
+	ImageAPI *imageapi.Service
 
 	cleanupEvery time.Duration
 	stopCleanup  context.CancelFunc
@@ -150,11 +150,11 @@ func (a *App) wire(pool *pgxpool.Pool, opts Options) error {
 	a.Jobs.Register(storage.MigrateJobType, a.Migrations.JobHandler())
 	a.Jobs.ClearDirOnStart(storage.MigrateTmpDir(tmp))
 	// 图像接口：推理库和模型在后台加载，加载不了只记日志、那一项不可用。
-	a.Imaging = imaging.NewService(opts.Imaging, log)
-	a.Imaging.Start()
+	a.ImageAPI = imageapi.NewService(opts.ImageAPI, log)
+	a.ImageAPI.Start()
 	// 文件夹自动处理：上传、重扫入库时建后台任务 image_flow，调图像接口按流程生成、经保存修图存成新版本。
 	auto := imageflow.NewAuto(imageflow.AutoDeps{Pool: pool, Bus: a.Events, Jobs: a.Jobs, Storage: a.Storage, Files: a.Files,
-		Reviews: a.Reviews, Imaging: a.Imaging, TmpDir: tmp, Log: log})
+		Reviews: a.Reviews, ImageAPI: a.ImageAPI, TmpDir: tmp, Log: log})
 	a.Files.SetAutoFlow(auto)
 	a.Jobs.Register(imageflow.JobType, auto.JobHandler())
 	a.Jobs.ClearDirOnStart(imageflow.TmpDir(tmp))
@@ -179,7 +179,7 @@ func (a *App) routes(pool *pgxpool.Pool, opts Options) *httpx.Router {
 	license.NewHandler(a.License).Routes(api, gate)
 	audit.NewHandler(audit.NewService(pool)).Routes(api, gate)
 	storage.NewMigrateHandler(a.Migrations).Routes(api, gate)
-	imaging.NewHandler(a.Imaging, a.Files).Routes(api, gate)
+	imageapi.NewHandler(a.ImageAPI, a.Files).Routes(api, gate)
 	imageflow.NewHandler(imageflow.NewService(pool, a.Files)).Routes(api, gate)
 	return api
 }

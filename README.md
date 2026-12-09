@@ -121,7 +121,7 @@ cd web && npm ci && npm run dev            # 另一个终端；浏览器打开 h
 
 ## 跑测试
 
-API 测试连本机 Docker 里的测试库（`server/dev/compose.yml` 的 `test-pg`，`docker compose -f server/dev/compose.yml up -d` 一起起来）和本机 S3，全部跑一遍约 6 秒（M24-4，2026-12-09；连远程时要 8–11 分钟），server 完整的 `go test ./...` 约 15 秒（最慢的是 `internal/imaging` 的修图、模型测试，约 10 秒）。改了 server 跑改到的模块，定版本前跑完整的（见 CLAUDE.md"测试"）。每个 Go 模块在自己的目录下跑（没有 Go 工作区，server、client、imaging 各自独立）：
+API 测试连本机 Docker 里的测试库（`server/dev/compose.yml` 的 `test-pg`，`docker compose -f server/dev/compose.yml up -d` 一起起来）和本机 S3，全部跑一遍约 6 秒（M24-4，2026-12-09；连远程时要 8–11 分钟），server 完整的 `go test ./...` 约 15 秒（最慢的是 `internal/imageapi` 的修图、模型测试，约 10 秒）。改了 server 跑改到的模块，定版本前跑完整的（见 CLAUDE.md"测试"）。每个 Go 模块在自己的目录下跑（没有 Go 工作区，server、client、imaging 各自独立）：
 
 ```sh
 cd server && gofmt -l . && go vet ./... && go test ./internal/...   # 格式、vet、单元测试（不连远程，几秒）
@@ -143,7 +143,7 @@ cd web && npm run build && npm test                                # vue-tsc 类
 - 审核（分配、审核、重扫）：`go test -run 'Review|Rescan' ./apitest/`
 - 修图、恢复旧版本：`go test -run 'Image' ./apitest/`
 - 处理流程（M20-1；M20-2 文件夹自动处理）：`go test -run 'ImageFlow' ./apitest/`
-- 服务端图像接口（能力查询、检测、处理）：请求、响应、错误在 `internal/imaging` 里用 httptest 测（不连库，登录的用户由测试的 Gate 给）：`go test ./internal/imaging/`；API 测试只留走真实鉴权的一条 `go test -run 'TestImagingThroughAuth' ./apitest/`。要版面模型的 `TestImagingSeals`、`TestImagingProcessSeals` 从环境变量 `LAYOUT_MODEL_PATH` 找模型（不在仓库里，见 `server/models/README.md`），没设或文件不在就跳过，其余的不要模型、总要跑：`LAYOUT_MODEL_PATH=$PWD/models/PP-DocLayoutV3.onnx go test ./internal/imaging/`（在 `server/` 下；worktree 里没有模型文件，写主目录 `server/models/` 的绝对路径）。`imaging/layout` 的单元测试同样读 `LAYOUT_MODEL_PATH`
+- 服务端图像接口（能力查询、检测、处理）：请求、响应、错误在 `internal/imageapi` 里用 httptest 测（不连库，登录的用户由测试的 Gate 给）：`go test ./internal/imageapi/`；API 测试只留走真实鉴权的一条 `go test -run 'TestImagingThroughAuth' ./apitest/`。要版面模型的 `TestImagingSeals`、`TestImagingProcessSeals` 从环境变量 `LAYOUT_MODEL_PATH` 找模型（不在仓库里，见 `server/models/README.md`），没设或文件不在就跳过，其余的不要模型、总要跑：`LAYOUT_MODEL_PATH=$PWD/models/PP-DocLayoutV3.onnx go test ./internal/imageapi/`（在 `server/` 下；worktree 里没有模型文件，写主目录 `server/models/` 的绝对路径）。`imaging/layout` 的单元测试同样读 `LAYOUT_MODEL_PATH`
 - 归类（分类、条目、档号、挂接、看板）：`go test -run 'Catalog|ArchiveNo|TestItem' ./apitest/`
 - 导出：`go test -run 'Export' ./apitest/`
 - 许可证：`go test -run 'License' ./apitest/`
@@ -256,7 +256,7 @@ cd imaging && gofmt -l . && go vet ./... && GOOS=windows go vet ./... && GOOS=li
 
 ## 服务端的图像接口（M19-2 起）
 
-server 的 `internal/imaging` 是检测、处理两套图像接口共用的 service 和接口（能力查询 `GET /api/imaging/capabilities`、检测 `POST /api/imaging/detect` 是 M19-4 加的，处理 `POST /api/imaging/process`（按操作列表从原图生成，返回图和新的参数）是 M19-5 加的；约定见 requirements 5.14，设计见 docs/design-models-ocr.md 第 5 节）。启动时在后台加载推理库、修图用的模型（和客户端同一组）和版面模型（找印章）；加载不了只记日志（`图像接口：…`），那一项不可用，server 照常启动、别的功能不受影响。配置（`server/.env.example` 里有说明）：
+server 的 `internal/imageapi` 是检测、处理两套图像接口共用的 service 和接口（能力查询 `GET /api/imaging/capabilities`、检测 `POST /api/imaging/detect` 是 M19-4 加的，处理 `POST /api/imaging/process`（按操作列表从原图生成，返回图和新的参数）是 M19-5 加的；约定见 requirements 5.14，设计见 docs/design-models-ocr.md 第 5 节）。启动时在后台加载推理库、修图用的模型（和客户端同一组）和版面模型（找印章）；加载不了只记日志（`图像接口：…`），那一项不可用，server 照常启动、别的功能不受影响。配置（`server/.env.example` 里有说明）：
 
 | 变量 | 默认 | 说明 |
 |---|---|---|

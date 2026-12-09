@@ -429,7 +429,7 @@ func (s *Service) OpenAssignments(ctx context.Context, projectID uuid.UUID, p Li
 			}
 			return strings.Compare(a.ReviewerID.String(), b.ReviewerID.String())
 		})
-		items, err := openAssignments(ctx, tx, projectID, lo, hi, reviewer, p.After, p.Limit+1)
+		items, err := openAssignments(ctx, tx, openFilter{projectID: projectID, lo: lo, hi: hi, reviewer: reviewer}, p.After, p.Limit+1)
 		if err != nil {
 			return err
 		}

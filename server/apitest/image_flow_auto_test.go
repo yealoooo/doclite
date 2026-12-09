@@ -14,7 +14,7 @@ import (
 
 	"doclite/server/internal/app"
 	"doclite/server/internal/file"
-	"doclite/server/internal/imaging"
+	"doclite/server/internal/imageapi"
 	"doclite/server/internal/platform/jobs"
 )
 
@@ -92,7 +92,7 @@ func newAutoEnv(t *testing.T, code string, opts ...func(*app.Options)) (e *revie
 		a.Upload = file.Options{TmpDir: tmp}
 		a.Jobs = jobs.Options{Concurrency: 2, Heartbeat: 300 * time.Millisecond, RetryBackoff: 200 * time.Millisecond,
 			PollInterval: 100 * time.Millisecond}
-		a.Imaging = imaging.Options{Concurrency: 2}
+		a.ImageAPI = imageapi.Options{Concurrency: 2}
 		for _, o := range opts {
 			o(a)
 		}
@@ -486,7 +486,7 @@ func TestImageFlowFolders(t *testing.T) {
 // 结果接口算进 failed、列在 items 里；不存新版本，临时原图删了。
 func TestImageFlowFailed(t *testing.T) {
 	t.Parallel()
-	e, start, tmp := newAutoEnv(t, "AUTOF", func(a *app.Options) { a.Imaging.MemoryBytes = 1 << 20 })
+	e, start, tmp := newAutoEnv(t, "AUTOF", func(a *app.Options) { a.ImageAPI.MemoryBytes = 1 << 20 })
 	f := createFlow(e.admin, "去书脊", `[{"type":"spine"}]`)
 	setFolderFlow(e.admin, e.box.ID, "flow", &f.ID).Expect(http.StatusOK)
 	p := e.uploadScan(e.box.ID, "big.jpg")
@@ -508,14 +508,14 @@ func TestImageFlowFailed(t *testing.T) {
 	}
 }
 
-// TestImageFlowBusy：图像接口的名额满了时后台任务等着（不是 busy 失败、不算一次执行；等名额本身见 imaging 的单元测试
+// TestImageFlowBusy：图像接口的名额满了时后台任务等着（不是 busy 失败、不算一次执行；等名额本身见 imageapi 的单元测试
 // TestAcquireWait）；名额还回来后接着做完，任务只执行了 1 次。等的时候处理接口照旧不等、回 503 busy。
 func TestImageFlowBusy(t *testing.T) {
 	t.Parallel()
-	e, start, _ := newAutoEnv(t, "AUTOB", func(a *app.Options) { a.Imaging.Concurrency = 1 })
+	e, start, _ := newAutoEnv(t, "AUTOB", func(a *app.Options) { a.ImageAPI.Concurrency = 1 })
 	f := createFlow(e.admin, "右转", `[{"type":"rotate","by":90}]`)
 	setFolderFlow(e.admin, e.box.ID, "flow", &f.ID).Expect(http.StatusOK)
-	lease, err := e.Env.App.Imaging.Acquire(0) // 占着唯一的名额
+	lease, err := e.Env.App.ImageAPI.Acquire(0) // 占着唯一的名额
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 	"doclite/server/internal/file"
 )
 
-// 服务端图像接口（requirements 5.14、第 8 节）的请求、响应、错误在 internal/imaging 里用 httptest 测（不连库）；这里只走一遍
+// 服务端图像接口（requirements 5.14、第 8 节）的请求、响应、错误在 internal/imageapi 里用 httptest 测（不连库）；这里只走一遍
 // 真实鉴权的整条路由。
 
 // processReq 发处理请求：settings 为空时不带这个字段。

@@ -67,23 +67,13 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 	unlock := s.versions.Lock(fileID)
 	defer unlock()
 
-	pre, err := rereadFiles(ctx, s.pool, projectID, []uuid.UUID{fileID})
+	want, err := s.precheckVersion(ctx, projectID, fileID, nv)
 	if err != nil {
 		return nil, err
 	}
-	if len(pre) == 0 {
-		return nil, errFileNotFound
-	}
-	want := nv.expected
-	if want == 0 {
-		want = pre[0].VersionNo
-	}
-	if err := nv.check(ctx, s.pool, pre[0], want); err != nil {
-		return nil, err
-	}
-	var st *file.Staged
+	v := &versionWrite{userID: userID, projectID: projectID, fileID: fileID, nv: nv, want: want}
 	if nv.stage != nil {
-		if st, err = nv.stage(ctx, want+1); err != nil {
+		if v.staged, err = nv.stage(ctx, want+1); err != nil {
 			return nil, err
 		}
 	}
@@ -91,53 +81,13 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 	var out *VersionResponse
 	queued := false
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
-		if err != nil {
-			return err
-		}
-		f := locked.byID[fileID]
-		if f == nil {
-			return errFileNotFound
-		}
-		if err := nv.check(ctx, tx, f, want); err != nil {
-			return err
-		}
-		snap, err := nv.insert(ctx, tx, f, st)
-		if err != nil {
-			return err
-		}
-		if nv.inserted != nil {
-			if err := nv.inserted(ctx, tx, f, snap); err != nil {
-				return err
-			}
-		}
-		if nv.auto {
-			if queued, err = s.files.EnqueueAuto(ctx, tx, file.NewVersion{ProjectID: projectID, FolderID: f.FolderID,
-				FileID: fileID, SnapshotID: snap.ID, VersionNo: snap.VersionNo, CreatedBy: userID}); err != nil {
-				return err
-			}
-		}
-		ra, err := s.reviewAfterVersion(ctx, tx, projectID, f)
-		if err != nil {
-			return err
-		}
-		if err := s.withPaths(ctx, tx, []*fileState{f}); err != nil {
-			return err
-		}
-		if err := file.WriteLogs(ctx, tx, file.Log{ProjectID: projectID, FileID: fileID, Action: nv.action,
-			OperatorID: userID, Detail: ra.logDetail(f, snap, nv.detail)}); err != nil {
-			return err
-		}
-		r := file.SnapshotResponse(snap)
-		r.FolderFileID, r.FileName, r.SortNo = f.FolderFileID, f.FileName, f.SortNo
-		out = &VersionResponse{IngestResponse: r, FolderID: f.FolderID, ReviewStatus: ra.status, ReviewRound: ra.round,
-			ReviewerID: ra.reviewer}
-		ev.Add(filesChanged(projectID, []*fileState{f}))
-		return nil
+		var err error
+		out, queued, err = s.writeVersion(ctx, tx, ev, v)
+		return err
 	})
 	if err != nil {
-		if st != nil {
-			st.Orphans(ctx)
+		if v.staged != nil {
+			v.staged.Orphans(ctx)
 		}
 		return nil, err
 	}
@@ -145,6 +95,82 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 		s.files.WakeAuto()
 	}
 	return out, nil
+}
+
+// precheckVersion 是不加锁的预判（第 2 步）：文件不在 404，nv.check 不通过照它的错；返回要求的当前版本号。
+func (s *Service) precheckVersion(ctx context.Context, projectID, fileID uuid.UUID, nv newVersion) (int, error) {
+	pre, err := rereadFiles(ctx, s.pool, projectID, []uuid.UUID{fileID})
+	if err != nil {
+		return 0, err
+	}
+	if len(pre) == 0 {
+		return 0, errFileNotFound
+	}
+	want := nv.expected
+	if want == 0 {
+		want = pre[0].VersionNo
+	}
+	if err := nv.check(ctx, s.pool, pre[0], want); err != nil {
+		return 0, err
+	}
+	return want, nil
+}
+
+// versionWrite 是 addVersion 在事务里要写的一版：want 是要求的当前版本号，staged 是事务外传好的对象（恢复为 nil）。
+type versionWrite struct {
+	userID, projectID, fileID uuid.UUID
+	nv                        newVersion
+	want                      int
+	staged                    *file.Staged
+}
+
+// writeVersion 是第 4 步的短事务：锁文件、重读复查、插入快照、建处理任务、改审核状态、记日志、加事件；queued：建了处理任务。
+func (s *Service) writeVersion(ctx context.Context, tx pgx.Tx, ev *events.Pending, v *versionWrite) (*VersionResponse, bool, error) {
+	projectID, fileID, nv := v.projectID, v.fileID, v.nv
+	locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
+	if err != nil {
+		return nil, false, err
+	}
+	f := locked.byID[fileID]
+	if f == nil {
+		return nil, false, errFileNotFound
+	}
+	if err := nv.check(ctx, tx, f, v.want); err != nil {
+		return nil, false, err
+	}
+	snap, err := nv.insert(ctx, tx, f, v.staged)
+	if err != nil {
+		return nil, false, err
+	}
+	if nv.inserted != nil {
+		if err := nv.inserted(ctx, tx, f, snap); err != nil {
+			return nil, false, err
+		}
+	}
+	queued := false
+	if nv.auto {
+		if queued, err = s.files.EnqueueAuto(ctx, tx, file.NewVersion{ProjectID: projectID, FolderID: f.FolderID,
+			FileID: fileID, SnapshotID: snap.ID, VersionNo: snap.VersionNo, CreatedBy: v.userID}); err != nil {
+			return nil, false, err
+		}
+	}
+	ra, err := s.reviewAfterVersion(ctx, tx, projectID, f)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := s.withPaths(ctx, tx, []*fileState{f}); err != nil {
+		return nil, false, err
+	}
+	if err := file.WriteLogs(ctx, tx, file.Log{ProjectID: projectID, FileID: fileID, Action: nv.action,
+		OperatorID: v.userID, Detail: ra.logDetail(f, snap, nv.detail)}); err != nil {
+		return nil, false, err
+	}
+	r := file.SnapshotResponse(snap)
+	r.FolderFileID, r.FileName, r.SortNo = f.FolderFileID, f.FileName, f.SortNo
+	out := &VersionResponse{IngestResponse: r, FolderID: f.FolderID, ReviewStatus: ra.status, ReviewRound: ra.round,
+		ReviewerID: ra.reviewer}
+	ev.Add(filesChanged(projectID, []*fileState{f}))
+	return out, queued, nil
 }
 
 // versionReview 是存了新版本之后的审核状态、轮次、审核人（没分配为 nil）；back 是分回去的情况（不是从已驳回来的为 nil）。

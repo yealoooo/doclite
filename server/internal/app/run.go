@@ -17,7 +17,7 @@ import (
 	"doclite/imaging/layout"
 	"doclite/server/internal/config"
 	"doclite/server/internal/file"
-	"doclite/server/internal/imaging"
+	"doclite/server/internal/imageapi"
 	"doclite/server/internal/license"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/jobs"
@@ -104,7 +104,7 @@ func prepare(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config, layout
 		Upload:         file.Options{TmpDir: cfg.TmpDir, MaxUploadBytes: cfg.MaxUploadBytes, MaxImagePixels: cfg.MaxImagePixels},
 		Jobs:           jobs.Options{Concurrency: cfg.JobConcurrency},
 		License:        license.Options{PublicKey: licenseKey},
-		Imaging: imaging.Options{RuntimeDir: cfg.Imaging.RuntimeDir, LayoutModel: layoutModel,
+		ImageAPI: imageapi.Options{RuntimeDir: cfg.Imaging.RuntimeDir, LayoutModel: layoutModel,
 			Concurrency: cfg.Imaging.Concurrency, MemoryBytes: cfg.Imaging.MemoryBytes, MaxPixels: cfg.MaxImagePixels},
 	}, log)
 	if err != nil {

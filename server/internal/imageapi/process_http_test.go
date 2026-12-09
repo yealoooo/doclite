@@ -1,4 +1,4 @@
-package imaging
+package imageapi
 
 import (
 	"bufio"
@@ -30,11 +30,11 @@ import (
 	"doclite/imaging/raster"
 )
 
-// 处理接口 POST imaging/process（requirements 5.14、第 8 节；M19-5）：settings（可选）、ops、image → multipart/mixed 两段（JSON、图）。
+// 处理接口 POST imaging/process（requirements 5.14、第 8 节）：settings（可选）、ops、image → multipart/mixed 两段（JSON、图）。
 //
 // 结果和在测试里直接用 imaging 生成的（客户端的做法：Prelim → Generate，Prepare 里 Compose，带【手动】的都做）逐字节一样，
 // 用的是 server 自己的引擎环境（env.svc.Env()：同一组修图模型、同一个印章检测器）。默认跑法用假的印章检测器
-// （imaging.Options.Layout），要版面模型的 TestImagingProcessSeals 从 LAYOUT_MODEL_PATH 找模型，没有就跳过。
+// （imageapi.Options.Layout），要版面模型的 TestImagingProcessSeals 从 LAYOUT_MODEL_PATH 找模型，没有就跳过。
 
 // processed 是处理接口的响应：JSON 段（edit_ops、results 留原文，方便逐字节比）和图。
 type processed struct {
@@ -194,7 +194,7 @@ func checkSame(t *testing.T, c *Client, env *imageedit.Env, name string, data []
 }
 
 // TestImagingProcess（有修图模型、假的印章检测器）：彩色、灰度、1 位黑白的几页，自动的、手动的操作（旋转、摆正、纠斜、去黑边、
-// 去装订孔、去底色、去噪、印章增强、文字增强、裁剪、擦除、锐化、二值化，M22-3 起还有局部处理：settings 里的 areas、框选的操作），
+// 去装订孔、去底色、去噪、印章增强、文字增强、裁剪、擦除、锐化、二值化，还有局部处理：settings 里的 areas、框选的操作），
 // 结果和直接用 imaging 生成的逐字节一样，返回的参数能原样
 // 再生成同一张图；自动的按样本上已知的结果测出来；测不出的记 nothing；格式、ICC、EXIF 同客户端保存；临时文件都删了。
 func TestImagingProcess(t *testing.T) {
@@ -269,7 +269,7 @@ func TestImagingProcess(t *testing.T) {
 			}},
 		{"带 ICC、EXIF 的彩色页：锐化", "scans/scan-blur.jpg", "", `[{"type":"sharpen","level":"medium"}]`,
 			"image/jpeg", func(r []opResult, _ string) bool { return r[0].Status == "applied" }},
-		// 局部处理（M22-3）：settings 里带 areas，框选的锐化、文字增强在右转之后的图上画，框换回原图转正后的坐标加进 areas。
+		// 局部处理：settings 里带 areas，框选的锐化、文字增强在右转之后的图上画，框换回原图转正后的坐标加进 areas。
 		{"淡字页：局部处理", "scans/scan-faint.jpg",
 			`{"areas":{"adjust":[{"x":200,"y":300,"w":600,"h":400,"brightness":-20,"contrast":15}]}}`,
 			`[{"type":"rotate","by":90},{"type":"sharpen","level":"large","boxes":[{"x":100,"y":200,"w":500,"h":300}]},` +
@@ -315,7 +315,7 @@ func TestImagingProcess(t *testing.T) {
 	if r := got.results(t); r[0].Status != "nothing" || got.settings(t) != `{"rotate":0}` {
 		t.Errorf("没有章：%s %s", got.EditOps, got.Results)
 	}
-	// 书脊阴影（M21-3）：平的页上找不到，记 nothing、不写进参数；书页的阴影找得到。
+	// 书脊阴影：平的页上找不到，记 nothing、不写进参数；书页的阴影找得到。
 	got = checkSame(t, c, ie, "没有书脊阴影", sampleBytes(t, "scans/scan-stamp.jpg"), "", `[{"type":"spine"}]`)
 	if r := got.results(t); r[0].Status != "nothing" || got.settings(t) != `{"rotate":0}` {
 		t.Errorf("没有书脊阴影：%s %s", got.EditOps, got.Results)
@@ -382,7 +382,7 @@ func TestImagingProcessErrors(t *testing.T) {
 			t.Errorf("%s：%s", tc.name, res.Body)
 		}
 	}
-	// 参数超过 4 KiB、不到 32 KiB 照收（M22-1）。
+	// 参数超过 4 KiB、不到 32 KiB 照收。
 	if got := decodeProcessed(t, processReq(c, `{"rotate":90`+strings.Repeat(" ", 8<<10)+`}`, `[]`, stamp)); !strings.Contains(string(got.EditOps), `"rotate":90`) {
 		t.Errorf("8 KiB 的参数：%s", got.EditOps)
 	}
@@ -546,7 +546,7 @@ func pngBytes(t *testing.T, img image.Image, ppm uint32) []byte {
 	return append(append(append([]byte{}, b[:33]...), chunk...), b[33:]...)
 }
 
-// TestImagingProcessHostile（M19-5 审查）：离谱的输入有界——写着上千万 dpi 的图开锐化、去噪点很快做完（算法的 DPI 封顶，写进结果
+// TestImagingProcessHostile：离谱的输入有界——写着上千万 dpi 的图开锐化、去噪点很快做完（算法的 DPI 封顶，写进结果
 // 的 DPI 照抄）；800 万×3 的图带弯曲矫正网格，估算算上每列的缓冲，超过整个预算 413（以前估 347 MB、实际用 778 MB）；
 // 200 万行高、20 个一样的整图章框开印章增强照常做完。客户端连着不读响应：写不出去超过空闲时间就断开，名额还回来。
 func TestImagingProcessHostile(t *testing.T) {

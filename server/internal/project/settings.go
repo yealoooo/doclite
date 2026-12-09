@@ -134,61 +134,25 @@ func validateSettings(raw json.RawMessage) (json.RawMessage, error) {
 	if !ok {
 		return nil, settingsError("必须是 JSON 对象")
 	}
-	if review, ok := root["review"]; ok {
-		m, err := object(review, "review")
+	for _, sec := range []struct {
+		key   string
+		check func(map[string]any) error
+	}{
+		{"review", validateReviewSettings},
+		{"export", validateExportSettings},
+		{"archive_no", validateArchiveNoSettings},
+		{"catalog", validateCatalogSettings},
+	} {
+		v, ok := root[sec.key]
+		if !ok {
+			continue
+		}
+		m, err := object(v, sec.key)
 		if err != nil {
 			return nil, err
 		}
-		if reasons, ok := m["reject_reasons"]; ok {
-			// 至少一个：列表空了就驳回不了。
-			if _, err := stringArray(reasons, "review.reject_reasons"); err != nil {
-				return nil, err
-			}
-		}
-		if mode, ok := m["rescan_reassign"]; ok && mode != "same_reviewer" {
-			return nil, settingsError(`review.rescan_reassign 目前只能是 "same_reviewer"`)
-		}
-	}
-	if export, ok := root["export"]; ok {
-		m, err := object(export, "export")
-		if err != nil {
+		if err := sec.check(m); err != nil {
 			return nil, err
-		}
-		if v, ok := m["require_locked_item"]; ok {
-			if _, isBool := v.(bool); !isBool {
-				return nil, settingsError("export.require_locked_item 必须是 true 或 false")
-			}
-		}
-		if v, ok := m["retention_days"]; ok {
-			if n, isInt := integer(v); !isInt || n < 1 || n > maxRetentionDays {
-				return nil, settingsError("export.retention_days 必须是 1 到 %d 的整数（天）", maxRetentionDays)
-			}
-		}
-	}
-	if an, ok := root["archive_no"]; ok {
-		m, err := object(an, "archive_no")
-		if err != nil {
-			return nil, err
-		}
-		if v, ok := m["template"]; ok {
-			s, isStr := v.(string)
-			if !isStr {
-				return nil, settingsError("archive_no.template 必须是字符串")
-			}
-			if _, err := archiveno.Parse(s); err != nil {
-				return nil, settingsError("%s", err.Error())
-			}
-		}
-	}
-	if c, ok := root["catalog"]; ok {
-		m, err := object(c, "catalog")
-		if err != nil {
-			return nil, err
-		}
-		if v, ok := m["lock_requires_approved"]; ok {
-			if _, isBool := v.(bool); !isBool {
-				return nil, settingsError("catalog.lock_requires_approved 必须是 true 或 false")
-			}
 		}
 	}
 	if fields, ok := root["item_fields"]; ok {
@@ -202,6 +166,55 @@ func validateSettings(raw json.RawMessage) (json.RawMessage, error) {
 		}
 	}
 	return raw, nil
+}
+
+func validateReviewSettings(m map[string]any) error {
+	if reasons, ok := m["reject_reasons"]; ok {
+		// 至少一个：列表空了就驳回不了。
+		if _, err := stringArray(reasons, "review.reject_reasons"); err != nil {
+			return err
+		}
+	}
+	if mode, ok := m["rescan_reassign"]; ok && mode != "same_reviewer" {
+		return settingsError(`review.rescan_reassign 目前只能是 "same_reviewer"`)
+	}
+	return nil
+}
+
+func validateExportSettings(m map[string]any) error {
+	if v, ok := m["require_locked_item"]; ok {
+		if _, isBool := v.(bool); !isBool {
+			return settingsError("export.require_locked_item 必须是 true 或 false")
+		}
+	}
+	if v, ok := m["retention_days"]; ok {
+		if n, isInt := integer(v); !isInt || n < 1 || n > maxRetentionDays {
+			return settingsError("export.retention_days 必须是 1 到 %d 的整数（天）", maxRetentionDays)
+		}
+	}
+	return nil
+}
+
+func validateArchiveNoSettings(m map[string]any) error {
+	if v, ok := m["template"]; ok {
+		s, isStr := v.(string)
+		if !isStr {
+			return settingsError("archive_no.template 必须是字符串")
+		}
+		if _, err := archiveno.Parse(s); err != nil {
+			return settingsError("%s", err.Error())
+		}
+	}
+	return nil
+}
+
+func validateCatalogSettings(m map[string]any) error {
+	if v, ok := m["lock_requires_approved"]; ok {
+		if _, isBool := v.(bool); !isBool {
+			return settingsError("catalog.lock_requires_approved 必须是 true 或 false")
+		}
+	}
+	return nil
 }
 
 // validateScanHint：每一项不给或 null 表示不建议。
@@ -235,92 +248,118 @@ func validateItemFields(v any) error {
 	}
 	keys := map[string]bool{}
 	for i, item := range list {
-		at := fmt.Sprintf("item_fields[%d]", i)
-		f, err := object(item, at)
-		if err != nil {
+		if err := validateItemField(item, fmt.Sprintf("item_fields[%d]", i), keys); err != nil {
 			return err
 		}
-		key, err := nonEmptyString(f["key"], at+".key")
-		if err != nil {
-			return err
+	}
+	return nil
+}
+
+// validateItemField 校验一个著录项（at 是它在 settings 里的位置），keys 记已经出现过的 key。
+func validateItemField(item any, at string, keys map[string]bool) error {
+	f, err := object(item, at)
+	if err != nil {
+		return err
+	}
+	key, err := nonEmptyString(f["key"], at+".key")
+	if err != nil {
+		return err
+	}
+	if keys[key] {
+		return settingsError("%s.key %q 重复", at, key)
+	}
+	keys[key] = true
+	if key == TitleKey {
+		return settingsError("%s.key 不能是 %q（题名是固定的著录项，不用在 item_fields 里定义）", at, key)
+	}
+	if _, err := nonEmptyString(f["label"], at+".label"); err != nil {
+		return err
+	}
+	typ, err := nonEmptyString(f["type"], at+".type")
+	if err != nil {
+		return err
+	}
+	if typ != FieldText && typ != FieldDate && typ != FieldEnum {
+		return settingsError("%s.type 只能是 text、date 或 enum", at)
+	}
+	if r, ok := f["required"]; ok {
+		if _, isBool := r.(bool); !isBool {
+			return settingsError("%s.required 必须是 true 或 false", at)
 		}
-		if keys[key] {
-			return settingsError("%s.key %q 重复", at, key)
+	}
+	options, err := fieldOptions(f, at, typ)
+	if err != nil {
+		return err
+	}
+	maxLength, err := fieldMaxLength(f, at, typ)
+	if err != nil {
+		return err
+	}
+	return checkFieldDefault(f["default"], at, typ, options, maxLength)
+}
+
+// fieldOptions 校验著录项的 options：enum 必须有；非 enum 的空数组照收（返回 nil）。
+func fieldOptions(f map[string]any, at, typ string) ([]string, error) {
+	opts, ok := f["options"]
+	if !ok || opts == nil {
+		if typ == "enum" {
+			return nil, settingsError("%s 是 enum，要有 options", at)
 		}
-		keys[key] = true
-		if key == TitleKey {
-			return settingsError("%s.key 不能是 %q（题名是固定的著录项，不用在 item_fields 里定义）", at, key)
+		return nil, nil
+	}
+	arr, isArr := opts.([]any)
+	if isArr && len(arr) == 0 && typ != "enum" {
+		return nil, nil // catalog-settings 给非 enum 的著录项返回 `options: []`，原样写回要能通过
+	}
+	options, err := stringArray(opts, at+".options")
+	if err != nil {
+		return nil, err
+	}
+	for j, o := range options {
+		if strings.TrimSpace(o) != o {
+			return nil, settingsError("%s.options[%d] 首尾不能有空白（%q）", at, j, o)
 		}
-		if _, err := nonEmptyString(f["label"], at+".label"); err != nil {
-			return err
-		}
-		typ, err := nonEmptyString(f["type"], at+".type")
-		if err != nil {
-			return err
-		}
-		if typ != FieldText && typ != FieldDate && typ != FieldEnum {
-			return settingsError("%s.type 只能是 text、date 或 enum", at)
-		}
-		if r, ok := f["required"]; ok {
-			if _, isBool := r.(bool); !isBool {
-				return settingsError("%s.required 必须是 true 或 false", at)
+	}
+	return options, nil
+}
+
+// fieldMaxLength 是著录项的最大长度：只有 text 能设，不设是 DefaultTextMaxLength。
+func fieldMaxLength(f map[string]any, at, typ string) (int, error) {
+	ml, ok := f["max_length"]
+	if !ok || ml == nil {
+		return DefaultTextMaxLength, nil
+	}
+	if typ != "text" {
+		return 0, settingsError("%s.max_length 只有 text 类型能设", at)
+	}
+	n, isInt := integer(ml)
+	if !isInt || n < 1 || n > MaxTextMaxLength {
+		return 0, settingsError("%s.max_length 要是 1–%d 的整数", at, MaxTextMaxLength)
+	}
+	return int(n), nil
+}
+
+// checkFieldDefault 校验著录项的默认值：字符串，按类型是合法的文本、日期或 options 里的一项。
+func checkFieldDefault(v any, at, typ string, options []string, maxLength int) error {
+	switch d := v.(type) {
+	case nil:
+	case string:
+		switch typ {
+		case "text":
+			if why := CheckTextValue(d, maxLength); why != "" {
+				return settingsError("%s.default %s", at, why)
+			}
+		case "date":
+			if !IsValidDateValue(d) {
+				return settingsError("%s.default 不是合法的日期（%s）", at, strings.Join(DateFormats, "、"))
+			}
+		case "enum":
+			if !slices.Contains(options, d) {
+				return settingsError("%s.default 不在 options 里", at)
 			}
 		}
-		var options []string
-		switch opts, ok := f["options"]; {
-		case !ok || opts == nil:
-			if typ == "enum" {
-				return settingsError("%s 是 enum，要有 options", at)
-			}
-		default:
-			arr, isArr := opts.([]any)
-			if isArr && len(arr) == 0 && typ != "enum" {
-				break // catalog-settings 给非 enum 的著录项返回 `options: []`，原样写回要能通过
-			}
-			if options, err = stringArray(opts, at+".options"); err != nil {
-				return err
-			}
-			for j, o := range options {
-				if strings.TrimSpace(o) != o {
-					return settingsError("%s.options[%d] 首尾不能有空白（%q）", at, j, o)
-				}
-			}
-		}
-		maxLength := DefaultTextMaxLength
-		if ml, ok := f["max_length"]; ok && ml != nil {
-			if typ != "text" {
-				return settingsError("%s.max_length 只有 text 类型能设", at)
-			}
-			n, isInt := integer(ml)
-			if !isInt || n < 1 || n > MaxTextMaxLength {
-				return settingsError("%s.max_length 要是 1–%d 的整数", at, MaxTextMaxLength)
-			}
-			maxLength = int(n)
-		}
-		switch d := f["default"].(type) {
-		case nil:
-		case string:
-			switch typ {
-			case "text":
-				if why := CheckTextValue(d, maxLength); why != "" {
-					return settingsError("%s.default %s", at, why)
-				}
-			case "date":
-				if !IsValidDateValue(d) {
-					return settingsError("%s.default 不是合法的日期（%s）", at, strings.Join(DateFormats, "、"))
-				}
-			case "enum":
-				found := false
-				for _, o := range options {
-					found = found || o == d
-				}
-				if !found {
-					return settingsError("%s.default 不在 options 里", at)
-				}
-			}
-		default:
-			return settingsError("%s.default 必须是字符串", at)
-		}
+	default:
+		return settingsError("%s.default 必须是字符串", at)
 	}
 	return nil
 }

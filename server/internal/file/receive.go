@@ -331,7 +331,7 @@ func (s *Service) checkReceived(u *Upload, clientSHA string) error {
 	return nil
 }
 
-// ReceiveImage 收图像接口（internal/imaging）请求里的图：part 是 multipart 里图的那个字段，规则同上传的原图——流式写进
+// ReceiveImage 收图像接口（internal/imageapi）请求里的图：part 是 multipart 里图的那个字段，规则同上传的原图——流式写进
 // 上传的临时目录（TMP_DIR/uploads/upload-*.part，server 启动时清上次留下的）、超过 MAX_UPLOAD_BYTES 413、读文件头（同
 // ParseUpload，像素上限 MAX_IMAGE_PIXELS），错误分类同上传（格式不支持 415，坏图、多页、像素超限、罕见编码 400 invalid_image）。
 // 出错时临时文件已删除；成功时调用方用完 Close（出错也要删）。路由同上传要套 [Service.UploadBody]。
@@ -410,7 +410,7 @@ func ReadText(part io.Reader, name string, max int, details any) (string, error)
 	return string(data), nil
 }
 
-// BodyError：读请求体出错（客户端断开、格式不对、空闲超时）都按 400 invalid_input。图像接口（internal/imaging）也用。
+// BodyError：读请求体出错（客户端断开、格式不对、空闲超时）都按 400 invalid_input。图像接口（internal/imageapi）也用。
 func BodyError(err error) error {
 	if errors.Is(err, errIdle) {
 		return httpx.Invalid("%s，请重传", errIdle.Error())

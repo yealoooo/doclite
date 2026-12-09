@@ -54,24 +54,9 @@ func (s *Service) Assign(ctx context.Context, userID, projectID uuid.UUID, in As
 		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
 			return err
 		}
-		var scope *scopeFolder
-		var candidates []uuid.UUID
-		var notUnassigned int
-		if byFolder {
-			if scope, err = getScopeFolder(ctx, tx, projectID, in.FolderID); err != nil {
-				return err
-			}
-			if scope == nil {
-				return errFolderNotFound
-			}
-			if candidates, notUnassigned, err = subtreeUnassigned(ctx, tx, projectID, scope, MaxFolderFiles+1); err != nil {
-				return err
-			}
-			if len(candidates) > MaxFolderFiles {
-				return httpx.Invalid("这个文件夹（含子文件夹）待分配的文件超过 %d 个，请选子文件夹分别分配", MaxFolderFiles)
-			}
-		} else {
-			candidates = xslices.Unique(in.FileIDs)
+		scope, candidates, notUnassigned, err := assignCandidates(ctx, tx, projectID, in)
+		if err != nil {
+			return err
 		}
 		locked, err := s.lockFilesHeld(ctx, tx, projectID, candidates)
 		if err != nil {
@@ -82,12 +67,7 @@ func (s *Service) Assign(ctx context.Context, userID, projectID uuid.UUID, in As
 				return notFoundFiles(missing)
 			}
 		}
-		var picked []*fileState
-		for _, f := range locked.list {
-			if f.Status == folder.ReviewUnassigned && f.Open == nil && (scope == nil || scope.inSubtree(f.PathCode)) {
-				picked = append(picked, f)
-			}
-		}
+		picked := pickUnassigned(locked.list, scope)
 		if byFolder {
 			out.Skipped = notUnassigned
 		} else {
@@ -99,24 +79,8 @@ func (s *Service) Assign(ctx context.Context, userID, projectID uuid.UUID, in As
 		if err := s.withPaths(ctx, tx, picked); err != nil {
 			return err
 		}
-		ids := newIDs(len(picked))
-		rows := make([]newAssignment, len(picked))
-		fileIDs := make([]uuid.UUID, len(picked))
-		logs := make([]file.Log, len(picked))
-		for i, f := range picked {
-			rows[i] = newAssignment{ID: ids[i], FileID: f.FileID, ReviewerID: reviewer.ID, AssignedBy: userID}
-			fileIDs[i] = f.FileID
-			logs[i] = file.Log{ProjectID: projectID, FileID: f.FileID, Action: file.ActionAssignReview, OperatorID: userID,
-				Detail: withFile(f, map[string]any{"reviewer": reviewer.DisplayName, "reviewer_id": reviewer.ID})}
-		}
-		// 分配行、文件的审核状态、日志一次往返写。
-		b := &pgx.Batch{}
-		b.Queue(insertOpenSQL, insertOpenArgs(projectID, rows)...)
-		s.folders.QueueReviewStatus(b, fileIDs, folder.ReviewPending)
-		if err := file.QueueLogs(b, logs...); err != nil {
-			return err
-		}
-		if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		fileIDs, err := s.writeAssignments(ctx, tx, projectID, userID, reviewer, picked)
+		if err != nil {
 			return err
 		}
 		out.Assigned, out.FileIDs = len(picked), fileIDs
@@ -127,6 +91,66 @@ func (s *Service) Assign(ctx context.Context, userID, projectID uuid.UUID, in As
 		return nil, err
 	}
 	return out, nil
+}
+
+// assignCandidates 是要分配的候选文件：按文件夹时是子树里待分配的（超过 1 万个 400；notUnassigned 是子树里不是待分配的
+// 个数），按文件时是去重后的 file_ids（scope 为 nil）。
+func assignCandidates(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in AssignInput) (scope *scopeFolder,
+	candidates []uuid.UUID, notUnassigned int, err error) {
+	if in.FolderID == nil {
+		return nil, xslices.Unique(in.FileIDs), 0, nil
+	}
+	if scope, err = getScopeFolder(ctx, tx, projectID, in.FolderID); err != nil {
+		return nil, nil, 0, err
+	}
+	if scope == nil {
+		return nil, nil, 0, errFolderNotFound
+	}
+	if candidates, notUnassigned, err = subtreeUnassigned(ctx, tx, projectID, scope, MaxFolderFiles+1); err != nil {
+		return nil, nil, 0, err
+	}
+	if len(candidates) > MaxFolderFiles {
+		return nil, nil, 0, httpx.Invalid("这个文件夹（含子文件夹）待分配的文件超过 %d 个，请选子文件夹分别分配", MaxFolderFiles)
+	}
+	return scope, candidates, notUnassigned, nil
+}
+
+// pickUnassigned 是锁住后仍然待分配、没有 open 分配（按文件夹时还在子树里）的文件。
+func pickUnassigned(list []*fileState, scope *scopeFolder) []*fileState {
+	var picked []*fileState
+	for _, f := range list {
+		if f.Status == folder.ReviewUnassigned && f.Open == nil && (scope == nil || scope.inSubtree(f.PathCode)) {
+			picked = append(picked, f)
+		}
+	}
+	return picked
+}
+
+// writeAssignments 给 picked 各新增一行 open（分给 reviewer）、改成待审核、记 assign_review，返回这些文件。
+// picked 已锁、路径已填。
+func (s *Service) writeAssignments(ctx context.Context, tx pgx.Tx, projectID, userID uuid.UUID, reviewer *reviewerFacts,
+	picked []*fileState) ([]uuid.UUID, error) {
+	ids := newIDs(len(picked))
+	rows := make([]newAssignment, len(picked))
+	fileIDs := make([]uuid.UUID, len(picked))
+	logs := make([]file.Log, len(picked))
+	for i, f := range picked {
+		rows[i] = newAssignment{ID: ids[i], FileID: f.FileID, ReviewerID: reviewer.ID, AssignedBy: userID}
+		fileIDs[i] = f.FileID
+		logs[i] = file.Log{ProjectID: projectID, FileID: f.FileID, Action: file.ActionAssignReview, OperatorID: userID,
+			Detail: withFile(f, map[string]any{"reviewer": reviewer.DisplayName, "reviewer_id": reviewer.ID})}
+	}
+	// 分配行、文件的审核状态、日志一次往返写。
+	b := &pgx.Batch{}
+	b.Queue(insertOpenSQL, insertOpenArgs(projectID, rows)...)
+	s.folders.QueueReviewStatus(b, fileIDs, folder.ReviewPending)
+	if err := file.QueueLogs(b, logs...); err != nil {
+		return nil, err
+	}
+	if err := tx.SendBatch(ctx, b).Close(); err != nil {
+		return nil, err
+	}
+	return fileIDs, nil
 }
 
 // withFile 给日志 detail 加上文件当时的名字、文件夹路径、版本号、轮次（审核动作都带）。
@@ -260,22 +284,12 @@ type ReassignResult struct {
 // ReassignMany 批量改派：只改派待审核的 open 分配；不是待审核、没有 open、已经分给目标的（按子树时还有不是原审核人的、
 // 已经不在子树里的）跳过计数。选中的文件有不在的整体 404（details.ids）。
 func (s *Service) ReassignMany(ctx context.Context, userID, projectID uuid.UUID, in ReassignManyInput) (*ReassignResult, error) {
-	if in.ToReviewerID == nil {
-		return nil, httpx.Invalid("缺少 to_reviewer_id")
-	}
-	bySubtree := in.FromReviewerID != nil || in.FolderID != nil
-	switch {
-	case bySubtree && in.FileIDs != nil:
-		return nil, httpx.Invalid("file_ids 和 from_reviewer_id + folder_id 只能给一种")
-	case bySubtree && (in.FromReviewerID == nil || in.FolderID == nil):
-		return nil, httpx.Invalid("按子树改派要同时给 from_reviewer_id 和 folder_id")
-	case !bySubtree && (len(in.FileIDs) == 0 || len(in.FileIDs) > httpx.MaxBatchIDs):
-		return nil, httpx.Invalid("按选中的文件改派一次 1–%d 个", httpx.MaxBatchIDs)
-	case bySubtree && *in.FromReviewerID == *in.ToReviewerID:
-		return nil, httpx.Invalid("原审核人和新审核人是同一个人")
+	bySubtree, err := checkReassignMany(in)
+	if err != nil {
+		return nil, err
 	}
 	out := &ReassignResult{FileIDs: []uuid.UUID{}}
-	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
+	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		to, err := eligibility(ctx, tx, projectID, *in.ToReviewerID)
 		if err != nil {
 			return err
@@ -283,23 +297,9 @@ func (s *Service) ReassignMany(ctx context.Context, userID, projectID uuid.UUID,
 		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
 			return err
 		}
-		var scope *scopeFolder
-		var candidates []uuid.UUID
-		if bySubtree {
-			if scope, err = getScopeFolder(ctx, tx, projectID, in.FolderID); err != nil {
-				return err
-			}
-			if scope == nil {
-				return errFolderNotFound
-			}
-			if candidates, err = subtreeOpenOf(ctx, tx, projectID, *in.FromReviewerID, scope, MaxFolderFiles+1); err != nil {
-				return err
-			}
-			if len(candidates) > MaxFolderFiles {
-				return httpx.Invalid("这个人在这个文件夹（含子文件夹）下的待审超过 %d 个，请选子文件夹分别改派", MaxFolderFiles)
-			}
-		} else {
-			candidates = xslices.Unique(in.FileIDs)
+		scope, candidates, err := reassignCandidates(ctx, tx, projectID, in)
+		if err != nil {
+			return err
 		}
 		locked, err := s.lockFilesHeld(ctx, tx, projectID, candidates)
 		if err != nil {
@@ -310,16 +310,7 @@ func (s *Service) ReassignMany(ctx context.Context, userID, projectID uuid.UUID,
 				return notFoundFiles(missing)
 			}
 		}
-		var picked []*fileState
-		for _, f := range locked.list {
-			if f.Status != folder.ReviewPending || f.Open == nil || f.Open.ReviewerID == to.ID {
-				continue
-			}
-			if scope != nil && (f.Open.ReviewerID != *in.FromReviewerID || !scope.inSubtree(f.PathCode)) {
-				continue
-			}
-			picked = append(picked, f)
-		}
+		picked := pickReassignable(locked.list, to.ID, scope, in.FromReviewerID)
 		out.Skipped = len(candidates) - len(picked)
 		if len(picked) == 0 {
 			return nil
@@ -341,4 +332,62 @@ func (s *Service) ReassignMany(ctx context.Context, userID, projectID uuid.UUID,
 		return nil, err
 	}
 	return out, nil
+}
+
+// checkReassignMany 检查批量改派的参数（400），返回是不是按子树改派。
+func checkReassignMany(in ReassignManyInput) (bySubtree bool, err error) {
+	if in.ToReviewerID == nil {
+		return false, httpx.Invalid("缺少 to_reviewer_id")
+	}
+	bySubtree = in.FromReviewerID != nil || in.FolderID != nil
+	switch {
+	case bySubtree && in.FileIDs != nil:
+		return false, httpx.Invalid("file_ids 和 from_reviewer_id + folder_id 只能给一种")
+	case bySubtree && (in.FromReviewerID == nil || in.FolderID == nil):
+		return false, httpx.Invalid("按子树改派要同时给 from_reviewer_id 和 folder_id")
+	case !bySubtree && (len(in.FileIDs) == 0 || len(in.FileIDs) > httpx.MaxBatchIDs):
+		return false, httpx.Invalid("按选中的文件改派一次 1–%d 个", httpx.MaxBatchIDs)
+	case bySubtree && *in.FromReviewerID == *in.ToReviewerID:
+		return false, httpx.Invalid("原审核人和新审核人是同一个人")
+	}
+	return bySubtree, nil
+}
+
+// reassignCandidates 是要改派的候选文件：按子树时是原审核人在子树下的待审（超过 1 万个 400），按文件时是去重后的
+// file_ids（scope 为 nil）。
+func reassignCandidates(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in ReassignManyInput) (*scopeFolder, []uuid.UUID, error) {
+	if in.FolderID == nil {
+		return nil, xslices.Unique(in.FileIDs), nil
+	}
+	scope, err := getScopeFolder(ctx, tx, projectID, in.FolderID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if scope == nil {
+		return nil, nil, errFolderNotFound
+	}
+	candidates, err := subtreeOpenOf(ctx, tx, projectID, *in.FromReviewerID, scope, MaxFolderFiles+1)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(candidates) > MaxFolderFiles {
+		return nil, nil, httpx.Invalid("这个人在这个文件夹（含子文件夹）下的待审超过 %d 个，请选子文件夹分别改派", MaxFolderFiles)
+	}
+	return scope, candidates, nil
+}
+
+// pickReassignable 是锁住后还能改派给 toID 的文件：待审核、有 open、还没分给 toID；按子树时（scope 不为 nil）还要是
+// 原审核人 fromID 的、还在子树里。
+func pickReassignable(list []*fileState, toID uuid.UUID, scope *scopeFolder, fromID *uuid.UUID) []*fileState {
+	var picked []*fileState
+	for _, f := range list {
+		if f.Status != folder.ReviewPending || f.Open == nil || f.Open.ReviewerID == toID {
+			continue
+		}
+		if scope != nil && (f.Open.ReviewerID != *fromID || !scope.inSubtree(f.PathCode)) {
+			continue
+		}
+		picked = append(picked, f)
+	}
+	return picked
 }

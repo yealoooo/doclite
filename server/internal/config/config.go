@@ -61,7 +61,7 @@ type Config struct {
 	// JobConcurrency 是后台任务同时最多执行几个（JOB_CONCURRENCY，0–16，默认 2；0 表示这个进程不执行后台任务，
 	// 也不做导出物的到期清理）。
 	JobConcurrency int
-	// Imaging 是图像接口（docs/design-models-ocr.md 5.2；server/internal/imaging）的配置。
+	// Imaging 是图像接口（docs/design-models-ocr.md 5.2；server/internal/imageapi）的配置。
 	Imaging Imaging
 }
 
@@ -121,10 +121,33 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		return strings.TrimSpace(v)
 	}
 	c := &Config{}
+	if err := c.readBasics(get); err != nil {
+		return nil, err
+	}
+	var err error
+	if c.InitAdmin, err = initAdmin(get, lookup); err != nil {
+		return nil, err
+	}
+	if c.MasterKey, err = masterKey(get); err != nil {
+		return nil, err
+	}
+	if c.InitialStorage, err = initialStorage(get); err != nil {
+		return nil, err
+	}
+	if c.ClientVersions, err = clientVersions(get); err != nil {
+		return nil, err
+	}
+	if err := c.readLimits(get); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
 
+// readBasics 读数据库、监听地址、临时目录、日志级别、会话和 Cookie。
+func (c *Config) readBasics(get func(string) string) error {
 	c.DatabaseURL = get("DATABASE_URL")
 	if c.DatabaseURL == "" {
-		return nil, fmt.Errorf("DATABASE_URL 未设置（参考 server/.env.example）")
+		return fmt.Errorf("DATABASE_URL 未设置（参考 server/.env.example）")
 	}
 
 	c.ListenAddr = get("LISTEN_ADDR")
@@ -132,7 +155,7 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 		c.ListenAddr = DefaultListenAddr
 	}
 	if _, _, err := net.SplitHostPort(c.ListenAddr); err != nil {
-		return nil, fmt.Errorf("LISTEN_ADDR 格式不对，应为 IP:端口，例如 127.0.0.1:9080，实际是 %q", c.ListenAddr)
+		return fmt.Errorf("LISTEN_ADDR 格式不对，应为 IP:端口，例如 127.0.0.1:9080，实际是 %q", c.ListenAddr)
 	}
 
 	c.TmpDir = get("TMP_DIR")
@@ -142,71 +165,73 @@ func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
 
 	level, err := parseLogLevel(get("LOG_LEVEL"))
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c.LogLevel = level
 
 	hours, err := intInRange("SESSION_TTL_HOURS", get("SESSION_TTL_HOURS"), DefaultSessionTTLHours, 1, MaxSessionTTLHours)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	c.SessionTTL = time.Duration(hours) * time.Hour
 
 	if v := get("COOKIE_SECURE"); v != "" {
 		b, err := parseBool("COOKIE_SECURE", v)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		c.CookieSecure = b
 	}
+	return nil
+}
 
+// initAdmin 读初始管理员：用户名和密码要么都设置，要么都不设置（nil）。
+func initAdmin(get func(string) string, lookup func(string) (string, bool)) (*InitAdmin, error) {
 	username, password := get("INIT_ADMIN_USERNAME"), ""
 	if v, ok := lookup("INIT_ADMIN_PASSWORD"); ok && strings.TrimSpace(v) != "" {
 		password = v // 密码不去首尾空白，原样使用
 	}
 	switch {
 	case username == "" && password == "":
+		return nil, nil
 	case username != "" && password != "":
 		name := get("INIT_ADMIN_DISPLAY_NAME")
 		if name == "" {
 			name = DefaultAdminName
 		}
-		c.InitAdmin = &InitAdmin{Username: username, Password: password, DisplayName: name}
+		return &InitAdmin{Username: username, Password: password, DisplayName: name}, nil
 	default:
 		return nil, fmt.Errorf("INIT_ADMIN_USERNAME 和 INIT_ADMIN_PASSWORD 要么都设置，要么都不设置")
 	}
+}
 
+// masterKey 读主密钥（必填）。
+func masterKey(get func(string) string) (MasterKey, error) {
 	mk := get("MASTER_KEY")
 	if mk == "" {
-		return nil, fmt.Errorf("MASTER_KEY 未设置。它用来加密存储配置里的 secret_key：用 `%s` 生成一个，"+
+		return MasterKey{}, fmt.Errorf("MASTER_KEY 未设置。它用来加密存储配置里的 secret_key：用 `%s` 生成一个，"+
 			"写进 server/.env 或环境变量（参考 server/.env.example）。设置后不要再改，换了之后已保存的 secret_key 就解不开了",
 			MasterKeyHint)
 	}
-	if c.MasterKey, err = ParseMasterKey(mk); err != nil {
-		return nil, err
-	}
+	return ParseMasterKey(mk)
+}
 
-	if c.InitialStorage, err = initialStorage(get); err != nil {
-		return nil, err
-	}
-
-	if c.ClientVersions, err = clientVersions(get); err != nil {
-		return nil, err
-	}
-
+// readLimits 读上传大小、像素上限、后台任务并发和图像接口的配置。
+func (c *Config) readLimits(get func(string) string) error {
+	var err error
 	if c.MaxUploadBytes, err = int64InRange("MAX_UPLOAD_BYTES", get("MAX_UPLOAD_BYTES"), DefaultMaxUploadBytes, 1, 1<<40); err != nil {
-		return nil, err
+		return err
 	}
 	if c.MaxImagePixels, err = int64InRange("MAX_IMAGE_PIXELS", get("MAX_IMAGE_PIXELS"), DefaultMaxImagePixels, 1, 1<<40); err != nil {
-		return nil, err
+		return err
 	}
 	if c.JobConcurrency, err = intInRange("JOB_CONCURRENCY", get("JOB_CONCURRENCY"), DefaultJobConcurrency, 0, 16); err != nil {
-		return nil, err
+		return err
 	}
 	if c.Imaging, err = imaging(get, c.TmpDir); err != nil {
-		return nil, err
+		return err
 	}
-	return c, nil
+	return nil
 }
 
 // imaging 读图像接口的配置。

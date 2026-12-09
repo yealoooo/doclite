@@ -68,6 +68,22 @@ func lockFolderFiles(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, ids []
 	return cur, nil
 }
 
+// lockOneFolderFile 拿文件树共享锁、锁住这个文件，不在（已删除、不在这个项目）404。
+func lockOneFolderFile(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID) (*folderFileRow, error) {
+	if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
+		return nil, err
+	}
+	es, err := lockFolderFiles(ctx, tx, projectID, []uuid.UUID{id})
+	if err != nil {
+		return nil, err
+	}
+	e := es[id]
+	if e == nil {
+		return nil, errFileNotFound
+	}
+	return e, nil
+}
+
 // UpdateFile 改名（撞名 409 conflict）或移动到本项目的另一个文件夹（撞名自动改名，排到末尾）；同时改名和移动时新名字
 // 在目标里撞名 409，日志先 rename 后 move。没有变化时不写库、不发事件。
 func (s *Service) UpdateFile(ctx context.Context, userID, projectID, id uuid.UUID, in FileInput) (*FileUpdated, error) {
@@ -78,77 +94,32 @@ func (s *Service) UpdateFile(ctx context.Context, userID, projectID, id uuid.UUI
 	}
 	var out *FileUpdated
 	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
-			return err
-		}
-		es, err := lockFolderFiles(ctx, tx, projectID, []uuid.UUID{id})
+		e, err := lockOneFolderFile(ctx, tx, projectID, id)
 		if err != nil {
 			return err
-		}
-		e := es[id]
-		if e == nil {
-			return errFileNotFound
 		}
 		out = &FileUpdated{FolderFileID: e.ID, FileID: e.FileID, FolderID: e.FolderID, FileName: e.FileName, SortNo: e.SortNo}
-		rename := in.FileName != nil && *in.FileName != e.FileName
-		move := in.FolderID != nil && *in.FolderID != e.FolderID
-		if !rename && !move {
+		var newName *string
+		var destID *uuid.UUID
+		if in.FileName != nil && *in.FileName != e.FileName {
+			newName = in.FileName
+		}
+		if in.FolderID != nil && *in.FolderID != e.FolderID {
+			destID = in.FolderID
+		}
+		if newName == nil && destID == nil {
 			return nil
 		}
-		lockIDs := []uuid.UUID{e.FolderID}
-		if move {
-			lockIDs = append(lockIDs, *in.FolderID)
-		}
-		locked, err := lockFolders(ctx, tx, lockIDs...)
+		src, dest, paths, err := lockUpdateFolders(ctx, tx, projectID, e, destID, newName != nil)
 		if err != nil {
 			return err
 		}
-		src := locked[e.FolderID]
-		dest := src
-		if move {
-			dest = locked[*in.FolderID]
-			if dest == nil || dest.Deleted || dest.ProjectID != projectID {
-				return errTargetNotFound
-			}
-			if err := catalog.SealedCheck(ctx, tx, "移入移出文件", src.ID, dest.ID); err != nil {
-				return err
-			}
-		}
-		if rename {
-			if err := catalog.SealedCheck(ctx, tx, "给里面的文件改名", src.ID); err != nil {
-				return err
-			}
-		}
-		paths, err := file.FolderPaths(ctx, tx, lockIDs)
+		mc := moveContext{projectID: projectID, userID: userID, dest: dest, paths: paths}
+		name, sortNo, renamed, logs, err := placeUpdatedFile(ctx, tx, mc, e, src, newName, destID != nil)
 		if err != nil {
 			return err
 		}
-		var logs []file.Log
-		name, sortNo := e.FileName, e.SortNo
-		if rename {
-			taken, err := nameTaken(ctx, tx, dest.ID, *in.FileName, e.ID)
-			if err != nil {
-				return err
-			}
-			if taken {
-				return fileNameConflict(*in.FileName)
-			}
-			logs = append(logs, file.Log{ProjectID: projectID, FileID: e.FileID, Action: file.ActionRename, OperatorID: userID,
-				Detail: map[string]any{"from": e.FileName, "to": *in.FileName, "folder": src.FolderName, "folder_path": paths[src.ID]}})
-			name = *in.FileName
-		}
-		if move {
-			if !rename {
-				if name, err = freeName(ctx, tx, dest.ID, e.FileName); err != nil {
-					return err
-				}
-				out.Renamed = name != e.FileName
-			}
-			if sortNo, err = nextSortNo(ctx, tx, dest.ID); err != nil {
-				return err
-			}
-			logs = append(logs, moveLog(projectID, userID, e, src, dest, paths, name, out.Renamed))
-		}
+		out.Renamed = renamed
 		if err := updateFolderFile(ctx, tx, e.ID, dest.ID, name, sortNo); err != nil {
 			if db.UniqueViolation(err, "ux_folder_files_name") {
 				return fileNameConflict(name)
@@ -168,14 +139,88 @@ func (s *Service) UpdateFile(ctx context.Context, userID, projectID, id uuid.UUI
 	return out, nil
 }
 
-func moveLog(projectID, userID uuid.UUID, e *folderFileRow, src, dest *folderRow, paths map[uuid.UUID]string, name string,
-	renamed bool) file.Log {
-	d := map[string]any{"from": src.FolderName, "to": dest.FolderName, "from_path": paths[src.ID], "to_path": paths[dest.ID],
-		"file_name": name}
+// lockUpdateFolders 锁住文件所在的文件夹和（destID 不为 nil 时）目标文件夹，做封存检查（移动查源和目标，改名查所在的
+// 文件夹），返回源、目标（不移动时就是源）和它们的路径。目标不在这个项目或已删除 404。
+func lockUpdateFolders(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, e *folderFileRow, destID *uuid.UUID,
+	rename bool) (src, dest *folderRow, paths map[uuid.UUID]string, err error) {
+	lockIDs := []uuid.UUID{e.FolderID}
+	if destID != nil {
+		lockIDs = append(lockIDs, *destID)
+	}
+	locked, err := lockFolders(ctx, tx, lockIDs...)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	src = locked[e.FolderID]
+	dest = src
+	if destID != nil {
+		dest = locked[*destID]
+		if dest == nil || dest.Deleted || dest.ProjectID != projectID {
+			return nil, nil, nil, errTargetNotFound
+		}
+		if err := catalog.SealedCheck(ctx, tx, "移入移出文件", src.ID, dest.ID); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if rename {
+		if err := catalog.SealedCheck(ctx, tx, "给里面的文件改名", src.ID); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	paths, err = file.FolderPaths(ctx, tx, lockIDs)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return src, dest, paths, nil
+}
+
+// placeUpdatedFile 定改名、移动之后的名字和排序号，返回要写的日志（先 rename 后 move）：改名时新名字在目标里撞名 409；
+// 只移动时撞名自动改名（renamed）；移动的排到目标末尾。
+func placeUpdatedFile(ctx context.Context, tx pgx.Tx, mc moveContext, e *folderFileRow, src *folderRow, newName *string,
+	move bool) (name string, sortNo int, renamed bool, logs []file.Log, err error) {
+	name, sortNo = e.FileName, e.SortNo
+	if newName != nil {
+		taken, err := nameTaken(ctx, tx, mc.dest.ID, *newName, e.ID)
+		if err != nil {
+			return "", 0, false, nil, err
+		}
+		if taken {
+			return "", 0, false, nil, fileNameConflict(*newName)
+		}
+		logs = append(logs, file.Log{ProjectID: mc.projectID, FileID: e.FileID, Action: file.ActionRename, OperatorID: mc.userID,
+			Detail: map[string]any{"from": e.FileName, "to": *newName, "folder": src.FolderName, "folder_path": mc.paths[src.ID]}})
+		name = *newName
+	}
+	if move {
+		if newName == nil {
+			if name, err = freeName(ctx, tx, mc.dest.ID, e.FileName); err != nil {
+				return "", 0, false, nil, err
+			}
+			renamed = name != e.FileName
+		}
+		if sortNo, err = nextSortNo(ctx, tx, mc.dest.ID); err != nil {
+			return "", 0, false, nil, err
+		}
+		logs = append(logs, mc.log(e, src, name, renamed))
+	}
+	return name, sortNo, renamed, logs, nil
+}
+
+// moveContext 是写移动日志要的：谁、在哪个项目里、移到哪个文件夹，源和目标文件夹的路径。
+type moveContext struct {
+	projectID, userID uuid.UUID
+	dest              *folderRow
+	paths             map[uuid.UUID]string
+}
+
+// log 是把 e 从 src 移到目标、名字成了 name 的 move 日志（renamed：撞名自动改了名）。
+func (mc moveContext) log(e *folderFileRow, src *folderRow, name string, renamed bool) file.Log {
+	d := map[string]any{"from": src.FolderName, "to": mc.dest.FolderName, "from_path": mc.paths[src.ID],
+		"to_path": mc.paths[mc.dest.ID], "file_name": name}
 	if renamed {
 		d["renamed_from"] = e.FileName
 	}
-	return file.Log{ProjectID: projectID, FileID: e.FileID, Action: file.ActionMove, OperatorID: userID, Detail: d}
+	return file.Log{ProjectID: mc.projectID, FileID: e.FileID, Action: file.ActionMove, OperatorID: mc.userID, Detail: d}
 }
 
 // FileCopied 是复制的响应（201）。
@@ -195,30 +240,12 @@ type FileCopied struct {
 func (s *Service) CopyFile(ctx context.Context, userID, projectID, id uuid.UUID, folderID *uuid.UUID) (*FileCopied, error) {
 	var out *FileCopied
 	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
-			return err
-		}
-		es, err := lockFolderFiles(ctx, tx, projectID, []uuid.UUID{id})
+		e, err := lockOneFolderFile(ctx, tx, projectID, id)
 		if err != nil {
 			return err
 		}
-		e := es[id]
-		if e == nil {
-			return errFileNotFound
-		}
-		targetID := e.FolderID
-		if folderID != nil {
-			targetID = *folderID
-		}
-		locked, err := lockFolders(ctx, tx, targetID)
+		dest, err := lockCopyTarget(ctx, tx, projectID, e, folderID)
 		if err != nil {
-			return err
-		}
-		dest := locked[targetID]
-		if dest == nil || dest.Deleted || dest.ProjectID != projectID {
-			return errTargetNotFound
-		}
-		if err := catalog.SealedCheck(ctx, tx, "复制文件进去", dest.ID); err != nil {
 			return err
 		}
 		src, err := file.Current(ctx, tx, e.FileID)
@@ -232,28 +259,9 @@ func (s *Service) CopyFile(ctx context.Context, userID, projectID, id uuid.UUID,
 		if err != nil {
 			return err
 		}
-		if err := s.storage.LockForReuse(ctx, tx, src.StorageProfileID); err != nil {
+		if src, err = s.lockCopySource(ctx, tx, projectID, e.FileID, src); err != nil {
 			return err
 		}
-		// 存储迁移改快照位置时拿同一把内容锁：锁内重读源快照，要么拿到迁移之后的位置，要么迁移等这次复制提交后
-		// 把新快照一起改掉，不会留下一个指向已经迁走的位置的新快照。重读到的存储变了（刚迁到可读写的目标存储）再查一次它
-		// 没有停用（FOR KEY SHARE，和插入快照时外键检查拿的锁一样，不挡别的事务）。
-		if err := project.LockContent(ctx, tx, projectID, src.ContentSHA256); err != nil {
-			return err
-		}
-		moved, err := file.Current(ctx, tx, e.FileID)
-		if err != nil {
-			return err
-		}
-		if moved == nil {
-			return errFileNotFound
-		}
-		if moved.StorageProfileID != src.StorageProfileID {
-			if err := s.storage.LockForReuse(ctx, tx, moved.StorageProfileID); err != nil {
-				return err
-			}
-		}
-		src = moved
 		srcInfo, err := file.FolderInfos(ctx, tx, []uuid.UUID{e.FolderID})
 		if err != nil {
 			return err
@@ -281,6 +289,52 @@ func (s *Service) CopyFile(ctx context.Context, userID, projectID, id uuid.UUID,
 		return nil, err
 	}
 	return out, nil
+}
+
+// lockCopyTarget 锁住复制的目标文件夹（folderID 为 nil 时是原文件夹）并做封存检查；不在这个项目或已删除 404。
+func lockCopyTarget(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, e *folderFileRow, folderID *uuid.UUID) (*folderRow, error) {
+	targetID := e.FolderID
+	if folderID != nil {
+		targetID = *folderID
+	}
+	locked, err := lockFolders(ctx, tx, targetID)
+	if err != nil {
+		return nil, err
+	}
+	dest := locked[targetID]
+	if dest == nil || dest.Deleted || dest.ProjectID != projectID {
+		return nil, errTargetNotFound
+	}
+	if err := catalog.SealedCheck(ctx, tx, "复制文件进去", dest.ID); err != nil {
+		return nil, err
+	}
+	return dest, nil
+}
+
+// lockCopySource 锁住源快照所在的存储配置行（停用了 409）和内容锁，返回锁内重读的源快照。
+func (s *Service) lockCopySource(ctx context.Context, tx pgx.Tx, projectID, fileID uuid.UUID, src *file.Snapshot) (*file.Snapshot, error) {
+	if err := s.storage.LockForReuse(ctx, tx, src.StorageProfileID); err != nil {
+		return nil, err
+	}
+	// 存储迁移改快照位置时拿同一把内容锁：锁内重读源快照，要么拿到迁移之后的位置，要么迁移等这次复制提交后
+	// 把新快照一起改掉，不会留下一个指向已经迁走的位置的新快照。重读到的存储变了（刚迁到可读写的目标存储）再查一次它
+	// 没有停用（FOR KEY SHARE，和插入快照时外键检查拿的锁一样，不挡别的事务）。
+	if err := project.LockContent(ctx, tx, projectID, src.ContentSHA256); err != nil {
+		return nil, err
+	}
+	moved, err := file.Current(ctx, tx, fileID)
+	if err != nil {
+		return nil, err
+	}
+	if moved == nil {
+		return nil, errFileNotFound
+	}
+	if moved.StorageProfileID != src.StorageProfileID {
+		if err := s.storage.LockForReuse(ctx, tx, moved.StorageProfileID); err != nil {
+			return nil, err
+		}
+	}
+	return moved, nil
 }
 
 // DeleteFolderFile 软删除一个文件：所在文件夹封存 409 folder_archived；已归类的 409 file_cataloged（修改中的条目的页
@@ -448,77 +502,29 @@ func (s *Service) MoveFiles(ctx context.Context, userID uuid.UUID, scope *BulkSc
 			return httpx.NotFoundIDs("有 "+strconv.Itoa(len(missing))+" 个文件不存在或已删除（可能刚被别人删除），请刷新后重试", missing)
 		}
 		entries := ordered(scope.IDs, es)
-		slices.SortStableFunc(entries, func(a, b *folderFileRow) int {
-			if c := strings.Compare(a.FolderPathCode, b.FolderPathCode); c != 0 {
-				return c
-			}
-			if a.SortNo != b.SortNo {
-				return a.SortNo - b.SortNo
-			}
-			if c := strings.Compare(a.FileName, b.FileName); c != 0 {
-				return c
-			}
-			return strings.Compare(a.ID.String(), b.ID.String())
-		})
-		folderIDs := append(uniqueFolders(entries), folderID)
-		locked, err := lockFolders(ctx, tx, folderIDs...)
+		slices.SortStableFunc(entries, compareForMove)
+		locked, mc, err := lockMoveFolders(ctx, tx, projectID, entries, folderID)
 		if err != nil {
 			return err
 		}
-		dest := locked[folderID]
-		if dest == nil || dest.Deleted || dest.ProjectID != projectID {
-			return errTargetNotFound
-		}
-		var touched []uuid.UUID
-		for _, e := range entries {
-			if e.FolderID != dest.ID {
-				touched = append(touched, e.FolderID)
-			}
-		}
-		if len(touched) > 0 {
-			if err := catalog.SealedCheck(ctx, tx, "移入移出文件", append(touched, dest.ID)...); err != nil {
-				return err
-			}
-		}
-		paths, err := file.FolderPaths(ctx, tx, folderIDs)
+		mc.userID = userID
+		used, sortNo, err := folderNames(ctx, tx, mc.dest.ID)
 		if err != nil {
 			return err
 		}
-		used, sortNo, err := folderNames(ctx, tx, dest.ID)
-		if err != nil {
-			return err
-		}
-		var logs []file.Log
-		var movedFiles []uuid.UUID
-		var moves []fileMove
-		changedFolders := []uuid.UUID{dest.ID}
-		for _, e := range entries {
-			if e.FolderID == dest.ID {
-				out.Items = append(out.Items, FileMoved{FolderFileID: e.ID, FileID: e.FileID, FolderID: e.FolderID,
-					FileName: e.FileName, SortNo: e.SortNo})
-				continue
-			}
-			name := pickFreeName(used, e.FileName)
-			renamed := name != e.FileName
-			moves = append(moves, fileMove{ID: e.ID, Name: name, SortNo: sortNo})
-			logs = append(logs, moveLog(projectID, userID, e, locked[e.FolderID], dest, paths, name, renamed))
-			out.Items = append(out.Items, FileMoved{FolderFileID: e.ID, FileID: e.FileID, FolderID: dest.ID, FileName: name,
-				SortNo: sortNo, Moved: true, Renamed: renamed})
-			movedFiles = append(movedFiles, e.FileID)
-			changedFolders = append(changedFolders, e.FolderID)
-			sortNo++
-		}
-		if err := moveFolderFiles(ctx, tx, dest.ID, moves); err != nil {
+		plan := planMoves(mc, entries, locked, used, sortNo)
+		out.Items = plan.items
+		if err := moveFolderFiles(ctx, tx, mc.dest.ID, plan.moves); err != nil {
 			if db.UniqueViolation(err, "ux_folder_files_name") {
 				return httpx.Conflict("", "目标文件夹里有重名的文件（不区分大小写），请刷新后重试")
 			}
 			return err
 		}
-		if err := file.WriteLogs(ctx, tx, logs...); err != nil {
+		if err := file.WriteLogs(ctx, tx, plan.logs...); err != nil {
 			return err
 		}
-		if len(movedFiles) > 0 {
-			ev.Add(events.FilesChanged(projectID, changedFolders, movedFiles))
+		if len(plan.movedFiles) > 0 {
+			ev.Add(events.FilesChanged(projectID, plan.changedFolders, plan.movedFiles))
 		}
 		return nil
 	})
@@ -526,6 +532,83 @@ func (s *Service) MoveFiles(ctx context.Context, userID uuid.UUID, scope *BulkSc
 		return nil, err
 	}
 	return out, nil
+}
+
+// compareForMove 是批量移动排到目标末尾的先后：原文件夹 path_code、sort_no、名字、id。
+func compareForMove(a, b *folderFileRow) int {
+	if c := strings.Compare(a.FolderPathCode, b.FolderPathCode); c != 0 {
+		return c
+	}
+	if a.SortNo != b.SortNo {
+		return a.SortNo - b.SortNo
+	}
+	if c := strings.Compare(a.FileName, b.FileName); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ID.String(), b.ID.String())
+}
+
+// lockMoveFolders 锁住源文件夹和目标文件夹（目标不在这个项目或已删除 404），有要移出的时对源和目标做封存检查，
+// 返回锁住的文件夹和写日志用的目标、路径（userID 由调用方填）。
+func lockMoveFolders(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, entries []*folderFileRow,
+	folderID uuid.UUID) (map[uuid.UUID]*folderRow, moveContext, error) {
+	folderIDs := append(uniqueFolders(entries), folderID)
+	locked, err := lockFolders(ctx, tx, folderIDs...)
+	if err != nil {
+		return nil, moveContext{}, err
+	}
+	dest := locked[folderID]
+	if dest == nil || dest.Deleted || dest.ProjectID != projectID {
+		return nil, moveContext{}, errTargetNotFound
+	}
+	var touched []uuid.UUID
+	for _, e := range entries {
+		if e.FolderID != dest.ID {
+			touched = append(touched, e.FolderID)
+		}
+	}
+	if len(touched) > 0 {
+		if err := catalog.SealedCheck(ctx, tx, "移入移出文件", append(touched, dest.ID)...); err != nil {
+			return nil, moveContext{}, err
+		}
+	}
+	paths, err := file.FolderPaths(ctx, tx, folderIDs)
+	if err != nil {
+		return nil, moveContext{}, err
+	}
+	return locked, moveContext{projectID: projectID, dest: dest, paths: paths}, nil
+}
+
+// movePlan 是批量移动要写的：每项的结果、要改的 folder_files、日志、事件里的文件和文件夹。
+type movePlan struct {
+	items          []FileMoved
+	moves          []fileMove
+	logs           []file.Log
+	movedFiles     []uuid.UUID
+	changedFolders []uuid.UUID
+}
+
+// planMoves 按 entries 的顺序排到目标末尾（从 sortNo 起），撞名的按 used 自动改名；本来就在目标里的不动。
+func planMoves(mc moveContext, entries []*folderFileRow, locked map[uuid.UUID]*folderRow, used map[string]bool,
+	sortNo int) *movePlan {
+	p := &movePlan{items: []FileMoved{}, changedFolders: []uuid.UUID{mc.dest.ID}}
+	for _, e := range entries {
+		if e.FolderID == mc.dest.ID {
+			p.items = append(p.items, FileMoved{FolderFileID: e.ID, FileID: e.FileID, FolderID: e.FolderID,
+				FileName: e.FileName, SortNo: e.SortNo})
+			continue
+		}
+		name := pickFreeName(used, e.FileName)
+		renamed := name != e.FileName
+		p.moves = append(p.moves, fileMove{ID: e.ID, Name: name, SortNo: sortNo})
+		p.logs = append(p.logs, mc.log(e, locked[e.FolderID], name, renamed))
+		p.items = append(p.items, FileMoved{FolderFileID: e.ID, FileID: e.FileID, FolderID: mc.dest.ID, FileName: name,
+			SortNo: sortNo, Moved: true, Renamed: renamed})
+		p.movedFiles = append(p.movedFiles, e.FileID)
+		p.changedFolders = append(p.changedFolders, e.FolderID)
+		sortNo++
+	}
+	return p
 }
 
 func missingOf(ids []uuid.UUID, es map[uuid.UUID]*folderFileRow) []uuid.UUID {

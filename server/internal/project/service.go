@@ -186,76 +186,20 @@ type UpdateInput struct {
 
 // Update 改名称、说明、状态、settings。检查顺序：输入（400）→ 项目不存在或已删除（404）→ 版本（409）。
 func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in UpdateInput) (*Detail, error) {
-	var name, desc, status *string
-	var err error
-	if in.ProjectName != nil {
-		n, err := normalizeName(*in.ProjectName)
-		if err != nil {
-			return nil, err
-		}
-		name = &n
+	c, err := normalizeUpdate(in)
+	if err != nil {
+		return nil, err
 	}
-	if in.Description != nil {
-		if desc, err = names.OptionalText(in.Description, maxDescriptionChars, "项目说明"); err != nil {
-			return nil, httpx.Invalid("%s", err)
-		}
-	}
-	if in.Status != nil {
-		st, err := checkStatus(*in.Status)
-		if err != nil {
-			return nil, err
-		}
-		status = &st
-	}
-	var settings json.RawMessage
-	if in.Settings != nil {
-		if settings, err = validateSettings(in.Settings); err != nil {
-			return nil, err
-		}
-	}
-
 	var out *Detail
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		// 加锁顺序（requirements 3.6）：改名时 归类树锁（共享）→ 归类根 → 文件树锁（共享）→ 项目行。
-		if name != nil {
-			if err := LockCatalogTree(ctx, tx, id, false); err != nil {
-				return err
-			}
-			if err := lockCategoryRoot(ctx, tx, id); err != nil {
-				return err
-			}
-		}
-		if err := LockFileTree(ctx, tx, id, false); err != nil {
-			return err
-		}
-		before, err := lockProject(ctx, tx, id)
+		before, err := lockForUpdate(ctx, tx, id, c.name != nil)
 		if err != nil {
 			return err
-		}
-		if before == nil {
-			return errNotFound
 		}
 		if in.ExpectedUpdatedAt != nil && !in.ExpectedUpdatedAt.Equal(before.UpdatedAt) {
 			return httpx.Conflict("", "项目在你打开之后已被修改过，请重新载入后再保存")
 		}
-		after := *before
-		b, a := map[string]any{}, map[string]any{}
-		if name != nil && *name != before.ProjectName {
-			after.ProjectName = *name
-			b["project_name"], a["project_name"] = before.ProjectName, *name
-		}
-		if in.Description != nil && !names.SameOptional(desc, before.Description) {
-			after.Description = desc
-			b["description"], a["description"] = before.Description, desc
-		}
-		if status != nil && *status != before.Status {
-			after.Status = *status
-			b["status"], a["status"] = before.Status, *status
-		}
-		if settings != nil && canonicalJSON(settings) != canonicalJSON(before.Settings) {
-			after.Settings = settings
-			b["settings"], a["settings"] = json.RawMessage(before.Settings), settings
-		}
+		after, b, a := c.apply(before)
 		if len(a) > 0 {
 			if _, err := updateProject(ctx, tx, &after); err != nil {
 				return err
@@ -279,6 +223,91 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 		return nil, err
 	}
 	return out, nil
+}
+
+// projectChange 是校验、整理过的修改；nil 表示不改（setDesc：改说明，desc 为 nil 是清空）。
+type projectChange struct {
+	name, desc, status *string
+	setDesc            bool
+	settings           json.RawMessage
+}
+
+// normalizeUpdate 校验并整理 Update 的输入（400）。
+func normalizeUpdate(in UpdateInput) (*projectChange, error) {
+	c := &projectChange{setDesc: in.Description != nil}
+	var err error
+	if in.ProjectName != nil {
+		n, err := normalizeName(*in.ProjectName)
+		if err != nil {
+			return nil, err
+		}
+		c.name = &n
+	}
+	if in.Description != nil {
+		if c.desc, err = names.OptionalText(in.Description, maxDescriptionChars, "项目说明"); err != nil {
+			return nil, httpx.Invalid("%s", err)
+		}
+	}
+	if in.Status != nil {
+		st, err := checkStatus(*in.Status)
+		if err != nil {
+			return nil, err
+		}
+		c.status = &st
+	}
+	if in.Settings != nil {
+		if c.settings, err = validateSettings(in.Settings); err != nil {
+			return nil, err
+		}
+	}
+	return c, nil
+}
+
+// lockForUpdate 按 requirements 3.6 的顺序加锁并锁住项目行（不存在或已删除 404）：改名时 归类树锁（共享）→ 归类根
+// → 文件树锁（共享）→ 项目行。
+func lockForUpdate(ctx context.Context, tx pgx.Tx, id uuid.UUID, rename bool) (*projectRow, error) {
+	if rename {
+		if err := LockCatalogTree(ctx, tx, id, false); err != nil {
+			return nil, err
+		}
+		if err := lockCategoryRoot(ctx, tx, id); err != nil {
+			return nil, err
+		}
+	}
+	if err := LockFileTree(ctx, tx, id, false); err != nil {
+		return nil, err
+	}
+	before, err := lockProject(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if before == nil {
+		return nil, errNotFound
+	}
+	return before, nil
+}
+
+// apply 把修改套到 before 上，返回改后的行和审计的 before、after（只含真的变了的项；after 为空就是没变）。
+func (c *projectChange) apply(before *projectRow) (after projectRow, b, a map[string]any) {
+	after = *before
+	b, a = map[string]any{}, map[string]any{}
+	if c.name != nil && *c.name != before.ProjectName {
+		after.ProjectName = *c.name
+		b["project_name"], a["project_name"] = before.ProjectName, *c.name
+	}
+	if c.setDesc && !names.SameOptional(c.desc, before.Description) {
+		after.Description = c.desc
+		b["description"], a["description"] = before.Description, c.desc
+	}
+	if c.status != nil && *c.status != before.Status {
+		after.Status = *c.status
+		b["status"], a["status"] = before.Status, *c.status
+	}
+	if c.settings != nil && canonicalJSON(c.settings) != canonicalJSON(before.Settings) {
+		after.Settings = c.settings
+		b["settings"], a["settings"] = json.RawMessage(before.Settings), c.settings
+	}
+	return after, b, a
 }
 
 // Delete 软删除项目。项目里还有未删除的文件 409 `project_not_empty`。

@@ -484,8 +484,43 @@ type archivePlan struct {
 // createArchived 写归档：条目、页、日志、审计、事件（锁和检查都已经做了）。
 func (s *Service) createArchived(ctx context.Context, tx pgx.Tx, ev *events.Pending, operatorID, projectID uuid.UUID,
 	p archivePlan) error {
-	cat, ch, out, cands, extras, pageFiles := p.cat, p.ch, p.out, p.cands, p.extras, p.pageFiles
-	// 档号：一次按键排序拿全部咨询锁，再查占用；被别的条目占着的留空。
+	items, conflicts, err := assignItems(ctx, tx, projectID, p)
+	if err != nil {
+		return err
+	}
+	if err := insertItems(ctx, tx, projectID, p.cat.ID, operatorID, items); err != nil {
+		if db.UniqueViolation(err, "ux_archive_items_source") {
+			return httpx.Conflict("", "有文件夹刚被别人归档了，请刷新后再试")
+		}
+		return err
+	}
+	w := archiveWrites(projectID, operatorID, p, items, conflicts)
+	if err := insertItemPages(ctx, tx, projectID, operatorID, w.pItems, w.pFiles, w.pNos); err != nil {
+		if db.UniqueViolation(err, "archive_item_files_file_id_key") {
+			return httpx.Conflict("", "有文件刚被挂到了别的条目里，请刷新后再试")
+		}
+		return err
+	}
+	if err := file.WriteLogs(ctx, tx, w.logs...); err != nil {
+		return err
+	}
+	if err := audit.Write(ctx, tx, w.audits...); err != nil {
+		return err
+	}
+	itemIDs := make([]uuid.UUID, len(items))
+	for i, it := range items {
+		itemIDs[i] = it.ID
+	}
+	ev.Add(events.FilesChanged(projectID, w.folderIDs, w.fileIDs))
+	ev.Add(events.FoldersChanged(projectID, w.folderIDs...))
+	ev.Add(events.CatalogChanged(projectID, []uuid.UUID{p.cat.ID}, itemIDs))
+	return nil
+}
+
+// assignItems 给每件分配 id、定下档号：一次按键排序拿全部咨询锁，再查占用；被别的条目占着的留空（记进 conflicts[i]）。
+// 改的是 p.out.Items（ItemID、ArchiveNo），返回要插入的条目。
+func assignItems(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, p archivePlan) ([]newItem, []map[string]any, error) {
+	out := p.out
 	var nos []string
 	for _, it := range out.Items {
 		if it.ArchiveNo != nil {
@@ -493,14 +528,14 @@ func (s *Service) createArchived(ctx context.Context, tx pgx.Tx, ev *events.Pend
 		}
 	}
 	if err := lockArchiveNos(ctx, tx, projectID, nos); err != nil {
-		return err
+		return nil, nil, err
 	}
 	holders, err := archiveNoHolders(ctx, tx, projectID, nos)
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	items := make([]newItem, len(cands))
-	conflicts := make([]map[string]any, len(cands))
+	items := make([]newItem, len(p.cands))
+	conflicts := make([]map[string]any, len(p.cands))
 	for i := range out.Items {
 		it := &out.Items[i]
 		if it.ArchiveNo != nil {
@@ -511,60 +546,46 @@ func (s *Service) createArchived(ctx context.Context, tx pgx.Tx, ev *events.Pend
 		}
 		id := db.NewID()
 		it.ItemID = &id
-		items[i] = newItem{ID: id, ItemNo: it.ItemNo, ArchiveNo: it.ArchiveNo, Title: it.Title, ExtraFields: extras[i],
+		items[i] = newItem{ID: id, ItemNo: it.ItemNo, ArchiveNo: it.ArchiveNo, Title: it.Title, ExtraFields: p.extras[i],
 			FolderID: it.FolderID}
 	}
-	if err := insertItems(ctx, tx, projectID, cat.ID, operatorID, items); err != nil {
-		if db.UniqueViolation(err, "ux_archive_items_source") {
-			return httpx.Conflict("", "有文件夹刚被别人归档了，请刷新后再试")
-		}
-		return err
-	}
+	return items, conflicts, nil
+}
 
-	var pItems, pFiles, folderIDs, fileIDs []uuid.UUID
-	var pNos []int32
-	var logs []file.Log
-	audits := make([]audit.Entry, len(items))
+// archiveRows 是归档要写的页（三列平行）、挂接日志、每件的审计，和事件里的文件夹、文件。
+type archiveRows struct {
+	pItems, pFiles     []uuid.UUID
+	pNos               []int32
+	logs               []file.Log
+	audits             []audit.Entry
+	folderIDs, fileIDs []uuid.UUID
+}
+
+// archiveWrites 按件、按页序排出要写的页、日志和审计（conflicts[i] 是第 i 件被占掉的档号）。
+func archiveWrites(projectID, operatorID uuid.UUID, p archivePlan, items []newItem, conflicts []map[string]any) *archiveRows {
+	w := &archiveRows{audits: make([]audit.Entry, len(items))}
 	for i, it := range items {
-		folderIDs = append(folderIDs, it.FolderID)
-		plan := out.Items[i]
-		for p, f := range pageFiles[it.FolderID] {
-			pItems, pFiles, pNos = append(pItems, it.ID), append(pFiles, f.FileID), append(pNos, int32(p+1))
-			fileIDs = append(fileIDs, f.FileID)
-			logs = append(logs, file.Log{ProjectID: projectID, FileID: f.FileID, Action: file.ActionLink, OperatorID: operatorID,
+		w.folderIDs = append(w.folderIDs, it.FolderID)
+		plan := p.out.Items[i]
+		for pg, f := range p.pageFiles[it.FolderID] {
+			w.pItems, w.pFiles, w.pNos = append(w.pItems, it.ID), append(w.pFiles, f.FileID), append(w.pNos, int32(pg+1))
+			w.fileIDs = append(w.fileIDs, f.FileID)
+			w.logs = append(w.logs, file.Log{ProjectID: projectID, FileID: f.FileID, Action: file.ActionLink, OperatorID: operatorID,
 				Detail: map[string]any{"item_id": it.ID, "item_no": it.ItemNo, "archive_no": it.ArchiveNo, "title": it.Title,
-					"page_no": p + 1, "file_name": f.FileName, "folder_path": plan.FolderPath, "version_no": f.VersionNo,
+					"page_no": pg + 1, "file_name": f.FileName, "folder_path": plan.FolderPath, "version_no": f.VersionNo,
 					"review_status": f.ReviewStatus}})
 		}
-		after := map[string]any{"category_id": cat.ID, "category_path": ch.path(), "item_no": it.ItemNo,
+		after := map[string]any{"category_id": p.cat.ID, "category_path": p.ch.path(), "item_no": it.ItemNo,
 			"archive_no": it.ArchiveNo, "title": it.Title, "extra_fields": it.ExtraFields, "status": statusDraft,
 			"source_status": sourceSealed, "source_folder_id": it.FolderID, "source_folder_path": plan.FolderPath,
-			"page_count": len(pageFiles[it.FolderID])}
+			"page_count": len(p.pageFiles[it.FolderID])}
 		if conflicts[i] != nil {
 			after["archive_no_conflict"] = conflicts[i]
 		}
-		audits[i] = audit.Entry{ProjectID: &projectID, OperatorID: &operatorID, TargetType: audit.TargetArchiveItem, TargetID: it.ID, Action: "archive", Detail: map[string]any{"after": after}}
+		w.audits[i] = audit.Entry{ProjectID: &projectID, OperatorID: &operatorID, TargetType: audit.TargetArchiveItem,
+			TargetID: it.ID, Action: "archive", Detail: map[string]any{"after": after}}
 	}
-	if err := insertItemPages(ctx, tx, projectID, operatorID, pItems, pFiles, pNos); err != nil {
-		if db.UniqueViolation(err, "archive_item_files_file_id_key") {
-			return httpx.Conflict("", "有文件刚被挂到了别的条目里，请刷新后再试")
-		}
-		return err
-	}
-	if err := file.WriteLogs(ctx, tx, logs...); err != nil {
-		return err
-	}
-	if err := audit.Write(ctx, tx, audits...); err != nil {
-		return err
-	}
-	itemIDs := make([]uuid.UUID, len(items))
-	for i, it := range items {
-		itemIDs[i] = it.ID
-	}
-	ev.Add(events.FilesChanged(projectID, folderIDs, fileIDs))
-	ev.Add(events.FoldersChanged(projectID, folderIDs...))
-	ev.Add(events.CatalogChanged(projectID, []uuid.UUID{cat.ID}, itemIDs))
-	return nil
+	return w
 }
 
 // lockArchiveNos 按键排序拿这些档号的咨询锁（一次拿多个时顺序一致，不会和别的归档互相等成环；一条语句拿完）。

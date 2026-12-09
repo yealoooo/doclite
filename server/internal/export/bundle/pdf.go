@@ -173,21 +173,32 @@ func (p *pdfWriter) colorSpaceRef(cs colorSpace) (string, error) {
 	return fmt.Sprintf("%d 0 R", n), nil
 }
 
-// imageDict 是图像字典里 /Length 之前的部分。
-func imageDict(width, height int, csRef string, bpc int, filter, parms, decode, extra string) string {
+// imageHead 是图像字典里 /Length 之前的部分：csRef 是色彩空间（名字或间接引用），filter、parms、decode 空的不写，
+// extra 原样接在后面（/SMask、/Matte）。
+type imageHead struct {
+	width, height int
+	csRef         string
+	bpc           int
+	filter        string
+	parms         string
+	decode        string
+	extra         string
+}
+
+func (h imageHead) dict() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace %s /BitsPerComponent %d",
-		width, height, csRef, bpc)
-	if filter != "" {
-		fmt.Fprintf(&b, " /Filter /%s", filter)
+		h.width, h.height, h.csRef, h.bpc)
+	if h.filter != "" {
+		fmt.Fprintf(&b, " /Filter /%s", h.filter)
 	}
-	if parms != "" {
-		fmt.Fprintf(&b, " /DecodeParms << %s >>", parms)
+	if h.parms != "" {
+		fmt.Fprintf(&b, " /DecodeParms << %s >>", h.parms)
 	}
-	if decode != "" {
-		fmt.Fprintf(&b, " /Decode [%s]", decode)
+	if h.decode != "" {
+		fmt.Fprintf(&b, " /Decode [%s]", h.decode)
 	}
-	b.WriteString(extra)
+	b.WriteString(h.extra)
 	return b.String()
 }
 
@@ -205,7 +216,8 @@ func (p *pdfWriter) writeImage(ctx context.Context, img *imageObj, ra io.ReaderA
 	if err := p.startObj(n); err != nil {
 		return 0, err
 	}
-	dict := imageDict(img.width, img.height, csRef, img.bpc, img.filter, img.parms, img.decode, "")
+	dict := imageHead{width: img.width, height: img.height, csRef: csRef, bpc: img.bpc, filter: img.filter, parms: img.parms,
+		decode: img.decode}.dict()
 	if err := p.printf("%s /Length %d >>\nstream\n", dict, length); err != nil {
 		return 0, err
 	}
@@ -279,7 +291,8 @@ func (p *pdfWriter) writeRaster(ctx context.Context, r *raster) (int, error) {
 		extra = fmt.Sprintf(" /SMask %d 0 R", smask)
 	}
 	ncomp := r.cs.comps()
-	dict := imageDict(r.w, r.h, csRef, r.bpc, "FlateDecode", predictorParms(ncomp, r.bpc, r.w), r.decode, extra)
+	dict := imageHead{width: r.w, height: r.h, csRef: csRef, bpc: r.bpc, filter: "FlateDecode",
+		parms: predictorParms(ncomp, r.bpc, r.w), decode: r.decode, extra: extra}.dict()
 	if err := p.writeFlateRows(ctx, n, dict, r, ncomp, r.bpc, false); err != nil {
 		return 0, err
 	}
@@ -288,7 +301,8 @@ func (p *pdfWriter) writeRaster(ctx context.Context, r *raster) (int, error) {
 		if r.matte {
 			matte = " /Matte [" + strings.TrimSpace(strings.Repeat("0 ", ncomp)) + "]"
 		}
-		dict := imageDict(r.w, r.h, "/DeviceGray", r.alphaBPC, "FlateDecode", predictorParms(1, r.alphaBPC, r.w), "", matte)
+		dict := imageHead{width: r.w, height: r.h, csRef: "/DeviceGray", bpc: r.alphaBPC, filter: "FlateDecode",
+			parms: predictorParms(1, r.alphaBPC, r.w), extra: matte}.dict()
 		if err := p.writeFlateRows(ctx, smask, dict, r, 1, r.alphaBPC, true); err != nil {
 			return 0, err
 		}

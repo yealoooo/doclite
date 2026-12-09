@@ -593,7 +593,7 @@ func (r *migrateRunner) switchObject(ctx context.Context, job *jobs.Job, ends *e
 		if n == 0 {
 			return nil
 		}
-		return auditMoved(ctx, tx, job.ID, operator, ends.src, ends.dst, mv, moved)
+		return auditMoved(ctx, tx, job.ID, operator, ends, mv, moved)
 	})
 	if err == nil {
 		return n, nil

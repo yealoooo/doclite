@@ -1,15 +1,15 @@
-// Package imaging 是服务端的图像接口（requirements 5.14，docs/design-models-ocr.md 5.0、5.2、5.4、5.5；M19-2 起）：检测接口、处理
-// 接口共用的 service（M20 的处理流程也调它）和 handler。不碰表，不存图、不建版本、不缓存图片（硬性规则 11、12）。
+// Package imageapi 是服务端的图像接口（requirements 5.14，docs/design-models-ocr.md 5.0、5.2、5.4、5.5）：检测接口、处理
+// 接口共用的 service（处理流程也调它）和 handler。不碰表，不存图、不建版本、不缓存图片（硬性规则 11、12）。
 //
 // service：启动时在后台加载推理库（ONNX Runtime，解到 RUNTIME_DIR）、修图用的模型（imaging/docmodel：方向、文字检测
 // tiny，和客户端同一组）、版面模型（imaging/layout，找印章、照片；文件不在仓库里，路径是 LAYOUT_MODEL_PATH），建引擎的运行环境
 // （[Service.Env]：像素上限、内存预算来自配置，版面检测器是版面模型）；报每项能力能不能用（[Service.Capabilities]）；同时处理
-// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy；处理流程的后台任务等着占，[Service.AcquireWait]）；检测（[Service.Detect]，M19-4 印章，M21-3 照片）；
-// 按操作列表生成（[Service.Process]，M19-5）。加载不了只记日志，那一项不可用，server 照常启动。
+// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy；处理流程的后台任务等着占，[Service.AcquireWait]）；检测（[Service.Detect]，印章、照片）；
+// 按操作列表生成（[Service.Process]）。加载不了只记日志，那一项不可用，server 照常启动。
 //
 // 图像上的事（解码、转正、缩小、调检测器、框换回全尺寸）都在共用模块 imaging 里；这里只管接口、权限、上限、准入、临时文件
 // （设计 5.0）。
-package imaging
+package imageapi
 
 import (
 	"context"
@@ -45,7 +45,7 @@ type Options struct {
 	MaxPixels int64
 	// ProcessTimeout 是处理一张图的时限（<= 0：DefaultProcessTimeout）。测试里改短。
 	ProcessTimeout time.Duration
-	// WriteIdle 是处理接口写响应时多久写不出去就断开（<= 0：DefaultWriteIdle；M19-5 审查：客户端连着不读，名额和内存预约一直占着）。
+	// WriteIdle 是处理接口写响应时多久写不出去就断开（<= 0：DefaultWriteIdle；客户端连着不读，名额和内存预约一直占着）。
 	// 测试里改短。
 	WriteIdle time.Duration
 	// Layout 只给测试用（nil：版面模型）：装上它就不加载版面模型，印章、照片检测直接调它，能力查询报能用（model 照样写版面模型的
@@ -61,9 +61,9 @@ const DefaultMemoryBytes = 1536 << 20
 
 // 能力的名字（[Capability.Name]）。
 const (
-	// CapSeals 是印章检测（版面模型；M19-4 的能力查询里的 detectors 用这个名字）。
+	// CapSeals 是印章检测（版面模型；能力查询里的 detectors 用这个名字）。
 	CapSeals = "seals"
-	// CapPhotos 是照片检测（同一个版面模型，M21-3）：背景白化、去噪点保住照片用，二值化在框里用误差扩散的点（M21-4）。
+	// CapPhotos 是照片检测（同一个版面模型）：背景白化、去噪点保住照片用，二值化在框里用误差扩散的点。
 	CapPhotos = "photos"
 	// CapEditModels 是修图用的模型（方向、文字检测）：自动摆正、纠斜、去黑边用它们更准，文字增强要它们。
 	CapEditModels = "edit_models"
@@ -274,7 +274,7 @@ func (s *Service) Acquire(need int64) (*Lease, error) {
 	return &Lease{s: s, mem: need}, nil
 }
 
-// AcquireWait 同 [Service.Acquire]，但名额满了、预算不够时等着，不是 [ErrBusy]（后台任务用，M20-2；接口都用不等待的 Acquire）：
+// AcquireWait 同 [Service.Acquire]，但名额满了、预算不够时等着，不是 [ErrBusy]（后台任务用；接口都用不等待的 Acquire）：
 // 先等名额，再等预算；ctx 先结束时返回 ctx 的错误，什么也不占。need 超过整个预算是 [*TooLargeError]。
 func (s *Service) AcquireWait(ctx context.Context, need int64) (*Lease, error) {
 	if need > s.budget.Limit() {
@@ -294,7 +294,7 @@ func (s *Service) AcquireWait(ctx context.Context, need int64) (*Lease, error) {
 
 // ProcessOptions 是 [Service.Process] 的选项；零值是处理接口的做法（不等待、不出封面）。
 type ProcessOptions struct {
-	// Wait：名额满了、预算不够时等着（[Service.AcquireWait]），不报 [ErrBusy]（处理流程的后台任务，M20-2）。
+	// Wait：名额满了、预算不够时等着（[Service.AcquireWait]），不报 [ErrBusy]（处理流程的后台任务）。
 	Wait bool
 	// Cover：顺带从生成的图做封面（imageops.Processed 的 Cover，规则同客户端的封面；处理流程存新版本用）。
 	Cover bool
@@ -402,13 +402,13 @@ const DefaultProcessTimeout = 3 * time.Minute
 // ErrTimeout：处理超过时限没做完（[Options.ProcessTimeout]；接口回 503 busy，同"忙"：多半是服务器太忙）。
 var ErrTimeout = errors.New("处理超时")
 
-// Process 按操作列表从 path 这张原图生成（处理接口，M19-5；M20 的处理流程也调它）：cur 是原图现在的参数（ParseSettings 过的），
+// Process 按操作列表从 path 这张原图生成（处理接口；处理流程也调它）：cur 是原图现在的参数（ParseSettings 过的），
 // ops 是要做的操作（imageops.Parse 过的）。读文件头（像素上限）、定初始参数（imageops.NewJob）→ 按生成要的内存不等待地占
 // 名额和预算（[Service.Acquire]，和 Generate 自己占的是同一个数）→ 生成（带【手动】的操作都做，自动的这张图自己测，印章、照片用版面
 // 模型；模型用不了的那一步记 unavailable、照常出图，见 imageops.NewJob），最多 [Options.ProcessTimeout] → 内存预约减到生成的图那么大
 // （名额留着）→ deliver（写响应；它返回之后才还名额，所以 deliver 不能无限期地等客户端）。
 //
-// 合成时要版面检测（找印章、照片，imageops.Job.NeedsLayout）的（M21-3 审查）：版面模型一次跑一个，排队时不该占着整张的预约。所以
+// 合成时要版面检测（找印章、照片，imageops.Job.NeedsLayout）的：版面模型一次跑一个，排队时不该占着整张的预约。所以
 // 先只按读缩小图加检测要的内存不等待地占名额和预约（[Job.PreviewMemory]）→ 读缩小图（和生成时合成用的一样）→ 预约减到缩小图加检测的临时
 // 数据（imageedit.PreviewWorkExtra）→ 在缩小图上把合成里的检测做完（这时排队等版面模型）→ 再不等待地把预约加到整张生成要的
 // （[Lease.Grow]，预算不够是 [ErrBusy]）→ 生成（用记下的检测结果，不再等模型；结果和不先检测的逐字节一样）。整张要的超过整个预算
@@ -418,7 +418,7 @@ var ErrTimeout = errors.New("处理超时")
 // *imageops.Error；排不上是 [ErrBusy]，太大是 [*TooLargeError]，超时是 [ErrTimeout]；deliver 的错误原样返回。解码、转正时随时
 // 能停，合成（自动检测、找印章和照片）和之后的生成、编码中途不停（客户端断开也做完这一步）。
 //
-// opt 是零值时就是处理接口的做法；后台任务（处理流程，M20-2）用 [ProcessOptions] 的 Wait、Cover。
+// opt 是零值时就是处理接口的做法；后台任务（处理流程）用 [ProcessOptions] 的 Wait、Cover。
 func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settings, ops []imageops.Op, opt ProcessOptions,
 	deliver func(*imageops.Processed) error) error {
 	job, err := imageops.NewJob(s.env, path, cur, ops)

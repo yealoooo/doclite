@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"doclite/server/internal/file"
-	"doclite/server/internal/imaging"
+	"doclite/server/internal/imageapi"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/jobs"
@@ -27,7 +27,7 @@ import (
 //     任务 image_flow（payload {run_id}，每页一个，max_attempts 8），提交后叫醒执行器（[Auto.Enqueue]、[Auto.Wake]，经
 //     file.Service 的 AutoFlow 接口）；
 //   - 做（run.go）：开始时再查，页已删除、流程已删除、当前版本不再是触发的那一版、审核已经有结果（已通过、已驳回）的跳过（skipped，
-//     记原因）；否则从 S3 取这一版的原图到临时文件（TMP_DIR/imageflow），调图像接口的 imaging.Service.Process（起点是空的参数：
+//     记原因）；否则从 S3 取这一版的原图到临时文件（TMP_DIR/imageflow），调图像接口的 imageapi.Service.Process（起点是空的参数：
 //     触发的只会是上传、重扫的版本；名额、内存预约等着占，不算一次失败），顺带出封面；生成完只把图收进临时文件，还掉名额之后再存：
 //     一步都没做成、参数也没变的不存新版本（unchanged）；否则经 review.Service.Edit 存成新版本（edit 快照，edit_ops 同客户端另加
 //     image_flow、不超过 32 KiB，操作人是触发的那一版的上传人，日志带 image_flow），处理记录在同一个事务里改成 done；存的时候版本对不上
@@ -50,15 +50,15 @@ const (
 
 // Auto 是文件夹自动处理：入库时建任务（实现 file.AutoFlow）、执行后台任务（[Auto.JobHandler]）。
 type Auto struct {
-	pool    *pgxpool.Pool
-	bus     *events.Bus
-	jobs    *jobs.Executor
-	storage *storage.Service
-	files   *file.Service
-	reviews *review.Service
-	imaging *imaging.Service
-	tmpDir  string
-	log     *slog.Logger
+	pool     *pgxpool.Pool
+	bus      *events.Bus
+	jobs     *jobs.Executor
+	storage  *storage.Service
+	files    *file.Service
+	reviews  *review.Service
+	imageAPI *imageapi.Service
+	tmpDir   string
+	log      *slog.Logger
 
 	// failed 是 Settled 里改成失败的任务（job id → run id），提交后 Notify 发事件。
 	failed sync.Map
@@ -68,13 +68,13 @@ var _ file.AutoFlow = (*Auto)(nil)
 
 // AutoDeps 是 [NewAuto] 要的各模块。
 type AutoDeps struct {
-	Pool    *pgxpool.Pool
-	Bus     *events.Bus
-	Jobs    *jobs.Executor
-	Storage *storage.Service
-	Files   *file.Service
-	Reviews *review.Service
-	Imaging *imaging.Service
+	Pool     *pgxpool.Pool
+	Bus      *events.Bus
+	Jobs     *jobs.Executor
+	Storage  *storage.Service
+	Files    *file.Service
+	Reviews  *review.Service
+	ImageAPI *imageapi.Service
 	// TmpDir 是 TMP_DIR：原图取到 TmpDir/imageflow 下（[TmpDir]），用完就删（执行器启动时清上次留下的）。
 	TmpDir string
 	Log    *slog.Logger
@@ -83,7 +83,7 @@ type AutoDeps struct {
 // NewAuto 建 Auto。app 里还要 Files.SetAutoFlow(auto)、Register(JobType, auto.JobHandler())、ClearDirOnStart(TmpDir(…))。
 func NewAuto(d AutoDeps) *Auto {
 	return &Auto{pool: d.Pool, bus: d.Bus, jobs: d.Jobs, storage: d.Storage, files: d.Files, reviews: d.Reviews,
-		imaging: d.Imaging, tmpDir: TmpDir(d.TmpDir), log: d.Log}
+		imageAPI: d.ImageAPI, tmpDir: TmpDir(d.TmpDir), log: d.Log}
 }
 
 // TmpDir 是处理流程取原图的临时目录：TMP_DIR 下的 imageflow/。

@@ -66,45 +66,13 @@ func (s *Service) create(ctx context.Context, userID, projectID uuid.UUID, req *
 		return uuid.Nil, err
 	}
 
-	// 就绪的条目（按导出顺序）和它们的页。
-	var readyItems []*scopeItem
-	for i, it := range sc.items {
-		if sc.ready[i] {
-			readyItems = append(readyItems, it)
-		}
-	}
-	var fileIDs []uuid.UUID
-	for _, it := range readyItems {
-		fileIDs = append(fileIDs, it.FileIDs...)
-	}
-	snaps, err := file.CurrentOf(ctx, tx, fileIDs)
+	readyItems, rows, err := freezePages(ctx, tx, sc)
 	if err != nil {
 		return uuid.Nil, err
 	}
-	rows := make([]taskFileRow, 0, len(fileIDs))
-	for _, it := range readyItems {
-		for i, fid := range it.FileIDs { // 按页号排好了：页号重排成 1..n
-			snap, ok := snaps[fid]
-			if !ok {
-				return uuid.Nil, errInternal("文件 %s 没有快照", fid)
-			}
-			rows = append(rows, taskFileRow{ItemID: it.ID, FileID: fid, SnapshotID: snap.SnapshotID, PageNo: i + 1})
-		}
-	}
 
 	taskID, jobID := db.NewID(), db.NewID()
-	pl := &payload{
-		ExportTaskID: taskID, PayloadVersion: PayloadVersion, ResubmitOf: req.ResubmitOf, OnlyReady: req.OnlyReady,
-		RequireLockedItem: sc.settings.RequireLockedItem, ItemCount: len(readyItems), PageCount: len(rows),
-		SkippedItemCount: p.NotReadyCount, ScopeCategories: sc.scope.scopeCategories, ItemFields: itemFields(sc.settings.ItemFields),
-		Items: make([]frozenItem, len(readyItems)),
-	}
-	for i, it := range readyItems {
-		pl.Items[i] = frozenItem{ID: it.ID, CategoryID: it.CategoryID, CategoryNames: it.CategoryNames, ItemNo: it.ItemNo,
-			ArchiveNo: it.ArchiveNo, Title: it.Title, ExtraFields: it.ExtraFields, Status: it.Status, RowVersion: it.RowVersion,
-			PageCount: it.PageCount}
-	}
-	raw, err := json.Marshal(pl)
+	raw, err := json.Marshal(newPayload(taskID, req, sc, readyItems, len(rows)))
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -135,4 +103,49 @@ func (s *Service) create(ctx context.Context, userID, projectID uuid.UUID, req *
 		return uuid.Nil, err
 	}
 	return taskID, nil
+}
+
+// freezePages 取就绪的条目（按导出顺序）和它们每页当时的最新快照，页号重排成 1..n。
+func freezePages(ctx context.Context, tx pgx.Tx, sc *scoped) ([]*scopeItem, []taskFileRow, error) {
+	var readyItems []*scopeItem
+	for i, it := range sc.items {
+		if sc.ready[i] {
+			readyItems = append(readyItems, it)
+		}
+	}
+	var fileIDs []uuid.UUID
+	for _, it := range readyItems {
+		fileIDs = append(fileIDs, it.FileIDs...)
+	}
+	snaps, err := file.CurrentOf(ctx, tx, fileIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows := make([]taskFileRow, 0, len(fileIDs))
+	for _, it := range readyItems {
+		for i, fid := range it.FileIDs { // 按页号排好了：页号重排成 1..n
+			snap, ok := snaps[fid]
+			if !ok {
+				return nil, nil, errInternal("文件 %s 没有快照", fid)
+			}
+			rows = append(rows, taskFileRow{ItemID: it.ID, FileID: fid, SnapshotID: snap.SnapshotID, PageNo: i + 1})
+		}
+	}
+	return readyItems, rows, nil
+}
+
+// newPayload 是后台任务的 payload：条目当时的状态（档号、题名、著录、分类路径……）冻结在里面。
+func newPayload(taskID uuid.UUID, req *request, sc *scoped, readyItems []*scopeItem, pageCount int) *payload {
+	pl := &payload{
+		ExportTaskID: taskID, PayloadVersion: PayloadVersion, ResubmitOf: req.ResubmitOf, OnlyReady: req.OnlyReady,
+		RequireLockedItem: sc.settings.RequireLockedItem, ItemCount: len(readyItems), PageCount: pageCount,
+		SkippedItemCount: sc.precheck.NotReadyCount, ScopeCategories: sc.scope.scopeCategories, ItemFields: itemFields(sc.settings.ItemFields),
+		Items: make([]frozenItem, len(readyItems)),
+	}
+	for i, it := range readyItems {
+		pl.Items[i] = frozenItem{ID: it.ID, CategoryID: it.CategoryID, CategoryNames: it.CategoryNames, ItemNo: it.ItemNo,
+			ArchiveNo: it.ArchiveNo, Title: it.Title, ExtraFields: it.ExtraFields, Status: it.Status, RowVersion: it.RowVersion,
+			PageCount: it.PageCount}
+	}
+	return pl
 }

@@ -199,7 +199,7 @@
 | 层 | 管什么 | 不管什么 |
 |---|---|---|
 | `imaging`（共用模块，纯库） | 图进、图或数据出：读文件头、解码、内存预算、修图引擎、操作列表合成参数、推理层、模型的前后处理、各个检测器 | HTTP、会话、权限、数据库、存储、读配置；不调服务端；推理库解到哪个目录由调用方给 |
-| server `internal/imaging`（业务模块，handler、service 两层，不碰表） | 能力查询、检测接口、处理接口：登录和菜单权限、请求大小和像素上限、同时处理几个、启动时加载推理库和模型、"能不能用"。检测、处理两个接口共用 service，进程内直接调；M20 的任务也调这个 service | 不存图、不建版本（M20 的任务存）、不缓存图片 |
+| server `internal/imageapi`（业务模块，handler、service 两层，不碰表） | 能力查询、检测接口、处理接口：登录和菜单权限、请求大小和像素上限、同时处理几个、启动时加载推理库和模型、"能不能用"。检测、处理两个接口共用 service，进程内直接调；M20 的任务也调这个 service | 不存图、不建版本（M20 的任务存）、不缓存图片 |
 | client 壳 | 编辑器、批量处理、会话；带会话调检测接口拿章框、照片框（实现 imaging 的 `LayoutDetector`，`client/internal/layoutdetect`；M21-3 以前叫 `SealDetector`、`sealdetect`），按原图缓存；把结果记进 `edit_ops` | 不写算法（算法都在 imaging） |
 | web | 按钮、提示、置灰 | 不知道章框从哪来 |
 
@@ -255,7 +255,7 @@
 - 版面模型的文件约 130 MB，超过 GitHub 单个文件 100 MB 的上限。**用户 2026-11-23 定：只放在本地，先不提交到仓库**（"现在开发人员就我一个"）。做法：
   文件放在 server 的一个不提交的目录里（路径可配置），服务端启动时按代码里记的大小、SHA-256 核对后加载，不嵌进可执行文件；缺了或对不上只记日志、
   能力查询里写不可用。来源、校验值、放哪写在 README 里。推理库（Linux x64，几 MB）照旧放仓库。打包交付（M8）时把模型带进部署包。
-- 运行：server 的 `internal/imaging` 在启动时后台加载推理库和模型；加载不了只记日志，能力查询里那一项写不可用和原因。同步接口在主进程里跑：
+- 运行：server 的 `internal/imageapi` 在启动时后台加载推理库和模型；加载不了只记日志，能力查询里那一项写不可用和原因。同步接口在主进程里跑：
   - 同时处理的个数有上限（默认 CPU 核数的一半），排不上返回 503 `busy`（调用方稍后重试）；
   - 内存按预算预留，预留不到不等待、直接 503 `busy`（imaging 的内存预算加"试着预留"）；超过像素上限 413；
   - 改 requirements 1.4"server 内存不随文件大小、页数增长"：图像接口占的内存有上限 = 预算 + 常驻的模型（约 150 MB）+ 推理库的内存池。
@@ -272,7 +272,7 @@
     `DetectLayout` 实现 `imageedit.LayoutDetector`（M21-3 起；M19-2 时是 `DetectSeals` 实现 `imageedit.SealDetector`）：印章是 seal 类、
     分数 ≥ `SealMinScore` = 0.3，照片见 3.3"找照片"；框是传进来那张图的像素。不读配置、环境变量，
     路径和推理库由调用方给。测试：没有模型也跑的（文件不在、大小不对、内容不对；后处理；缩放）和要模型的（`LAYOUT_MODEL_PATH`，没设跳过）。
-  - server 新模块 `internal/imaging`（这一步只有 service，接口在 M19-4、M19-5 加；M19-4 已加能力查询、检测）：`app` 建好就在后台加载推理库（`RUNTIME_DIR`，默认
+  - server 新模块 `internal/imageapi`（这一步只有 service，接口在 M19-4、M19-5 加；M19-4 已加能力查询、检测）：`app` 建好就在后台加载推理库（`RUNTIME_DIR`，默认
     `TMP_DIR/runtime`；启动时只清 TMP_DIR 下的 uploads/、exports/、migrate/）、修图模型（`docmodel`，和客户端同一组、一个线程）、版面模型
     （`LAYOUT_MODEL_PATH`，默认运行目录下的 `models/PP-DocLayoutV3.onnx`；推理线程数 = CPU 核数的一半）。`Env()` 是引擎的运行环境：
     像素上限 `MAX_IMAGE_PIXELS`、内存预算、修图模型、印章检测器——**印章检测器总是装着**：版面模型能用时调它（一次只跑一个），用不了时
@@ -356,7 +356,7 @@
   - imaging 加了两个导出（只加，已有函数的行为不变，M19-1 的逐字节对照不受影响）：`Source.PreviewEstimate()`（`Env.LoadPreview` 占预算用的
     那个估算，M19-2 遗留）、`Preview.DetectSeals()`（在预览图上用 Env 的印章检测器找，框换回全尺寸、带分数；换算和取前 20 个同合成时的
     `Detector.DetectSeals`，共用 `scoredSealsToOriginal`）。
-  - server `internal/imaging`：`Service.Detect(ctx, 路径, what)` = `Env.Open`（文件头、像素上限）→ `Acquire(PreviewEstimate)`（不等待，
+  - server `internal/imageapi`：`Service.Detect(ctx, 路径, what)` = `Env.Open`（文件头、像素上限）→ `Acquire(PreviewEstimate)`（不等待，
     返回 `Lease`）→ `Env.LoadPreview`（转正、缩到长边 2400）→ `Lease.Shrink(预览图的字节)`（大图的预约先还、名额留着；审查后加，M19-5 的
     处理接口同样可以在整张处理完、只剩编码时缩）→ `Preview.DetectSeals`；handler 管权限、字段、错误码。测试可以在 `imaging.Options.Seals`
     装假的检测器（不加载版面模型），测"找到了"的响应。收图复用上传的代码（`file.Service`
@@ -405,7 +405,7 @@
     `unavailable`、原因同生成时的话，不写进参数、不为它找印章，`Prelim` 也不算它，所以输出格式、内存按没有它定）；模型说能用、
     `Generate` 才报 `model_unavailable`（推理出错）时同样跳过、重做一次；起点参数里本来就有文字增强时生不成图（503 `model_unavailable`）。
     合成出错的"第几个操作"按原来的 ops 数（跳过的也算）。
-  - server `internal/imaging`：`Service.Process(ctx, 路径, 参数, ops, deliver)` = `NewJob` → `Acquire(Job.Need())`（不等待）→ `Job.Run`
+  - server `internal/imageapi`：`Service.Process(ctx, 路径, 参数, ops, deliver)` = `NewJob` → `Acquire(Job.Need())`（不等待）→ `Job.Run`
     （最多 `ProcessTimeout` = 3 分钟，同客户端批量的 `generateTimeout`；超时是 `ErrTimeout`，接口回 503 busy）→ `Lease.Shrink(生成的图
     的字节)` → `deliver`（写响应，写完才还名额）。M20 的任务可以直接调它（deliver 里存成新版本）。超时只在解码时、合成前后生效：
     合成里的检测器、之后的生成和编码没有 ctx。
@@ -513,7 +513,7 @@
 - **加一个修图操作**：只改 imaging（引擎 + 合成规则）和 web 的按钮；处理接口自动支持，客户端、服务端结果一致。要服务端才能测的结果照
   `seals` 的办法记进参数。
 - **换模型**：改 imaging 的模型包，算法结果变了就换 engine 版本；已经存下的版本不变。
-- **处理流程（M20）**：后台任务调 server `internal/imaging` 的 service（和处理接口同一条路），再存成新版本。
+- **处理流程（M20）**：后台任务调 server `internal/imageapi` 的 service（和处理接口同一条路），再存成新版本。
 
 ## 6. 服务端文字识别（M19-7，方案 2026-11-24，用户同日定了进程、改表、两个字的检索；暂缓）
 
@@ -688,7 +688,7 @@ CREATE INDEX ix_background_jobs_ready_type ON background_jobs (job_type, priorit
 
 - 一条流程 = 一份有序的自动操作（和修图的操作列表同一种格式）加上"最后要不要识别"。存在项目设置里，由管理员配。
 - 触发：一批上传完成后（或者手动对一个文件夹发起）。后台任务逐页执行，进度走现有的任务和事件。
-- 执行：后台任务调 server `internal/imaging` 的 service（和 M19-5 图片处理接口同一条路），每页"它自己当前的参数 + 这几步"，自动的每页自己测（和客户端批量处理同一套规则）。结果存成新版本。
+- 执行：后台任务调 server `internal/imageapi` 的 service（和 M19-5 图片处理接口同一条路），每页"它自己当前的参数 + 这几步"，自动的每页自己测（和客户端批量处理同一套规则）。结果存成新版本。
 - 没把握：这一步跳过，页上记"流程没处理：哪一步、为什么"，在文件目录里能筛出来。
 - 范围：只处理还没进审核的页。
 - 开工时要问用户的：会改变原貌的操作能不能进流程；链路是不是就用清理背景（用户 2026-12-01，取代"不做一键优化"，见 requirements 5.12）的那几步；流程是全局一条还是每个项目各配。

@@ -24,7 +24,7 @@
   - 数据库：`github.com/jackc/pgx/v5`（pgxpool），手写 SQL，不用 ORM。迁移：自己写一个小执行器，`embed` 迁移目录、按文件名顺序执行、记在 `schema_migrations` 表里，SQL 文件原样沿用。
   - 对象存储：`github.com/aws/aws-sdk-go-v2`（s3、分片上传）；预签名用 SDK 的 v4 签名器并**指定签名时间**（按天取整，硬性规则 12）。
   - 其他：`golang.org/x/crypto/argon2`（密码）、`github.com/google/uuid`（UUIDv7 主键）、`github.com/xuri/excelize/v2`（导出的目录.xlsx）、标准库 `archive/zip`、`image/jpeg`、`image/png`、`golang.org/x/image/tiff`、`image/gif`、`golang.org/x/image/bmp`、`golang.org/x/image/webp`（导出 PDF 需要无损转换时解码）。PDF 自己写最小的写入器（为了原样嵌入压缩数据）。
-  - 共用模块 imaging（M19-2 起）：读文件头（`imaging/imagehdr`，上传、导出用）；图像接口（`internal/imaging`）用它的引擎、推理层（推理库 Linux x64 一份嵌在 `imaging/infer/lib/`）、修图模型（`docmodel`）和版面模型（`imaging/layout`，模型文件约 130 MB **不在仓库里**，放 `server/models/`，见那里的 README）。因为 purego，Linux 上编出来的 server 是动态链接的，Docker 基础镜像要用 glibc 的（不能 alpine、静态镜像）。
+  - 共用模块 imaging（M19-2 起）：读文件头（`imaging/imagehdr`，上传、导出用）；图像接口（`internal/imageapi`）用它的引擎、推理层（推理库 Linux x64 一份嵌在 `imaging/infer/lib/`）、修图模型（`docmodel`）和版面模型（`imaging/layout`，模型文件约 130 MB **不在仓库里**，放 `server/models/`，见那里的 README）。因为 purego，Linux 上编出来的 server 是动态链接的，Docker 基础镜像要用 glibc 的（不能 alpine、静态镜像）。
   - 新加依赖要纯 Go（不要 cgo）、许可证宽松；在任务返回里列出来。
 - **数据库**：生产 PostgreSQL 18，开发用远程服务器上的 18.6（见"开发环境"），只用 16 也有的特性（主键由应用生成 UUIDv7）。
 - **存储**：只支持 S3 兼容存储，默认 SeaweedFS。
@@ -71,11 +71,11 @@ server/                 Go 模块 doclite/server（只提供 /api）
     review/               审核分配和审核
     catalog/              归类树、档号、条目、挂接、归类信息、看板
     export/               预检、导出任务、交付后变更、执行、生成（pdf、zip、xlsx、csv）
-    imaging/              图像接口（M19-2 起，handler、service，不碰表）：后台加载推理库和模型、引擎的运行环境、能力、
+    imageapi/             图像接口（M19-2 起，handler、service，不碰表；不叫 imaging，免得和共用模块同名）：后台加载推理库和模型、引擎的运行环境、能力、
                             同时处理的个数和内存预算；能力查询、检测（找印章，M19-4）、处理（按操作列表生成，M19-5）
     imageflow/            处理流程（M20-1，表 image_flows）：流程的增删改查、步骤校验（imaging/imageops.Parse）；
                             文件夹自动处理（M20-2，表 folder_image_flows、image_flow_runs）：设置、上传和重扫时建任务、
-                            后台任务 image_flow（调 imaging.Service 生成、经 review.Service.Edit 存新版本）、结果
+                            后台任务 image_flow（调 imageapi.Service 生成、经 review.Service.Edit 存新版本）、结果
   migrations/             000N_*.sql（embed 进可执行文件）
   models/                 服务端的模型文件（版面模型，约 130 MB，不提交；README.md 写来源、校验值、怎么取）
   apitest/                API 测试（真实 PG + S3）
@@ -167,7 +167,7 @@ docs/
 8. **树用 `parent_id` + `path_code`**：每层 5 位数字加一个点，按字节序比较（`COLLATE "C"`），编码由父节点 `last_child_no` 原子分配，不回收。
 9. **软删除。** 只写 `deleted_at`；文件的操作写 `file_logs`，其他变更写 `audit_logs`。
 10. **权限只到菜单级。** 每个接口声明自己需要的菜单码，中间件统一校验，无权 403；能进哪些项目由项目授权决定，admin 能进所有项目。
-11. **server 只在图像接口里处理图片。** 别的地方只读文件头，不解码、不修改；封面由客户端生成，server 只校验。可以解码、检测、处理图片的只有图像接口（`internal/imaging`，M19-2 起；以后还有识别），图像接口只返回结果，**不改存着的版本**、不存图。例外（M20-2，用户 2026-12-08）：处理流程的后台任务（`internal/imageflow`）调图像接口的 service 按流程生成新版本和封面（`imaging/cover`），经保存修图同一条路存（`review.Service.Edit`）。另一个例外（用户决定 2026-10-15）：导出 PDF 时放不进 PDF 的图片由 server 无损转换，只在 `internal/export` 里做。
+11. **server 只在图像接口里处理图片。** 别的地方只读文件头，不解码、不修改；封面由客户端生成，server 只校验。可以解码、检测、处理图片的只有图像接口（`internal/imageapi`，M19-2 起；以后还有识别），图像接口只返回结果，**不改存着的版本**、不存图。例外（M20-2，用户 2026-12-08）：处理流程的后台任务（`internal/imageflow`）调图像接口的 service 按流程生成新版本和封面（`imaging/cover`），经保存修图同一条路存（`review.Service.Edit`）。另一个例外（用户决定 2026-10-15）：导出 PDF 时放不进 PDF 的图片由 server 无损转换，只在 `internal/export` 里做。
 12. **server 不缓存图片。** 工作站用预签名 URL 直连 S3，签名时间按天取整（UTC+8）；本机缓存由客户端负责。
 13. **后台任务在 server 进程内运行**，`background_jobs` + `FOR UPDATE SKIP LOCKED` 领取，有导出、存储迁移（M7-2）和按流程处理（`image_flow`，文件夹自动处理，M20-2）。
 14. **大文件流式处理。** 上传边写临时文件边算 sha256，不把请求体读进内存；导出边生成边上传。

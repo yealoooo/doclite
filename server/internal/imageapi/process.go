@@ -1,4 +1,4 @@
-package imaging
+package imageapi
 
 import (
 	"bytes"
@@ -16,13 +16,13 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// 处理接口 POST /api/imaging/process（requirements 5.14，docs/design-models-ocr.md 5.5；M19-5）：传原图、它现在的参数、要做的
+// 处理接口 POST /api/imaging/process（requirements 5.14，docs/design-models-ocr.md 5.5）：传原图、它现在的参数、要做的
 // 操作，拿回处理好的图和新的参数。按操作列表生成在共用模块 imaging（imageops.Job），这里只管字段、准入（Service.Process）、
 // 临时文件和响应。
 //
 // 请求 multipart/form-data，字段按顺序各最多一次：
 //
-//	settings  可选，JSON 对象（同 edit_ops.settings，≤ 32 KiB，M22-1 起；原来 4 KiB）：原图现在的参数，不带就是从原图开始
+//	settings  可选，JSON 对象（同 edit_ops.settings，≤ 32 KiB）：原图现在的参数，不带就是从原图开始
 //	ops       必填，JSON 数组（client/BRIDGE.md 的"操作 Op"，最多 50 个，≤ 16 KiB）：要做的操作，可以是 []
 //	image     必填，最后：原图（格式、大小、像素上限同上传）
 //
@@ -94,7 +94,7 @@ func parseSettings(v string, st *imageedit.Settings) error {
 }
 
 // writeProcessed 写 200 multipart/mixed：先 JSON（processResponse），后是生成的图。带 Content-Length（整个响应体先算好：分隔线、
-// 两段的头和 JSON 在内存里拼好，图原样接在中间）。写有空闲超时（M19-5 审查：客户端连着不读时 Write 会一直阻塞，名额和内存预约
+// 两段的头和 JSON 在内存里拼好，图原样接在中间）。写有空闲超时（客户端连着不读时 Write 会一直阻塞，名额和内存预约
 // 一直占着）：每写一块（writeChunk）之前把连接的写截止时间推到 idle 之后，idle 内一块都写不出去就放弃（net/http 随后关掉连接）；
 // 写完清掉截止时间（同一个连接上的下一个请求不受影响）。开始写之后的错误只记日志：状态码已经发出去了。
 func writeProcessed(w http.ResponseWriter, r *http.Request, p *imageops.Processed, idle time.Duration) error {

@@ -269,58 +269,11 @@ func (m *Migrator) Start(ctx context.Context, operatorID, sourceID, targetID uui
 	defer s.mu.Unlock()
 	jobID := db.NewID()
 	err := db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
-		src, err := lockRow(ctx, tx, sourceID, false)
+		src, dst, err := s.lockMigrationEnds(ctx, tx, sourceID, targetID)
 		if err != nil {
 			return err
 		}
-		if src == nil {
-			return errNotFound
-		}
-		if targetID == uuid.Nil {
-			return httpx.Invalid("要选一个目标存储（target_profile_id）")
-		}
-		if targetID == sourceID {
-			return httpx.Invalid("目标存储不能是这个存储自己")
-		}
-		dst, err := lockRow(ctx, tx, targetID, false)
-		if err != nil {
-			return err
-		}
-		if dst == nil {
-			return httpx.NotFound("目标存储配置")
-		}
-		if sameLocation(src, dst) {
-			return httpx.Invalid("目标存储和这个存储是同一个位置（地址、桶和统一前缀都相同），不用迁移")
-		}
-		if dst.Status != StatusActive {
-			return httpx.Conflict(CodeStorageNotActive, "目标存储要是可读写（启用）的")
-		}
-		if src.IsDefault {
-			return httpx.Conflict(CodeStorageIsDefault, "这是默认存储，新上传的文件还会写进来；请先把别的存储（比如目标存储）设为默认，再迁移")
-		}
-		for _, r := range []*row{src, dst} {
-			if _, err := openSecret(s.mk, r.ID, r.SecretKeyEnc); err != nil {
-				return errSecretUnreadable(r, err)
-			}
-		}
-		// 同一时间整个系统只有一个迁移在排队或执行（一个迁移执行时占一个执行槽，两个就把默认的 2 个占满，导出一直排队）。
-		// 进程内由 Service.mu 排队，这里再按库里的状态查。
-		active, err := activeMigrations(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if len(active) > 0 {
-			return httpx.InvalidState("已有存储迁移在进行，请等它完成或取消")
-		}
-		total, err := countSnapshots(ctx, tx, sourceID)
-		if err != nil {
-			return err
-		}
-		if total == 0 {
-			return httpx.InvalidState("这个存储里没有文件，不用迁移")
-		}
-		// audit_mark 从现在的最大审计 id 起：这次迁移的审计都在它之后，补数时不用从头扫审计。
-		mark, err := maxAuditID(ctx, tx)
+		total, mark, err := migrationStart(ctx, tx, sourceID)
 		if err != nil {
 			return err
 		}
@@ -347,6 +300,69 @@ func (m *Migrator) Start(ctx context.Context, operatorID, sourceID, targetID uui
 	m.log.Info("存储迁移：已建任务", "job_id", jobID, "source", sourceID, "target", targetID)
 	m.jobs.Wake()
 	return m.Latest(ctx, sourceID)
+}
+
+// lockMigrationEnds 锁住源、目标存储的行并检查能不能迁（错误码见 [Migrator.Start]）。
+func (s *Service) lockMigrationEnds(ctx context.Context, tx pgx.Tx, sourceID, targetID uuid.UUID) (src, dst *row, err error) {
+	src, err = lockRow(ctx, tx, sourceID, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if src == nil {
+		return nil, nil, errNotFound
+	}
+	if targetID == uuid.Nil {
+		return nil, nil, httpx.Invalid("要选一个目标存储（target_profile_id）")
+	}
+	if targetID == sourceID {
+		return nil, nil, httpx.Invalid("目标存储不能是这个存储自己")
+	}
+	dst, err = lockRow(ctx, tx, targetID, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if dst == nil {
+		return nil, nil, httpx.NotFound("目标存储配置")
+	}
+	if sameLocation(src, dst) {
+		return nil, nil, httpx.Invalid("目标存储和这个存储是同一个位置（地址、桶和统一前缀都相同），不用迁移")
+	}
+	if dst.Status != StatusActive {
+		return nil, nil, httpx.Conflict(CodeStorageNotActive, "目标存储要是可读写（启用）的")
+	}
+	if src.IsDefault {
+		return nil, nil, httpx.Conflict(CodeStorageIsDefault, "这是默认存储，新上传的文件还会写进来；请先把别的存储（比如目标存储）设为默认，再迁移")
+	}
+	for _, r := range []*row{src, dst} {
+		if _, err := openSecret(s.mk, r.ID, r.SecretKeyEnc); err != nil {
+			return nil, nil, errSecretUnreadable(r, err)
+		}
+	}
+	return src, dst, nil
+}
+
+// migrationStart 查能不能开始（没有别的迁移在进行、源存储里有快照），返回快照数和起始的 audit_mark。
+func migrationStart(ctx context.Context, tx pgx.Tx, sourceID uuid.UUID) (total int, mark int64, err error) {
+	// 同一时间整个系统只有一个迁移在排队或执行（一个迁移执行时占一个执行槽，两个就把默认的 2 个占满，导出一直排队）。
+	// 进程内由 Service.mu 排队，这里再按库里的状态查。
+	active, err := activeMigrations(ctx, tx)
+	if err != nil {
+		return 0, 0, err
+	}
+	if len(active) > 0 {
+		return 0, 0, httpx.InvalidState("已有存储迁移在进行，请等它完成或取消")
+	}
+	if total, err = countSnapshots(ctx, tx, sourceID); err != nil {
+		return 0, 0, err
+	}
+	if total == 0 {
+		return 0, 0, httpx.InvalidState("这个存储里没有文件，不用迁移")
+	}
+	// audit_mark 从现在的最大审计 id 起：这次迁移的审计都在它之后，补数时不用从头扫审计。
+	if mark, err = maxAuditID(ctx, tx); err != nil {
+		return 0, 0, err
+	}
+	return total, mark, nil
 }
 
 // sameLocation：地址、桶、统一前缀都相同（复制到同一个位置没有意义，key 也会一样）。

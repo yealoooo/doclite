@@ -1,4 +1,4 @@
-package imaging
+package imageapi
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// 检测、处理的错误怎么换成接口的错误（M19-5 审查补的）：忙、超时 503 busy 带 Retry-After；太大 413；合成出错 400（field ops）、
+// 检测、处理的错误怎么换成接口的错误：忙、超时 503 busy 带 Retry-After；太大 413；合成出错 400（field ops）、
 // 参数不对 400（field settings）；起点参数要的模型用不了 503 model_unavailable（不带 Retry-After）；坏图 400、格式 415；客户端断开
 // 不算错误（记 499）。
 func TestImagingError(t *testing.T) {

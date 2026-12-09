@@ -276,8 +276,9 @@ func countAt(ctx context.Context, q db.Querier, profileID uuid.UUID, key string)
 // 的项目；detail 带 job_id、file_id、version_no、文件现在的名字，和改前改后的存储（id、名字）、key、封面 key）。
 // 这里直接写 audit_logs、不走 audit.Write：一个对象可能被成千上万个快照共用，一条集合 INSERT 带着项目和文件名一起写，
 // 逐条调 audit.Write 要先把每个快照的项目、文件名查回来再一条条插。
-func auditMoved(ctx context.Context, tx pgx.Tx, jobID uuid.UUID, operator *uuid.UUID, src, dst *row, mv objectMove,
+func auditMoved(ctx context.Context, tx pgx.Tx, jobID uuid.UUID, operator *uuid.UUID, ends *endpoints, mv objectMove,
 	moved []movedSnapshot) error {
+	src, dst := ends.src, ends.dst
 	ids := make([]uuid.UUID, len(moved))
 	fids := make([]uuid.UUID, len(moved))
 	vers := make([]int32, len(moved))

@@ -297,51 +297,68 @@ func (s *Service) UpdateCategory(ctx context.Context, operatorID, projectID, id 
 		if d.move {
 			newParent = locked[d.parentID]
 		}
-		if err := checkCategoryUpdate(ctx, tx, projectID, node, newParent, d, exclusive); err != nil {
-			return err
-		}
-		beforeChain, err := categoryChain(ctx, tx, projectID, node.PathCode)
-		if err != nil {
-			return err
-		}
-		after, err := writeCategoryUpdate(ctx, tx, projectID, node, newParent, d)
-		if err != nil {
-			return err
-		}
-		var rr renumberResult
-		if exclusive {
-			rr, err = renumberSubtree(ctx, tx, renumberScope{ProjectID: projectID, OperatorID: operatorID, Path: after.PathCode,
-				Settings: st, Cause: map[string]any{"category_id": id, "changes": d.changes()}, What: "修改节点的编码、类型或位置"})
-			if err != nil {
-				return err
-			}
-		}
-		afterChain, err := categoryChain(ctx, tx, projectID, after.PathCode)
-		if err != nil {
-			return err
-		}
-		action, bs, as := categoryUpdateAudit(node, after, beforeChain.path(), afterChain.path(), rr)
-		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &projectID, OperatorID: audit.Operator(operatorID),
-			TargetType: audit.TargetArchiveCategory, TargetID: id, Action: action,
-			Detail: map[string]any{"before": bs, "after": as}}); err != nil {
-			return err
-		}
-		v, err := categoryView(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		out = &UpdatedCategory{Category: v, Renumbered: len(rr.Changed), ArchiveNoConflicts: rr.Conflicts}
-		catIDs := []uuid.UUID{id, *node.ParentID}
-		if d.move {
-			catIDs = append(catIDs, newParent.ID)
-		}
-		ev.Add(events.CatalogChanged(projectID, catIDs, rr.Changed))
-		return nil
+		u := &categoryUpdate{projectID: projectID, operatorID: operatorID, node: node, newParent: newParent, d: d, st: st,
+			exclusive: exclusive}
+		out, err = u.write(ctx, tx, ev)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// categoryUpdate 是锁住、按最新的值重新比较之后的一次修改：node 是锁住的节点，newParent 是移动的目标（不移动为 nil）。
+type categoryUpdate struct {
+	projectID, operatorID uuid.UUID
+	node, newParent       *catRow
+	d                     categoryDiff
+	st                    *settings
+	exclusive             bool
+}
+
+// write 检查、写节点，exclusive 时重算子树的档号，写审计，加 catalog.changed 事件，返回响应。
+func (u *categoryUpdate) write(ctx context.Context, tx pgx.Tx, ev *events.Pending) (*UpdatedCategory, error) {
+	projectID, node, d, id := u.projectID, u.node, u.d, u.node.ID
+	if err := checkCategoryUpdate(ctx, tx, projectID, node, u.newParent, d, u.exclusive); err != nil {
+		return nil, err
+	}
+	beforeChain, err := categoryChain(ctx, tx, projectID, node.PathCode)
+	if err != nil {
+		return nil, err
+	}
+	after, err := writeCategoryUpdate(ctx, tx, projectID, node, u.newParent, d)
+	if err != nil {
+		return nil, err
+	}
+	var rr renumberResult
+	if u.exclusive {
+		rr, err = renumberSubtree(ctx, tx, renumberScope{ProjectID: projectID, OperatorID: u.operatorID, Path: after.PathCode,
+			Settings: u.st, Cause: map[string]any{"category_id": id, "changes": d.changes()}, What: "修改节点的编码、类型或位置"})
+		if err != nil {
+			return nil, err
+		}
+	}
+	afterChain, err := categoryChain(ctx, tx, projectID, after.PathCode)
+	if err != nil {
+		return nil, err
+	}
+	action, bs, as := categoryUpdateAudit(node, after, beforeChain.path(), afterChain.path(), rr)
+	if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &projectID, OperatorID: audit.Operator(u.operatorID),
+		TargetType: audit.TargetArchiveCategory, TargetID: id, Action: action,
+		Detail: map[string]any{"before": bs, "after": as}}); err != nil {
+		return nil, err
+	}
+	v, err := categoryView(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	catIDs := []uuid.UUID{id, *node.ParentID}
+	if d.move {
+		catIDs = append(catIDs, u.newParent.ID)
+	}
+	ev.Add(events.CatalogChanged(projectID, catIDs, rr.Changed))
+	return &UpdatedCategory{Category: v, Renumbered: len(rr.Changed), ArchiveNoConflicts: rr.Conflicts}, nil
 }
 
 // lockForCategoryUpdate 拿归类树锁（exclusive 时排他），锁住节点、它现在的上级、要移去的节点的行，返回锁住的节点和全部锁住的行。

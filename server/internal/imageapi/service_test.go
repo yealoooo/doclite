@@ -1,4 +1,4 @@
-package imaging
+package imageapi
 
 import (
 	"context"
@@ -23,7 +23,7 @@ import (
 var discardLog = slog.New(slog.DiscardHandler)
 
 // 不等待地占名额和内存：名额满了、预算不够是 ErrBusy，超过整个预算是 TooLargeError；还回去之后又能占；Release 只算一次；
-// Shrink 先还内存、名额留着（M19-4：检测排队等版面模型时不占着大图的预约）。
+// Shrink 先还内存、名额留着（检测排队等版面模型时不占着大图的预约）。
 func TestAcquire(t *testing.T) {
 	s := NewService(Options{Concurrency: 2, MemoryBytes: 100 << 20}, discardLog)
 	l1, err := s.Acquire(10 << 20)
@@ -175,7 +175,7 @@ func (c *countLayout) DetectLayout(img *raster.Raster, want raster.LayoutWant) r
 	return out
 }
 
-// 检测（M21-3）：what 里印章、照片都有时版面检测器只调一次（两样一起问），只问一样时只给那一样；能力里照片和印章一样能用。
+// 检测：what 里印章、照片都有时版面检测器只调一次（两样一起问），只问一样时只给那一样；能力里照片和印章一样能用。
 func TestDetectOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "page.png")
 	f, err := os.Create(path)
@@ -268,7 +268,7 @@ func (b *blockLayout) DetectLayout(_ *raster.Raster, want raster.LayoutWant) ras
 	return raster.LayoutFound{Seals: raster.FoundSet{OK: want.Seals}, Photos: raster.FoundSet{OK: want.Photos}}
 }
 
-// 处理接口要版面检测时（M21-3 审查）：先在缩小图上把检测做完，排队等版面模型时只占着缩小图那么多的预约（另一张整张的图照样排得上）；
+// 处理接口要版面检测时：先在缩小图上把检测做完，排队等版面模型时只占着缩小图那么多的预约（另一张整张的图照样排得上）；
 // 等完再把预约加到整张要的，生成照常；整张要的现在排不上时 503 busy。不要版面检测的照旧一开始就按整张占。
 func TestProcessLayoutWaitsSmall(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "page.png")

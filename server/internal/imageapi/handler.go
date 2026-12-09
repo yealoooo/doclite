@@ -1,4 +1,4 @@
-package imaging
+package imageapi
 
 import (
 	"context"
@@ -20,7 +20,7 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// Handler 是图像接口（requirements 5.14、第 8 节；M19-4、M19-5）。都要登录，菜单 image、files、scan、review 任一（同修图）；
+// Handler 是图像接口（requirements 5.14、第 8 节）。都要登录，菜单 image、files、scan、review 任一（同修图）；
 // 不分项目、不写库、不存图、不记审计。
 //
 //	GET  /api/imaging/capabilities  → 200 capabilitiesResponse（后台还在加载时最多等 capabilitiesWait）
@@ -65,7 +65,7 @@ type detectorCapability struct {
 type capabilitiesResponse struct {
 	// Engine 是修图引擎的版本（同 edit_ops.engine）。
 	Engine string `json:"engine"`
-	// EditModels 是和客户端同一组的修图模型（自动摆正、纠斜、去黑边、文字增强用；处理接口 M19-5 要）。
+	// EditModels 是和客户端同一组的修图模型（自动摆正、纠斜、去黑边、文字增强用；处理接口要）。
 	EditModels availability `json:"edit_models"`
 	// Detectors 是检测接口能做的检测（按 Detectors 的顺序）。
 	Detectors []detectorCapability `json:"detectors"`
@@ -292,7 +292,7 @@ func parseWhat(v string) ([]string, error) {
 }
 
 // CodeModelUnavailable 是处理接口的 503 model_unavailable：起点参数（settings）里有文字增强，服务端的文字检测模型又用不了，
-// 生不成图（M19-5；ops 里的文字增强用不了时只是那一步 unavailable）。
+// 生不成图（ops 里的文字增强用不了时只是那一步 unavailable）。
 const CodeModelUnavailable = "model_unavailable"
 
 // imagingError 把检测、处理的错误换成接口的错误：排不上、处理超时 503 busy（带 Retry-After）；要的内存超过整个预算 413；读图、

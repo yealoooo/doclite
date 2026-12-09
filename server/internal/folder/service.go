@@ -219,41 +219,15 @@ type CreateInput struct {
 
 // Create 新建子文件夹。检查顺序：上级文件夹不存在 404 → 项目授权 403 → 名称、备注 400 → 同名 409 / 编号用完 409 tree_full。
 func (s *Service) Create(ctx context.Context, userID uuid.UUID, in CreateInput) (*Item, bool, error) {
-	if in.IfExists != "" && in.IfExists != "return" {
-		return nil, false, httpx.Invalid(`if_exists 只能是 "return"`)
-	}
-	if in.ParentID == uuid.Nil {
-		return nil, false, httpx.Invalid("缺少 parent_id")
-	}
-	pid, err := s.ProjectOf(ctx, in.ParentID)
+	pid, remark, err := s.checkCreate(ctx, userID, in)
 	if err != nil {
 		return nil, false, err
-	}
-	if err := s.auth.CheckProjectAccess(ctx, userID, pid); err != nil {
-		return nil, false, err
-	}
-	if err := validFolderName(in.FolderName); err != nil {
-		return nil, false, err
-	}
-	remark, err := names.OptionalText(in.Remark, maxRemarkChars, "备注")
-	if err != nil {
-		return nil, false, httpx.Invalid("%s", err)
 	}
 	var out *Item
 	created := false
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockFileTree(ctx, tx, pid, false); err != nil {
-			return err
-		}
-		locked, err := lockFolders(ctx, tx, in.ParentID)
+		parent, err := lockCreateParent(ctx, tx, pid, in.ParentID)
 		if err != nil {
-			return err
-		}
-		parent := locked[in.ParentID]
-		if parent == nil || parent.Deleted || parent.ProjectID != pid {
-			return httpx.NotFound("上级文件夹")
-		}
-		if err := catalog.SealedCheck(ctx, tx, "在里面新建文件夹", parent.ID); err != nil {
 			return err
 		}
 		sib, err := siblingNamed(ctx, tx, parent.ID, in.FolderName, uuid.Nil)
@@ -267,31 +241,8 @@ func (s *Service) Create(ctx context.Context, userID uuid.UUID, in CreateInput) 
 			}
 			return nameConflict(in.FolderName)
 		}
-		ppath, n, err := allocateChild(ctx, tx, parent.ID)
+		f, err := insertChild(ctx, tx, userID, parent, in.FolderName, remark)
 		if err != nil {
-			return err
-		}
-		code, err := childPath(ppath, n)
-		if err != nil {
-			return err
-		}
-		f := &folderRow{ID: db.NewID(), ProjectID: pid, ParentID: &parent.ID, FolderName: in.FolderName, PathCode: code, Remark: remark}
-		if err := insertFolder(ctx, tx, f, n, userID); err != nil {
-			if db.UniqueViolation(err, "ux_folders_name") {
-				return nameConflict(in.FolderName)
-			}
-			return err
-		}
-		path, err := file.FolderPath(ctx, tx, f.ID)
-		if err != nil {
-			return err
-		}
-		after := map[string]any{"folder_name": f.FolderName, "folder_path": path, "parent_id": parent.ID, "path_code": code}
-		if remark != nil {
-			after["remark"] = *remark
-		}
-		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &pid, OperatorID: audit.Operator(userID),
-			TargetType: audit.TargetFolder, TargetID: f.ID, Action: "create", Detail: map[string]any{"after": after}}); err != nil {
 			return err
 		}
 		if out, err = readItem(ctx, tx, f.ID); err != nil {
@@ -305,6 +256,83 @@ func (s *Service) Create(ctx context.Context, userID uuid.UUID, in CreateInput) 
 		return nil, false, err
 	}
 	return out, created, nil
+}
+
+// checkCreate 按 Create 的顺序检查输入和授权，返回项目和整理过的备注。
+func (s *Service) checkCreate(ctx context.Context, userID uuid.UUID, in CreateInput) (uuid.UUID, *string, error) {
+	if in.IfExists != "" && in.IfExists != "return" {
+		return uuid.Nil, nil, httpx.Invalid(`if_exists 只能是 "return"`)
+	}
+	if in.ParentID == uuid.Nil {
+		return uuid.Nil, nil, httpx.Invalid("缺少 parent_id")
+	}
+	pid, err := s.ProjectOf(ctx, in.ParentID)
+	if err != nil {
+		return uuid.Nil, nil, err
+	}
+	if err := s.auth.CheckProjectAccess(ctx, userID, pid); err != nil {
+		return uuid.Nil, nil, err
+	}
+	if err := validFolderName(in.FolderName); err != nil {
+		return uuid.Nil, nil, err
+	}
+	remark, err := names.OptionalText(in.Remark, maxRemarkChars, "备注")
+	if err != nil {
+		return uuid.Nil, nil, httpx.Invalid("%s", err)
+	}
+	return pid, remark, nil
+}
+
+// lockCreateParent 拿文件树共享锁、锁住上级文件夹（不在这个项目或已删除 404）并做封存检查。
+func lockCreateParent(ctx context.Context, tx pgx.Tx, pid, parentID uuid.UUID) (*folderRow, error) {
+	if err := project.LockFileTree(ctx, tx, pid, false); err != nil {
+		return nil, err
+	}
+	locked, err := lockFolders(ctx, tx, parentID)
+	if err != nil {
+		return nil, err
+	}
+	parent := locked[parentID]
+	if parent == nil || parent.Deleted || parent.ProjectID != pid {
+		return nil, httpx.NotFound("上级文件夹")
+	}
+	if err := catalog.SealedCheck(ctx, tx, "在里面新建文件夹", parent.ID); err != nil {
+		return nil, err
+	}
+	return parent, nil
+}
+
+// insertChild 在 parent 下分配编号、插入新文件夹（撞名 409）并写审计。
+func insertChild(ctx context.Context, tx pgx.Tx, userID uuid.UUID, parent *folderRow, name string, remark *string) (*folderRow, error) {
+	pid := parent.ProjectID
+	ppath, n, err := allocateChild(ctx, tx, parent.ID)
+	if err != nil {
+		return nil, err
+	}
+	code, err := childPath(ppath, n)
+	if err != nil {
+		return nil, err
+	}
+	f := &folderRow{ID: db.NewID(), ProjectID: pid, ParentID: &parent.ID, FolderName: name, PathCode: code, Remark: remark}
+	if err := insertFolder(ctx, tx, f, n, userID); err != nil {
+		if db.UniqueViolation(err, "ux_folders_name") {
+			return nil, nameConflict(name)
+		}
+		return nil, err
+	}
+	path, err := file.FolderPath(ctx, tx, f.ID)
+	if err != nil {
+		return nil, err
+	}
+	after := map[string]any{"folder_name": f.FolderName, "folder_path": path, "parent_id": parent.ID, "path_code": code}
+	if remark != nil {
+		after["remark"] = *remark
+	}
+	if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &pid, OperatorID: audit.Operator(userID),
+		TargetType: audit.TargetFolder, TargetID: f.ID, Action: "create", Detail: map[string]any{"after": after}}); err != nil {
+		return nil, err
+	}
+	return f, nil
 }
 
 // UpdateInput 是修改文件夹的输入；nil 表示不改。Remark 传空串表示清空；ParentID 是移动（等于现在的父文件夹时不移动）。

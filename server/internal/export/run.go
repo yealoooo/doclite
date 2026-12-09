@@ -22,6 +22,7 @@ import (
 	"doclite/server/internal/platform/jobs"
 	"doclite/server/internal/platform/s3"
 	"doclite/server/internal/project"
+	"doclite/server/internal/storage"
 )
 
 // 执行（requirements 5.11"执行"）：导出在后台执行器（internal/platform/jobs）里的 Handler。
@@ -152,22 +153,53 @@ func (s *Service) run(ctx context.Context, job *jobs.Job, run *jobs.Run) error {
 		return err
 	}
 
-	target, err := s.storage.DefaultTarget(ctx)
+	target, key, err := s.prepareOutput(ctx, job, t)
 	if err != nil {
-		if he, ok := httpx.AsError(err); ok {
-			return errors.New("没法写导出物：" + he.Message)
-		}
-		return retryDB(ctx, "读默认存储", err)
+		return err
 	}
-	code, err := file.ProjectCode(ctx, s.pool, t.ProjectID)
+	size, err := s.generateUpload(ctx, run, bjob, target, key)
 	if err != nil {
-		return retryDB(ctx, "读项目编码", err)
-	}
-	key := fmt.Sprintf("%sexports/%s/%s/export-%d.zip", target.PathPrefix, code, taskID, job.Attempt)
-	if err := s.recordOutput(ctx, job, taskID, target.ProfileID, key); err != nil {
 		return err
 	}
 
+	// 传完了：记录完成不受退出、取消信号影响（任务被取消由事务里的状态判断）。
+	cctx := context.WithoutCancel(ctx)
+	err = s.complete(cctx, job, t, pl, bjob, size)
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, jobs.ErrCanceled) || errors.Is(err, jobs.ErrLost) {
+		if derr := target.Client.Delete(cctx, key); derr != nil {
+			s.log.Warn("导出：任务已取消，删掉刚传完的导出物失败（交给到期清理）", "task_id", taskID, "key", key, "error", derr)
+		}
+		return err
+	}
+	// 写库失败：导出物留着（任务上记着这个 key），下一次执行开始时删掉。
+	return jobs.Retry(fmt.Errorf("记录导出完成失败：%w", err))
+}
+
+// prepareOutput 定导出物写到哪（默认存储、按项目编码和第几次执行生成 key），先记在任务上。
+func (s *Service) prepareOutput(ctx context.Context, job *jobs.Job, t *taskRow) (*storage.Target, string, error) {
+	target, err := s.storage.DefaultTarget(ctx)
+	if err != nil {
+		if he, ok := httpx.AsError(err); ok {
+			return nil, "", errors.New("没法写导出物：" + he.Message)
+		}
+		return nil, "", retryDB(ctx, "读默认存储", err)
+	}
+	code, err := file.ProjectCode(ctx, s.pool, t.ProjectID)
+	if err != nil {
+		return nil, "", retryDB(ctx, "读项目编码", err)
+	}
+	key := fmt.Sprintf("%sexports/%s/%s/export-%d.zip", target.PathPrefix, code, t.ID, job.Attempt)
+	if err := s.recordOutput(ctx, job, t.ID, target.ProfileID, key); err != nil {
+		return nil, "", err
+	}
+	return target, key, nil
+}
+
+// generateUpload 边生成边分片上传导出物，返回大小。没传完（出错、取消、panic）就中止上传，不留对象和没完成的分片。
+func (s *Service) generateUpload(ctx context.Context, run *jobs.Run, bjob *bundle.Job, target *storage.Target, key string) (int64, error) {
 	var total int64
 	for _, it := range bjob.Items {
 		for _, p := range it.Pages {
@@ -188,37 +220,23 @@ func (s *Service) run(ctx context.Context, job *jobs.Job, run *jobs.Run) error {
 		}
 	}()
 	opts := bundle.Options{TmpDir: s.tmpDir, Now: s.now().In(exportZone)}
-	_, err = bundle.Generate(ctx, bjob, src, up, opts, func(p bundle.Progress) { run.Progress(p.PagesDone) })
+	_, err := bundle.Generate(ctx, bjob, src, up, opts, func(p bundle.Progress) { run.Progress(p.PagesDone) })
 	if err != nil {
 		_ = up.Abort()
 		if ctx.Err() != nil {
-			return context.Cause(ctx)
+			return 0, context.Cause(ctx)
 		}
-		return s.generateFailed(ctx, bjob, src, opts, err)
+		return 0, s.generateFailed(ctx, bjob, src, opts, err)
 	}
 	size, err := up.Complete()
 	completed = err == nil
 	if err != nil {
 		if ctx.Err() != nil {
-			return context.Cause(ctx)
+			return 0, context.Cause(ctx)
 		}
-		return jobs.Retry(fmt.Errorf("上传导出物失败：%w", err))
+		return 0, jobs.Retry(fmt.Errorf("上传导出物失败：%w", err))
 	}
-
-	// 传完了：记录完成不受退出、取消信号影响（任务被取消由事务里的状态判断）。
-	cctx := context.WithoutCancel(ctx)
-	err = s.complete(cctx, job, t, pl, bjob, size)
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, jobs.ErrCanceled) || errors.Is(err, jobs.ErrLost) {
-		if derr := target.Client.Delete(cctx, key); derr != nil {
-			s.log.Warn("导出：任务已取消，删掉刚传完的导出物失败（交给到期清理）", "task_id", taskID, "key", key, "error", derr)
-		}
-		return err
-	}
-	// 写库失败：导出物留着（任务上记着这个 key），下一次执行开始时删掉。
-	return jobs.Retry(fmt.Errorf("记录导出完成失败：%w", err))
+	return size, nil
 }
 
 // retryDB 把读写库的错误标成可以重试（ctx 已经取消时返回取消的原因）。

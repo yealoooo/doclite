@@ -16,7 +16,7 @@ import (
 	"doclite/imaging/imageops"
 	"doclite/server/internal/file"
 	"doclite/server/internal/folder"
-	"doclite/server/internal/imaging"
+	"doclite/server/internal/imageapi"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
 	"doclite/server/internal/platform/jobs"
@@ -67,7 +67,7 @@ func (r *runner) Run(ctx context.Context, job *jobs.Job, _ *jobs.Run) error {
 	var cur imageedit.Settings
 	// deliver 里只把结果留下来、生成的图写进临时文件（还占着图像接口的名额和内存预约），存版本在 Process 返回、名额还掉之后。
 	var out *result
-	err = a.imaging.Process(ctx, path, cur, ops, imaging.ProcessOptions{Wait: true, Cover: true},
+	err = a.imageAPI.Process(ctx, path, cur, ops, imageapi.ProcessOptions{Wait: true, Cover: true},
 		func(p *imageops.Processed) error {
 			_ = os.Remove(path) // 原图用完了
 			res, err := a.keep(st, ops, cur, p)
@@ -135,11 +135,11 @@ func (a *Auto) fetch(ctx context.Context, st *runState) (string, error) {
 // processError 把图像接口的错误换成任务的结果：超时重试（多半是服务器忙，仍受 max_attempts 限制）；ctx 结束（退出）原样（执行器
 // 放回队列）；其余（图解不了、太大、参数不对）不再重试，原因写进处理记录。名额、预约是等着占的，不会忙。
 func processError(err error) error {
-	var tl *imaging.TooLargeError
+	var tl *imageapi.TooLargeError
 	var ee *imageedit.Error
 	var oe *imageops.Error
 	switch {
-	case errors.Is(err, imaging.ErrTimeout):
+	case errors.Is(err, imageapi.ErrTimeout):
 		return jobs.Retry(errors.New("处理超时（超过时限没做完），服务器可能正忙"))
 	case errors.As(err, &tl):
 		return errors.New(tl.Error())
