@@ -872,7 +872,7 @@
 
 - **结果**（2026-11-16，81a119f）：只改 `web/src`、`m1-shell.mjs`、验收清单的文字。变量在 `web/src/style.css`：文字 `#1d1d1f` / `#6e6e73` / 新增 `faint #aeaeb2`；底 `muted #f5f5f7`、新增 `fill`、`fill-strong`（按钮、输入框、悬停、选中）；`primary = info = ring = folder = #007aff`；红 `#ff3b30`；绿 `ok` 只剩小圆点；橙 `warn #c96a00`（`modifying` 同色）；`sealed`、`edited` 映射成灰；正文 13px。
   - 公用控件（M17-3/4/5 直接用）：Button（28px、无边框；`default` 蓝、`outline`/`secondary` 浅灰、`ghost` + icon 是图标按钮、`destructive` 灰底红字；`success`、`modify` 别再用）；Input 等浅灰底无边框；**Dialog 现在就是从工具栏落下的面板**（各处不用改）；确认框仍居中；Popover / ContextMenu 半透明白；Table 行 42px；`PageHeader` 52px、新增 `center` 插槽；分段控件 `components/ui/segmented` 或容器加 `ui-seg`；StatusBadge 是纯文字加圆点；只定义还没用的类 `.ui-row`、`.ui-inspector`、`.ui-kv`、`.ui-bar`。树的选中行是蓝底白字（往 suffix 插槽放带底色的东西要注意）。
-  - 外壳：侧栏 196px（收起 56px），分组在 `lib/menu-icons.ts` 的 `groupMenus()`，菜单显示名走 `menuName()`（`dashboard` 显示"工作台"、`review` 显示"审核"；**库里的 menu_name 没改**，审计日志等直接读库的地方还是旧名）；项目切换器和用户在底部。计数 `composables/useNavCounts.ts`：审核取 `me/reviews?limit=1` 的 `counts.open`，审核分配取 review-summary 的 `counts.unassigned`；不另开实时连接，旁听当前页那条（`onProjectEvent`），1 秒去抖、最多 10 秒一次；是 0、失败、没菜单时不显示。
+  - 外壳：侧栏 196px（收起 56px），分组在 `lib/menu-icons.ts` 的 `groupMenus()`，菜单显示名走 `menuName()`（`dashboard` 显示"工作台"、`review` 显示"审核"；**库里的 menu_name 没改**，审计日志等直接读库的地方还是旧名）；项目切换器和用户在底部。计数 `layouts/useNavCounts.ts`（M25-4 从 composables 挪过来）：审核取 `me/reviews?limit=1` 的 `counts.open`，审核分配取 review-summary 的 `counts.unassigned`；不另开实时连接，旁听当前页那条（`onProjectEvent`），1 秒去抖、最多 10 秒一次；是 0、失败、没菜单时不显示。
   - build、vue-tsc 过；截图 m0 13/13、m1-shell 14/14、m1-organize 9/9、m2-review 14/14（not-assignee 用 vite preview）、m2-assign 6/6、m3-dashboard 5/5、m9-catalog 13/13、m12-image-edit 12/12、m12-image-batch 12/12、m1-scan 8/8。m2-assign、m3-dashboard、m9-catalog 跑完后又改过几处纯 class，没重跑；其余脚本没跑。每页截图总控看过文件目录、审核、归档面板三张，观感对齐 Mockup。
   - 遗留：各页布局没动（M17-3/4/5）；错误、警告的整条提示还是浅红、浅橙底；缩略图角标留了白色半透明底；验收清单是批量替换的文字，M17-6 要逐条核。
 
@@ -1632,3 +1632,34 @@
 - **client**：10 个长函数拆开（锁、defer、取消的顺序照旧，`-race` 过）。
 - **imaging**：23 个长函数或多参数函数按阶段拆开；逐字节核对 1955 行结果和改之前完全一样。
 - 现在三个 Go 模块里没有 80 行以上或 8 个以上参数的函数。全部检查、冒烟 5 个都过。
+
+## M25 整体审查：臃肿的代码和测试、命名；迁移合并（用户 2026-12-10："整体review下……sql脚本也合并下"）
+
+不改接口、桥、界面行为；imaging 输出逐字节不变。上一轮（M24、docs/review-2026-12-09.md）做过的不重复。
+
+### [x] M25-0 迁移 0001–0011 合成一个 0001_init.sql（2026-12-10，5870197）
+- 首次发布前合并：526 行、28 张表。新旧两条路在 test-pg 上建库，pg_dump 的结构、菜单、角色、授权、预置流程逐行一样；
+  doclite_dev 的结构也一样，它的 schema_migrations 由 11 行改记成一行 `0001_init`（旧的 11 行备份在 scratchpad m25-0）。
+- 顺带更新过时的字段注释（封面是客户端生成的 JPEG、edit_ops 的格式、job_type）；TestMigrations、CLAUDE.md、requirements 3.1/3.2 跟着改。
+- 以后改表新增 0002_…；9080 要用新代码启动（旧的可执行文件会报校验和不一致）。
+
+### [x] M25-1 server（2026-12-10，b18d02b）
+- 删没人用的定义、字段和对应的 SQL 列；合并重复的辅助（`names.Truncate`、`httpx.InvalidField`、`auth.ByPath` 替换 11 个 handler 方法、`jobs.LockOwned`、
+  `s3.CacheControl`、`tz.UTC8`、catalog / folder / review 的取行加锁小函数）；storage/service.go 拆出 validate.go、initial.go；约 120 个包内名字改小写。
+- 测试：纯校验挪到单元测试（单元测试 85 → 100 个左右），能用接口读的不直接查表，助手去重。
+- 独立审查：生产代码的锁、事务、SQL、JSON、文案没变；指出测试删多了（建文件夹的 403、各批量接口的上限、几处校验、audit_mark），已补回。
+- 遗留：3 个不在 requirements 点名场景里的并发测试（串行重扫、存储迁移复制竞争、导出 settle 失败）留着；33 处手写扫描循环没换 CollectRows。
+
+### [x] M25-2 imaging（2026-12-10，e63ecab）
+- 合并重复算法（纠斜和转正的投影找峰、弯曲矫正权重、找纸面亮度、内存预算的占用）、TIFF 常量只留 tifftag；`imageedit.WithHoles`；删 `imageops.Job.Info`。
+- 测试 171 → 169 个，大图夹具缩小，CPU 时间约 25 s → 17 s；逐字节核对 1955 行和改之前一样。
+
+### [x] M25-3 client（2026-12-10，3aa65fc）
+- 修不稳定的测试 TestBatchRunAndUndo（单核 8 次挂 7 次 → 8/8）；合并 multipart 请求体、imagecache 的错误和来源、检测缓存的键、选图对话框；50 多个包内名字改小写；upload.Queue 接收者统一。
+- 遗留（要用户定）：单页预览和版本对比取快照经批量执行器，批次目录建不了时这两处也报"批量修图不可用"。
+
+### [x] M25-4 web（2026-12-10，713116d）
+- 合并"按文件去抖加载"（useFileLoad，3 处）和确认框（useConfirmDialog，5 处）；53 个只在本文件用的导出去掉导出、没传过的 prop、没用的样式；
+  单处用的 composable 挪到页面旁；约 90 处历史里程碑编号去掉；单元测试默认在 node 里跑（952 → 956 个，约 6 s → 2 s）。
+- 合并后：全部检查、冒烟 5 个都过；web 已打包、客户端已重编。
+
