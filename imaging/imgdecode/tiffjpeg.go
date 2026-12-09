@@ -55,41 +55,72 @@ type jpegLayout struct {
 }
 
 func (d *ifd) jpegLayout(comp int) (*jpegLayout, error) {
-	var err error
-	get := func(tag uint16, def uint32) int {
-		if err != nil {
-			return 0
-		}
-		var v uint32
-		v, err = d.uint(tag, def)
-		return int(min(v, 1<<30))
-	}
+	g := &stickyTags{d: d}
 	l := &jpegLayout{size: d.size}
-	l.width, l.height = get(tifftag.ImageWidth, 0), get(tifftag.ImageLength, 0)
-	spp := get(tifftag.SamplesPerPixel, 1)
+	l.width, l.height = g.get(tifftag.ImageWidth, 0), g.get(tifftag.ImageLength, 0)
+	spp := g.get(tifftag.SamplesPerPixel, 1)
 	defPhoto := uint32(1)
 	if spp >= 3 {
 		defPhoto = 2
 	}
-	l.photometric = get(tifftag.Photometric, defPhoto)
-	planar := get(tifftag.PlanarConfig, 1)
-	inkSet := get(tifftag.InkSet, 1)
-	if err != nil {
-		return nil, err
+	l.photometric = g.get(tifftag.Photometric, defPhoto)
+	planar := g.get(tifftag.PlanarConfig, 1)
+	inkSet := g.get(tifftag.InkSet, 1)
+	if g.err != nil {
+		return nil, g.err
 	}
 	if l.width == 0 || l.height == 0 {
 		return nil, corruptf("TIFF 的宽高是 0")
 	}
-	bits, ok, err := d.uints(tifftag.BitsPerSample, 64)
+	if err := l.colorModel(d, comp, spp, planar, inkSet); err != nil {
+		return nil, err
+	}
+	if comp == tifftag.CompressionOJPEG {
+		if err := l.oldBlock(d); err != nil {
+			return nil, err
+		}
+		return l, nil
+	}
+	offTag, cntTag, err := l.blockGrid(g)
 	if err != nil {
 		return nil, err
+	}
+	if err := l.blockTable(d, offTag, cntTag); err != nil {
+		return nil, err
+	}
+	if err := l.jpegTables(d); err != nil {
+		return nil, err
+	}
+	return l, nil
+}
+
+// stickyTags 按顺序读整数标签（最大 1<<30）：出过错之后都返回 0，错误留在 err。
+type stickyTags struct {
+	d   *ifd
+	err error
+}
+
+func (g *stickyTags) get(tag uint16, def uint32) int {
+	if g.err != nil {
+		return 0
+	}
+	var v uint32
+	v, g.err = g.d.uint(tag, def)
+	return int(min(v, 1<<30))
+}
+
+// colorModel 看每个样本的位数和颜色，填 colors、planes。
+func (l *jpegLayout) colorModel(d *ifd, comp, spp, planar, inkSet int) error {
+	bits, ok, err := d.uints(tifftag.BitsPerSample, 64)
+	if err != nil {
+		return err
 	}
 	if !ok {
 		bits = []uint32{1}
 	}
 	for _, b := range bits {
 		if b != 8 {
-			return nil, unsupportedf("不支持每个样本 %d 位的 JPEG 压缩 TIFF", b)
+			return unsupportedf("不支持每个样本 %d 位的 JPEG 压缩 TIFF", b)
 		}
 	}
 	switch l.photometric {
@@ -99,93 +130,107 @@ func (d *ifd) jpegLayout(comp int) (*jpegLayout, error) {
 		l.colors = 3
 	case 5:
 		if inkSet != 1 {
-			return nil, unsupportedf("不支持 CMYK 以外的分色 JPEG 压缩 TIFF")
+			return unsupportedf("不支持 CMYK 以外的分色 JPEG 压缩 TIFF")
 		}
 		l.colors = 4
 	case 3:
-		return nil, unsupportedf("不支持 JPEG 压缩的调色板 TIFF")
+		return unsupportedf("不支持 JPEG 压缩的调色板 TIFF")
 	default:
-		return nil, unsupportedf("不支持这种颜色的 JPEG 压缩 TIFF（Photometric=%d）", l.photometric)
+		return unsupportedf("不支持这种颜色的 JPEG 压缩 TIFF（Photometric=%d）", l.photometric)
 	}
 	if spp != l.colors {
-		return nil, unsupportedf("不支持带透明度或额外通道的 JPEG 压缩 TIFF（每像素 %d 个样本）", spp)
+		return unsupportedf("不支持带透明度或额外通道的 JPEG 压缩 TIFF（每像素 %d 个样本）", spp)
 	}
 	l.planes = 1
 	if planar == 2 && l.colors > 1 {
 		if l.photometric == 6 || comp == tifftag.CompressionOJPEG {
-			return nil, unsupportedf("不支持分平面存的 YCbCr 或旧式 JPEG 压缩 TIFF")
+			return unsupportedf("不支持分平面存的 YCbCr 或旧式 JPEG 压缩 TIFF")
 		}
 		l.planes = l.colors
 	}
+	return nil
+}
 
-	if comp == tifftag.CompressionOJPEG {
-		off, err1 := d.uint(tifftag.JPEGIF, 0)
-		n, err2 := d.uint(tifftag.JPEGIFLength, 0)
-		if err1 != nil || err2 != nil || off == 0 || n < 4 || int64(off)+int64(n) > d.size {
-			return nil, unsupportedf("不支持这种旧式 JPEG 压缩的 TIFF（没有指向完整 JPEG 的 JPEGInterchangeFormat）")
-		}
-		l.old = true
-		l.blockW, l.blockH, l.across, l.down = l.width, l.height, 1, 1
-		l.offsets, l.counts = []uint32{off}, []uint32{n}
-		return l, nil
+// oldBlock 是旧式 JPEG 压缩的唯一一块：JPEGInterchangeFormat 指向的那段 JPEG，算整张。
+func (l *jpegLayout) oldBlock(d *ifd) error {
+	off, err1 := d.uint(tifftag.JPEGIF, 0)
+	n, err2 := d.uint(tifftag.JPEGIFLength, 0)
+	if err1 != nil || err2 != nil || off == 0 || n < 4 || int64(off)+int64(n) > d.size {
+		return unsupportedf("不支持这种旧式 JPEG 压缩的 TIFF（没有指向完整 JPEG 的 JPEGInterchangeFormat）")
 	}
+	l.old = true
+	l.blockW, l.blockH, l.across, l.down = l.width, l.height, 1, 1
+	l.offsets, l.counts = []uint32{off}, []uint32{n}
+	return nil
+}
 
-	offTag, cntTag := uint16(tifftag.StripOffsets), uint16(tifftag.StripByteCounts)
-	if _, tiled := d.entries[tifftag.TileWidth]; tiled {
+// blockGrid 读条带或分块的尺寸，算出块数；返回位置、长度表的标签。
+func (l *jpegLayout) blockGrid(g *stickyTags) (offTag, cntTag uint16, err error) {
+	offTag, cntTag = uint16(tifftag.StripOffsets), uint16(tifftag.StripByteCounts)
+	if _, tiled := g.d.entries[tifftag.TileWidth]; tiled {
 		l.tiled = true
-		l.blockW, l.blockH = get(tifftag.TileWidth, 0), get(tifftag.TileLength, 0)
+		l.blockW, l.blockH = g.get(tifftag.TileWidth, 0), g.get(tifftag.TileLength, 0)
 		offTag, cntTag = tifftag.TileOffsets, tifftag.TileByteCounts
 	} else {
 		l.blockW = l.width
-		l.blockH = get(tifftag.RowsPerStrip, uint32(l.height))
+		l.blockH = g.get(tifftag.RowsPerStrip, uint32(l.height))
 		if l.blockH > l.height {
 			l.blockH = l.height
 		}
 	}
-	if err != nil {
-		return nil, err
+	if g.err != nil {
+		return 0, 0, g.err
 	}
 	if l.blockW == 0 || l.blockH == 0 {
-		return nil, corruptf("TIFF 的条带或分块尺寸是 0")
+		return 0, 0, corruptf("TIFF 的条带或分块尺寸是 0")
 	}
 	l.across = (l.width + l.blockW - 1) / l.blockW
 	l.down = (l.height + l.blockH - 1) / l.blockH
+	return offTag, cntTag, nil
+}
+
+// blockTable 读各块的位置和长度（取前 across×down×planes 项）。
+func (l *jpegLayout) blockTable(d *ifd, offTag, cntTag uint16) error {
 	n := int64(l.across) * int64(l.down) * int64(l.planes)
 	if n > maxBlocks {
-		return nil, unsupportedf("TIFF 的条带或分块太多（%d 个）", n)
+		return unsupportedf("TIFF 的条带或分块太多（%d 个）", n)
 	}
 	offsets, ok, err := d.uints(offTag, maxBlocks)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !ok || int64(len(offsets)) < n {
-		return nil, corruptf("TIFF 的条带表不完整（应有 %d 项）", n)
+		return corruptf("TIFF 的条带表不完整（应有 %d 项）", n)
 	}
 	counts, ok, err := d.uints(cntTag, maxBlocks)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if !ok && n == 1 && int64(offsets[0]) < d.size {
 		// 只有一个条带又没写长度：到文件末尾。
 		counts, ok = []uint32{uint32(min(d.size-int64(offsets[0]), 1<<32-1))}, true
 	}
 	if !ok || int64(len(counts)) < n {
-		return nil, corruptf("TIFF 的条带长度表不完整（应有 %d 项）", n)
+		return corruptf("TIFF 的条带长度表不完整（应有 %d 项）", n)
 	}
 	l.offsets, l.counts = offsets[:n], counts[:n]
+	return nil
+}
 
+// jpegTables 读 JPEGTables，去掉 SOI、EOI 留主体。
+func (l *jpegLayout) jpegTables(d *ifd) error {
 	tables, err := d.bytes(tifftag.JPEGTables, maxTables, false)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if tables != nil {
 		body, ok := bytes.CutPrefix(tables, soi)
 		if !ok {
-			return nil, corruptf("TIFF 的 JPEGTables 开头不是 SOI")
+			return corruptf("TIFF 的 JPEGTables 开头不是 SOI")
 		}
 		l.tables = bytes.TrimSuffix(body, eoi)
 	}
-	return l, nil
+	return nil
 }
 
 func (l *jpegLayout) blockName(i int) string {
@@ -226,7 +271,7 @@ func (l *jpegLayout) decode(ctx context.Context, ra io.ReaderAt) (image.Image, e
 		if dst == nil {
 			dst = l.newTarget()
 		}
-		if !l.paste(dst, img, x0, y0, w, h, plane, inverted) {
+		if !l.paste(dst, img, blockSpot{x0, y0, w, h, plane, inverted}) {
 			return nil, corruptf("%s解出来是 %T，和 TIFF 写的颜色（Photometric=%d、%d 个样本、%d 个平面）对不上",
 				l.blockName(i), img, l.photometric, l.colors, l.planes)
 		}
@@ -372,34 +417,19 @@ func (l *jpegLayout) newTarget() image.Image {
 	return image.NewRGBA(r)
 }
 
-// paste 把解出的块的左上 w×h 贴到 (x0, y0)。块的类型和 TIFF 写的颜色对不上时返回 false。
-func (l *jpegLayout) paste(dst, src image.Image, x0, y0, w, h, plane int, inverted bool) bool {
+// blockSpot 是一块贴进整张图的位置：块的左上 w×h 贴到 (x0, y0)，分平面时填第 plane 个通道；inverted 见 stream。
+type blockSpot struct {
+	x0, y0, w, h, plane int
+	inverted            bool
+}
+
+// paste 把解出的块贴到 at。块的类型和 TIFF 写的颜色对不上时返回 false。
+func (l *jpegLayout) paste(dst, src image.Image, at blockSpot) bool {
 	if l.planes > 1 {
-		// 分平面：单分量的块填进第 plane 个通道（RGBA 的 alpha 在填第一个平面时写 255）。
 		g, ok := src.(*image.Gray)
-		if !ok {
-			return false
-		}
-		var pix []byte
-		var stride int
-		switch d := dst.(type) {
-		case *image.RGBA:
-			pix, stride = d.Pix, d.Stride
-		case *image.CMYK:
-			pix, stride = d.Pix, d.Stride
-		}
-		alpha := l.colors == 3 && plane == 0
-		for y := 0; y < h; y++ {
-			o := (y0+y)*stride + x0*4
-			for x, v := range g.Pix[y*g.Stride : y*g.Stride+w] {
-				pix[o+x*4+plane] = v
-				if alpha {
-					pix[o+x*4+3] = 255
-				}
-			}
-		}
-		return true
+		return ok && l.pastePlane(dst, g, at)
 	}
+	x0, y0, w, h := at.x0, at.y0, at.w, at.h
 	switch d := dst.(type) {
 	case *image.Gray:
 		g, ok := src.(*image.Gray)
@@ -421,32 +451,62 @@ func (l *jpegLayout) paste(dst, src image.Image, x0, y0, w, h, plane int, invert
 		for y := 0; y < h; y++ {
 			row := d.Pix[(y0+y)*d.Stride+x0*4:][:w*4]
 			copy(row, s.Pix[y*s.Stride:])
-			if inverted {
+			if at.inverted {
 				invert(row)
 			}
 		}
 	case *image.RGBA:
-		ycc := l.photometric == 6
-		switch s := src.(type) {
-		case *image.YCbCr:
-			for y := 0; y < h; y++ {
-				o := (y0+y)*d.Stride + x0*4
-				for x := 0; x < w; x++ {
-					ci := s.COffset(x, y)
-					putRGB(d.Pix[o+x*4:], s.Y[s.YOffset(x, y)], s.Cb[ci], s.Cr[ci], ycc)
-				}
+		return l.pasteRGB(d, src, at)
+	}
+	return true
+}
+
+// pastePlane 是分平面的：单分量的块填进第 plane 个通道（RGBA 的 alpha 在填第一个平面时写 255）。
+func (l *jpegLayout) pastePlane(dst image.Image, g *image.Gray, at blockSpot) bool {
+	var pix []byte
+	var stride int
+	switch d := dst.(type) {
+	case *image.RGBA:
+		pix, stride = d.Pix, d.Stride
+	case *image.CMYK:
+		pix, stride = d.Pix, d.Stride
+	}
+	alpha := l.colors == 3 && at.plane == 0
+	for y := 0; y < at.h; y++ {
+		o := (at.y0+y)*stride + at.x0*4
+		for x, v := range g.Pix[y*g.Stride : y*g.Stride+at.w] {
+			pix[o+x*4+at.plane] = v
+			if alpha {
+				pix[o+x*4+3] = 255
 			}
-		case *image.RGBA:
-			for y := 0; y < h; y++ {
-				o := (y0+y)*d.Stride + x0*4
-				so := y * s.Stride
-				for x := 0; x < w; x++ {
-					putRGB(d.Pix[o+x*4:], s.Pix[so+x*4], s.Pix[so+x*4+1], s.Pix[so+x*4+2], ycc)
-				}
-			}
-		default:
-			return false
 		}
+	}
+	return true
+}
+
+// pasteRGB 把 YCbCr 或 RGBA 的块按 TIFF 的颜色（YCbCr 或 RGB）写进 RGBA。
+func (l *jpegLayout) pasteRGB(d *image.RGBA, src image.Image, at blockSpot) bool {
+	x0, y0, w, h := at.x0, at.y0, at.w, at.h
+	ycc := l.photometric == 6
+	switch s := src.(type) {
+	case *image.YCbCr:
+		for y := 0; y < h; y++ {
+			o := (y0+y)*d.Stride + x0*4
+			for x := 0; x < w; x++ {
+				ci := s.COffset(x, y)
+				putRGB(d.Pix[o+x*4:], s.Y[s.YOffset(x, y)], s.Cb[ci], s.Cr[ci], ycc)
+			}
+		}
+	case *image.RGBA:
+		for y := 0; y < h; y++ {
+			o := (y0+y)*d.Stride + x0*4
+			so := y * s.Stride
+			for x := 0; x < w; x++ {
+				putRGB(d.Pix[o+x*4:], s.Pix[so+x*4], s.Pix[so+x*4+1], s.Pix[so+x*4+2], ycc)
+			}
+		}
+	default:
+		return false
 	}
 	return true
 }

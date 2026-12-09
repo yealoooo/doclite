@@ -277,7 +277,7 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, edits []
 		st.Photos = found.Photos.PlainBoxes() // 没有照片时是空的（不是 nil）
 	}
 	if !editSeals {
-		st = withSeals(cur, st, ops, results, seal, text, want.Seals, found.Seals)
+		st = withSeals(cur, st, ops, results, sealFinish{seal: seal, text: text, searched: want.Seals, found: found.Seals})
 		return applyEdits(st, edits, want.Seals, found.Seals)
 	}
 	// 有改章框的：先改完章框，印章增强再按最后的 seals 判——有框照常 applied（找章测不了但画了框的也是，不带原因），
@@ -303,21 +303,27 @@ func dropSeal(cur imageedit.Settings, st *imageedit.Settings, ops []Op, results 
 	}
 }
 
-// withSeals 按章框收尾印章增强、文字增强（BRIDGE.md"合成"）。seal、text 是记下了（applied）印章增强、文字增强；searched
-// 是这次找了章（记下了其中一个、参数里还没有 seals、原图是彩色），found 是找的结果：
+// sealFinish 是 [withLayout] 交给 [withSeals] 的：seal、text 是记下了（applied）印章增强、文字增强；searched 是这次找了章
+// （记下了其中一个、参数里还没有 seals、原图是彩色），found 是找的结果。
+type sealFinish struct {
+	seal, text, searched bool
+	found                imageedit.FindResult
+}
+
+// withSeals 按章框收尾印章增强、文字增强（BRIDGE.md"合成"；f 见 [sealFinish]）：
 //   - 没有版面检测器 → 不写 seals（印章增强按颜色）；
 //   - 测不了 → 印章增强记 unavailable（带原因）、不写进参数（seal 回到 cur 的），文字增强照常做、不写 seals；
 //   - 找到了框 → 写进 seals；
 //   - 测了、没有章 → 印章增强记 nothing、不写进参数；记下了文字增强时写 `seals: []`（红字当普通的字加深），否则不写。
 //
 // 参数里已经有 seals（cur 带来的）时不找；那是空的（测过、没有章）时印章增强同样记 nothing、不写进参数。
-func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, text, searched bool,
-	found imageedit.FindResult) imageedit.Settings {
+func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, f sealFinish) imageedit.Settings {
+	seal, text, found := f.seal, f.text, f.found
 	if !seal && !text {
 		return st
 	}
 	drop := func(res Result) { dropSeal(cur, &st, ops, results, res) }
-	if searched {
+	if f.searched {
 		switch found.Status {
 		case imageedit.FindUnavailable:
 			if seal {
@@ -342,48 +348,18 @@ func withSeals(cur, st imageedit.Settings, ops []Op, results []Result, seal, tex
 
 // geometry 做要看图、改几何的操作。st 是调用方自己的副本，可以改。
 func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.AutoDetector) (imageedit.Settings, Result, *Error) {
-	// turn：转 delta 度（框跟着转），原来的网格对不上了重测，网格变了原来自动的框重测。
-	turn := func(delta int) imageedit.Settings {
-		return imageedit.Resettle(st, imageedit.RotateSettings(st, delta, w, h), d)
-	}
-	// skew：纠斜角度写成 angle（auto 只用来显示），之后同 turn。
-	skew := func(angle float64, auto bool) imageedit.Settings {
-		next := st.Clone()
-		next.Deskew = nil
-		if angle != 0 {
-			next.Deskew = &imageedit.Deskew{Angle: angle, Auto: auto}
-		}
-		return imageedit.Resettle(st, next, d)
-	}
+	g := geoStep{st: st, w: w, h: h, d: d}
 	switch op.Type {
 	case TypeRotate:
-		return turn(*op.By), applied(), nil
+		return g.turn(*op.By), applied(), nil
 	case TypeOrient:
-		r, ok := d.DetectOrient()
-		switch {
-		case !ok:
-			return st, nothing(), nil
-		case r == st.Rotate:
-			return st, valued(StatusNothing, float64(r)), nil
-		}
-		return turn(r - st.Rotate), valued(StatusApplied, float64(r)), nil
+		return g.orient()
 	case TypeDeskew:
-		a, ok := d.DetectDeskew(st.Rotate)
-		switch {
-		case !ok:
-			return st, nothing(), nil
-		case math.Abs(a) < imageedit.DeskewMin:
-			// 已经是正的（|角度| < DeskewMin）：写成不纠斜；原来就没有纠斜的是 nothing。
-			if st.Deskew == nil {
-				return st, valued(StatusNothing, a), nil
-			}
-			return skew(0, false), valued(StatusApplied, a), nil
-		}
-		return skew(a, true), valued(StatusApplied, a), nil
+		return g.deskew()
 	case TypeDeskewBy:
 		a := st.Deskew.Degrees() + *op.Angle
 		a = math.Round(max(-imageedit.MaxDeskew, min(imageedit.MaxDeskew, a))*10) / 10
-		return skew(a, false), applied(), nil
+		return g.skew(a, false), applied(), nil
 	case TypeDewarp:
 		next := st.Clone()
 		next.Dewarp = d.DetectDewarp(st.Rotate, st.Deskew.Degrees())
@@ -393,65 +369,133 @@ func geometry(st imageedit.Settings, op Op, w, h int, d imageedit.AutoDetector) 
 		}
 		return imageedit.Resettle(st, next, d), res, nil
 	case TypeCropAuto, TypeCrop:
-		var box raster.Box
-		auto := op.Type == TypeCropAuto
-		if auto {
-			found := d.DetectCrop(st.Rotate, st.Deskew.Degrees(), st.Dewarp)
-			if found == nil {
-				return st, nothing(), nil
-			}
-			box = raster.Box{X: found.X, Y: found.Y, W: found.W, H: found.H}
-		} else {
-			var ok bool
-			if box, ok = toSettings(raster.Box{X: *op.X, Y: *op.Y, W: *op.W, H: *op.H}, view(st, w, h)); !ok {
-				return st, Result{}, invalid("裁剪框超出了现在的图")
-			}
-		}
-		if c := st.Crop; c != nil {
-			var ok bool
-			if box, ok = intersect(box, raster.Box{X: c.X, Y: c.Y, W: c.W, H: c.H}); !ok {
-				if op.Type == TypeCropAuto { // 自动的不让整页失败：当作没测出，裁剪不变
-					return st, nothing(), nil
-				}
-				return st, Result{}, invalid("裁剪框和原来的裁剪框没有重叠的部分")
-			}
-			auto = auto && c.Auto
-		}
-		st.Crop = &imageedit.Crop{X: box.X, Y: box.Y, W: box.W, H: box.H, Mode: op.Mode, Auto: auto}
-		return st, applied(), nil
+		return g.crop(op)
 	case TypeErase:
-		v := view(st, w, h)
-		for _, b := range op.Boxes {
-			sb, ok := toSettings(b, v)
-			if !ok {
-				return st, Result{}, invalid("擦除框超出了现在的图")
-			}
-			st.Erase = append(st.Erase, imageedit.EraseBox{X: sb.X, Y: sb.Y, W: sb.W, H: sb.H})
-		}
-		if len(st.Erase) > imageedit.MaxErase {
-			return st, Result{}, invalid("擦除框合起来最多 %d 个", imageedit.MaxErase)
-		}
-		return st, applied(), nil
+		return g.erase(op)
 	case TypeHoles:
-		found := d.DetectHoles(st.Rotate, st.Deskew.Degrees(), st.Dewarp)
-		if len(found) == 0 {
-			return st, nothing(), nil
-		}
-		var erase []imageedit.EraseBox
-		for _, e := range st.Erase {
-			if !e.Auto {
-				erase = append(erase, e)
-			}
-		}
-		for _, e := range found {
-			if len(erase) >= imageedit.MaxErase { // 合起来超过上限：多出的 auto 框不要（同 imageedit.Resettle）
-				break
-			}
-			e.Auto = true
-			erase = append(erase, e)
-		}
-		st.Erase = erase
-		return st, applied(), nil
+		return g.holes()
 	}
 	return st, Result{}, invalid("不认识的操作")
+}
+
+// geoStep 是 [geometry] 做一个操作时的输入：st 是调用方自己的副本（各方法在自己的副本上改、返回），w、h 是原图的宽高。
+type geoStep struct {
+	st   imageedit.Settings
+	w, h int
+	d    imageedit.AutoDetector
+}
+
+// turn 转 delta 度（框跟着转），原来的网格对不上了重测，网格变了原来自动的框重测。
+func (g geoStep) turn(delta int) imageedit.Settings {
+	return imageedit.Resettle(g.st, imageedit.RotateSettings(g.st, delta, g.w, g.h), g.d)
+}
+
+// skew 把纠斜角度写成 angle（auto 只用来显示），之后同 turn。
+func (g geoStep) skew(angle float64, auto bool) imageedit.Settings {
+	next := g.st.Clone()
+	next.Deskew = nil
+	if angle != 0 {
+		next.Deskew = &imageedit.Deskew{Angle: angle, Auto: auto}
+	}
+	return imageedit.Resettle(g.st, next, g.d)
+}
+
+// orient 自动转正：测出的方向和现在的一样是 nothing（带方向）。
+func (g geoStep) orient() (imageedit.Settings, Result, *Error) {
+	r, ok := g.d.DetectOrient()
+	switch {
+	case !ok:
+		return g.st, nothing(), nil
+	case r == g.st.Rotate:
+		return g.st, valued(StatusNothing, float64(r)), nil
+	}
+	return g.turn(r - g.st.Rotate), valued(StatusApplied, float64(r)), nil
+}
+
+// deskew 自动纠斜。
+func (g geoStep) deskew() (imageedit.Settings, Result, *Error) {
+	a, ok := g.d.DetectDeskew(g.st.Rotate)
+	switch {
+	case !ok:
+		return g.st, nothing(), nil
+	case math.Abs(a) < imageedit.DeskewMin:
+		// 已经是正的（|角度| < DeskewMin）：写成不纠斜；原来就没有纠斜的是 nothing。
+		if g.st.Deskew == nil {
+			return g.st, valued(StatusNothing, a), nil
+		}
+		return g.skew(0, false), valued(StatusApplied, a), nil
+	}
+	return g.skew(a, true), valued(StatusApplied, a), nil
+}
+
+// crop 自动裁剪、手画裁剪框：和原来的裁剪框取交集。
+func (g geoStep) crop(op Op) (imageedit.Settings, Result, *Error) {
+	st := g.st
+	var box raster.Box
+	auto := op.Type == TypeCropAuto
+	if auto {
+		found := g.d.DetectCrop(st.Rotate, st.Deskew.Degrees(), st.Dewarp)
+		if found == nil {
+			return st, nothing(), nil
+		}
+		box = raster.Box{X: found.X, Y: found.Y, W: found.W, H: found.H}
+	} else {
+		var ok bool
+		if box, ok = toSettings(raster.Box{X: *op.X, Y: *op.Y, W: *op.W, H: *op.H}, view(st, g.w, g.h)); !ok {
+			return st, Result{}, invalid("裁剪框超出了现在的图")
+		}
+	}
+	if c := st.Crop; c != nil {
+		var ok bool
+		if box, ok = intersect(box, raster.Box{X: c.X, Y: c.Y, W: c.W, H: c.H}); !ok {
+			if op.Type == TypeCropAuto { // 自动的不让整页失败：当作没测出，裁剪不变
+				return st, nothing(), nil
+			}
+			return st, Result{}, invalid("裁剪框和原来的裁剪框没有重叠的部分")
+		}
+		auto = auto && c.Auto
+	}
+	st.Crop = &imageedit.Crop{X: box.X, Y: box.Y, W: box.W, H: box.H, Mode: op.Mode, Auto: auto}
+	return st, applied(), nil
+}
+
+// erase 加手画的擦除框。
+func (g geoStep) erase(op Op) (imageedit.Settings, Result, *Error) {
+	st := g.st
+	v := view(st, g.w, g.h)
+	for _, b := range op.Boxes {
+		sb, ok := toSettings(b, v)
+		if !ok {
+			return st, Result{}, invalid("擦除框超出了现在的图")
+		}
+		st.Erase = append(st.Erase, imageedit.EraseBox{X: sb.X, Y: sb.Y, W: sb.W, H: sb.H})
+	}
+	if len(st.Erase) > imageedit.MaxErase {
+		return st, Result{}, invalid("擦除框合起来最多 %d 个", imageedit.MaxErase)
+	}
+	return st, applied(), nil
+}
+
+// holes 去装订孔：找到的换掉原来自动的擦除框，手画的留着。
+func (g geoStep) holes() (imageedit.Settings, Result, *Error) {
+	st := g.st
+	found := g.d.DetectHoles(st.Rotate, st.Deskew.Degrees(), st.Dewarp)
+	if len(found) == 0 {
+		return st, nothing(), nil
+	}
+	var erase []imageedit.EraseBox
+	for _, e := range st.Erase {
+		if !e.Auto {
+			erase = append(erase, e)
+		}
+	}
+	for _, e := range found {
+		if len(erase) >= imageedit.MaxErase { // 合起来超过上限：多出的 auto 框不要（同 imageedit.Resettle）
+			break
+		}
+		e.Auto = true
+		erase = append(erase, e)
+	}
+	st.Erase = erase
+	return st, applied(), nil
 }

@@ -293,9 +293,22 @@ func (g *photoGrid) solidFrac(i0, j0, i1, j1 int) float64 {
 	return float64(t) / float64((i1-i0)*(j1-j0))
 }
 
-// measure 找照片矩形、算特征。照片矩形从模型的框开始，边上一行（列）实的不过半就往里收，外面一行（列）实的过半就往外放，
-// 直到不变。
+// measure 找照片矩形（[photoGrid.fitRect]）、算特征。
 func (g *photoGrid) measure(img *raster.Raster) photoFeat {
+	g.fitRect()
+	i0, j0, i1, j1 := g.ri0, g.rj0, g.ri1, g.rj1
+	var f photoFeat
+	f.fill = g.solidFrac(i0, j0, i1, j1)
+	ix, iy := max(0, min(i1, g.bi1)-max(i0, g.bi0)), max(0, min(j1, g.bj1)-max(j0, g.bj0))
+	f.cover = float64(ix*iy) / float64((g.bi1-g.bi0)*(g.bj1-g.bj0))
+	f.levels, f.solidQ, f.lineQ = g.tones()
+	f.bright = g.brightFrac(img)
+	return f
+}
+
+// fitRect 找照片矩形（填 ri0、rj0、ri1、rj1）：从模型的框开始，边上一行（列）实的不过半就往里收，外面一行（列）实的过半就往外放，
+// 直到不变。
+func (g *photoGrid) fitRect() {
 	i0, j0, i1, j1 := g.bi0, g.bj0, g.bi1, g.bj1
 	for range 8 {
 		n := 0
@@ -328,11 +341,12 @@ func (g *photoGrid) measure(img *raster.Raster) photoFeat {
 		}
 	}
 	g.ri0, g.rj0, g.ri1, g.rj1 = i0, j0, i1, j1
-	var f photoFeat
-	f.fill = g.solidFrac(i0, j0, i1, j1)
-	ix, iy := max(0, min(i1, g.bi1)-max(i0, g.bi0)), max(0, min(j1, g.bj1)-max(j0, g.bj0))
-	f.cover = float64(ix*iy) / float64((g.bi1-g.bi0)*(g.bj1-g.bj0))
-	// 实的格子的深浅分布（按纸色），按照片矩形自己最亮的一档（格子平均亮度的第 90 百分位）算的实的、线的格子。
+}
+
+// tones 是照片矩形里实的格子的深浅分布（按纸色分 16 档，占到 3% 的档数），和按照片矩形自己最亮的一档（格子平均亮度的
+// 第 90 百分位）算的实的、线的格子的比例。
+func (g *photoGrid) tones() (levels int, solidQ, lineQ float64) {
+	i0, j0, i1, j1 := g.ri0, g.rj0, g.ri1, g.rj1
 	var ls []float64
 	var hist [16]int
 	nSolid := 0
@@ -348,7 +362,7 @@ func (g *photoGrid) measure(img *raster.Raster) photoFeat {
 	}
 	for _, h := range hist {
 		if nSolid > 0 && float64(h) >= 0.03*float64(nSolid) {
-			f.levels++
+			levels++
 		}
 	}
 	slices.Sort(ls)
@@ -365,9 +379,12 @@ func (g *photoGrid) measure(img *raster.Raster) photoFeat {
 			}
 		}
 	}
-	f.solidQ, f.lineQ = float64(solid)/float64(len(ls)), float64(line)/float64(len(ls))
-	// 和纸一样亮（≥ 纸的亮度 × (1 − photoTone)）的像素。
-	px0, py0, px1, py1 := g.pixels(img, i0, j0, i1, j1)
+	return levels, float64(solid) / float64(len(ls)), float64(line) / float64(len(ls))
+}
+
+// brightFrac 是照片矩形里和纸一样亮（≥ 纸的亮度 × (1 − photoTone)）的像素的比例。
+func (g *photoGrid) brightFrac(img *raster.Raster) float64 {
+	px0, py0, px1, py1 := g.pixels(img, g.ri0, g.rj0, g.ri1, g.rj1)
 	lim := 1000 * g.paperL * (1 - photoTone)
 	bright := 0
 	for y := py0; y < py1; y++ {
@@ -385,8 +402,7 @@ func (g *photoGrid) measure(img *raster.Raster) photoFeat {
 			p = p[img.Ch:]
 		}
 	}
-	f.bright = float64(bright) / float64((px1-px0)*(py1-py0))
-	return f
+	return float64(bright) / float64((px1-px0)*(py1-py0))
 }
 
 // pixels 是格子范围对应的像素范围（夹到图里）。

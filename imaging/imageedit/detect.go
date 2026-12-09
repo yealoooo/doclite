@@ -301,6 +301,38 @@ func detectCrop(r *raster.Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) 
 	if w < 32 || h < 32 {
 		return 0, 0, 0, 0, false
 	}
+	pg := newCropPage(r, outside)
+	if pg == nil {
+		return 0, 0, 0, 0, false
+	}
+	c := &cropFind{pg: pg, w: w, h: h}
+	// 四条边。左：第 line 行从左往右第 k 个；右：从右往左；上、下同理。
+	c.sides = [4]cropSide{
+		{h, w, func(y, k int) int { return y*w + k }, pg},
+		{h, w, func(y, k int) int { return y*w + w - 1 - k }, pg},
+		{w, h, func(x, k int) int { return k*w + x }, pg},
+		{w, h, func(x, k int) int { return (h-1-k)*w + x }, pg},
+	}
+	if !c.findBands() {
+		return 0, 0, 0, 0, false
+	}
+	c.markOff()
+	e, lim := c.edges()
+	c.wedges(&e, lim)
+	c.keepGlyphs(&e)
+	x0, y0, x1, y1 = e[0], e[2], w-e[1], h-e[3]
+	if x0 == 0 && y0 == 0 && x1 == w && y1 == h {
+		return 0, 0, 0, 0, false // 黑边都没法裁（找到了但会切到字）
+	}
+	if x1-x0 < w*3/10 || y1-y0 < h*3/10 {
+		return 0, 0, 0, 0, false
+	}
+	return x0, y0, x1, y1, true
+}
+
+// newCropPage 算一页的纸面亮度和门槛（见 [cropPage]）；纸面太暗（不像纸）时返回 nil。
+func newCropPage(r *raster.Raster, outside []bool) *cropPage {
+	w, h := r.W, r.H
 	g := luma(r)
 	// 纸面亮度：中间一块的 75% 分位（字只占一小部分，黑边在外圈）。
 	var hist [256]int
@@ -311,7 +343,7 @@ func detectCrop(r *raster.Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) 
 	}
 	paper := float64(raster.Percentile(&hist, 0.75))
 	if paper < 80 {
-		return 0, 0, 0, 0, false
+		return nil
 	}
 	tb, tt := int(paper*cropBorderDark), int(paper*cropTextDark)
 	pass := make([]bool, w*h)
@@ -319,39 +351,42 @@ func detectCrop(r *raster.Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) 
 		pass[i] = int(v) < tb || (outside != nil && outside[i])
 	}
 	long := max(w, h)
-	pg := &cropPage{g: g, paper: paper, pass: pass, dark: func(i int) bool { return int(g[i]) < tb && (outside == nil || !outside[i]) },
+	return &cropPage{g: g, paper: paper, pass: pass, dark: func(i int) bool { return int(g[i]) < tb && (outside == nil || !outside[i]) },
 		textDark: tt, shadowEnd: int(paper * cropShadowEnd), veryDark: int(paper * cropVeryDark), frameCore: int(paper * cropFrameCore),
 		minBorder: max(3, (long*3+500)/1000), frame: max(4, (long*cropMaxFrame+500)/1000), glyphMax: max(8, long/25)}
-	minBorder := pg.minBorder
+}
 
-	// 四条边。左：第 line 行从左往右第 k 个；右：从右往左；上、下同理。
-	sides := [4]cropSide{
-		{h, w, func(y, k int) int { return y*w + k }, pg},
-		{h, w, func(y, k int) int { return y*w + w - 1 - k }, pg},
-		{w, h, func(x, k int) int { return k*w + x }, pg},
-		{w, h, func(x, k int) int { return (h-1-k)*w + x }, pg},
-	}
-	// 黑边找不到时：纸的长边上看相邻页的边、书口的灰带，再看细黑线（cropband.go）。
-	var bands [4][]cropObs
-	var valley [4]bool
+// cropFind 是 [detectCrop] 找纸面的中间结果：一页的公共数据、四条边（左、右、上、下）、各边找到的黑边（bands；valley 是按书口
+// 灰带找到的）。
+type cropFind struct {
+	pg     *cropPage
+	w, h   int
+	sides  [4]cropSide
+	bands  [4][]cropObs
+	valley [4]bool
+}
+
+// findBands 找四条边的黑边；黑边找不到时：纸的长边上看相邻页的边、书口的灰带，再看细黑线（cropband.go）。一条都没有时返回 false。
+func (c *cropFind) findBands() bool {
 	found := false
-	for i, sd := range sides {
-		bands[i] = sd.band()
-		if bands[i] == nil && sd.lines >= sd.length {
-			bands[i] = sd.valley()
-			valley[i] = bands[i] != nil
+	for i, sd := range c.sides {
+		c.bands[i] = sd.band()
+		if c.bands[i] == nil && sd.lines >= sd.length {
+			c.bands[i] = sd.valley()
+			c.valley[i] = c.bands[i] != nil
 		}
-		if bands[i] == nil {
-			bands[i] = sd.thinBand()
+		if c.bands[i] == nil {
+			c.bands[i] = sd.thinBand()
 		}
-		found = found || bands[i] != nil
+		found = found || c.bands[i] != nil
 	}
-	if !found {
-		return 0, 0, 0, 0, false
-	}
+	return found
+}
 
-	// 纸外：和图边（或纠斜补白的角）连着的深色，加上找到的黑边（和图边隔着白框的也算）和它连着的深色。
-	pg.off = flood(w, h, pass, func(push func(int)) {
+// markOff 标出纸外（pg.off）：和图边（或纠斜补白的角）连着的深色，加上找到的黑边（和图边隔着白框的也算）和它连着的深色。
+func (c *cropFind) markOff() {
+	w, h := c.w, c.h
+	c.pg.off = flood(w, h, c.pg.pass, func(push func(int)) {
 		for x := 0; x < w; x++ {
 			push(x)
 			push((h-1)*w + x)
@@ -360,43 +395,56 @@ func detectCrop(r *raster.Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) 
 			push(y * w)
 			push(y*w + w - 1)
 		}
-		for i, band := range bands {
+		for i, band := range c.bands {
 			for _, o := range band {
 				for k := o.start; k < o.pos; k++ {
-					push(sides[i].at(o.line, k))
+					push(c.sides[i].at(o.line, k))
 				}
 			}
 		}
 	})
-	// 字（框不能越过）：比 0.7P 暗、不在纸外的像素，上下左右至少有一个也是（孤立的一个像素是噪点：白框里零星的噪点
-	// 原来会让整条边不裁）。
+}
+
+// edges 定各边的框（e，离边的像素数；没有黑边的是 0）和字挡住的界限（lim）。字（框不能越过）：比 0.7P 暗、不在纸外的像素，
+// 上下左右至少有一个也是（孤立的一个像素是噪点：白框里零星的噪点原来会让整条边不裁）。
+func (c *cropFind) edges() (e, lim [4]int) {
+	w, h, g, pg := c.w, c.h, c.pg.g, c.pg
+	tt := pg.textDark
 	ink := func(i int) bool { return int(g[i]) < tt && !pg.off[i] }
 	text := func(i int) bool {
 		x, y := i%w, i/w
 		return ink(i) && (x > 0 && ink(i-1) || x < w-1 && ink(i+1) || y > 0 && ink(i-w) || y < h-1 && ink(i+w))
 	}
-	var e, lim [4]int
-	for i, band := range bands {
+	for i, band := range c.bands {
 		switch {
-		case valley[i]:
-			lim[i] = sides[i].textLimit(band, text, outerStart(band))
-			e[i] = sides[i].edge(band, lim[i], 98)
+		case c.valley[i]:
+			lim[i] = c.sides[i].textLimit(band, text, outerStart(band))
+			e[i] = c.sides[i].edge(band, lim[i], 98)
 		case band != nil:
-			lim[i] = sides[i].textLimit(band, text, 0)
-			e[i] = sides[i].edge(band, lim[i], 90)
+			lim[i] = c.sides[i].textLimit(band, text, 0)
+			e[i] = c.sides[i].edge(band, lim[i], 90)
 		}
 	}
-	// 卷角处一头宽一头窄的黑边（[cropSide.wedge]）：靠框的角还连着的黑，再往里裁一点。
+	return e, lim
+}
+
+// wedges：卷角处一头宽一头窄的黑边（[cropSide.wedge]）：靠框的角还连着的黑，再往里裁一点。
+func (c *cropFind) wedges(e *[4]int, lim [4]int) {
+	w, h := c.w, c.h
 	for i := range e {
-		if e[i] > 0 && !valley[i] {
+		if e[i] > 0 && !c.valley[i] {
 			lo, hi := e[2], h-e[3]
 			if i >= 2 {
 				lo, hi = e[0], w-e[1]
 			}
-			e[i] += sides[i].wedge(e[i], lo, hi, max(minBorder, sides[i].length*3/100), lim[i])
+			e[i] += c.sides[i].wedge(e[i], lo, hi, max(c.pg.minBorder, c.sides[i].length*3/100), lim[i])
 		}
 	}
-	// 框边切过和黑边连着的字的、相邻页的边上有东西穿过的，这条边不裁；不裁了以后框变大，别的边再看一遍。
+}
+
+// keepGlyphs：框边切过和黑边连着的字的、相邻页的边上有东西穿过的，这条边不裁；不裁了以后框变大，别的边再看一遍。
+func (c *cropFind) keepGlyphs(e *[4]int) {
+	w, h := c.w, c.h
 	var seen []bool
 	for changed := true; changed; {
 		changed = false
@@ -414,19 +462,12 @@ func detectCrop(r *raster.Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) 
 			} else {
 				clear(seen)
 			}
-			if sides[i].cutsGlyph(e[i], lo, hi, seen) || valley[i] && sides[i].crosses(e[i], lo, hi, max(4, sides[i].length/100)) {
+			sd := c.sides[i]
+			if sd.cutsGlyph(e[i], lo, hi, seen) || c.valley[i] && sd.crosses(e[i], lo, hi, max(4, sd.length/100)) {
 				e[i], changed = 0, true
 			}
 		}
 	}
-	x0, y0, x1, y1 = e[0], e[2], w-e[1], h-e[3]
-	if x0 == 0 && y0 == 0 && x1 == w && y1 == h {
-		return 0, 0, 0, 0, false // 黑边都没法裁（找到了但会切到字）
-	}
-	if x1-x0 < w*3/10 || y1-y0 < h*3/10 {
-		return 0, 0, 0, 0, false
-	}
-	return x0, y0, x1, y1, true
 }
 
 // cropSide 是图的一条边：lines 条线，每条从边往里 length 个像素，at 给出第 line 条线上离边第 k 个像素的下标。

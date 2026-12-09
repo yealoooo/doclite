@@ -259,45 +259,10 @@ func blobMask(blobs []raster.Blob, n int) []bool {
 	return out
 }
 
-// punctVotes 在转正后（行是横的）的字的掩码上数标点的票（见文件开头）。
+// punctVotes 在转正后（行是横的）的字的掩码上数标点的票（见文件开头）。另给出行高和行间距的中位数。
 func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 	var v orientVotes
-	// 行：每行像素数的投影，超过 p95 的 1/50 的连续行是一行文字（隔 2 像素以内的并起来）。
-	prof := make([]int, h)
-	for y := 0; y < h; y++ {
-		for _, d := range ink[y*w : (y+1)*w] {
-			if d {
-				prof[y]++
-			}
-		}
-	}
-	var nz []int64
-	for _, p := range prof {
-		if p > 0 {
-			nz = append(nz, int64(p))
-		}
-	}
-	if len(nz) == 0 {
-		return v, 0, 0
-	}
-	t := max(1, int(raster.Quantile(nz, 0.95))/50)
-	type band struct{ y0, y1 int } // [y0, y1)
-	var bands []band
-	for y := 0; y < h; {
-		if prof[y] <= t {
-			y++
-			continue
-		}
-		y0 := y
-		for y < h && prof[y] > t {
-			y++
-		}
-		if k := len(bands) - 1; k >= 0 && y0-bands[k].y1 <= 2 {
-			bands[k].y1 = y
-		} else {
-			bands = append(bands, band{y0, y})
-		}
-	}
+	bands := inkRows(ink, w, h)
 	var heights []int64
 	for _, b := range bands {
 		if b.y1-b.y0 >= 6 {
@@ -308,75 +273,18 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 		return v, 0, 0
 	}
 	medH := float64(raster.Median(heights))
-	// 块按中心所在的行分开。
-	lines := make([][]raster.Blob, len(bands))
-	for _, c := range raster.Blobs(ink, w, h, false) {
-		cy := (c.Y0 + c.Y1) / 2
-		lo, hi := 0, len(bands)
-		for lo < hi {
-			mid := (lo + hi) / 2
-			if bands[mid].y1 <= cy {
-				lo = mid + 1
-			} else {
-				hi = mid
-			}
-		}
-		if lo < len(bands) && bands[lo].y0 <= cy {
-			lines[lo] = append(lines[lo], c)
-		}
-	}
+	lines := rowBlobs(ink, w, h, bands)
 	for li, b := range bands {
 		bh := float64(b.y1 - b.y0)
 		if bh < 0.5*medH || bh > 2.5*medH {
 			continue
 		}
 		cs := lines[li]
-		for i, s := range cs {
-			sw, sh := s.X1-s.X0+1, s.Y1-s.Y0+1
-			if float64(max(sw, sh)) > orientSmall*bh || float64(max(sw, sh)) < max(2, orientMinSize*bh) || s.N < 3 {
+		for i := range cs {
+			frac, gapL, gapR, ok := punctMark(cs, i, bh)
+			if !ok {
 				continue
 			}
-			// 横向上和别的块重叠的不算（字的一部分）；同时找左右最近的块。
-			gapL, gapR := math.Inf(1), math.Inf(1)
-			alone := true
-			reach := 2 * bh
-			for j, o := range cs {
-				if j == i {
-					continue
-				}
-				if o.X1 >= s.X0-1 && o.X0 <= s.X1+1 {
-					alone = false
-					break
-				}
-				if o.X1 < s.X0 {
-					if d := float64(s.X0 - o.X1 - 1); d <= reach {
-						gapL = min(gapL, d)
-					}
-				} else if d := float64(o.X0 - s.X1 - 1); d <= reach {
-					gapR = min(gapR, d)
-				}
-			}
-			if !alone {
-				continue
-			}
-			// 行的上下沿：左右 4 个行高以内大块的上沿、下沿的中位数。
-			scx := float64(s.X0+s.X1) / 2
-			var tops, bots []int64
-			for j, o := range cs {
-				if j == i || float64(o.Y1-o.Y0+1) < 0.5*bh || math.Abs(float64(o.X0+o.X1)/2-scx) > 4*bh {
-					continue
-				}
-				tops = append(tops, int64(o.Y0))
-				bots = append(bots, int64(o.Y1+1))
-			}
-			if len(tops) < 3 {
-				continue
-			}
-			top, bot := float64(raster.Median(tops)), float64(raster.Median(bots))
-			if bot-top < 0.5*bh {
-				continue
-			}
-			frac := (float64(s.Y0+s.Y1+1)/2 - top) / (bot - top)
 			near, far := orientNear*bh, orientFar*bh
 			left := gapL <= near && gapR >= far
 			right := gapR <= near && gapL >= far
@@ -400,4 +308,113 @@ func punctVotes(ink []bool, w, h int) (orientVotes, float64, float64) {
 		gap = float64(raster.Median(gaps))
 	}
 	return v, medH, gap
+}
+
+// inkRow 是一行文字占的像素行 [y0, y1)。
+type inkRow struct{ y0, y1 int }
+
+// inkRows 找文字行：每行像素数的投影，超过 p95 的 1/50 的连续行是一行文字（隔 2 像素以内的并起来）。没有墨时是 nil。
+func inkRows(ink []bool, w, h int) []inkRow {
+	prof := make([]int, h)
+	for y := 0; y < h; y++ {
+		for _, d := range ink[y*w : (y+1)*w] {
+			if d {
+				prof[y]++
+			}
+		}
+	}
+	var nz []int64
+	for _, p := range prof {
+		if p > 0 {
+			nz = append(nz, int64(p))
+		}
+	}
+	if len(nz) == 0 {
+		return nil
+	}
+	t := max(1, int(raster.Quantile(nz, 0.95))/50)
+	var bands []inkRow
+	for y := 0; y < h; {
+		if prof[y] <= t {
+			y++
+			continue
+		}
+		y0 := y
+		for y < h && prof[y] > t {
+			y++
+		}
+		if k := len(bands) - 1; k >= 0 && y0-bands[k].y1 <= 2 {
+			bands[k].y1 = y
+		} else {
+			bands = append(bands, inkRow{y0, y})
+		}
+	}
+	return bands
+}
+
+// rowBlobs 把墨的块按中心所在的行分开（不在哪一行里的不要）。
+func rowBlobs(ink []bool, w, h int, bands []inkRow) [][]raster.Blob {
+	lines := make([][]raster.Blob, len(bands))
+	for _, c := range raster.Blobs(ink, w, h, false) {
+		cy := (c.Y0 + c.Y1) / 2
+		lo, hi := 0, len(bands)
+		for lo < hi {
+			mid := (lo + hi) / 2
+			if bands[mid].y1 <= cy {
+				lo = mid + 1
+			} else {
+				hi = mid
+			}
+		}
+		if lo < len(bands) && bands[lo].y0 <= cy {
+			lines[lo] = append(lines[lo], c)
+		}
+	}
+	return lines
+}
+
+// punctMark 看一行（行高 bh）里的第 i 块像不像标点：小、横向上和别的块不重叠（不是字的一部分）、行的上下沿量得出来。像的话给出
+// 它的中心在行里的高度（0 是上沿、1 是下沿）和左右最近的块的距离（2 个行高以外的是无穷大）。
+func punctMark(cs []raster.Blob, i int, bh float64) (frac, gapL, gapR float64, ok bool) {
+	s := cs[i]
+	sw, sh := s.X1-s.X0+1, s.Y1-s.Y0+1
+	if float64(max(sw, sh)) > orientSmall*bh || float64(max(sw, sh)) < max(2, orientMinSize*bh) || s.N < 3 {
+		return 0, 0, 0, false
+	}
+	// 横向上和别的块重叠的不算（字的一部分）；同时找左右最近的块。
+	gapL, gapR = math.Inf(1), math.Inf(1)
+	reach := 2 * bh
+	for j, o := range cs {
+		if j == i {
+			continue
+		}
+		if o.X1 >= s.X0-1 && o.X0 <= s.X1+1 {
+			return 0, 0, 0, false
+		}
+		if o.X1 < s.X0 {
+			if d := float64(s.X0 - o.X1 - 1); d <= reach {
+				gapL = min(gapL, d)
+			}
+		} else if d := float64(o.X0 - s.X1 - 1); d <= reach {
+			gapR = min(gapR, d)
+		}
+	}
+	// 行的上下沿：左右 4 个行高以内大块的上沿、下沿的中位数。
+	scx := float64(s.X0+s.X1) / 2
+	var tops, bots []int64
+	for j, o := range cs {
+		if j == i || float64(o.Y1-o.Y0+1) < 0.5*bh || math.Abs(float64(o.X0+o.X1)/2-scx) > 4*bh {
+			continue
+		}
+		tops = append(tops, int64(o.Y0))
+		bots = append(bots, int64(o.Y1+1))
+	}
+	if len(tops) < 3 {
+		return 0, 0, 0, false
+	}
+	top, bot := float64(raster.Median(tops)), float64(raster.Median(bots))
+	if bot-top < 0.5*bh {
+		return 0, 0, 0, false
+	}
+	return (float64(s.Y0+s.Y1+1)/2 - top) / (bot - top), gapL, gapR, true
 }

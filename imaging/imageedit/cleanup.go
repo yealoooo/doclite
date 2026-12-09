@@ -974,135 +974,166 @@ type speckle struct {
 // dots 去掉孤立的小墨点（算法见文件开头）。labels、comps 是 [labelInk] 的结果，去掉的点在 labels 里记成不是墨。
 // 碰到照片框的点（[fillComponent] 改的是外接框外扩 1 像素）不去。
 func (sp *speckle) dots(comps []component, maxSize float64) (skipped string) {
-	r, bg, labels, mm, photos, allow := sp.r, sp.bg, sp.labels, sp.mm, sp.photos, sp.allow
+	r, bg, labels, photos, allow := sp.r, sp.bg, sp.labels, sp.photos, sp.allow
 	w, h := r.W, r.H
 	if len(comps) <= 1 {
 		return ""
 	}
-	// work 是检查候选扫过的像素和比较的次数，超过 budget 就停下。
-	work, budget := int64(0), int64(despeckleWorkPerPx)*int64(w)*int64(h)+1<<20
-	// 候选：芯（比纸色和块里最暗的中间还暗的像素，大致是肉眼看到的点）的外接框的长边不超过 maxSize（多给 1 像素，
-	// 像素取整）。整个块已经比 maxSize 大很多的不用算芯。
-	cand := make([]bool, len(comps))
-	var list []int32
-	limit := int32(math.Floor(maxSize + 1))
-	for id := 1; id < len(comps); id++ {
-		c := &comps[id]
-		if max(c.x1-c.x0, c.y1-c.y0)+1 > 2*limit+4 {
-			continue
-		}
-		if work += int64(c.x1-c.x0+1) * int64(c.y1-c.y0+1); work > budget {
-			return "要检查的小块太多，这一页不去噪点"
-		}
-		c.size = coreSize(r, labels, int32(id), c, bg)
-		if c.size <= limit {
-			cand[id] = true
-			list = append(list, int32(id))
-		}
+	d := &dotCheck{sp: sp, comps: comps, limit: int32(math.Floor(maxSize + 1))}
+	d.budget = int64(despeckleWorkPerPx)*int64(w)*int64(h) + 1<<20
+	if !d.candidates() {
+		return "要检查的小块太多，这一页不去噪点"
 	}
-	if len(list) == 0 {
+	if len(d.list) == 0 {
 		return
 	}
-	minGap := isolateMinMM * mm
-	isolated := func(id int32) bool {
-		c := comps[id]
-		g := int32(math.Ceil(max(minGap, float64(isolateK*c.size))))
-		x0, y0 := max(0, c.x0-g), max(0, c.y0-g)
-		x1, y1 := min(int32(w-1), c.x1+g), min(int32(h-1), c.y1+g)
-		for y := y0; y <= y1; y++ {
-			work += int64(x1 - x0 + 1)
-			row := labels[int(y)*w : int(y+1)*w]
-			for x := x0; x <= x1; x++ {
-				if l := row[x]; l > 0 && !cand[l] {
-					return false
-				}
-			}
-		}
-		return true
-	}
-	// 候选按中心放进格子（边长 = 最大的串的距离），找同一行或列上的相似的点。
-	bucket := max(1, int(chainK*limit))
-	bw, bh := (w+bucket-1)/bucket, (h+bucket-1)/bucket
-	buckets := map[int][]int32{}
-	for _, id := range list {
-		c := comps[id]
-		cx, cy := int(c.x0+c.x1)/2, int(c.y0+c.y1)/2
-		k := (cy/bucket)*bw + cx/bucket
-		buckets[k] = append(buckets[k], id)
-	}
-	// paired：旁边紧挨着另一个候选、合起来就不小了（"；"的点和逗号、"："的两个点）。
-	paired := func(id int32) bool {
-		a := comps[id]
-		bx, by := int(a.x0+a.x1)/2/bucket, int(a.y0+a.y1)/2/bucket
-		for j := max(0, by-1); j <= min(bh-1, by+1); j++ {
-			for i := max(0, bx-1); i <= min(bw-1, bx+1); i++ {
-				work += int64(len(buckets[j*bw+i]))
-				for _, o := range buckets[j*bw+i] {
-					if o == id {
-						continue
-					}
-					b := comps[o]
-					gap := max(b.x0-a.x1, a.x0-b.x1, b.y0-a.y1, a.y0-b.y1) - 1
-					if float64(gap) > pairK*float64(max(a.size, b.size)) {
-						continue
-					}
-					if max(a.x1, b.x1)-min(a.x0, b.x0)+1 > limit || max(a.y1, b.y1)-min(a.y0, b.y0)+1 > limit {
-						return true
-					}
-				}
-			}
-		}
-		return false
-	}
-	chained := func(id int32) bool {
-		a := comps[id]
-		aw, ah := a.x1-a.x0+1, a.y1-a.y0+1
-		as := a.size
-		acx, acy := a.x0+a.x1, a.y0+a.y1 // 2 倍的中心
-		bx, by := int(acx/2)/bucket, int(acy/2)/bucket
-		count := 0
-		for j := max(0, by-1); j <= min(bh-1, by+1); j++ {
-			for i := max(0, bx-1); i <= min(bw-1, bx+1); i++ {
-				work += int64(len(buckets[j*bw+i]))
-				for _, o := range buckets[j*bw+i] {
-					if o == id {
-						continue
-					}
-					b := comps[o]
-					bw2, bh2 := b.x1-b.x0+1, b.y1-b.y0+1
-					bs := b.size
-					if as > 2*bs || bs > 2*as {
-						continue
-					}
-					reach := 2 * chainK * max(as, bs) // 2 倍坐标里的距离
-					dx, dy := abs32(acx-(b.x0+b.x1)), abs32(acy-(b.y0+b.y1))
-					if dx > reach || dy > reach {
-						continue
-					}
-					if dy <= max(ah, bh2)+1 || dx <= max(aw, bw2)+1 {
-						count++
-						if count >= chainMin {
-							return true
-						}
-					}
-				}
-			}
-		}
-		return false
-	}
+	d.minGap = isolateMinMM * sp.mm
+	d.fillBuckets()
 	// 先看成串、再看成对（结果和先看成对一样：两者都只读候选的记录；网点、底纹里成串的一下就找到，省得逐个比成对）。
-	for _, id := range list {
-		if work > budget {
+	for _, id := range d.list {
+		if d.work > d.budget {
 			return "要检查的小块太多，只去了一部分噪点"
 		}
 		c := comps[id]
-		if isolated(id) && !chained(id) && !paired(id) &&
+		if d.isolated(id) && !d.chained(id) && !d.paired(id) &&
 			!photos.touches(int(c.x0)-1, int(c.y0)-1, int(c.x1)+1, int(c.y1)+1) &&
 			(allow == nil || allow(int(c.x0)-1, int(c.y0)-1, int(c.x1)+1, int(c.y1)+1)) {
 			fillComponent(r, labels, id, c, bg)
 		}
 	}
 	return ""
+}
+
+// dotCheck 是 [speckle.dots] 检查候选的状态：候选（cand、list；芯的长边不超过 limit），候选按中心放进的格子（边长 bucket，
+// bw × bh 个），work 是扫过的像素和比较的次数（超过 budget 就停下）。
+type dotCheck struct {
+	sp             *speckle
+	comps          []component
+	cand           []bool
+	list           []int32
+	limit          int32
+	minGap         float64
+	bucket, bw, bh int
+	buckets        map[int][]int32
+	work, budget   int64
+}
+
+// candidates 找候选：芯（比纸色和块里最暗的中间还暗的像素，大致是肉眼看到的点）的外接框的长边不超过 maxSize（多给 1 像素，
+// 像素取整）。整个块已经比 maxSize 大很多的不用算芯。超过 budget 时返回 false。
+func (d *dotCheck) candidates() bool {
+	comps := d.comps
+	d.cand = make([]bool, len(comps))
+	for id := 1; id < len(comps); id++ {
+		c := &comps[id]
+		if max(c.x1-c.x0, c.y1-c.y0)+1 > 2*d.limit+4 {
+			continue
+		}
+		if d.work += int64(c.x1-c.x0+1) * int64(c.y1-c.y0+1); d.work > d.budget {
+			return false
+		}
+		c.size = coreSize(d.sp.r, d.sp.labels, int32(id), c, d.sp.bg)
+		if c.size <= d.limit {
+			d.cand[id] = true
+			d.list = append(d.list, int32(id))
+		}
+	}
+	return true
+}
+
+// isolated：四周 max(minGap, isolateK × 芯的长边) 以内除了候选没有别的墨。
+func (d *dotCheck) isolated(id int32) bool {
+	w, h := d.sp.r.W, d.sp.r.H
+	c := d.comps[id]
+	g := int32(math.Ceil(max(d.minGap, float64(isolateK*c.size))))
+	x0, y0 := max(0, c.x0-g), max(0, c.y0-g)
+	x1, y1 := min(int32(w-1), c.x1+g), min(int32(h-1), c.y1+g)
+	for y := y0; y <= y1; y++ {
+		d.work += int64(x1 - x0 + 1)
+		row := d.sp.labels[int(y)*w : int(y+1)*w]
+		for x := x0; x <= x1; x++ {
+			if l := row[x]; l > 0 && !d.cand[l] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// fillBuckets 把候选按中心放进格子（边长 = 最大的串的距离），找同一行或列上的相似的点用。
+func (d *dotCheck) fillBuckets() {
+	w, h := d.sp.r.W, d.sp.r.H
+	d.bucket = max(1, int(chainK*d.limit))
+	d.bw, d.bh = (w+d.bucket-1)/d.bucket, (h+d.bucket-1)/d.bucket
+	d.buckets = map[int][]int32{}
+	for _, id := range d.list {
+		c := d.comps[id]
+		cx, cy := int(c.x0+c.x1)/2, int(c.y0+c.y1)/2
+		k := (cy/d.bucket)*d.bw + cx/d.bucket
+		d.buckets[k] = append(d.buckets[k], id)
+	}
+}
+
+// paired：旁边紧挨着另一个候选、合起来就不小了（"；"的点和逗号、"："的两个点）。
+func (d *dotCheck) paired(id int32) bool {
+	a := d.comps[id]
+	bx, by := int(a.x0+a.x1)/2/d.bucket, int(a.y0+a.y1)/2/d.bucket
+	for j := max(0, by-1); j <= min(d.bh-1, by+1); j++ {
+		for i := max(0, bx-1); i <= min(d.bw-1, bx+1); i++ {
+			d.work += int64(len(d.buckets[j*d.bw+i]))
+			for _, o := range d.buckets[j*d.bw+i] {
+				if o == id {
+					continue
+				}
+				b := d.comps[o]
+				gap := max(b.x0-a.x1, a.x0-b.x1, b.y0-a.y1, a.y0-b.y1) - 1
+				if float64(gap) > pairK*float64(max(a.size, b.size)) {
+					continue
+				}
+				if max(a.x1, b.x1)-min(a.x0, b.x0)+1 > d.limit || max(a.y1, b.y1)-min(a.y0, b.y0)+1 > d.limit {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// chained：同一行或列上附近有至少 chainMin 个大小相近的候选（网点、底纹、省略号）。
+func (d *dotCheck) chained(id int32) bool {
+	a := d.comps[id]
+	aw, ah := a.x1-a.x0+1, a.y1-a.y0+1
+	as := a.size
+	acx, acy := a.x0+a.x1, a.y0+a.y1 // 2 倍的中心
+	bx, by := int(acx/2)/d.bucket, int(acy/2)/d.bucket
+	count := 0
+	for j := max(0, by-1); j <= min(d.bh-1, by+1); j++ {
+		for i := max(0, bx-1); i <= min(d.bw-1, bx+1); i++ {
+			d.work += int64(len(d.buckets[j*d.bw+i]))
+			for _, o := range d.buckets[j*d.bw+i] {
+				if o == id {
+					continue
+				}
+				b := d.comps[o]
+				bw2, bh2 := b.x1-b.x0+1, b.y1-b.y0+1
+				bs := b.size
+				if as > 2*bs || bs > 2*as {
+					continue
+				}
+				reach := 2 * chainK * max(as, bs) // 2 倍坐标里的距离
+				dx, dy := abs32(acx-(b.x0+b.x1)), abs32(acy-(b.y0+b.y1))
+				if dx > reach || dy > reach {
+					continue
+				}
+				if dy <= max(ah, bh2)+1 || dx <= max(aw, bw2)+1 {
+					count++
+					if count >= chainMin {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func abs32(v int32) int32 {
@@ -1206,75 +1237,98 @@ func labelPositive(labels []int32, w, h, maxBlobs int) (comps []component, ok bo
 // 不动），comps[id] 是块的外接框和 minL（块里各像素 val(下标, 原来的值) 的最小值，起点 minL0；comps[0] 不用）。临时块号超过
 // maxBlobs 个时停下，ok 为 false。
 func labelRuns(labels []int32, w, h, maxBlobs int, minL0 int32, val func(k int, old int32) int32) (comps []component, ok bool) {
-	parent, low := []int32{0}, []int32{0}
-	find := func(a int32) int32 {
-		for parent[a] != a {
-			parent[a] = parent[parent[a]]
-			a = parent[a]
+	u := &runUnion{parent: []int32{0}, low: []int32{0}}
+	for y := 0; y < h; y++ {
+		if !u.labelRow(labels, w, y, maxBlobs, val) {
+			return nil, false
 		}
+	}
+	return u.compact(labels, w, h, minL0), true
+}
+
+// runUnion 是 [labelRuns] 第一遍的临时块号：并查集（parent）和每个临时块号的 minL（low）；0 不用。
+type runUnion struct {
+	parent, low []int32
+}
+
+func (u *runUnion) find(a int32) int32 {
+	for u.parent[a] != a {
+		u.parent[a] = u.parent[u.parent[a]]
+		a = u.parent[a]
+	}
+	return a
+}
+
+// join 把邻居的块号 n（不是正数的不算）并进当前像素的块号 l（0 是还没有），返回并完的块号。
+func (u *runUnion) join(l, n int32) int32 {
+	if n <= 0 {
+		return l
+	}
+	if l == 0 {
+		return n
+	}
+	if a, b := u.find(l), u.find(n); a != b {
+		if a > b {
+			a, b = b, a
+		}
+		u.parent[b] = a
 		return a
 	}
-	for y := 0; y < h; y++ {
-		row := labels[y*w : (y+1)*w]
-		var up []int32
-		if y > 0 {
-			up = labels[(y-1)*w : y*w]
-		}
-		for x := 0; x < w; x++ {
-			if row[x] <= 0 {
-				continue
-			}
-			v := val(y*w+x, row[x])
-			var l int32
-			take := func(n int32) {
-				if n <= 0 {
-					return
-				}
-				if l == 0 {
-					l = n
-				} else if a, b := find(l), find(n); a != b {
-					if a > b {
-						a, b = b, a
-					}
-					parent[b] = a
-					l = a
-				}
-			}
-			if x > 0 {
-				take(row[x-1])
-			}
-			if up != nil {
-				if x > 0 {
-					take(up[x-1])
-				}
-				take(up[x])
-				if x < w-1 {
-					take(up[x+1])
-				}
-			}
-			if l == 0 {
-				if len(parent) > maxBlobs {
-					return nil, false
-				}
-				l = int32(len(parent))
-				parent, low = append(parent, l), append(low, v)
-			}
-			low[l] = min(low[l], v)
-			row[x] = l
-		}
+	return l
+}
+
+// labelRow 是第一遍扫第 y 行：每个正数像素看左边和上面三个邻居，取它们的块号（并起来），都没有就开一个新的临时块号。
+// 临时块号超过 maxBlobs 个时返回 false。
+func (u *runUnion) labelRow(labels []int32, w, y, maxBlobs int, val func(k int, old int32) int32) bool {
+	row := labels[y*w : (y+1)*w]
+	var up []int32
+	if y > 0 {
+		up = labels[(y-1)*w : y*w]
 	}
-	// 压成连续的块号（并查集的根总是集合里最小的临时块号，所以块号按第一次出现的顺序），统计外接框。
-	remap := make([]int32, len(parent))
-	comps = []component{{}}
-	for i := 1; i < len(parent); i++ {
-		root := find(int32(i))
+	for x := 0; x < w; x++ {
+		if row[x] <= 0 {
+			continue
+		}
+		v := val(y*w+x, row[x])
+		var l int32
+		if x > 0 {
+			l = u.join(l, row[x-1])
+		}
+		if up != nil {
+			if x > 0 {
+				l = u.join(l, up[x-1])
+			}
+			l = u.join(l, up[x])
+			if x < w-1 {
+				l = u.join(l, up[x+1])
+			}
+		}
+		if l == 0 {
+			if len(u.parent) > maxBlobs {
+				return false
+			}
+			l = int32(len(u.parent))
+			u.parent, u.low = append(u.parent, l), append(u.low, v)
+		}
+		u.low[l] = min(u.low[l], v)
+		row[x] = l
+	}
+	return true
+}
+
+// compact 是第二遍：压成连续的块号（并查集的根总是集合里最小的临时块号，所以块号按第一次出现的顺序），写回 labels，统计外接框。
+func (u *runUnion) compact(labels []int32, w, h int, minL0 int32) []component {
+	remap := make([]int32, len(u.parent))
+	comps := []component{{}}
+	for i := 1; i < len(u.parent); i++ {
+		root := u.find(int32(i))
 		if remap[root] == 0 {
 			remap[root] = int32(len(comps))
 			comps = append(comps, component{x0: math.MaxInt32, y0: math.MaxInt32, x1: -1, y1: -1, minL: minL0})
 		}
 		remap[i] = remap[root]
 		c := &comps[remap[i]]
-		c.minL = min(c.minL, low[i])
+		c.minL = min(c.minL, u.low[i])
 	}
 	for y := 0; y < h; y++ {
 		row := labels[y*w : (y+1)*w]
@@ -1289,7 +1343,7 @@ func labelRuns(labels []int32, w, h, maxBlobs int, minL0 int32, val func(k int, 
 			c.y0, c.y1 = min(c.y0, int32(y)), max(c.y1, int32(y))
 		}
 	}
-	return comps, true
+	return comps
 }
 
 // fillStain 把斑 id 填成周围的颜色：填的是外接框往外放宽 H = max(stainHalo, 长边 / 2) 的椭圆里不是墨、不是别的斑的像素（斑的边上

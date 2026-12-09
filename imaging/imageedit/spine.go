@@ -628,29 +628,14 @@ func (pr *spineProfile) field(r *raster.Raster, band spineBand, cell, g0, g1 int
 		m = pr.gx
 	}
 	f := &spineField{n: n, m: m, j0: pr.starts[g0], j1: pr.starts[g1], i0: n, i1: 0}
-	// 每一段带（两页摊开的两半各一段）要提亮的格子 [b, e)：带里，再往纸面那边多带宽的 spineSpread%（至少 2 格；阴影在有的地方
-	// 比曲线上的宽）。se 是书脊那头的一格，[rb, re) 是旁边纸面。
-	type span struct{ b, e, se, rb, re int }
-	var spans []span
-	ri0, ri1 := n, 0 // 要算纸面值的格子（垂直书脊方向）
-	for _, sd := range band.sides {
-		sp := span{b: pr.lo + sd.b, e: pr.lo + sd.e, rb: pr.lo + sd.rb, re: pr.lo + sd.re}
-		ext := max(2, (sp.e-sp.b)*spineSpread/100)
-		if sd.rb >= sd.e { // 纸面在高的那头
-			sp.se, sp.e = sp.b, min(sp.e+ext, pr.hi)
-		} else {
-			sp.se, sp.b = sp.e-1, max(sp.b-ext, pr.lo)
-		}
-		spans = append(spans, sp)
-		f.i0, f.i1 = min(f.i0, sp.b), max(f.i1, sp.e)
-		ri0, ri1 = min(ri0, sp.b-1, sp.rb), max(ri1, sp.e+1, sp.re)
-	}
+	fc := &spineFieldCalc{pr: pr, f: f, g0: g0, g1: g1}
+	fc.layout(band)
 	if f.i0 >= f.i1 || f.j0 >= f.j1 {
 		return nil
 	}
-	ri0, ri1 = max(ri0, pr.lo), min(ri1, pr.hi)
-	rj0, rj1 := max(0, f.j0-spineLocalH), min(m, f.j1+spineLocalH)
-	med := spineMedians(r, pr, cell, ri0, ri1, rj0, rj1)
+	fc.ri0, fc.ri1 = max(fc.ri0, pr.lo), min(fc.ri1, pr.hi)
+	fc.rj0, fc.rj1 = max(0, f.j0-spineLocalH), min(m, f.j1+spineLocalH)
+	med := spineMedians(r, pr, cell, fc.ri0, fc.ri1, fc.rj0, fc.rj1)
 	loc := make([]int, n*m)
 	var vals []int
 	for _, v := range med {
@@ -659,66 +644,8 @@ func (pr *spineProfile) field(r *raster.Raster, band spineBand, cell, g0, g1 int
 			g[c] = 256
 		}
 		f.g, f.t = append(f.g, g), append(f.t, t)
-		// 沿书脊 spineLocalH 格以内的中位数（压着字、线的格子 spineMedians 已经去掉了；取亮的分位会跟不上沿书脊变深的阴影）。
-		for j := f.j0; j < f.j1; j++ {
-			for i := 0; i < n; i++ {
-				loc[j*n+i] = -1
-				if i < ri0 || i >= ri1 {
-					continue
-				}
-				vals = vals[:0]
-				for jj := max(rj0, j-spineLocalH); jj < min(rj1, j+spineLocalH+1); jj++ {
-					if x := v[jj*n+i]; x >= 0 {
-						vals = append(vals, x)
-					}
-				}
-				if len(vals) > 0 {
-					loc[j*n+i] = raster.Median(vals)
-				}
-			}
-		}
-		targets := make([]int, len(spans))
-		for j := f.j0; j < f.j1; j++ {
-			raw := slices.Clone(loc[j*n : (j+1)*n])
-			spineFillGaps(raw[ri0:ri1])
-			// 垂直书脊方向按 1:2:1 平均；书脊那头的一格不平均（那头的阴影最陡，平均会把它抬高；贴边的还挨着黑边）。
-			sm := slices.Clone(raw)
-			for i := ri0 + 1; i+1 < ri1; i++ {
-				sm[i] = (raw[i-1] + 2*raw[i] + raw[i+1] + 2) / 4
-			}
-			for _, sp := range spans {
-				sm[sp.se] = raw[sp.se]
-			}
-			// 沿书脊的权重：要提亮的段的头尾、不在图边的，spineTaper 格里逐渐减到 0（接上不提亮的段）。
-			wt := 256
-			if g0 > 0 {
-				wt = min(wt, (j-f.j0+1)*256/(spineTaper+1))
-			}
-			if g1 < pr.k {
-				wt = min(wt, (f.j1-j)*256/(spineTaper+1))
-			}
-			for k, sp := range spans {
-				targets[k] = 0
-				if ref := spineValid(sm[sp.rb:sp.re]); len(ref) > 0 {
-					targets[k] = raster.Median(ref)
-				}
-				for i := sp.b; i < sp.e && targets[k] > 0; i++ {
-					x := max(1, sm[i])
-					gain := min(spineMaxGain, max(256, (targets[k]*256+x/2)/x))
-					g[j*n+i] = int32(256 + (gain-256)*wt/256)
-				}
-			}
-			// 提亮后的纸面值：每格用最近的那段带的旁边纸面（插值时带外的格子也要有）。
-			for i := 0; i < n; i++ {
-				best, dist := 0, n+1
-				for k, sp := range spans {
-					if d := max(sp.b-i, i-sp.e+1, 0); d < dist {
-						best, dist = targets[k], d
-					}
-				}
-				t[j*n+i] = int32(best)
-			}
-		}
+		vals = fc.localMedians(v, loc, vals)
+		fc.gains(loc, g, t)
 		for j := 0; j < m; j++ { // 段外的行照抄最近的一行
 			if j < f.j0 || j >= f.j1 {
 				src := min(max(j, f.j0), f.j1-1)
@@ -727,6 +654,110 @@ func (pr *spineProfile) field(r *raster.Raster, band spineBand, cell, g0, g1 int
 		}
 	}
 	return f
+}
+
+// spineSpan 是一段带（两页摊开的两半各一段）要提亮的格子 [b, e)，se 是书脊那头的一格，[rb, re) 是旁边纸面。
+type spineSpan struct{ b, e, se, rb, re int }
+
+// spineFieldCalc 是 [spineProfile.field] 算一张 [spineField] 的中间数据：要提亮的段 [g0, g1)、各段带（spans），算纸面值的格子
+// [ri0, ri1)（垂直书脊）× [rj0, rj1)（沿书脊）。
+type spineFieldCalc struct {
+	pr                 *spineProfile
+	f                  *spineField
+	g0, g1             int
+	spans              []spineSpan
+	ri0, ri1, rj0, rj1 int
+}
+
+// layout 定各段带要提亮的格子：带里，再往纸面那边多带宽的 spineSpread%（至少 2 格；阴影在有的地方比曲线上的宽）；同时定 f 的
+// [i0, i1) 和要算纸面值的格子 [ri0, ri1)（还没夹到 [lo, hi)）。
+func (fc *spineFieldCalc) layout(band spineBand) {
+	pr, f := fc.pr, fc.f
+	fc.ri0, fc.ri1 = pr.n, 0
+	for _, sd := range band.sides {
+		sp := spineSpan{b: pr.lo + sd.b, e: pr.lo + sd.e, rb: pr.lo + sd.rb, re: pr.lo + sd.re}
+		ext := max(2, (sp.e-sp.b)*spineSpread/100)
+		if sd.rb >= sd.e { // 纸面在高的那头
+			sp.se, sp.e = sp.b, min(sp.e+ext, pr.hi)
+		} else {
+			sp.se, sp.b = sp.e-1, max(sp.b-ext, pr.lo)
+		}
+		fc.spans = append(fc.spans, sp)
+		f.i0, f.i1 = min(f.i0, sp.b), max(f.i1, sp.e)
+		fc.ri0, fc.ri1 = min(fc.ri0, sp.b-1, sp.rb), max(fc.ri1, sp.e+1, sp.re)
+	}
+}
+
+// localMedians 把一个通道的格子值 v 沿书脊 spineLocalH 格以内取中位数，写进 loc（段里的行；没有值的是 −1）。压着字、线的格子
+// spineMedians 已经去掉了；取亮的分位会跟不上沿书脊变深的阴影。vals 是复用的缓冲，返回用过的。
+func (fc *spineFieldCalc) localMedians(v, loc, vals []int) []int {
+	n, f := fc.pr.n, fc.f
+	for j := f.j0; j < f.j1; j++ {
+		for i := 0; i < n; i++ {
+			loc[j*n+i] = -1
+			if i < fc.ri0 || i >= fc.ri1 {
+				continue
+			}
+			vals = vals[:0]
+			for jj := max(fc.rj0, j-spineLocalH); jj < min(fc.rj1, j+spineLocalH+1); jj++ {
+				if x := v[jj*n+i]; x >= 0 {
+					vals = append(vals, x)
+				}
+			}
+			if len(vals) > 0 {
+				loc[j*n+i] = raster.Median(vals)
+			}
+		}
+	}
+	return vals
+}
+
+// gains 按 loc（[spineFieldCalc.localMedians]）算段里每一行的提亮系数 g 和提亮后的纸面值 t。
+func (fc *spineFieldCalc) gains(loc []int, g, t []int32) {
+	pr, f, spans := fc.pr, fc.f, fc.spans
+	n, ri0, ri1 := pr.n, fc.ri0, fc.ri1
+	targets := make([]int, len(spans))
+	for j := f.j0; j < f.j1; j++ {
+		raw := slices.Clone(loc[j*n : (j+1)*n])
+		spineFillGaps(raw[ri0:ri1])
+		// 垂直书脊方向按 1:2:1 平均；书脊那头的一格不平均（那头的阴影最陡，平均会把它抬高；贴边的还挨着黑边）。
+		sm := slices.Clone(raw)
+		for i := ri0 + 1; i+1 < ri1; i++ {
+			sm[i] = (raw[i-1] + 2*raw[i] + raw[i+1] + 2) / 4
+		}
+		for _, sp := range spans {
+			sm[sp.se] = raw[sp.se]
+		}
+		// 沿书脊的权重：要提亮的段的头尾、不在图边的，spineTaper 格里逐渐减到 0（接上不提亮的段）。
+		wt := 256
+		if fc.g0 > 0 {
+			wt = min(wt, (j-f.j0+1)*256/(spineTaper+1))
+		}
+		if fc.g1 < pr.k {
+			wt = min(wt, (f.j1-j)*256/(spineTaper+1))
+		}
+		for k, sp := range spans {
+			targets[k] = 0
+			if ref := spineValid(sm[sp.rb:sp.re]); len(ref) > 0 {
+				targets[k] = raster.Median(ref)
+			}
+			for i := sp.b; i < sp.e && targets[k] > 0; i++ {
+				x := max(1, sm[i])
+				gain := min(spineMaxGain, max(256, (targets[k]*256+x/2)/x))
+				g[j*n+i] = int32(256 + (gain-256)*wt/256)
+			}
+		}
+		// 提亮后的纸面值：每格用最近的那段带的旁边纸面（插值时带外的格子也要有）。
+		for i := 0; i < n; i++ {
+			best, dist := 0, n+1
+			for k, sp := range spans {
+				if d := max(sp.b-i, i-sp.e+1, 0); d < dist {
+					best, dist = targets[k], d
+				}
+			}
+			t[j*n+i] = int32(best)
+		}
+	}
 }
 
 // spineMedians 是提亮用的纸面值：垂直书脊 [i0, i1)、沿书脊 [j0, j1) 的格子里像素值的中位数，彩色图 R、G、B 各一张，

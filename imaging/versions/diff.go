@@ -120,77 +120,111 @@ type Changes struct {
 
 // Diff 比两版（同一张原图修出来的）的差异（算法见文件开头）。dpi 是右边那版的 DPI（没有为 0，按 300）。
 func Diff(left, right DiffSide, dpi int) Changes {
-	R, L := right.Img, left.Img
-	rw, rh := R.W, R.H
-	row, roh := right.Geo.Size()
-	low, loh := left.Geo.Size()
-	sxr, syr := float64(rw)/float64(row), float64(rh)/float64(roh)
-	sxl, syl := float64(L.W)/float64(low), float64(L.H)/float64(loh)
-	mm := imageedit.PxPerMM(dpi, (sxr+syr)/2)
-	n := rw * rh
+	g := newDiffGrid(left, right, dpi)
+	p := g.moveLeft(left, right)
+	more, less := g.changedInk(p)
+	return g.changes(g.regions(p, more, less))
+}
 
-	// 2. 左边搬到右边的坐标上；换不过去的两边都当白。
+// diffGrid 是比的尺寸：右边那版缩小后是 rw×rh（全尺寸 row×roh），sxr、syr、sxl、syl 是两版各自缩小的比例，mm 是每毫米的像素数。
+type diffGrid struct {
+	rw, rh, row, roh   int
+	sxr, syr, sxl, syl float64
+	mm                 float64
+}
+
+func newDiffGrid(left, right DiffSide, dpi int) diffGrid {
+	var g diffGrid
+	g.rw, g.rh = right.Img.W, right.Img.H
+	g.row, g.roh = right.Geo.Size()
+	low, loh := left.Geo.Size()
+	g.sxr, g.syr = float64(g.rw)/float64(g.row), float64(g.rh)/float64(g.roh)
+	g.sxl, g.syl = float64(left.Img.W)/float64(low), float64(left.Img.H)/float64(loh)
+	g.mm = imageedit.PxPerMM(dpi, (g.sxr+g.syr)/2)
+	return g
+}
+
+// diffPlanes 是第 2 步的结果（右边的坐标上）：搬过来的左边（按面积平均的、最暗的）、右边的灰度，换不过去的都是白；valid 是换得过去的。
+type diffPlanes struct {
+	moved, movedDark, right []byte
+	valid                   []bool
+}
+
+// moveLeft 是第 2 步：左边搬到右边的坐标上；换不过去的两边都当白。
+func (g diffGrid) moveLeft(left, right DiffSide) diffPlanes {
+	R, L := right.Img, left.Img
+	rw, rh := g.rw, g.rh
+	n := rw * rh
 	LD := left.Dark
 	if LD == nil {
 		LD = L
 	}
-	moved, movedDark := make([]byte, n), make([]byte, n)
-	rightPix := make([]byte, n)
-	valid := make([]bool, n)
+	p := diffPlanes{moved: make([]byte, n), movedDark: make([]byte, n), right: make([]byte, n), valid: make([]bool, n)}
 	parallel.For(rh, parallel.MinRows, func(y0, y1 int) {
 		for v := y0; v < y1; v++ {
 			for u := 0; u < rw; u++ {
 				i := v*rw + u
-				moved[i], movedDark[i], rightPix[i] = 255, 255, 255
-				p, ok := right.Geo.ToOriginal(imageedit.Point{X: (float64(u) + 0.5) / sxr, Y: (float64(v) + 0.5) / syr})
+				p.moved[i], p.movedDark[i], p.right[i] = 255, 255, 255
+				o, ok := right.Geo.ToOriginal(imageedit.Point{X: (float64(u) + 0.5) / g.sxr, Y: (float64(v) + 0.5) / g.syr})
 				if !ok {
 					continue
 				}
-				q, ok := left.Geo.FromOriginal(p)
+				q, ok := left.Geo.FromOriginal(o)
 				if !ok {
 					continue
 				}
-				moved[i] = bilinearGray(L, q.X*sxl-0.5, q.Y*syl-0.5)
-				movedDark[i] = darkestGray(LD, q.X*sxl-0.5, q.Y*syl-0.5)
-				rightPix[i] = R.Pix[i]
-				valid[i] = true
+				p.moved[i] = bilinearGray(L, q.X*g.sxl-0.5, q.Y*g.syl-0.5)
+				p.movedDark[i] = darkestGray(LD, q.X*g.sxl-0.5, q.Y*g.syl-0.5)
+				p.right[i] = R.Pix[i]
+				p.valid[i] = true
 			}
 		}
 	})
+	return p
+}
+
+// changedInk 是第 3、4 步：两边都按自动黑白分成墨和纸；右边有墨、左边附近是白纸的是多了，左边有墨、右边附近没有墨的是少了
+// （两版不都有的、挨着边的不比）。
+func (g diffGrid) changedInk(p diffPlanes) (more, less []bool) {
+	rw, rh, mm := g.rw, g.rh, g.mm
 	edge := max(1, int(math.Round(diffEdgeMM*mm)))
-	inner := dilateMask(invertMask(valid), rw, rh, edge) // true：不比的（两版不都有，或挨着边）
+	inner := dilateMask(invertMask(p.valid), rw, rh, edge) // true：不比的（两版不都有，或挨着边）
 
-	// 3. 两边都按自动黑白分成墨和纸。
-	inkL, normL := imageedit.AutoInk(moved, rw, rh, mm)
-	inkR, _ := imageedit.AutoInk(rightPix, rw, rh, mm)
+	inkL, normL := imageedit.AutoInk(p.moved, rw, rh, mm)
+	inkR, _ := imageedit.AutoInk(p.right, rw, rh, mm)
 
-	// 4. 右边有墨、左边附近是白纸的；左边有墨、右边附近没有墨的。
 	tol := max(1, int(math.Round(diffTolMM*mm)))
 	nearL, nearR := dilateMask(marks(inkL, normL), rw, rh, tol), dilateMask(inkR, rw, rh, tol)
-	more, less := make([]bool, n), make([]bool, n)
+	more, less = make([]bool, rw*rh), make([]bool, rw*rh)
 	for i := range more {
 		if inner[i] {
 			continue
 		}
-		tone := int(moved[i]) - int(rightPix[i]) // 正的：右边更深
+		tone := int(p.moved[i]) - int(p.right[i]) // 正的：右边更深
 		more[i] = inkR[i] && !nearL[i] && tone >= diffToneMin
 		less[i] = inkL[i] && !nearR[i] && -tone >= diffToneMin
 	}
+	return more, less
+}
 
-	// 5. 并成一处，太小的不要，最多 diffMaxRegions 处。
+// diffRegion 是比的尺寸上找到的一处差异。
+type diffRegion struct {
+	Change
+	x0, y0, x1, y1 int // 比的尺寸上的外接框（含）
+	label          int32
+}
+
+// regions 是第 5、6 步：并成一处，太小的不要；少了的再看是不是淡字迹。
+func (g diffGrid) regions(p diffPlanes, more, less []bool) []diffRegion {
+	rw, rh, mm := g.rw, g.rh, g.mm
 	join := max(1, int(math.Round(diffJoinMM*mm/2)))
 	minArea := max(1, int(math.Round(diffMinMM2*mm*mm)))
-	labels := make([]int32, n)
-	type found struct {
-		Change
-		x0, y0, x1, y1 int // 比的尺寸上的外接框（含）
-		label          int32
-	}
-	var all []found
+	labels := make([]int32, rw*rh)
+	var all []diffRegion
 	add := func(kind string, mask []bool) {
 		for _, c := range components(mask, rw, rh, join, labels) {
 			if c.area >= minArea {
-				all = append(all, found{Change{Kind: kind, Area: c.area}, c.x0, c.y0, c.x1, c.y1, c.label})
+				all = append(all, diffRegion{Change{Kind: kind, Area: c.area}, c.x0, c.y0, c.x1, c.y1, c.label})
 			}
 		}
 	}
@@ -204,22 +238,27 @@ func Diff(left, right DiffSide, dpi int) Changes {
 	}
 	var faint map[int32]bool
 	if len(keep) > 0 {
-		faint = faintLabels(keep, labels, less, imageedit.PaperNorm(&raster.Raster{W: rw, H: rh, Ch: 1, Pix: movedDark}, mm))
+		faint = faintLabels(keep, labels, less, imageedit.PaperNorm(&raster.Raster{W: rw, H: rh, Ch: 1, Pix: p.movedDark}, mm))
 	}
 	for i := range all {
 		all[i].Faint = all[i].Kind == DiffLess && faint[all[i].label]
 	}
+	return all
+}
+
+// changes 留最多 diffMaxRegions 处（多了留面积大的），框换回右边那版的全尺寸，从上到下、再从左到右排。
+func (g diffGrid) changes(all []diffRegion) Changes {
 	var out Changes
 	if len(all) > diffMaxRegions {
-		slices.SortStableFunc(all, func(a, b found) int { return cmp.Compare(b.Area, a.Area) })
+		slices.SortStableFunc(all, func(a, b diffRegion) int { return cmp.Compare(b.Area, a.Area) })
 		all, out.Truncated = all[:diffMaxRegions], true
 	}
 	for _, f := range all {
 		r := f.Change
-		x0 := max(0, int(math.Floor(float64(f.x0)/sxr)))
-		y0 := max(0, int(math.Floor(float64(f.y0)/syr)))
-		x1 := min(row, int(math.Ceil(float64(f.x1+1)/sxr)))
-		y1 := min(roh, int(math.Ceil(float64(f.y1+1)/syr)))
+		x0 := max(0, int(math.Floor(float64(f.x0)/g.sxr)))
+		y0 := max(0, int(math.Floor(float64(f.y0)/g.syr)))
+		x1 := min(g.row, int(math.Ceil(float64(f.x1+1)/g.sxr)))
+		y1 := min(g.roh, int(math.Ceil(float64(f.y1+1)/g.syr)))
 		r.X, r.Y, r.W, r.H = x0, y0, max(1, x1-x0), max(1, y1-y0)
 		out.Regions = append(out.Regions, r)
 	}

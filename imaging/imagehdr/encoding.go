@@ -237,221 +237,278 @@ func checkTIFF(h *header) error {
 	return nil
 }
 
+// tiffFields 是判断第一个 IFD 的编码要用的字段，tiffEncoding 按阶段填：先读标签，再看样本、颜色，最后是条带或分块。
+type tiffFields struct {
+	h *header
+	t *tiffBlock
+
+	spp, comp, photo, planar, predictor, t4, t6, inkSet uint32
+	bitsList, formats                                   []uint32
+
+	bits   uint32 // 每个样本的位数（各通道相同）
+	colors uint32 // 颜色类型要的样本数
+	planes uint32 // 分平面存时是样本数，否则 1
+
+	tiled          bool
+	blockW, blockH uint64
+	offTag, cntTag uint16 // 条带（分块）的位置、长度标签
+}
+
 func tiffEncoding(h *header) (string, error) {
-	t := h.tiff
-	r := &tiffReader{t: t, d: h.ifd0}
-	spp := r.first(tifftag.SamplesPerPixel, 1)
-	comp := r.first(tagCompression, compNone)
+	r := &tiffReader{t: h.tiff, d: h.ifd0}
+	f := readTIFFFields(h, r)
+	if r.err != nil || r.bad || f.spp == 0 {
+		return "", r.err
+	}
+	if why := f.sampleFormat(); why != "" {
+		return why, nil
+	}
+	if why, done := f.colorModel(); done {
+		return why, nil
+	}
+	if f.comp == compOJPEG {
+		return f.oldJPEG()
+	}
+	if why, done, err := f.blockLayout(r); done {
+		return why, err
+	}
+	if why, done, err := f.compressed(); done {
+		return why, err
+	}
+	return f.rawReason(), nil
+}
+
+// readTIFFFields 按导出的顺序读判断要用的标签（读错记在 r 里）。
+func readTIFFFields(h *header, r *tiffReader) *tiffFields {
+	f := &tiffFields{h: h, t: h.tiff}
+	f.spp = r.first(tifftag.SamplesPerPixel, 1)
+	f.comp = r.first(tagCompression, compNone)
 	defPhoto := uint32(1)
 	switch {
-	case comp == compMH || comp == compG3 || comp == compG4:
+	case f.comp == compMH || f.comp == compG3 || f.comp == compG4:
 		defPhoto = 0
-	case spp >= 3:
+	case f.spp >= 3:
 		defPhoto = 2
 	}
-	photo := r.first(tifftag.Photometric, defPhoto)
-	planar := r.first(tagPlanarConfig, 1)
-	predictor := r.first(tagPredictor, 1)
-	t4, t6 := r.first(tagT4Options, 0), r.first(tagT6Options, 0)
-	inkSet := r.first(tagInkSet, 1)
-	bitsList := r.all(tifftag.BitsPerSample)
-	formats := r.all(tagSampleFormat)
-	if r.err != nil || r.bad || spp == 0 {
-		return "", r.err
-	}
+	f.photo = r.first(tifftag.Photometric, defPhoto)
+	f.planar = r.first(tagPlanarConfig, 1)
+	f.predictor = r.first(tagPredictor, 1)
+	f.t4, f.t6 = r.first(tagT4Options, 0), r.first(tagT6Options, 0)
+	f.inkSet = r.first(tagInkSet, 1)
+	f.bitsList = r.all(tifftag.BitsPerSample)
+	f.formats = r.all(tagSampleFormat)
+	return f
+}
 
-	// 样本。
-	if bitsList == nil {
-		bitsList = []uint32{1}
+// sampleFormat 看样本：各通道位数相同、是 1、2、4、8、16 位的无符号整数。填 bits。
+func (f *tiffFields) sampleFormat() string {
+	if f.bitsList == nil {
+		f.bitsList = []uint32{1}
 	}
-	for _, b := range bitsList {
-		if b != bitsList[0] {
-			return "各通道位数不同的 TIFF", nil
+	for _, b := range f.bitsList {
+		if b != f.bitsList[0] {
+			return "各通道位数不同的 TIFF"
 		}
 	}
-	bits := bitsList[0]
-	switch bits {
+	f.bits = f.bitsList[0]
+	switch f.bits {
 	case 1, 2, 4, 8, 16:
 	default:
-		return fmt.Sprintf("每个样本 %d 位的 TIFF", bits), nil
+		return fmt.Sprintf("每个样本 %d 位的 TIFF", f.bits)
 	}
-	for _, f := range formats {
-		if f != 1 {
-			return "浮点或有符号样本的 TIFF", nil
+	for _, v := range f.formats {
+		if v != 1 {
+			return "浮点或有符号样本的 TIFF"
 		}
 	}
+	return ""
+}
 
-	// 压缩方式、颜色。
-	switch comp {
+// colorModel 看压缩方式和颜色类型，填 colors、planes。done 为真时判断到此为止（why 为空是样本数不够：文件坏了，
+// 导出时按损坏报）。
+func (f *tiffFields) colorModel() (why string, done bool) {
+	switch f.comp {
 	case compNone, compMH, compG3, compG4, compLZW, compOJPEG, compJPEG, compDeflate, compPackBits, compDeflate2:
 	default:
-		if name, ok := tiffCompressionNames[comp]; ok {
-			return name + " 压缩的 TIFF", nil
+		if name, ok := tiffCompressionNames[f.comp]; ok {
+			return name + " 压缩的 TIFF", true
 		}
-		return fmt.Sprintf("压缩方式 %d 的 TIFF", comp), nil
+		return fmt.Sprintf("压缩方式 %d 的 TIFF", f.comp), true
 	}
-	var colors uint32
-	switch photo {
+	switch f.photo {
 	case 0, 1, 3:
-		colors = 1
+		f.colors = 1
 	case 2:
-		colors = 3
+		f.colors = 3
 	case 5:
-		if inkSet != 1 {
-			return "CMYK 以外的分色 TIFF", nil
+		if f.inkSet != 1 {
+			return "CMYK 以外的分色 TIFF", true
 		}
-		colors = 4
+		f.colors = 4
 	case 6:
-		if comp != compJPEG && comp != compOJPEG {
-			return "YCbCr 颜色、不是 JPEG 压缩的 TIFF", nil
+		if f.comp != compJPEG && f.comp != compOJPEG {
+			return "YCbCr 颜色、不是 JPEG 压缩的 TIFF", true
 		}
-		colors = 3
+		f.colors = 3
 	default:
-		if name, ok := tiffPhotometricNames[photo]; ok {
-			return name + " 颜色的 TIFF", nil
+		if name, ok := tiffPhotometricNames[f.photo]; ok {
+			return name + " 颜色的 TIFF", true
 		}
-		return fmt.Sprintf("颜色类型 %d 的 TIFF", photo), nil
+		return fmt.Sprintf("颜色类型 %d 的 TIFF", f.photo), true
 	}
-	if spp < colors {
-		return "", nil // 样本数不够：文件坏了，导出时按损坏报
+	if f.spp < f.colors {
+		return "", true
 	}
-	if photo == 3 && bits > 8 {
-		return fmt.Sprintf("%d 位调色板的 TIFF", bits), nil
+	if f.photo == 3 && f.bits > 8 {
+		return fmt.Sprintf("%d 位调色板的 TIFF", f.bits), true
 	}
-	planes := uint32(1)
-	if planar == 2 && spp > 1 {
-		planes = spp
+	f.planes = 1
+	if f.planar == 2 && f.spp > 1 {
+		f.planes = f.spp
 	}
+	return "", false
+}
 
-	// JPEG 压缩（6、7）都要的条件（导出的 jpegTIFFCheck）。
-	jpegCheck := func() string {
-		switch {
-		case planes > 1 || spp > colors:
-			return "JPEG 压缩、分平面存或带透明度的 TIFF"
-		case bits != 8:
-			return fmt.Sprintf("JPEG 压缩、每个样本 %d 位的 TIFF", bits)
-		case photo == 3:
-			return "JPEG 压缩的调色板 TIFF"
-		}
-		return ""
+// jpegReason 是 JPEG 压缩（6、7）都要的条件（导出的 jpegTIFFCheck）。
+func (f *tiffFields) jpegReason() string {
+	switch {
+	case f.planes > 1 || f.spp > f.colors:
+		return "JPEG 压缩、分平面存或带透明度的 TIFF"
+	case f.bits != 8:
+		return fmt.Sprintf("JPEG 压缩、每个样本 %d 位的 TIFF", f.bits)
+	case f.photo == 3:
+		return "JPEG 压缩的调色板 TIFF"
 	}
+	return ""
+}
 
-	if comp == compOJPEG {
-		// 只认 JPEGInterchangeFormat 指向一段完整 JPEG 的写法（导出原样嵌入那一段）。
-		const noIF = "旧式 JPEG 压缩、找不到完整 JPEG 的 TIFF"
-		off, okOff, err := t.optUint(h.ifd0, tagJPEGIF)
-		if err != nil {
-			return "", err
-		}
-		n, okLen, err := t.optUint(h.ifd0, tagJPEGIFLength)
-		if err != nil {
-			return "", err
-		}
-		if !okOff || !okLen || off == 0 || n < 4 || int64(off)+int64(n) > t.s.size {
-			return noIF, nil
-		}
-		if why := jpegCheck(); why != "" {
-			return why, nil
-		}
-		soi, err := t.bytes(int64(off), 2)
-		if err != nil {
-			return "", ignoreHeaderErr(err)
-		}
-		if soi[0] != 0xFF || soi[1] != 0xD8 {
-			return noIF, nil
-		}
-		return t.embeddedJPEG(int64(off)+2, int64(off)+int64(n))
+// oldJPEG 判断旧式 JPEG 压缩（6）：只认 JPEGInterchangeFormat 指向一段完整 JPEG 的写法（导出原样嵌入那一段）。
+func (f *tiffFields) oldJPEG() (string, error) {
+	t := f.t
+	const noIF = "旧式 JPEG 压缩、找不到完整 JPEG 的 TIFF"
+	off, okOff, err := t.optUint(f.h.ifd0, tagJPEGIF)
+	if err != nil {
+		return "", err
 	}
+	n, okLen, err := t.optUint(f.h.ifd0, tagJPEGIFLength)
+	if err != nil {
+		return "", err
+	}
+	if !okOff || !okLen || off == 0 || n < 4 || int64(off)+int64(n) > t.s.size {
+		return noIF, nil
+	}
+	if why := f.jpegReason(); why != "" {
+		return why, nil
+	}
+	soi, err := t.bytes(int64(off), 2)
+	if err != nil {
+		return "", ignoreHeaderErr(err)
+	}
+	if soi[0] != 0xFF || soi[1] != 0xD8 {
+		return noIF, nil
+	}
+	return t.embeddedJPEG(int64(off)+2, int64(off)+int64(n))
+}
 
-	// 条带或分块（导出 readTIFFLayout：先按块数设上限）。
-	width, height := uint64(h.width), uint64(h.height)
-	tiled := r.has(tagTileWidth)
-	var blockW, blockH uint64
-	if tiled {
-		blockW, blockH = uint64(r.first(tagTileWidth, 0)), uint64(r.first(tagTileLength, 0))
+// blockLayout 读条带或分块的大小（导出 readTIFFLayout：先按块数设上限），填 tiled、blockW、blockH 和位置标签。
+func (f *tiffFields) blockLayout(r *tiffReader) (why string, done bool, err error) {
+	width, height := uint64(f.h.width), uint64(f.h.height)
+	f.tiled = r.has(tagTileWidth)
+	if f.tiled {
+		f.blockW, f.blockH = uint64(r.first(tagTileWidth, 0)), uint64(r.first(tagTileLength, 0))
 	} else {
-		blockW, blockH = width, uint64(r.first(tagRowsPerStrip, uint32(min(height, 1<<32-1))))
-		if blockH == 0 || blockH > height {
-			blockH = height
+		f.blockW, f.blockH = width, uint64(r.first(tagRowsPerStrip, uint32(min(height, 1<<32-1))))
+		if f.blockH == 0 || f.blockH > height {
+			f.blockH = height
 		}
 	}
-	if r.err != nil || r.bad || blockW == 0 || blockH == 0 {
-		return "", r.err
+	if r.err != nil || r.bad || f.blockW == 0 || f.blockH == 0 {
+		return "", true, r.err
 	}
-	across, down := (width+blockW-1)/blockW, (height+blockH-1)/blockH
-	if across > maxBlocks || down > maxBlocks || across*down*uint64(planes) > maxBlocks {
-		return "条带或分块太多的 TIFF", nil
+	across, down := (width+f.blockW-1)/f.blockW, (height+f.blockH-1)/f.blockH
+	if across > maxBlocks || down > maxBlocks || across*down*uint64(f.planes) > maxBlocks {
+		return "条带或分块太多的 TIFF", true, nil
 	}
-	offTag, cntTag := uint16(tagStripOffsets), uint16(tagStripByteCounts)
-	if tiled {
-		offTag, cntTag = tagTileOffsets, tagTileByteCounts
+	f.offTag, f.cntTag = uint16(tagStripOffsets), uint16(tagStripByteCounts)
+	if f.tiled {
+		f.offTag, f.cntTag = tagTileOffsets, tagTileByteCounts
 	}
-	// firstBlock 是第一个条带（分块）的位置；读不出来、超出文件时 ok 为 false。
-	firstBlock := func() (off, n int64, ok bool, err error) {
-		o, okO, err := t.optUint(h.ifd0, offTag)
-		if err != nil {
-			return 0, 0, false, err
-		}
-		c, okC, err := t.optUint(h.ifd0, cntTag)
-		if err != nil {
-			return 0, 0, false, err
-		}
-		if !okO || !okC || int64(o)+int64(c) > t.s.size {
-			return 0, 0, false, nil
-		}
-		return int64(o), int64(c), true, nil
-	}
+	return "", false, nil
+}
 
-	switch comp {
+// firstBlock 是第一个条带（分块）的位置；读不出来、超出文件时 ok 为 false。
+func (f *tiffFields) firstBlock() (off, n int64, ok bool, err error) {
+	t := f.t
+	o, okO, err := t.optUint(f.h.ifd0, f.offTag)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	c, okC, err := t.optUint(f.h.ifd0, f.cntTag)
+	if err != nil {
+		return 0, 0, false, err
+	}
+	if !okO || !okC || int64(o)+int64(c) > t.s.size {
+		return 0, 0, false, nil
+	}
+	return int64(o), int64(c), true, nil
+}
+
+// compressed 看 CCITT、JPEG（7）、LZW 各自的条件。done 为假时接着按无损写法判断。
+func (f *tiffFields) compressed() (why string, done bool, err error) {
+	switch f.comp {
 	case compMH, compG3, compG4:
-		if bits != 1 || spp != 1 || photo > 1 {
-			return "", nil // 导出时按损坏报
+		if f.bits != 1 || f.spp != 1 || f.photo > 1 {
+			return "", true, nil // 导出时按损坏报
 		}
-		if tiled {
-			return "分块存的 CCITT 压缩 TIFF", nil
+		if f.tiled {
+			return "分块存的 CCITT 压缩 TIFF", true, nil
 		}
-		if (comp == compG3 && t4&2 != 0) || (comp == compG4 && t6&2 != 0) {
-			return "CCITT 非压缩模式的 TIFF", nil
+		if (f.comp == compG3 && f.t4&2 != 0) || (f.comp == compG4 && f.t6&2 != 0) {
+			return "CCITT 非压缩模式的 TIFF", true, nil
 		}
-		return "", nil
+		return "", true, nil
 	case compJPEG:
-		if why := jpegCheck(); why != "" {
-			return why, nil
+		if why := f.jpegReason(); why != "" {
+			return why, true, nil
 		}
-		return t.jpegTIFFStrip(h.ifd0, firstBlock)
+		why, err := f.t.jpegTIFFStrip(f.h.ifd0, f.firstBlock)
+		return why, true, err
 	case compLZW:
 		// 旧式 LZW（低位在前，开头是 00 01）导出和 PDF 都解不了。
-		off, n, ok, err := firstBlock()
+		off, n, ok, err := f.firstBlock()
 		if err != nil {
-			return "", err
+			return "", true, err
 		}
 		if ok && n >= 2 {
-			b, err := t.bytes(off, 2)
+			b, err := f.t.bytes(off, 2)
 			if err != nil {
-				return "", ignoreHeaderErr(err)
+				return "", true, ignoreHeaderErr(err)
 			}
 			if b[0] == 0 && b[1]&1 == 1 {
-				return "旧式 LZW 压缩的 TIFF", nil
+				return "旧式 LZW 压缩的 TIFF", true, nil
 			}
 		}
 	}
+	return "", false, nil
+}
 
-	// 无压缩、LZW、Deflate、PackBits：原样嵌入或转换。转换只支持 8、16 位的预测器和额外通道、整字节的分块。
-	planeSamples := uint64(spp)
-	if planes > 1 {
+// rawReason 判断无压缩、LZW、Deflate、PackBits：原样嵌入或转换。转换只支持 8、16 位的预测器和额外通道、整字节的分块。
+func (f *tiffFields) rawReason() string {
+	planeSamples := uint64(f.spp)
+	if f.planes > 1 {
 		planeSamples = 1
 	}
 	switch {
-	case predictor != 1 && predictor != 2:
-		return fmt.Sprintf("预测器 %d 的 TIFF", predictor), nil
-	case predictor == 2 && bits < 8:
-		return fmt.Sprintf("每个样本 %d 位又用了差分预测器的 TIFF", bits), nil
-	case bits < 8 && (planes > 1 || spp > colors):
-		return fmt.Sprintf("每个样本 %d 位、分平面存或带额外通道的 TIFF", bits), nil
-	case tiled && (blockW*planeSamples*uint64(bits))%8 != 0:
-		return "分块宽度不是整字节的 TIFF", nil
+	case f.predictor != 1 && f.predictor != 2:
+		return fmt.Sprintf("预测器 %d 的 TIFF", f.predictor)
+	case f.predictor == 2 && f.bits < 8:
+		return fmt.Sprintf("每个样本 %d 位又用了差分预测器的 TIFF", f.bits)
+	case f.bits < 8 && (f.planes > 1 || f.spp > f.colors):
+		return fmt.Sprintf("每个样本 %d 位、分平面存或带额外通道的 TIFF", f.bits)
+	case f.tiled && (f.blockW*planeSamples*uint64(f.bits))%8 != 0:
+		return "分块宽度不是整字节的 TIFF"
 	}
-	return "", nil
+	return ""
 }
 
 // jpegTIFFStrip 看 JPEG 压缩（7）的第一个条带：拼上 JPEGTables 之后是不是导出能嵌入的 JPEG。表和条带不完整时不判断。

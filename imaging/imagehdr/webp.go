@@ -20,23 +20,9 @@ func readWebP(s *source) (header, error) {
 	if err != nil {
 		return header{}, err
 	}
-	end := min(8+int64(le.Uint32(b)), s.size)
-	pos := int64(12)
-	// next 读下一个块头：类型、长度、内容的位置；读完 pos 指向下一个块。
-	next := func() (id string, n int64, data int64, err error) {
-		if pos+8 > end {
-			return "", 0, 0, invalidf("没有图像数据")
-		}
-		c, err := s.bytes(pos, 8)
-		if err != nil {
-			return "", 0, 0, err
-		}
-		n, data = int64(le.Uint32(c[4:8])), pos+8
-		pos = data + n + n&1
-		return string(c[0:4]), n, data, nil
-	}
+	c := &webpChunks{s: s, pos: 12, end: min(8+int64(le.Uint32(b)), s.size)}
 	h := header{channels: 3}
-	id, n, data, err := next()
+	id, n, data, err := c.next()
 	if err != nil {
 		return header{}, err
 	}
@@ -48,10 +34,36 @@ func readWebP(s *source) (header, error) {
 		h.width, h.height, err = vp8lSize(s, data, n)
 		return h, err
 	case "VP8X":
+		return c.readVP8X(h, n, data)
 	default:
 		return header{}, invalidf("第一个块是 %q，不是 VP8、VP8L、VP8X", id)
 	}
+}
 
+// webpChunks 逐个读 RIFF 里的块头。
+type webpChunks struct {
+	s        *source
+	pos, end int64
+}
+
+// next 读下一个块头：类型、长度、内容的位置；读完 pos 指向下一个块。
+func (c *webpChunks) next() (id string, n int64, data int64, err error) {
+	le := binary.LittleEndian
+	if c.pos+8 > c.end {
+		return "", 0, 0, invalidf("没有图像数据")
+	}
+	b, err := c.s.bytes(c.pos, 8)
+	if err != nil {
+		return "", 0, 0, err
+	}
+	n, data = int64(le.Uint32(b[4:8])), c.pos+8
+	c.pos = data + n + n&1
+	return string(b[0:4]), n, data, nil
+}
+
+// readVP8X 读扩展写法：VP8X 块（长度 n，内容在 data）里的画布宽高和标记，再往后找 ALPH 和图像。
+func (c *webpChunks) readVP8X(h header, n, data int64) (header, error) {
+	s := c.s
 	if n != 10 {
 		return header{}, invalidf("VP8X 块的长度是 %d，不是 10", n)
 	}
@@ -67,7 +79,7 @@ func readWebP(s *source) (header, error) {
 	}
 	alphaFlag, alph := x[0]&0x10 != 0, false
 	for range maxWebPChunks {
-		id, n, data, err := next()
+		id, n, data, err := c.next()
 		if err != nil {
 			return header{}, err
 		}

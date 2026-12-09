@@ -368,6 +368,19 @@ func dewarpLines(r *raster.Raster) ([]dewarpLine, float64, string) {
 	if w < 64 || h < 64 {
 		return nil, 0, dewarpNoText
 	}
+	glyph, em, why := dewarpGlyphs(r)
+	if why != "" {
+		return nil, 0, why
+	}
+	band := smearRows(glyph, w, h, int(dewarpSmear*em))
+	lines := linkPieces(dewarpPieces(band, w, h, em), em)
+	return longLines(lines), em, ""
+}
+
+// dewarpGlyphs 取字：文字的墨分块，按块高定 em（字高），很小的块（噪点、阴影里的斑）不要（不连行）。字太少、墨太多、字太小时
+// 给出测不出的原因。
+func dewarpGlyphs(r *raster.Raster) (glyph []bool, em float64, why string) {
+	w, h := r.W, r.H
 	dark, ok := textMask(r)
 	if !ok {
 		return nil, 0, dewarpNoText
@@ -387,12 +400,11 @@ func dewarpLines(r *raster.Raster) ([]dewarpLine, float64, string) {
 	if n*100 > w*h*dewarpMaxInk {
 		return nil, 0, dewarpTooMuchInk
 	}
-	em := float64(raster.Quantile(heights, dewarpEmQ))
+	em = float64(raster.Quantile(heights, dewarpEmQ))
 	if em < dewarpMinEm {
 		return nil, 0, dewarpTinyText
 	}
-	// 很小的块（噪点、阴影里的斑）不连行。
-	glyph := make([]bool, w*h)
+	glyph = make([]bool, w*h)
 	for _, c := range blobs {
 		if float64(max(c.X1-c.X0, c.Y1-c.Y0)+1) >= dewarpMinBlob*em {
 			for _, i := range c.Pix {
@@ -400,8 +412,11 @@ func dewarpLines(r *raster.Raster) ([]dewarpLine, float64, string) {
 			}
 		}
 	}
-	// 横着抹：同一行像素里相隔不超过 dewarpSmear 个 em 的墨连起来。
-	gap := int(dewarpSmear * em)
+	return glyph, em, ""
+}
+
+// smearRows 横着抹：同一行像素里相隔不超过 gap 个像素的墨连起来。
+func smearRows(glyph []bool, w, h, gap int) []bool {
 	band := make([]bool, w*h)
 	for y := 0; y < h; y++ {
 		row, out := glyph[y*w:(y+1)*w], band[y*w:(y+1)*w]
@@ -419,7 +434,11 @@ func dewarpLines(r *raster.Raster) ([]dewarpLine, float64, string) {
 			last = x
 		}
 	}
-	// 抹过的每一块：打标签时直接记下每列的上沿、下沿（top、bot 是整张图的列，一块做完就还原）。
+	return band
+}
+
+// dewarpPieces 把抹过的每一块切成段（[dewarpBandPiece]）：打标签时直接记下每列的上沿、下沿（top、bot 是整张图的列，一块做完就还原）。
+func dewarpPieces(band []bool, w, h int, em float64) []dewarpPiece {
 	var pieces []dewarpPiece
 	bw := max(2, int(math.Round(em)))
 	top, bot := make([]int, w), make([]int, w)
@@ -439,7 +458,12 @@ func dewarpLines(r *raster.Raster) ([]dewarpLine, float64, string) {
 		}
 		return true
 	})
-	// 同一行被隔开的几段连起来：按左端排序，接在右端相隔不到 dewarpLink 个 em、接口处中心差不多的那一段后面。
+	return pieces
+}
+
+// linkPieces 把同一行被隔开的几段连起来：按左端排序，接在右端相隔不到 dewarpLink 个 em、接口处中心差不多的那一段后面。
+// 太短的行不要，行中心抹平（[dewarpSmooth]）。
+func linkPieces(pieces []dewarpPiece, em float64) []dewarpLine {
 	slices.SortFunc(pieces, func(a, b dewarpPiece) int { return a.x0 - b.x0 })
 	used := make([]bool, len(pieces))
 	var lines []dewarpLine
@@ -477,7 +501,11 @@ func dewarpLines(r *raster.Raster) ([]dewarpLine, float64, string) {
 		ys = dewarpSmooth(xs, ys, em)
 		lines = append(lines, dewarpLine{xs: xs, ys: ys, t: raster.Median(ys)})
 	}
-	// 只用长的行（至少是最长的那行的 dewarpMinFrac）：表格里一格一格的字、标题、段末的短行不用。
+	return lines
+}
+
+// longLines 只留长的行（至少是最长的那行的 dewarpMinFrac）：表格里一格一格的字、标题、段末的短行不用。就地过滤。
+func longLines(lines []dewarpLine) []dewarpLine {
 	long := 0.0
 	for _, l := range lines {
 		long = max(long, l.xs[len(l.xs)-1]-l.xs[0])
@@ -488,7 +516,7 @@ func dewarpLines(r *raster.Raster) ([]dewarpLine, float64, string) {
 			keep = append(keep, l)
 		}
 	}
-	return keep, em, ""
+	return keep
 }
 
 // dewarpBandPiece 把抹过的一块（外接框 c，每列的上沿 top、下沿 bot，没有墨的列 bot 是 −1）按 bw（1 个 em）一段切开，
@@ -729,11 +757,33 @@ func dewarpGrid(lines []dewarpLine, em float64, w, h int) (*Dewarp, string) {
 
 // dewarpFit 是拟合本身：网格的值（浮点）和统计；行距量不出、解不出时第三个返回值是原因。
 func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats, string) {
-	var st dewarpStats
-	cols, rows := dewarpCols, dewarpRows
-	H := float64(h)
+	f := &dewarpFitter{em: em, w: w, h: h}
 	lines, tilt := dewarpDetilt(lines, w)
-	// 行距：按高度排，相邻两行（横向有重叠的）的间距的中位数。竖排的字排得整齐时也连成"行"，但行距只有字距。
+	if !f.pitch(lines) {
+		return nil, f.st, dewarpBadPitch
+	}
+	data := f.observations(lines)
+	f.st.obs = len(data)
+	g, ok := f.robust(data, f.span(lines))
+	if !ok {
+		return nil, f.st, dewarpNoSolve
+	}
+	pl, planeOK := f.bend(g, data)
+	f.retilt(g, tilt, pl, planeOK)
+	return g, f.st, ""
+}
+
+// dewarpFitter 是 [dewarpFit] 一次拟合的输入（em、图的宽高；网格是 dewarpCols × dewarpRows）和统计。
+type dewarpFitter struct {
+	em   float64
+	w, h int
+	st   dewarpStats
+}
+
+// pitch 量行距：按高度排，相邻两行（横向有重叠的）的间距的中位数，再看相邻行（[dewarpNeighbors]）。竖排的字排得整齐时也连成
+// "行"，但行距只有字距。量不出时返回 false。
+func (f *dewarpFitter) pitch(lines []dewarpLine) bool {
+	em := f.em
 	byT := slices.Clone(lines)
 	slices.SortFunc(byT, func(a, b dewarpLine) int { return cmp.Compare(a.t, b.t) })
 	var pitches []float64
@@ -747,10 +797,17 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 		}
 	}
 	if len(pitches) == 0 {
-		return nil, st, dewarpBadPitch
+		return false
 	}
-	st.pitch = raster.Median(pitches)
-	st.pairs, st.nbErr, st.nbSig = dewarpNeighbors(byT, em*st.pitch, h)
+	f.st.pitch = raster.Median(pitches)
+	f.st.pairs, f.st.nbErr, f.st.nbSig = dewarpNeighbors(byT, em*f.st.pitch, f.h)
+	return true
+}
+
+// observations 是拟合的数据：每一段的行中心相对目标高度的偏离（图高的万分之几），落在网格上 4×4 个点的权重。
+func (f *dewarpFitter) observations(lines []dewarpLine) []dewarpObs {
+	cols, rows := dewarpCols, dewarpRows
+	w, H := f.w, float64(f.h)
 	var data []dewarpObs
 	for _, l := range lines {
 		v := (l.t + 0.5) / H * float64(rows-1)
@@ -769,8 +826,13 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 			data = append(data, o)
 		}
 	}
-	st.obs = len(data)
-	// 有字的范围（网格坐标）：各行最左、最右一段的横坐标，最上、最下一行的目标高度。范围外的网格点拉平（[dewarpSolve]）。
+	return data
+}
+
+// span 是有字的范围（网格坐标）：各行最左、最右一段的横坐标，最上、最下一行的目标高度。范围外的网格点拉平（[dewarpSolve]）。
+func (f *dewarpFitter) span(lines []dewarpLine) dewarpSpan {
+	cols, rows := dewarpCols, dewarpRows
+	w, H := f.w, float64(f.h)
 	span := dewarpSpan{ulo: math.Inf(1), uhi: math.Inf(-1), vlo: math.Inf(1), vhi: math.Inf(-1)}
 	for _, l := range lines {
 		span.ulo = min(span.ulo, (l.xs[0]+0.5)/float64(w)*float64(cols-1))
@@ -778,45 +840,59 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 		span.vlo = min(span.vlo, (l.t+0.5)/H*float64(rows-1))
 		span.vhi = max(span.vhi, (l.t+0.5)/H*float64(rows-1))
 	}
-	fitted := func(g []float64, o *dewarpObs) float64 {
-		f := 0.0
-		for p := 0; p < 16; p++ {
-			f += o.wt[p] * g[o.idx[p]]
-		}
-		return f
+	return span
+}
+
+// dewarpFitted 是网格 g 在一个数据点上的拟合值。
+func dewarpFitted(g []float64, o *dewarpObs) float64 {
+	f := 0.0
+	for p := 0; p < 16; p++ {
+		f += o.wt[p] * g[o.idx[p]]
 	}
+	return f
+}
+
+// robust 稳健拟合：拟合 → 去掉残差超过 dewarpOutlierK 倍均方根（至少 dewarpOutlierFloor 个 em）的 → 再拟合，共 dewarpFitPasses 遍。
+// 解不出时返回 false。
+func (f *dewarpFitter) robust(data []dewarpObs, span dewarpSpan) ([]float64, bool) {
+	cols, rows := dewarpCols, dewarpRows
 	var g []float64
-	// 稳健拟合：拟合 → 去掉残差超过 dewarpOutlierK 倍均方根（至少 dewarpOutlierFloor 个 em）的 → 再拟合，共 dewarpFitPasses 遍。
-	floor := dewarpOutlierFloor * em / H * 10000
+	floor := dewarpOutlierFloor * f.em / float64(f.h) * 10000
 	for pass := 0; pass < dewarpFitPasses; pass++ {
 		var ok bool
 		if g, ok = dewarpSolve(data, cols, rows, span); !ok {
-			return nil, st, dewarpNoSolve
+			return nil, false
 		}
 		var ss float64
 		used := 0
 		for i := range data {
 			if !data[i].out {
-				r := fitted(g, &data[i]) - data[i].d
+				r := dewarpFitted(g, &data[i]) - data[i].d
 				ss += r * r
 				used++
 			}
 		}
 		rms := math.Sqrt(ss / float64(max(1, used)))
 		if pass == dewarpFitPasses-1 {
-			st.used, st.res = used, rms
+			f.st.used, f.st.res = used, rms
 			break
 		}
 		for i := range data {
-			data[i].out = math.Abs(fitted(g, &data[i])-data[i].d) > max(dewarpOutlierK*rms, floor)
+			data[i].out = math.Abs(dewarpFitted(g, &data[i])-data[i].d) > max(dewarpOutlierK*rms, floor)
 		}
 	}
-	// 弯曲的幅度：拟合值去掉平面 a + b·x + c·y（倾斜、整体挪动和缩放不算弯）之后的最大偏离（dewarpBendPct% 分位，有字的地方）。
+	return g, true
+}
+
+// bend 量弯曲的幅度：拟合值去掉平面 a + b·x + c·y（倾斜、整体挪动和缩放不算弯）之后的最大偏离（dewarpBendPct% 分位，有字的地方）。
+// 返回平面的系数（planeOK 为假时解不出平面，不量）。
+func (f *dewarpFitter) bend(g []float64, data []dewarpObs) (pl []float64, planeOK bool) {
+	w, H := f.w, float64(f.h)
 	var m [3][4]float64
 	vals := make([]float64, len(data))
 	for i := range data {
 		o := &data[i]
-		vals[i] = fitted(g, o)
+		vals[i] = dewarpFitted(g, o)
 		row := [3]float64{1, o.x / float64(w), o.y / H}
 		for a := 0; a < 3; a++ {
 			for b := 0; b < 3; b++ {
@@ -834,7 +910,7 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 		A[a*3+a] += 1e-9
 		bv[a] = m[a][3]
 	}
-	pl, planeOK := dewarpCholesky(A, bv, 3)
+	pl, planeOK = dewarpCholesky(A, bv, 3)
 	if planeOK {
 		dev := make([]float64, len(data))
 		for i := range data {
@@ -842,12 +918,18 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 			dev[i] = math.Abs(vals[i] - (pl[0] + pl[1]*o.x/float64(w) + pl[2]*o.y/H))
 		}
 		slices.Sort(dev)
-		st.bend = dev[len(dev)*dewarpBendPct/100]
-		st.bendEm = st.bend * H / 10000 / em
+		f.st.bend = dev[len(dev)*dewarpBendPct/100]
+		f.st.bendEm = f.st.bend * H / 10000 / f.em
 	}
-	// 把不超过 dewarpMaxTilt 的倾斜加回去（矫正后的行是水平的）：网格点 i 在 x = i / (cols − 1) × 宽 − ½ 处（插值能原样还原
-	// 直线）。更歪的（没纠斜的页）不加：加回去是竖直方向的错切，竖笔画跟着斜了、字成了斜体——只拉弯，不拉斜；倾斜估得不准
-	// 剩下的一点也会被拟合进网格，同样去掉（拟合值的平面里随 x 变的部分）。
+	return pl, planeOK
+}
+
+// retilt 把不超过 dewarpMaxTilt 的倾斜加回网格 g（矫正后的行是水平的）：网格点 i 在 x = i / (cols − 1) × 宽 − ½ 处（插值能原样
+// 还原直线）。更歪的（没纠斜的页）不加：加回去是竖直方向的错切，竖笔画跟着斜了、字成了斜体——只拉弯，不拉斜；倾斜估得不准
+// 剩下的一点也会被拟合进网格，同样去掉（拟合值的平面 pl 里随 x 变的部分）。
+func (f *dewarpFitter) retilt(g []float64, tilt float64, pl []float64, planeOK bool) {
+	cols := dewarpCols
+	w, H := f.w, float64(f.h)
 	for i := range g {
 		x := float64(i%cols)/float64(cols-1)*float64(w) - 0.5
 		switch {
@@ -857,7 +939,6 @@ func dewarpFit(lines []dewarpLine, em float64, w, h int) ([]float64, dewarpStats
 			g[i] -= pl[1] * (x - float64(w)/2) / float64(w)
 		}
 	}
-	return g, st, ""
 }
 
 // dewarpDetilt 去掉整页的倾斜：倾斜取各行相隔 dewarpSlopeGap 段的局部斜率最集中的地方（直方图的峰，弯的地方斜率散开、

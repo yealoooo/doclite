@@ -58,72 +58,15 @@ type textSkewResult struct {
 
 // textSkew 从文字框测倾斜（见上面的说明）。
 func textSkew(boxes []raster.TextBox) textSkewResult {
-	type item struct{ deg, w float64 }
-	type info struct{ cx, cy, short float64 }
-	var items []item
-	var short []info
-	for _, b := range boxes {
-		long, sh, deg := b.Sides()
-		if sh <= 0 {
-			continue
-		}
-		if long >= textLineAspect*sh {
-			// 竖排的列（接近 ±90°）换算成同样的倾斜。
-			if deg > 45 {
-				deg -= 90
-			} else if deg < -45 {
-				deg += 90
-			}
-			items = append(items, item{deg, long * long})
-			continue
-		}
-		if b.Score < textPairMinScore {
-			continue
-		}
-		var cx, cy float64
-		for _, p := range b.Pts {
-			cx, cy = cx+p[0]/4, cy+p[1]/4
-		}
-		short = append(short, info{cx, cy, sh})
-	}
+	items, short := skewLines(boxes)
 	nLines := len(items)
 	if nLines < textPairLines {
-		tan := math.Tan(skewRange * math.Pi / 180)
-		for i, a := range short {
-			best := -1
-			for j, b := range short {
-				dx, dy := b.cx-a.cx, b.cy-a.cy
-				if j == i || dx <= 0 || math.Abs(dy) > dx*tan || max(a.short, b.short) > 2*min(a.short, b.short) ||
-					dx > textPairMaxGap*max(a.short, b.short) {
-					continue
-				}
-				if best < 0 || dx < short[best].cx-a.cx {
-					best = j
-				}
-			}
-			if best >= 0 {
-				b := short[best]
-				dx := b.cx - a.cx
-				items = append(items, item{math.Atan2(b.cy-a.cy, dx) * 180 / math.Pi, dx * dx / 4})
-			}
-		}
+		items = append(items, skewPairs(short)...)
 	}
 	if len(items) == 0 {
 		return textSkewResult{}
 	}
-	// 按权重取中位数。
-	slices.SortStableFunc(items, func(p, q item) int { return cmp.Compare(p.deg, q.deg) })
-	var total, acc float64
-	for _, it := range items {
-		total += it.w
-	}
-	med := items[len(items)-1].deg
-	for _, it := range items {
-		if acc += it.w; acc >= total/2 {
-			med = it.deg
-			break
-		}
-	}
+	med, total := skewMedian(items)
 	share := func(tol float64) float64 {
 		var in float64
 		for _, it := range items {
@@ -142,6 +85,83 @@ func textSkew(boxes []raster.TextBox) textSkewResult {
 	res.OK = res.N >= 2 && share(textAgreeOK) >= 0.6 && math.Abs(res.Angle) <= skewRange
 	res.Strong = res.OK && res.FromLines && res.N >= 3 && share(textAgreeStrong) >= 0.75
 	return res
+}
+
+// skewItem 是一个倾斜的测量：角度（度）和权重。
+type skewItem struct{ deg, w float64 }
+
+// skewBox 是一个短的文字框（不是文字行）：中心和短边。
+type skewBox struct{ cx, cy, short float64 }
+
+// skewLines 把文字框分开：长的（文字行）直接是测量（竖排的列换算成同样的倾斜，权重是长边的平方）；短的、分数够的留给连线。
+func skewLines(boxes []raster.TextBox) (items []skewItem, short []skewBox) {
+	for _, b := range boxes {
+		long, sh, deg := b.Sides()
+		if sh <= 0 {
+			continue
+		}
+		if long >= textLineAspect*sh {
+			// 竖排的列（接近 ±90°）换算成同样的倾斜。
+			if deg > 45 {
+				deg -= 90
+			} else if deg < -45 {
+				deg += 90
+			}
+			items = append(items, skewItem{deg, long * long})
+			continue
+		}
+		if b.Score < textPairMinScore {
+			continue
+		}
+		var cx, cy float64
+		for _, p := range b.Pts {
+			cx, cy = cx+p[0]/4, cy+p[1]/4
+		}
+		short = append(short, skewBox{cx, cy, sh})
+	}
+	return items, short
+}
+
+// skewPairs 是短框的连线：每个短框连右边最近的、大小相近、方向在 ±skewRange 以内的那个（权重是距离一半的平方）。
+func skewPairs(short []skewBox) []skewItem {
+	var items []skewItem
+	tan := math.Tan(skewRange * math.Pi / 180)
+	for i, a := range short {
+		best := -1
+		for j, b := range short {
+			dx, dy := b.cx-a.cx, b.cy-a.cy
+			if j == i || dx <= 0 || math.Abs(dy) > dx*tan || max(a.short, b.short) > 2*min(a.short, b.short) ||
+				dx > textPairMaxGap*max(a.short, b.short) {
+				continue
+			}
+			if best < 0 || dx < short[best].cx-a.cx {
+				best = j
+			}
+		}
+		if best >= 0 {
+			b := short[best]
+			dx := b.cx - a.cx
+			items = append(items, skewItem{math.Atan2(b.cy-a.cy, dx) * 180 / math.Pi, dx * dx / 4})
+		}
+	}
+	return items
+}
+
+// skewMedian 是按权重的中位数（items 就地按角度排序）和总权重。
+func skewMedian(items []skewItem) (med, total float64) {
+	slices.SortStableFunc(items, func(p, q skewItem) int { return cmp.Compare(p.deg, q.deg) })
+	var acc float64
+	for _, it := range items {
+		total += it.w
+	}
+	med = items[len(items)-1].deg
+	for _, it := range items {
+		if acc += it.w; acc >= total/2 {
+			med = it.deg
+			break
+		}
+	}
+	return med, total
 }
 
 // chooseSkew 是自动纠斜在有文字框时的判定：投影法（[detectSkew] 的结果）和文字框（[textSkew]）——

@@ -62,62 +62,9 @@ func (s *Source) decodeParts() (decoded, raw, lines int64) {
 	w := int64(info.Width)
 	switch info.Format {
 	case imagehdr.JPEG:
-		c, err := s.coding()
-		if err != nil {
-			c = imagehdr.Coding{Progressive: true, Components: 4}
-		}
-		// Go 的解码器按整的 MCU 分配各个平面（最大 32×32，按 32 补齐估；很窄的长条差得多）；3 个分量的 Cb、Cr 按色度
-		// 抽样（4:2:0 各是亮度的 1/4，大扫描件多是这样）。转出来的 RGBA、CMYK 是原尺寸。
-		ppx := paddedPixels(info, 32)
-		samples := ppx * int64(min(max(c.Components, 1), 4))
-		if c.Components == 3 {
-			sub := int64(max(c.Subsample, 1))
-			samples = ppx + 2*((ppx+sub-1)/sub)
-		}
-		switch {
-		case c.Components == 1:
-			decoded = samples
-		case c.Components == 3:
-			decoded = samples
-			if c.RGB {
-				decoded += px * 4
-			}
-		case c.Components >= 4:
-			decoded = samples + px*4
-		default:
-			decoded = ppx * 3
-		}
-		if c.Progressive {
-			raw = samples * 4
-		}
+		decoded, raw = s.jpegParts(px)
 	case imagehdr.PNG:
-		c, err := s.coding()
-		if err != nil {
-			c = imagehdr.Coding{Depth: 16, ColorType: 6}
-		}
-		bytes := int64(max(1, c.Depth/8))
-		switch c.ColorType {
-		case 0:
-			decoded = px * bytes
-			if c.Transparency {
-				decoded = px * 4 * bytes
-			}
-		case 3:
-			decoded = px
-		default:
-			decoded = px * 4 * bytes
-		}
-		// 两行原始数据：每像素的样本数按颜色类型（0 灰度 1、2 RGB 3、3 调色板 1、4 灰度 + alpha 2、6 RGBA 4），各加一个过滤字节。
-		samples := int64(4)
-		switch c.ColorType {
-		case 0, 3:
-			samples = 1
-		case 2:
-			samples = 3
-		case 4:
-			samples = 2
-		}
-		lines = 2 * (1 + (w*samples*int64(max(c.Depth, 1))+7)/8)
+		decoded, lines = s.pngParts(px, w)
 	case imagehdr.TIFF:
 		bits, samples, ok := s.tiffSamples()
 		if !ok {
@@ -141,6 +88,71 @@ func (s *Source) decodeParts() (decoded, raw, lines int64) {
 		decoded, raw = px*4, px*4
 	}
 	return decoded, raw, lines
+}
+
+// jpegParts 是 JPEG 的 decoded、raw（px 是像素数）。
+func (s *Source) jpegParts(px int64) (decoded, raw int64) {
+	c, err := s.coding()
+	if err != nil {
+		c = imagehdr.Coding{Progressive: true, Components: 4}
+	}
+	// Go 的解码器按整的 MCU 分配各个平面（最大 32×32，按 32 补齐估；很窄的长条差得多）；3 个分量的 Cb、Cr 按色度
+	// 抽样（4:2:0 各是亮度的 1/4，大扫描件多是这样）。转出来的 RGBA、CMYK 是原尺寸。
+	ppx := paddedPixels(s.Info, 32)
+	samples := ppx * int64(min(max(c.Components, 1), 4))
+	if c.Components == 3 {
+		sub := int64(max(c.Subsample, 1))
+		samples = ppx + 2*((ppx+sub-1)/sub)
+	}
+	switch {
+	case c.Components == 1:
+		decoded = samples
+	case c.Components == 3:
+		decoded = samples
+		if c.RGB {
+			decoded += px * 4
+		}
+	case c.Components >= 4:
+		decoded = samples + px*4
+	default:
+		decoded = ppx * 3
+	}
+	if c.Progressive {
+		raw = samples * 4
+	}
+	return decoded, raw
+}
+
+// pngParts 是 PNG 的 decoded、lines（px 是像素数，w 是宽）。
+func (s *Source) pngParts(px, w int64) (decoded, lines int64) {
+	c, err := s.coding()
+	if err != nil {
+		c = imagehdr.Coding{Depth: 16, ColorType: 6}
+	}
+	bytes := int64(max(1, c.Depth/8))
+	switch c.ColorType {
+	case 0:
+		decoded = px * bytes
+		if c.Transparency {
+			decoded = px * 4 * bytes
+		}
+	case 3:
+		decoded = px
+	default:
+		decoded = px * 4 * bytes
+	}
+	// 两行原始数据：每像素的样本数按颜色类型（0 灰度 1、2 RGB 3、3 调色板 1、4 灰度 + alpha 2、6 RGBA 4），各加一个过滤字节。
+	samples := int64(4)
+	switch c.ColorType {
+	case 0, 3:
+		samples = 1
+	case 2:
+		samples = 3
+	case 4:
+		samples = 2
+	}
+	lines = 2 * (1 + (w*samples*int64(max(c.Depth, 1))+7)/8)
+	return decoded, lines
 }
 
 // coding 读文件头里和解码内存有关的几项（JPEG 的 SOF、PNG 的 IHDR 和 tRNS）。

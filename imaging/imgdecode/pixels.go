@@ -52,15 +52,38 @@ func PlaceRows(ctx context.Context, w, h, ch, orientation int, read func(y int, 
 // RowReader 返回一个按行读像素的函数：把存的第 y 行（从 0 起）写成 ch 个通道（1 灰度、3 RGB），透明合成到白底。
 // 常见的几种图有快速路径，其余走 At()。
 func RowReader(img image.Image, ch int) func(y int, dst []byte) {
+	if read := grayRows(img, ch); read != nil {
+		return read
+	}
+	put := pixelPut(ch)
+	if read := colorRows(img, put); read != nil {
+		return read
+	}
 	b := img.Bounds()
 	w := b.Dx()
-	put := func(dst []byte, x int, r, g, bl uint32) {
+	return func(y int, dst []byte) {
+		for x := 0; x < w; x++ {
+			c := onWhite(img.At(b.Min.X+x, b.Min.Y+y))
+			put(dst, x, c[0], c[1], c[2])
+		}
+	}
+}
+
+// pixelPut 返回写一个像素的函数：8 位的 r、g、bl 写成 ch 个通道（1 是亮度）。
+func pixelPut(ch int) func(dst []byte, x int, r, g, bl uint32) {
+	return func(dst []byte, x int, r, g, bl uint32) {
 		if ch == 3 {
 			dst[x*3], dst[x*3+1], dst[x*3+2] = byte(r), byte(g), byte(bl)
 		} else {
 			dst[x] = raster.Luma(byte(r), byte(g), byte(bl))
 		}
 	}
+}
+
+// grayRows 是灰度（8、16 位）和紧凑 RGB 的快速路径：按字节复制或展开；别的类型返回 nil。
+func grayRows(img image.Image, ch int) func(y int, dst []byte) {
+	b := img.Bounds()
+	w := b.Dx()
 	switch m := img.(type) {
 	case *image.Gray:
 		return func(y int, dst []byte) {
@@ -86,15 +109,6 @@ func RowReader(img image.Image, ch int) func(y int, dst []byte) {
 				}
 			}
 		}
-	case *image.YCbCr:
-		return func(y int, dst []byte) {
-			for x := 0; x < w; x++ {
-				yi := m.YOffset(b.Min.X+x, b.Min.Y+y)
-				ci := m.COffset(b.Min.X+x, b.Min.Y+y)
-				r, g, bl := color.YCbCrToRGB(m.Y[yi], m.Cb[ci], m.Cr[ci])
-				put(dst, x, uint32(r), uint32(g), uint32(bl))
-			}
-		}
 	case *RGB:
 		return func(y int, dst []byte) {
 			off := m.PixOffset(b.Min.X, b.Min.Y+y)
@@ -105,6 +119,24 @@ func RowReader(img image.Image, ch int) func(y int, dst []byte) {
 			}
 			for x := range w {
 				dst[x] = raster.Luma(src[x*3], src[x*3+1], src[x*3+2])
+			}
+		}
+	}
+	return nil
+}
+
+// colorRows 是 YCbCr、RGBA、NRGBA、调色板、CMYK 的快速路径：换算成 RGB（透明合成到白底）再用 put 写；别的类型返回 nil。
+func colorRows(img image.Image, put func(dst []byte, x int, r, g, bl uint32)) func(y int, dst []byte) {
+	b := img.Bounds()
+	w := b.Dx()
+	switch m := img.(type) {
+	case *image.YCbCr:
+		return func(y int, dst []byte) {
+			for x := 0; x < w; x++ {
+				yi := m.YOffset(b.Min.X+x, b.Min.Y+y)
+				ci := m.COffset(b.Min.X+x, b.Min.Y+y)
+				r, g, bl := color.YCbCrToRGB(m.Y[yi], m.Cb[ci], m.Cr[ci])
+				put(dst, x, uint32(r), uint32(g), uint32(bl))
 			}
 		}
 	case *image.RGBA:
@@ -158,12 +190,7 @@ func RowReader(img image.Image, ch int) func(y int, dst []byte) {
 			}
 		}
 	}
-	return func(y int, dst []byte) {
-		for x := 0; x < w; x++ {
-			c := onWhite(img.At(b.Min.X+x, b.Min.Y+y))
-			put(dst, x, c[0], c[1], c[2])
-		}
-	}
+	return nil
 }
 
 // onWhite 把任意颜色合成到白底，返回 8 位 RGB。

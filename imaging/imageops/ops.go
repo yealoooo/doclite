@@ -129,25 +129,54 @@ func Parse(raw json.RawMessage) ([]Op, error) {
 	return ops, nil
 }
 
+// parseOp 解析一个操作：先看 JSON 和键（[decodeOp]、[checkKeys]），再看框选（[checkArea]）和各类操作的取值。
 func parseOp(raw json.RawMessage) (Op, *Error) {
-	var op Op
-	var keys map[string]json.RawMessage
+	op, keys, err := decodeOp(raw)
+	if err != nil {
+		return op, err
+	}
+	if err := checkKeys(op, keys); err != nil {
+		return op, err
+	}
+	if _, ok := keys["boxes"]; ok && op.Type != TypeErase {
+		if err := checkArea(op); err != nil {
+			return op, err
+		}
+	}
+	switch op.Type {
+	case TypeRotate, TypeDeskewBy, TypeCropAuto, TypeCrop:
+		err = checkGeometry(op)
+	case TypeErase, TypePhotoBoxes, TypeSealBoxes:
+		err = checkBoxes(op)
+	case TypeDespeckle, TypeWhiten, TypeSeal, TypeTextEnhance, TypeSharpen, TypeBinarize, TypeAdjust:
+		err = checkTone(op)
+	}
+	return op, err
+}
+
+// decodeOp 把一个 JSON 对象严格地解成 Op（不认识的字段、后面多余的内容都不行），keys 是写了的键。
+func decodeOp(raw json.RawMessage) (op Op, keys map[string]json.RawMessage, e *Error) {
 	if err := json.Unmarshal(raw, &keys); err != nil || keys == nil {
-		return op, invalid("要是一个对象")
+		return op, keys, invalid("要是一个对象")
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&op); err != nil {
-		return op, invalid("%v", err)
+		return op, keys, invalid("%v", err)
 	}
 	if _, err := dec.Token(); err != io.EOF {
-		return op, invalid("后面还有多余的内容")
+		return op, keys, invalid("后面还有多余的内容")
 	}
+	return op, keys, nil
+}
+
+// checkKeys 看键：操作认识，要的字段都有（不是 null），可选的键（框选的 boxes，photo_boxes、seal_boxes 的 add、remove）
+// 写了就不能是 null，没有别的键。
+func checkKeys(op Op, keys map[string]json.RawMessage) *Error {
 	want, ok := fields[op.Type]
 	if !ok {
-		return op, invalid("不认识的操作 %q", op.Type)
+		return invalid("不认识的操作 %q", op.Type)
 	}
-	// 可选的键：框选的 boxes，photo_boxes、seal_boxes 的 add、remove。写了就不能是 null。
 	var optional []string
 	switch {
 	case areaTypes[op.Type]:
@@ -159,92 +188,116 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 	for _, k := range optional {
 		if v, ok := keys[k]; ok {
 			if string(bytes.TrimSpace(v)) == "null" {
-				return op, invalid("%s 的 %s 不能是 null", op.Type, k)
+				return invalid("%s 的 %s 不能是 null", op.Type, k)
 			}
 			extra++
 		}
 	}
 	if len(keys) != len(want)+1+extra {
-		return op, invalid("%s 的字段不对", op.Type)
+		return invalid("%s 的字段不对", op.Type)
 	}
 	for _, k := range want {
 		if v, ok := keys[k]; !ok || string(bytes.TrimSpace(v)) == "null" {
-			return op, invalid("%s 缺少 %s", op.Type, k)
+			return invalid("%s 缺少 %s", op.Type, k)
 		}
 	}
-	badBox := func(x, y, w, h int) bool { return x < 0 || y < 0 || w <= 0 || h <= 0 }
-	badBoxes := func(list []raster.Box) bool {
-		return slices.ContainsFunc(list, func(b raster.Box) bool { return badBox(b.X, b.Y, b.W, b.H) })
+	return nil
+}
+
+// badBox：x、y 是负数或宽高不大于 0。
+func badBox(x, y, w, h int) bool { return x < 0 || y < 0 || w <= 0 || h <= 0 }
+
+func badBoxes(list []raster.Box) bool {
+	return slices.ContainsFunc(list, func(b raster.Box) bool { return badBox(b.X, b.Y, b.W, b.H) })
+}
+
+// checkArea 看框选（去噪点、文字增强、锐化、亮度对比度带的 boxes）的框。
+func checkArea(op Op) *Error {
+	if len(op.Boxes) < 1 || len(op.Boxes) > imageedit.MaxAreas {
+		return invalid("%s 的框选要有 1–%d 个框", op.Type, imageedit.MaxAreas)
 	}
-	if _, ok := keys["boxes"]; ok && op.Type != TypeErase {
-		if len(op.Boxes) < 1 || len(op.Boxes) > imageedit.MaxAreas {
-			return op, invalid("%s 的框选要有 1–%d 个框", op.Type, imageedit.MaxAreas)
-		}
-		if badBoxes(op.Boxes) {
-			return op, invalid("框选的框不对（x、y 不能是负数，宽高要大于 0）")
-		}
+	if badBoxes(op.Boxes) {
+		return invalid("框选的框不对（x、y 不能是负数，宽高要大于 0）")
 	}
+	return nil
+}
+
+// checkGeometry 看旋转、手拖角度、裁剪的取值。
+func checkGeometry(op Op) *Error {
 	switch op.Type {
 	case TypeRotate:
 		if *op.By != 90 && *op.By != 270 {
-			return op, invalid("rotate 的 by 只能是 90（右转）或 270（左转）")
+			return invalid("rotate 的 by 只能是 90（右转）或 270（左转）")
 		}
 	case TypeDeskewBy:
 		if a := *op.Angle; math.IsNaN(a) || math.IsInf(a, 0) || math.Abs(a) > 2*imageedit.MaxDeskew {
-			return op, invalid("deskew_by 的 angle 要在 −30 到 30 之间")
+			return invalid("deskew_by 的 angle 要在 −30 到 30 之间")
 		}
 	case TypeCropAuto, TypeCrop:
 		if op.Mode != imageedit.CropCut && op.Mode != imageedit.CropFill {
-			return op, invalid("裁剪的方式只能是 cut（裁掉）或 fill（涂白）")
+			return invalid("裁剪的方式只能是 cut（裁掉）或 fill（涂白）")
 		}
 		if op.Type == TypeCrop && badBox(*op.X, *op.Y, *op.W, *op.H) {
-			return op, invalid("裁剪框不对（x、y 不能是负数，宽高要大于 0）")
+			return invalid("裁剪框不对（x、y 不能是负数，宽高要大于 0）")
 		}
-	case TypeErase:
+	}
+	return nil
+}
+
+// checkBoxes 看擦除框和手画、删的照片框、章框。
+func checkBoxes(op Op) *Error {
+	if op.Type == TypeErase {
 		if len(op.Boxes) < 1 || len(op.Boxes) > imageedit.MaxErase {
-			return op, invalid("擦除框要有 1–%d 个", imageedit.MaxErase)
+			return invalid("擦除框要有 1–%d 个", imageedit.MaxErase)
 		}
 		for _, b := range op.Boxes {
 			if badBox(b.X, b.Y, b.W, b.H) {
-				return op, invalid("擦除框不对（x、y 不能是负数，宽高要大于 0）")
+				return invalid("擦除框不对（x、y 不能是负数，宽高要大于 0）")
 			}
 		}
+		return nil
+	}
+	limit := imageedit.MaxPhotos
+	if op.Type == TypeSealBoxes {
+		limit = imageedit.MaxSeals
+	}
+	if len(op.Add)+len(op.Remove) == 0 {
+		return invalid("%s 的 add、remove 至少要有一个框", op.Type)
+	}
+	if len(op.Add) > limit || len(op.Remove) > limit {
+		return invalid("%s 的 add、remove 各最多 %d 个框", op.Type, limit)
+	}
+	if badBoxes(op.Add) || badBoxes(op.Remove) {
+		return invalid("%s 的框不对（x、y 不能是负数，宽高要大于 0）", op.Type)
+	}
+	return nil
+}
+
+// checkTone 看各档（level）、二值化的阈值、亮度对比度的量。
+func checkTone(op Op) *Error {
+	switch op.Type {
 	case TypeDespeckle, TypeWhiten, TypeSeal, TypeTextEnhance, TypeSharpen:
 		if imageedit.Level(op.Level).Rank() == 0 {
-			return op, invalid("%s 的 level 只能是 small、medium、large", op.Type)
+			return invalid("%s 的 level 只能是 small、medium、large", op.Type)
 		}
 	case TypeBinarize:
 		if t := *op.Threshold; t < 0 || t > 255 {
-			return op, invalid("二值化的阈值要在 0（自动）到 255 之间")
+			return invalid("二值化的阈值要在 0（自动）到 255 之间")
 		}
 	case TypeAdjust:
 		b, c := *op.Brightness, *op.Contrast
 		if op.Boxes != nil {
 			if b < -imageedit.MaxAdjust || b > imageedit.MaxAdjust || c < -imageedit.MaxAdjust || c > imageedit.MaxAdjust {
-				return op, invalid("框选的亮度、对比度要在 −100 到 100 之间")
+				return invalid("框选的亮度、对比度要在 −100 到 100 之间")
 			}
 			if b == 0 && c == 0 {
-				return op, invalid("框选的亮度、对比度不能都是 0")
+				return invalid("框选的亮度、对比度不能都是 0")
 			}
 		} else if b < -2*imageedit.MaxAdjust || b > 2*imageedit.MaxAdjust || c < -2*imageedit.MaxAdjust || c > 2*imageedit.MaxAdjust {
-			return op, invalid("亮度、对比度每次加的量要在 −200 到 200 之间")
-		}
-	case TypePhotoBoxes, TypeSealBoxes:
-		limit := imageedit.MaxPhotos
-		if op.Type == TypeSealBoxes {
-			limit = imageedit.MaxSeals
-		}
-		if len(op.Add)+len(op.Remove) == 0 {
-			return op, invalid("%s 的 add、remove 至少要有一个框", op.Type)
-		}
-		if len(op.Add) > limit || len(op.Remove) > limit {
-			return op, invalid("%s 的 add、remove 各最多 %d 个框", op.Type, limit)
-		}
-		if badBoxes(op.Add) || badBoxes(op.Remove) {
-			return op, invalid("%s 的框不对（x、y 不能是负数，宽高要大于 0）", op.Type)
+			return invalid("亮度、对比度每次加的量要在 −200 到 200 之间")
 		}
 	}
-	return op, nil
+	return nil
 }
 
 // KnownType：t 是认识的操作（Op.Type 的取值）。

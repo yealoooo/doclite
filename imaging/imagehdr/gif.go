@@ -18,117 +18,141 @@ func readGIF(s *source) (header, error) {
 	if err != nil {
 		return header{}, err
 	}
-	h := header{width: uint32(le.Uint16(b[6:8])), height: uint32(le.Uint16(b[8:10]))}
-	pos := int64(13)
-	var global []byte
-	globalBits := 0
+	g := &gifScan{s: s, pos: 13}
+	g.h = header{width: uint32(le.Uint16(b[6:8])), height: uint32(le.Uint16(b[8:10]))}
 	if b[10]&0x80 != 0 {
-		globalBits = int(b[10]&7) + 1
-		if global, err = s.bytes(pos, 3<<globalBits); err != nil {
+		g.globalBits = int(b[10]&7) + 1
+		if g.global, err = s.bytes(g.pos, 3<<g.globalBits); err != nil {
 			return header{}, err
 		}
-		pos += int64(len(global))
+		g.pos += int64(len(g.global))
 	}
 
-	// 第一帧之后的问题都不管（image/gif 只解第一帧）：当单帧。
-	frames := 0
-	stop := func(err error) (header, error) {
-		if frames > 0 {
-			return h, nil
-		}
-		return header{}, err
-	}
 	for range 2 * maxGIFBlocks {
-		c, err := s.bytes(pos, 1)
+		c, err := s.bytes(g.pos, 1)
 		if err != nil {
-			return stop(err)
+			return g.stop(err)
 		}
-		pos++
+		g.pos++
 		switch c[0] {
-		case 0x21: // 扩展块：标签、（固定长度的头、）数据子块
-			l, err := s.bytes(pos, 1)
-			if err != nil {
-				return stop(err)
-			}
-			pos++
-			switch l[0] {
-			case 0xF9: // 图形控制：长度 4、4 字节、结束 0（没有子块）
-				g, err := s.bytes(pos, 6)
-				if err != nil {
-					return stop(err)
-				}
-				if g[0] != 4 || g[5] != 0 {
-					return stop(invalidf("图形控制扩展的长度不对"))
-				}
-				pos += 6
-				continue
-			case 0x01: // 文字：12 字节的头（连长度共 13 字节）
-				pos += 13
-			case 0xFF: // 应用：长度、标识
-				n, err := s.bytes(pos, 1)
-				if err != nil {
-					return stop(err)
-				}
-				pos += 1 + int64(n[0])
-			case 0xFE: // 注释
-			default:
-				return stop(invalidf("认不出的扩展块 0x%02X", l[0]))
-			}
-			if pos, err = skipSubBlocks(s, pos); err != nil {
-				return stop(err)
+		case 0x21: // 扩展块
+			if err := g.extension(); err != nil {
+				return g.stop(err)
 			}
 		case 0x2C: // 图像
-			if frames > 0 {
-				h.multiPage = true
-				return h, nil
+			if g.frames > 0 {
+				g.h.multiPage = true
+				return g.h, nil
 			}
-			d, err := s.bytes(pos, 9)
-			if err != nil {
-				return header{}, err
-			}
-			pos += 9
-			left, top := uint32(le.Uint16(d[0:2])), uint32(le.Uint16(d[2:4]))
-			w, ht := uint32(le.Uint16(d[4:6])), uint32(le.Uint16(d[6:8]))
-			if left+w > h.width || top+ht > h.height {
-				return header{}, invalidf("第一帧（%d×%d，在 %d,%d）超出了画布 %d×%d", w, ht, left, top, h.width, h.height)
-			}
-			if left != 0 || top != 0 || w != h.width || ht != h.height {
-				h.reject = "第一帧没有占满画布的 GIF"
-			}
-			table, tableBits := global, globalBits
-			if d[8]&0x80 != 0 {
-				tableBits = int(d[8]&7) + 1
-				if table, err = s.bytes(pos, 3<<tableBits); err != nil {
-					return header{}, err
-				}
-				pos += int64(len(table))
-			}
-			if table == nil {
-				return header{}, invalidf("第一帧没有调色板")
-			}
-			lit, err := s.bytes(pos, 1)
-			if err != nil {
-				return header{}, err
-			}
-			if lit[0] < 2 || lit[0] > 8 {
-				return header{}, invalidf("LZW 码长 %d 不对", lit[0])
-			}
-			// 颜色：只有调色板，全是灰色时按单通道算（2 色的是 1 位）。
-			h.bits, h.channels, h.palette = tableBits, 3, true
-			if grayPalette(table, 3) {
-				h.channels, h.palette = 1, false
-			}
-			frames++
-			if pos, err = skipSubBlocks(s, pos+1); err != nil {
-				return h, nil // 第一帧的数据不完整：解码时按损坏报
+			if err := g.firstFrame(); err != nil {
+				return g.stop(err)
 			}
 		case 0x3B: // 结尾
-			return stop(invalidf("没有图像"))
+			return g.stop(invalidf("没有图像"))
 		default:
-			return stop(invalidf("认不出的块 0x%02X", c[0]))
+			return g.stop(invalidf("认不出的块 0x%02X", c[0]))
 		}
 	}
-	return stop(invalidf("扩展块超过 %d 个", 2*maxGIFBlocks))
+	return g.stop(invalidf("扩展块超过 %d 个", 2*maxGIFBlocks))
+}
+
+// gifScan 是 readGIF 逐块往后读的状态。
+type gifScan struct {
+	s          *source
+	pos        int64
+	h          header
+	global     []byte // 全局调色板
+	globalBits int
+	frames     int
+}
+
+// stop 结束读取：第一帧之后的问题都不管（image/gif 只解第一帧），当单帧；还没有帧时返回 err。
+func (g *gifScan) stop(err error) (header, error) {
+	if g.frames > 0 {
+		return g.h, nil
+	}
+	return header{}, err
+}
+
+// extension 跳过 pos 处的扩展块（0x21 之后）：标签、（固定长度的头、）数据子块。
+func (g *gifScan) extension() error {
+	s := g.s
+	l, err := s.bytes(g.pos, 1)
+	if err != nil {
+		return err
+	}
+	g.pos++
+	switch l[0] {
+	case 0xF9: // 图形控制：长度 4、4 字节、结束 0（没有子块）
+		c, err := s.bytes(g.pos, 6)
+		if err != nil {
+			return err
+		}
+		if c[0] != 4 || c[5] != 0 {
+			return invalidf("图形控制扩展的长度不对")
+		}
+		g.pos += 6
+		return nil
+	case 0x01: // 文字：12 字节的头（连长度共 13 字节）
+		g.pos += 13
+	case 0xFF: // 应用：长度、标识
+		n, err := s.bytes(g.pos, 1)
+		if err != nil {
+			return err
+		}
+		g.pos += 1 + int64(n[0])
+	case 0xFE: // 注释
+	default:
+		return invalidf("认不出的扩展块 0x%02X", l[0])
+	}
+	g.pos, err = skipSubBlocks(s, g.pos)
+	return err
+}
+
+// firstFrame 读第一帧（0x2C 之后）：9 字节的描述、局部调色板、LZW 码长，填颜色，再跳过数据子块。数据子块不完整时
+// 返回的错误由 stop 当单帧（这时已经数了一帧，解码时按损坏报）。
+func (g *gifScan) firstFrame() error {
+	le := binary.LittleEndian
+	s, h := g.s, &g.h
+	d, err := s.bytes(g.pos, 9)
+	if err != nil {
+		return err
+	}
+	g.pos += 9
+	left, top := uint32(le.Uint16(d[0:2])), uint32(le.Uint16(d[2:4]))
+	w, ht := uint32(le.Uint16(d[4:6])), uint32(le.Uint16(d[6:8]))
+	if left+w > h.width || top+ht > h.height {
+		return invalidf("第一帧（%d×%d，在 %d,%d）超出了画布 %d×%d", w, ht, left, top, h.width, h.height)
+	}
+	if left != 0 || top != 0 || w != h.width || ht != h.height {
+		h.reject = "第一帧没有占满画布的 GIF"
+	}
+	table, tableBits := g.global, g.globalBits
+	if d[8]&0x80 != 0 {
+		tableBits = int(d[8]&7) + 1
+		if table, err = s.bytes(g.pos, 3<<tableBits); err != nil {
+			return err
+		}
+		g.pos += int64(len(table))
+	}
+	if table == nil {
+		return invalidf("第一帧没有调色板")
+	}
+	lit, err := s.bytes(g.pos, 1)
+	if err != nil {
+		return err
+	}
+	if lit[0] < 2 || lit[0] > 8 {
+		return invalidf("LZW 码长 %d 不对", lit[0])
+	}
+	// 颜色：只有调色板，全是灰色时按单通道算（2 色的是 1 位）。
+	h.bits, h.channels, h.palette = tableBits, 3, true
+	if grayPalette(table, 3) {
+		h.channels, h.palette = 1, false
+	}
+	g.frames++
+	g.pos, err = skipSubBlocks(s, g.pos+1)
+	return err
 }
 
 // skipSubBlocks 跳过从 pos 起的数据子块（每块一个长度字节加内容，长度 0 结束），返回结束之后的位置。按 64 KiB

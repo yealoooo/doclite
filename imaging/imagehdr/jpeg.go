@@ -15,10 +15,7 @@ func isSOF(m byte) bool {
 func readJPEG(s *source) (header, error) {
 	be := binary.BigEndian
 	pos := int64(2) // SOI 之后
-	jfifSeen := false
-	jfifDPI := 0
-	var color jpegColor
-	var exif *exifInfo
+	j := &jpegScan{s: s}
 	for range maxJPEGMarkers {
 		if pos+2 > s.size {
 			return header{}, invalidf("没读到宽高（SOF）就到了文件末尾")
@@ -56,74 +53,101 @@ func readJPEG(s *source) (header, error) {
 			return header{}, invalidf("标记段 FF %02X 的长度是 %d，不对", marker, length)
 		}
 		payload, plen := pos+4, length-2
-		color.segment(s, marker, payload, plen)
-		switch {
-		case marker == 0xE0 && !jfifSeen && plen >= 12:
-			// "JFIF\0"、版本（2 字节）、单位、X 密度、Y 密度……
-			p, err := s.bytes(payload, 12)
-			if err != nil {
-				return header{}, err
-			}
-			if string(p[:5]) == "JFIF\x00" {
-				jfifSeen = true
-				jfifDPI = jfifDensity(p[7], be.Uint16(p[8:10]))
-			}
-		case marker == 0xE1 && exif == nil && plen > 6:
-			p, err := s.bytes(payload, 6)
-			if err != nil {
-				return header{}, err
-			}
-			if string(p) == "Exif\x00\x00" {
-				// 段声明的长度超出文件末尾时只在文件范围内读。
-				end := min(payload+plen, s.size)
-				info, ok, err := readEXIF(s, payload+6, end)
-				if err != nil {
-					return header{}, err
-				}
-				if ok {
-					exif = &info
-				}
-			}
-		case isSOF(marker):
-			if plen < 6 {
-				return header{}, invalidf("SOF 段只有 %d 字节，读不出宽高", plen)
-			}
-			p, err := s.bytes(payload, 6)
-			if err != nil {
-				return header{}, err
-			}
-			h := header{
-				bits:      int(p[0]),
-				height:    uint32(be.Uint16(p[1:3])),
-				width:     uint32(be.Uint16(p[3:5])),
-				dpi:       jfifDPI,
-				sof:       marker,
-				comps:     int(p[5]),
-				subsample: 1,
-			}
-			if h.comps == 3 && plen >= 6+9 {
-				c, err := s.bytes(payload+6, 9)
-				if err != nil {
-					return header{}, err
-				}
-				h.subsample = jpegSubsample(c)
-				h.jpegRGB = jpegRGBUntilSOS(s, payload+plen, color, string([]byte{c[0], c[3], c[6]}) == "RGB")
-			}
-			// 分量数：1 灰度，3 YCbCr / RGB，4 CMYK / YCCK；其他少见的值颜色模式留空。
-			if c := int(p[5]); c == 1 || c == 3 || c == 4 {
-				h.channels = c
-			}
-			if exif != nil {
-				h.orientation = exif.orientation
-				if h.dpi == 0 {
-					h.dpi = exif.dpi
-				}
-			}
-			return h, nil
+		j.color.segment(s, marker, payload, plen)
+		if isSOF(marker) {
+			return j.sof(marker, payload, plen)
+		}
+		if err := j.app(marker, payload, plen); err != nil {
+			return header{}, err
 		}
 		pos = payload + plen
 	}
 	return header{}, invalidf("SOF 之前的标记超过 %d 个", maxJPEGMarkers)
+}
+
+// jpegScan 是 readJPEG 在 SOF 之前从段里收集的信息。
+type jpegScan struct {
+	s        *source
+	jfifSeen bool
+	jfifDPI  int
+	color    jpegColor
+	exif     *exifInfo
+}
+
+// app 读 APP0（第一个 JFIF 的密度）和 APP1（第一个 EXIF），别的段不看。
+func (j *jpegScan) app(marker byte, payload, plen int64) error {
+	be := binary.BigEndian
+	s := j.s
+	switch {
+	case marker == 0xE0 && !j.jfifSeen && plen >= 12:
+		// "JFIF\0"、版本（2 字节）、单位、X 密度、Y 密度……
+		p, err := s.bytes(payload, 12)
+		if err != nil {
+			return err
+		}
+		if string(p[:5]) == "JFIF\x00" {
+			j.jfifSeen = true
+			j.jfifDPI = jfifDensity(p[7], be.Uint16(p[8:10]))
+		}
+	case marker == 0xE1 && j.exif == nil && plen > 6:
+		p, err := s.bytes(payload, 6)
+		if err != nil {
+			return err
+		}
+		if string(p) == "Exif\x00\x00" {
+			// 段声明的长度超出文件末尾时只在文件范围内读。
+			end := min(payload+plen, s.size)
+			info, ok, err := readEXIF(s, payload+6, end)
+			if err != nil {
+				return err
+			}
+			if ok {
+				j.exif = &info
+			}
+		}
+	}
+	return nil
+}
+
+// sof 从 SOF 段读宽高、位数、分量，合上之前收集的 DPI、方向。
+func (j *jpegScan) sof(marker byte, payload, plen int64) (header, error) {
+	be := binary.BigEndian
+	s := j.s
+	if plen < 6 {
+		return header{}, invalidf("SOF 段只有 %d 字节，读不出宽高", plen)
+	}
+	p, err := s.bytes(payload, 6)
+	if err != nil {
+		return header{}, err
+	}
+	h := header{
+		bits:      int(p[0]),
+		height:    uint32(be.Uint16(p[1:3])),
+		width:     uint32(be.Uint16(p[3:5])),
+		dpi:       j.jfifDPI,
+		sof:       marker,
+		comps:     int(p[5]),
+		subsample: 1,
+	}
+	if h.comps == 3 && plen >= 6+9 {
+		c, err := s.bytes(payload+6, 9)
+		if err != nil {
+			return header{}, err
+		}
+		h.subsample = jpegSubsample(c)
+		h.jpegRGB = jpegRGBUntilSOS(s, payload+plen, j.color, string([]byte{c[0], c[3], c[6]}) == "RGB")
+	}
+	// 分量数：1 灰度，3 YCbCr / RGB，4 CMYK / YCCK；其他少见的值颜色模式留空。
+	if c := int(p[5]); c == 1 || c == 3 || c == 4 {
+		h.channels = c
+	}
+	if j.exif != nil {
+		h.orientation = j.exif.orientation
+		if h.dpi == 0 {
+			h.dpi = j.exif.dpi
+		}
+	}
+	return h, nil
 }
 
 // jfifDensity：单位是英寸（1）或厘米（2）时换算成 DPI；单位是 0（只表示长宽比）或密度为 0 时未知。
