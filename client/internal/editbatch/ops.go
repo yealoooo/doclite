@@ -67,27 +67,52 @@ func (e *Executor) StartOps(in OpsStart) (*Status, error) {
 	if in.Current != nil && (*in.Current < 0 || *in.Current >= len(in.Sources)) {
 		return nil, bridge.InvalidRequest("current 要是 sources 里的下标")
 	}
-	var dest Dest
-	switch in.Dest.Type {
-	case DestInplace:
-		dest = Dest{Type: DestInplace}
-	case DestFolder:
-		if !in.Dest.FolderID.Valid() {
-			return nil, bridge.InvalidRequest("folderId 不是文件夹 id")
-		}
-		dest = Dest{Type: DestFolder, FolderID: in.Dest.FolderID.String()}
-	case DestLocal:
-		if in.Dest.Path == "" {
-			return nil, bridge.Invalid(CodeNotFound, "没有选输出文件夹")
-		}
-		dest = Dest{Type: DestLocal, Path: in.Dest.Path}
-	default:
-		return nil, bridge.InvalidRequest("dest.type 只能是 inplace、folder、local")
+	dest, err := checkDest(in.Dest)
+	if err != nil {
+		return nil, err
 	}
+	pages, err := sourcePages(in.Sources, dest)
+	if err != nil {
+		return nil, err
+	}
+	ops := in.Ops
+	if ops == nil {
+		ops = []imageops.Op{}
+	}
+	st, err := e.startBatch(&Batch{ProjectID: pid, Label: in.Label, Dest: dest, OpList: ops, Current: in.Current, Pages: pages},
+		func() {
+			if dest.Type == DestLocal {
+				cleanLocalTmp(dest.Path)
+			}
+		})
+	return st, err
+}
+
+// checkDest 核对去向 in，记成 [Dest]。
+func checkDest(in DestInput) (Dest, error) {
+	switch in.Type {
+	case DestInplace:
+		return Dest{Type: DestInplace}, nil
+	case DestFolder:
+		if !in.FolderID.Valid() {
+			return Dest{}, bridge.InvalidRequest("folderId 不是文件夹 id")
+		}
+		return Dest{Type: DestFolder, FolderID: in.FolderID.String()}, nil
+	case DestLocal:
+		if in.Path == "" {
+			return Dest{}, bridge.Invalid(CodeNotFound, "没有选输出文件夹")
+		}
+		return Dest{Type: DestLocal, Path: in.Path}, nil
+	}
+	return Dest{}, bridge.InvalidRequest("dest.type 只能是 inplace、folder、local")
+}
+
+// sourcePages 核对来源（和去向 dest 合不合、有没有重复、名字），每个来源一页（pending）。
+func sourcePages(sources []Source, dest Dest) ([]*Page, error) {
 	seen := map[string]bool{}
-	pages := make([]*Page, 0, len(in.Sources))
+	pages := make([]*Page, 0, len(sources))
 	now := nowMS()
-	for _, src := range in.Sources {
+	for _, src := range sources {
 		p := &Page{State: PagePending, UpdatedAt: now}
 		key := ""
 		switch {
@@ -120,17 +145,7 @@ func (e *Executor) StartOps(in OpsStart) (*Status, error) {
 		}
 		pages = append(pages, p)
 	}
-	ops := in.Ops
-	if ops == nil {
-		ops = []imageops.Op{}
-	}
-	st, err := e.startBatch(&Batch{ProjectID: pid, Label: in.Label, Dest: dest, OpList: ops, Current: in.Current, Pages: pages},
-		func() {
-			if dest.Type == DestLocal {
-				cleanLocalTmp(dest.Path)
-			}
-		})
-	return st, err
+	return pages, nil
 }
 
 // deliverFolder 把生成的图当新文件传进去向的文件夹（走普通上传的接口，不进上传队列）：先预检（内容重复、已经传过 →

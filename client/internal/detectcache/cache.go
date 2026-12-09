@@ -234,66 +234,19 @@ func (c *cachedDetector) DetectLayout(deg int, want raster.LayoutWant) imageedit
 		}
 		return out
 	}
-	// 两样各一份：要不要、键、结果放哪、从一次检测的结果里取哪一样、要等的别人正在做的那次。
-	type part struct {
-		want bool
-		key  string
-		res  *imageedit.FindResult
-		pick func(imageedit.LayoutResult) imageedit.FindResult
-		wait *layoutFlight
+	parts := []*layoutPart{
+		{want: want.Seals, key: fmt.Sprintf("seals/%d", deg), res: &out.Seals,
+			pick: func(r imageedit.LayoutResult) imageedit.FindResult { return r.Seals }},
+		{want: want.Photos, key: fmt.Sprintf("photos/%d", deg), res: &out.Photos,
+			pick: func(r imageedit.LayoutResult) imageedit.FindResult { return r.Photos }},
 	}
-	parts := []*part{
-		{want.Seals, fmt.Sprintf("seals/%d", deg), &out.Seals, func(r imageedit.LayoutResult) imageedit.FindResult { return r.Seals }, nil},
-		{want.Photos, fmt.Sprintf("photos/%d", deg), &out.Photos, func(r imageedit.LayoutResult) imageedit.FindResult { return r.Photos }, nil},
-	}
-	var ask raster.LayoutWant
-	asked := []*bool{&ask.Seals, &ask.Photos}
-	sc := c.sc
-	sc.mu.Lock()
-	for i, p := range parts {
-		if !p.want {
-			continue
-		}
-		if v, ok := sc.vals[p.key]; ok && c.c.fresh(v.(layoutEntry)) {
-			*p.res = cloneFind(v.(layoutEntry).res)
-		} else if f := sc.flights[p.key]; f != nil {
-			p.wait = f
-		} else {
-			*asked[i] = true
-		}
-	}
-	var mine *layoutFlight
-	if ask.Seals || ask.Photos {
-		mine = &layoutFlight{done: make(chan struct{})}
-		for i, p := range parts {
-			if *asked[i] {
-				sc.flights[p.key] = mine
-			}
-		}
-	}
-	sc.mu.Unlock()
+	c.sc.mu.Lock()
+	mine := c.claimLayoutLocked(parts)
+	c.sc.mu.Unlock()
 	if mine != nil {
-		r := c.d.DetectLayout(deg, ask)
-		mine.res = r
-		sc.mu.Lock()
-		for i, p := range parts {
-			if !*asked[i] {
-				continue
-			}
-			got := p.pick(r)
-			*p.res = cloneFind(got)
-			delete(sc.flights, p.key)
-			switch got.Status {
-			case imageedit.FindDetected:
-				sc.vals[p.key] = layoutEntry{res: cloneFind(got)}
-			case imageedit.FindUnavailable:
-				sc.vals[p.key] = c.c.unavailableEntry(cloneFind(got))
-			}
-		}
-		sc.mu.Unlock()
-		close(mine.done)
+		c.askLayout(deg, parts, mine)
 	}
-	if c.c.onWait != nil && slices.ContainsFunc(parts, func(p *part) bool { return p.wait != nil }) {
+	if c.c.onWait != nil && slices.ContainsFunc(parts, func(p *layoutPart) bool { return p.wait != nil }) {
 		c.c.onWait()
 	}
 	for _, p := range parts {
@@ -303,6 +256,66 @@ func (c *cachedDetector) DetectLayout(deg int, want raster.LayoutWant) imageedit
 		}
 	}
 	return out
+}
+
+// layoutPart 是 DetectLayout 里的一样（印章或照片）：要不要、键、结果放哪、从一次检测的结果里取哪一样、这次要不要问检测器、
+// 要等的别人正在做的那次。
+type layoutPart struct {
+	want bool
+	key  string
+	res  *imageedit.FindResult
+	pick func(imageedit.LayoutResult) imageedit.FindResult
+	ask  bool
+	wait *layoutFlight
+}
+
+// claimLayoutLocked（持 c.sc.mu）看 parts 里要的几样：记着的直接填结果；别人正在问的记下要等的那次；其余的这次去问
+// （ask），登记成同一次检测返回（都不用问时返回 nil）。
+func (c *cachedDetector) claimLayoutLocked(parts []*layoutPart) *layoutFlight {
+	sc := c.sc
+	var mine *layoutFlight
+	for _, p := range parts {
+		if !p.want {
+			continue
+		}
+		if v, ok := sc.vals[p.key]; ok && c.c.fresh(v.(layoutEntry)) {
+			*p.res = cloneFind(v.(layoutEntry).res)
+		} else if f := sc.flights[p.key]; f != nil {
+			p.wait = f
+		} else {
+			if mine == nil {
+				mine = &layoutFlight{done: make(chan struct{})}
+			}
+			p.ask = true
+			sc.flights[p.key] = mine
+		}
+	}
+	return mine
+}
+
+// askLayout 一次问检测器 parts（[印章, 照片]）里要问的几样（不占着这个来源的锁），填结果、按 DetectLayout 的规则记下，再让等这一次
+// （mine）的接着做。
+func (c *cachedDetector) askLayout(deg int, parts []*layoutPart, mine *layoutFlight) {
+	sc := c.sc
+	r := c.d.DetectLayout(deg, raster.LayoutWant{Seals: parts[0].ask, Photos: parts[1].ask})
+	mine.res = r
+	sc.mu.Lock()
+	for _, p := range parts {
+		if !p.ask {
+			continue
+		}
+		got := p.pick(r)
+		*p.res = cloneFind(got)
+		delete(sc.flights, p.key)
+		switch got.Status {
+		case imageedit.FindDetected:
+			sc.vals[p.key] = layoutEntry{res: cloneFind(got)}
+		case imageedit.FindUnavailable:
+			sc.vals[p.key] = c.c.unavailableEntry(cloneFind(got))
+		}
+	}
+	sc.mu.Unlock()
+	close(mine.done)
 }
 
 // DetectSpine 找书脊阴影：按生成到书脊阴影之前的几何参数（旋转、纠斜、弯曲矫正、擦除、裁剪）记。

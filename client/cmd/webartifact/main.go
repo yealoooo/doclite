@@ -99,8 +99,8 @@ func clearOut(out string) error {
 	return nil
 }
 
-// extract 把产物包解到 out 下的临时目录，核对完整（有清单、有 dist/index.html）后换掉 out/dist 和 out/manifest.json。
-// 只认普通文件和目录，路径必须在 manifest.json 或 dist/ 下，不能有 ..、绝对路径。
+// extract 把产物包解到 out 下的临时目录（unpack），核对完整（有清单、有 dist/index.html）后换掉 out/dist 和
+// out/manifest.json。
 func extract(artifact, out string) (*manifest, int, error) {
 	f, err := os.Open(artifact)
 	if err != nil {
@@ -120,7 +120,35 @@ func extract(artifact, out string) (*manifest, int, error) {
 	}
 	defer os.RemoveAll(tmp)
 
-	tr := tar.NewReader(gz)
+	m, files, err := unpack(gz, tmp)
+	if err != nil {
+		return nil, 0, err
+	}
+	if m == nil {
+		return nil, 0, errors.New("没有 manifest.json")
+	}
+	if m.Name != "doclite-web" || !versionRE.MatchString(m.Version) {
+		return nil, 0, fmt.Errorf("manifest.json 不对（name %q，version %q）", m.Name, m.Version)
+	}
+	if st, err := os.Stat(filepath.Join(tmp, "dist", "index.html")); err != nil || !st.Mode().IsRegular() {
+		return nil, 0, errors.New("没有 dist/index.html")
+	}
+	if err := clearOut(out); err != nil {
+		return nil, 0, err
+	}
+	if err := os.Rename(filepath.Join(tmp, "dist"), filepath.Join(out, "dist")); err != nil {
+		return nil, 0, err
+	}
+	if err := os.Rename(filepath.Join(tmp, "manifest.json"), filepath.Join(out, "manifest.json")); err != nil {
+		return nil, 0, err
+	}
+	return m, files - 1, nil
+}
+
+// unpack 把 tar 流 r 解到 dir，返回读到的清单（没有时为 nil）和条目数（含清单）。只认普通文件和目录，路径必须在
+// manifest.json 或 dist/ 下，不能有 ..、绝对路径。
+func unpack(r io.Reader, dir string) (*manifest, int, error) {
+	tr := tar.NewReader(r)
 	var m *manifest
 	files := 0
 	var total int64
@@ -150,52 +178,46 @@ func extract(artifact, out string) (*manifest, int, error) {
 			return nil, 0, errors.New("包太大")
 		}
 		if name == "manifest.json" {
-			data, err := io.ReadAll(io.LimitReader(tr, 1<<20))
-			if err != nil {
-				return nil, 0, err
-			}
-			m = &manifest{}
-			if err := json.Unmarshal(data, m); err != nil {
-				return nil, 0, fmt.Errorf("manifest.json 不是 JSON：%v", err)
-			}
-			if err := os.WriteFile(filepath.Join(tmp, "manifest.json"), data, 0o644); err != nil {
+			if m, err = writeManifest(tr, dir); err != nil {
 				return nil, 0, err
 			}
 			continue
 		}
-		dst := filepath.Join(tmp, filepath.FromSlash(name))
-		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-			return nil, 0, err
-		}
-		w, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
-		if err != nil {
-			return nil, 0, err
-		}
-		_, err = io.Copy(w, io.LimitReader(tr, h.Size))
-		if cerr := w.Close(); err == nil {
-			err = cerr
-		}
-		if err != nil {
+		if err := writeEntry(tr, filepath.Join(dir, filepath.FromSlash(name)), h.Size); err != nil {
 			return nil, 0, err
 		}
 	}
-	if m == nil {
-		return nil, 0, errors.New("没有 manifest.json")
+	return m, files, nil
+}
+
+// writeManifest 读出清单（最多 1 MB），核对是 JSON 后原样写到 dir/manifest.json。
+func writeManifest(r io.Reader, dir string) (*manifest, error) {
+	data, err := io.ReadAll(io.LimitReader(r, 1<<20))
+	if err != nil {
+		return nil, err
 	}
-	if m.Name != "doclite-web" || !versionRE.MatchString(m.Version) {
-		return nil, 0, fmt.Errorf("manifest.json 不对（name %q，version %q）", m.Name, m.Version)
+	m := &manifest{}
+	if err := json.Unmarshal(data, m); err != nil {
+		return nil, fmt.Errorf("manifest.json 不是 JSON：%v", err)
 	}
-	if st, err := os.Stat(filepath.Join(tmp, "dist", "index.html")); err != nil || !st.Mode().IsRegular() {
-		return nil, 0, errors.New("没有 dist/index.html")
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), data, 0o644); err != nil {
+		return nil, err
 	}
-	if err := clearOut(out); err != nil {
-		return nil, 0, err
+	return m, nil
+}
+
+// writeEntry 把 r 的 size 字节写成新文件 dst（已有时出错），需要时建上级目录。
+func writeEntry(r io.Reader, dst string, size int64) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
 	}
-	if err := os.Rename(filepath.Join(tmp, "dist"), filepath.Join(out, "dist")); err != nil {
-		return nil, 0, err
+	w, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
 	}
-	if err := os.Rename(filepath.Join(tmp, "manifest.json"), filepath.Join(out, "manifest.json")); err != nil {
-		return nil, 0, err
+	_, err = io.Copy(w, io.LimitReader(r, size))
+	if cerr := w.Close(); err == nil {
+		err = cerr
 	}
-	return m, files - 1, nil
+	return err
 }

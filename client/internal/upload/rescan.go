@@ -77,38 +77,12 @@ type RescanRequest struct {
 func Rescan(ctx context.Context, api *serverapi.Client, mem *membudget.Budget, r RescanRequest) (*RescanOutcome, error) {
 	server, fileID, path, progress := r.Server, r.FileID, r.Path, r.Progress
 	started := time.Now()
-	name := filepath.Base(path)
-	if !SupportedImage(name) {
-		return nil, &UserError{MsgExtension}
-	}
-	st, err := os.Stat(path)
-	if err != nil || !st.Mode().IsRegular() {
-		return nil, &UserError{msgUnreadable}
-	}
-	size, mtime := st.Size(), st.ModTime().UnixNano()
-	out := &RescanOutcome{LocalName: &name, Size: &size}
-	progress(PhaseHashing, 0, size)
-	complete, err := TailCompleteFile(path)
+	f, err := checkPicked(path, progress)
 	if err != nil {
-		return nil, &UserError{msgUnreadable}
+		return nil, err
 	}
-	if !complete {
-		return nil, &UserError{MsgIncomplete}
-	}
-	if msg := UnsupportedEncoding(path, size); msg != "" {
-		return nil, &UserError{msg}
-	}
-	sha, err := hashFile(path, size)
-	if err != nil {
-		if errors.Is(err, serverapi.ErrFileChanged) {
-			return nil, &UserError{msgChanged}
-		}
-		return nil, &UserError{msgUnreadable}
-	}
-	if changed(path, size, mtime) {
-		return nil, &UserError{msgChanged}
-	}
-	out.SHA256 = &sha
+	name, size := f.name, f.size
+	out := &RescanOutcome{LocalName: &name, Size: &size, SHA256: &f.sha}
 
 	progress(PhaseCover, 0, size)
 	cv := MakeCover(ctx, mem, path)
@@ -126,7 +100,7 @@ func Rescan(ctx context.Context, api *serverapi.Client, mem *membudget.Budget, r
 		progress(PhaseUploading, 0, size)
 		ing, err := sendDroppingCover(ctx, api, fileUpload{
 			Expect: server, Path: "/api/files/" + fileID + "/rescan",
-			File: path, FileName: name, SHA256: sha, Size: size, Cover: data,
+			File: path, FileName: name, SHA256: f.sha, Size: size, Cover: data,
 			Progress: func(sent int64) {
 				if now := time.Now(); now.Sub(last) >= rescanProgressEvery && sent < size {
 					last = now
@@ -151,35 +125,84 @@ func Rescan(ctx context.Context, api *serverapi.Client, mem *membudget.Budget, r
 			out.Error = ae.Failure()
 			break
 		}
-		if errors.Is(err, serverapi.ErrFileChanged) || changed(path, size, mtime) {
-			return nil, &UserError{msgChanged}
+		if out.Error, err = f.sendFailure(ctx, api, server, err); err != nil {
+			return nil, err
 		}
-		var le *localError
-		if errors.As(err, &le) {
-			return nil, &UserError{msgUnreadable}
-		}
-		if serverapi.ServerChanged(err) {
-			return nil, &UserError{"服务器地址换了，没有上传"}
-		}
-		// 连不上：先问一次 GET /api/me，会话失效（401）、要升级（426）或许可证挡住（403）就报那个错误。
-		msg := err.Error()
-		var ne *serverapi.NetError
-		if errors.As(err, &ne) {
-			if me := api.ProbeSession(ctx, server); me != nil {
-				out.Error = me.Failure()
-				break
-			}
-			msg = ne.Msg
-		}
-		out.Error = &serverapi.Failure{Status: 0, Code: ErrCodeNetwork, Message: msg}
 		break
 	}
 	out.ElapsedMS = time.Since(started).Milliseconds()
 	return out, nil
 }
 
-// changed：文件的大小或修改时间和之前不一样了（或者读不了了）。
-func changed(path string, size, mtime int64) bool {
+// pickedFile 是查过、算好 sha 的选中文件。
+type pickedFile struct {
+	path, name  string
+	size, mtime int64
+	sha         string
+}
+
+// checkPicked 查选的文件 path 能不能当重扫件传（扩展名、文件尾完整、编码导出得了），算 sha（前后不能改动）；不合格时返回
+// [UserError]。
+func checkPicked(path string, progress RescanProgress) (pickedFile, error) {
+	name := filepath.Base(path)
+	if !SupportedImage(name) {
+		return pickedFile{}, &UserError{MsgExtension}
+	}
 	st, err := os.Stat(path)
-	return err != nil || st.Size() != size || st.ModTime().UnixNano() != mtime
+	if err != nil || !st.Mode().IsRegular() {
+		return pickedFile{}, &UserError{msgUnreadable}
+	}
+	f := pickedFile{path: path, name: name, size: st.Size(), mtime: st.ModTime().UnixNano()}
+	progress(PhaseHashing, 0, f.size)
+	complete, err := TailCompleteFile(path)
+	if err != nil {
+		return pickedFile{}, &UserError{msgUnreadable}
+	}
+	if !complete {
+		return pickedFile{}, &UserError{MsgIncomplete}
+	}
+	if msg := UnsupportedEncoding(path, f.size); msg != "" {
+		return pickedFile{}, &UserError{msg}
+	}
+	if f.sha, err = hashFile(path, f.size); err != nil {
+		if errors.Is(err, serverapi.ErrFileChanged) {
+			return pickedFile{}, &UserError{msgChanged}
+		}
+		return pickedFile{}, &UserError{msgUnreadable}
+	}
+	if f.changed() {
+		return pickedFile{}, &UserError{msgChanged}
+	}
+	return f, nil
+}
+
+// changed：文件的大小或修改时间和查的时候不一样了（或者读不了了）。
+func (f pickedFile) changed() bool {
+	st, err := os.Stat(f.path)
+	return err != nil || st.Size() != f.size || st.ModTime().UnixNano() != f.mtime
+}
+
+// sendFailure 把上传 f 时不是服务端错误回答的出错 err 换成结果里的 error；文件被改了、读不了、服务器地址换了时返回
+// [UserError]（页面写成提示，不算一次上传的结果）。
+func (f pickedFile) sendFailure(ctx context.Context, api *serverapi.Client, server string, err error) (*serverapi.Failure, error) {
+	if errors.Is(err, serverapi.ErrFileChanged) || f.changed() {
+		return nil, &UserError{msgChanged}
+	}
+	var le *localError
+	if errors.As(err, &le) {
+		return nil, &UserError{msgUnreadable}
+	}
+	if serverapi.ServerChanged(err) {
+		return nil, &UserError{"服务器地址换了，没有上传"}
+	}
+	// 连不上：先问一次 GET /api/me，会话失效（401）、要升级（426）或许可证挡住（403）就报那个错误。
+	msg := err.Error()
+	var ne *serverapi.NetError
+	if errors.As(err, &ne) {
+		if me := api.ProbeSession(ctx, server); me != nil {
+			return me.Failure(), nil
+		}
+		msg = ne.Msg
+	}
+	return &serverapi.Failure{Status: 0, Code: ErrCodeNetwork, Message: msg}, nil
 }

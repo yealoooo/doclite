@@ -17,6 +17,7 @@ package main
 import (
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -86,27 +87,9 @@ func run() int {
 
 	var smokeOpts *smoke.Options
 	if smokeMode {
-		server, err := proxy.NormalizeServerURL(os.Getenv("DOCLITE_SMOKE_SERVER"))
-		if err != nil {
-			return fatal(true, "DOCLITE_SMOKE_SERVER 不对："+err.Error())
+		if smokeOpts, err = prepareSmoke(dataDir, &settings); err != nil {
+			return fatal(true, err.Error())
 		}
-		timeout := 120 * time.Second
-		if v, err := strconv.Atoi(os.Getenv("DOCLITE_SMOKE_TIMEOUT_SECS")); err == nil && v > 0 {
-			timeout = time.Duration(v) * time.Second
-		}
-		smokeOpts = &smoke.Options{
-			Server:   server,
-			Username: os.Getenv("DOCLITE_SMOKE_USERNAME"),
-			Password: os.Getenv("DOCLITE_SMOKE_PASSWORD"),
-			Timeout:  timeout,
-			Pages:    os.Getenv("DOCLITE_SMOKE_PAGES") == "1",
-		}
-		// 自检每次从头来：没有配置服务器地址（先走客户端自带的连接页，见 internal/shell/smoke），清空自己的会话。
-		settings.ServerURL = ""
-		if err := appdata.SaveSettings(dataDir, settings); err != nil {
-			return fatal(true, "写自检的设置失败："+err.Error())
-		}
-		os.Remove(appdata.CookiesPath(dataDir))
 	}
 
 	ui, webVersion := embeddedUI(log)
@@ -137,6 +120,32 @@ func run() int {
 		return 1
 	}
 	return code
+}
+
+// prepareSmoke 从环境变量读自检的参数，并让自检每次从头来：清掉 settings 里的服务器地址并写回（先走客户端自带的连接页，见
+// internal/shell/smoke），清空自己的会话。
+func prepareSmoke(dataDir string, settings *appdata.Settings) (*smoke.Options, error) {
+	server, err := proxy.NormalizeServerURL(os.Getenv("DOCLITE_SMOKE_SERVER"))
+	if err != nil {
+		return nil, errors.New("DOCLITE_SMOKE_SERVER 不对：" + err.Error())
+	}
+	timeout := 120 * time.Second
+	if v, err := strconv.Atoi(os.Getenv("DOCLITE_SMOKE_TIMEOUT_SECS")); err == nil && v > 0 {
+		timeout = time.Duration(v) * time.Second
+	}
+	opts := &smoke.Options{
+		Server:   server,
+		Username: os.Getenv("DOCLITE_SMOKE_USERNAME"),
+		Password: os.Getenv("DOCLITE_SMOKE_PASSWORD"),
+		Timeout:  timeout,
+		Pages:    os.Getenv("DOCLITE_SMOKE_PAGES") == "1",
+	}
+	settings.ServerURL = ""
+	if err := appdata.SaveSettings(dataDir, *settings); err != nil {
+		return nil, errors.New("写自检的设置失败：" + err.Error())
+	}
+	os.Remove(appdata.CookiesPath(dataDir))
+	return opts, nil
 }
 
 // embeddedUI 返回嵌入的界面和它的版本；没有嵌入时（直接 go build、go run，没跑 frontend 任务）给一页说明。

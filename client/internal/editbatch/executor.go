@@ -565,6 +565,24 @@ func (e *Executor) loop(r *run) {
 // work 处理（或撤销）一页，结果记进记录。
 func (e *Executor) work(r *run, p *Page) {
 	e.mu.Lock()
+	job := e.jobLocked(r, p)
+	e.mu.Unlock()
+
+	out := e.runJob(r, job)
+
+	if e.cfg.Changed != nil && job.fileID != "" {
+		e.cfg.Changed(job.fileID)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	delete(r.busy, p)
+	r.inflight--
+	e.recordLocked(r, p, out)
+	e.cond.Broadcast()
+}
+
+// jobLocked（持 e.mu）是这一批 r 里的一页 p 要做的事（记录里的值都复制出来，处理时不持锁）。
+func (e *Executor) jobLocked(r *run, p *Page) pageJob {
 	b := r.b
 	job := pageJob{batchID: b.BatchID, projectID: b.ProjectID, server: b.ServerURL, fileID: p.FileID,
 		verify: r.undo && p.State != PageDone, opList: b.OpList, dest: b.Dest, localPath: p.localPath}
@@ -593,30 +611,26 @@ func (e *Executor) work(r *run, p *Page) {
 		v := *p.After
 		job.after = &v
 	}
-	e.mu.Unlock()
+	return job
+}
 
-	var out outcome
-	func() {
-		defer func() {
-			if v := recover(); v != nil {
-				e.cfg.Log.Error("批量修图出错", "batch_id", job.batchID, "file_id", job.fileID, "panic", v)
-				out = failed("shell_internal", "客户端内部出错（详情见客户端日志）")
-			}
-		}()
-		if r.undo {
-			out = e.undoPage(job)
-		} else {
-			out = e.processPage(job)
+// runJob 处理（或撤销）一页；出了 panic 记日志、这一页算失败。
+func (e *Executor) runJob(r *run, job pageJob) (out outcome) {
+	defer func() {
+		if v := recover(); v != nil {
+			e.cfg.Log.Error("批量修图出错", "batch_id", job.batchID, "file_id", job.fileID, "panic", v)
+			out = failed("shell_internal", "客户端内部出错（详情见客户端日志）")
 		}
 	}()
-
-	if e.cfg.Changed != nil && job.fileID != "" {
-		e.cfg.Changed(job.fileID)
+	if r.undo {
+		return e.undoPage(job)
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	delete(r.busy, p)
-	r.inflight--
+	return e.processPage(job)
+}
+
+// recordLocked（持 e.mu）把一页 p 的结果 out 记进记录（要暂停时暂停这一批），发事件。
+func (e *Executor) recordLocked(r *run, p *Page, out outcome) {
+	b := r.b
 	if out.pause != "" {
 		e.pauseLocked(b, out.pause)
 	}
@@ -648,7 +662,6 @@ func (e *Executor) work(r *run, p *Page) {
 			"reason", out.reason, "error", out.err)
 	}
 	e.pageChangedLocked(b, p)
-	e.cond.Broadcast()
 }
 
 // uploadTurn（去向是 folder）：等轮到 p 上传——这一批里排在它前面的页都有了结果（传完、跳过、失败）才轮到它，新文件在

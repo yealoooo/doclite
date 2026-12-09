@@ -348,43 +348,60 @@ func (d *Remote) detect(ctx context.Context, img *raster.Raster, want raster.Lay
 		return fail(w), 0
 	}
 	d.noteNet(server, "", false)
+	if w := d.replyWhy(server, status, data); w != "" {
+		return fail(w), status
+	}
+	if !fillFound(&out, ask, data, img) {
+		return fail(whyBadReply), status
+	}
+	return out, status
+}
+
+// replyWhy 是检测接口回答 HTTP status（响应体 data）时测不了的原因，200 时为空；404 时记下 server 是旧服务端。
+func (d *Remote) replyWhy(server string, status int, data []byte) why {
 	switch status {
 	case http.StatusOK:
+		return ""
 	case http.StatusNotFound:
 		d.rememberCaps(capsEntry{server: server, seals: availability{reason: ReasonOldServer},
 			photos: availability{reason: whyOldServer.of("照片")}})
-		return fail(whyOldServer), status
+		return whyOldServer
 	case http.StatusServiceUnavailable:
-		return fail(whyBusy), status
+		return whyBusy
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType:
 		if msg := apiMessage(data); msg != "" {
-			return fail(why("服务器不收这张图：" + msg)), status
+			return why("服务器不收这张图：" + msg)
 		}
-		return fail(why(fmt.Sprintf("服务器不收这张图（HTTP %d）", status))), status
-	default:
-		return fail(statusWhy(status, "找{what}")), status
+		return why(fmt.Sprintf("服务器不收这张图（HTTP %d）", status))
 	}
-	type items struct {
-		Status string `json:"status"`
-		Reason string `json:"reason"`
-		Items  []struct {
-			X     float64 `json:"x"`
-			Y     float64 `json:"y"`
-			W     float64 `json:"w"`
-			H     float64 `json:"h"`
-			Score float64 `json:"score"`
-		} `json:"items"`
-	}
+	return statusWhy(status, "找{what}")
+}
+
+// detectItems 是检测接口回答里的一样（seals、photos）。
+type detectItems struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+	Items  []struct {
+		X     float64 `json:"x"`
+		Y     float64 `json:"y"`
+		W     float64 `json:"w"`
+		H     float64 `json:"h"`
+		Score float64 `json:"score"`
+	} `json:"items"`
+}
+
+// fillFound 把检测接口的回答 data 里 ask 的几样填进 out，框换成 img 的像素；回答读不懂时返回 false（out 不动）。
+func fillFound(out *raster.LayoutFound, ask []string, data []byte, img *raster.Raster) bool {
 	var res struct {
 		Width   int `json:"width"`
 		Height  int `json:"height"`
 		Results struct {
-			Seals  *items `json:"seals"`
-			Photos *items `json:"photos"`
+			Seals  *detectItems `json:"seals"`
+			Photos *detectItems `json:"photos"`
 		} `json:"results"`
 	}
 	if err := json.Unmarshal(data, &res); err != nil || res.Width < 1 || res.Height < 1 {
-		return fail(whyBadReply), status
+		return false
 	}
 	// 框是送去的这张图的像素；宽高对不上（不会，保险起见）时按比例换。
 	fx, fy := float64(img.W)/float64(res.Width), float64(img.H)/float64(res.Height)
@@ -393,7 +410,7 @@ func (d *Remote) detect(ctx context.Context, img *raster.Raster, want raster.Lay
 		if k == kindPhotos {
 			r = res.Results.Photos
 		}
-		f := pick(&out, k)
+		f := pick(out, k)
 		switch {
 		case r == nil:
 			*f = raster.FoundSet{Reason: whyBadReply.of(kindName(k))}
@@ -406,7 +423,7 @@ func (d *Remote) detect(ctx context.Context, img *raster.Raster, want raster.Lay
 			}
 		}
 	}
-	return out, status
+	return true
 }
 
 // kindName 是 kind（seals、photos）给人看的说法。

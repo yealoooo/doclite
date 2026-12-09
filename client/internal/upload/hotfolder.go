@@ -265,13 +265,11 @@ func (h *HotFolder) stopRun() {
 	}
 }
 
-// run 是监控的主循环（done 是这一次运行的标识，见 serverChanged）。
+// run 是监控的一次运行（done 是它的标识，见 serverChanged）：读出已入队的文件、建目录事件监控，跑 watch 直到停下。
 func (h *HotFolder) run(ctx context.Context, cfg HotConfig, done chan struct{}) {
-	server := cfg.ServerURL
 	sc := &hotScan{h: h, cfg: cfg, watched: map[string]bool{}}
-	settle := map[int64]*Settle{}
 
-	known, err := h.e.store.KnownPaths(ctx, server, SourceHotfolder)
+	known, err := h.e.store.KnownPaths(ctx, cfg.ServerURL, SourceHotfolder)
 	if err != nil {
 		// 读不出来就从空的开始：每个文件都去库里查一次（慢一些，结果一样）。
 		h.log.Error("热文件夹：读已入队的文件失败", "err", err)
@@ -291,7 +289,14 @@ func (h *HotFolder) run(ctx context.Context, cfg HotConfig, done chan struct{}) 
 	h.mu.Lock()
 	h.watching = sc.watcher != nil
 	h.mu.Unlock()
+	h.watch(ctx, sc, done)
+}
 
+// watch 是监控的主循环：先扫一遍，之后按目录事件（攒一会儿）、定时扫描、写完判定处理，服务器地址换了就停下
+// （done 同 run）。没有目录事件监控时只靠定时扫描。
+func (h *HotFolder) watch(ctx context.Context, sc *hotScan, done chan struct{}) {
+	server := sc.cfg.ServerURL
+	settle := map[int64]*Settle{}
 	var events <-chan fsnotify.Event
 	var errs <-chan error
 	interval := time.Duration(PollIntervalSecs) * time.Second

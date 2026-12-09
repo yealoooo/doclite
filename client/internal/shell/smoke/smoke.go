@@ -648,63 +648,7 @@ func (r *Run) finishWith(outcome, msg string) {
 		return
 	}
 	r.done = true
-	rep := map[string]any{}
-	var steps []any
-	for _, st := range r.before {
-		steps = append(steps, st)
-	}
-	var webErr string
-	if r.main != nil {
-		for k, v := range r.main {
-			rep[k] = v
-		}
-		if list, ok := r.main["steps"].([]any); ok {
-			steps = append(steps, list...)
-		}
-		webErr, _ = r.main["error"].(string)
-	}
-	for _, st := range r.after {
-		steps = append(steps, st)
-	}
-	if steps == nil {
-		steps = []any{}
-	}
-	rep["steps"] = steps
-
-	if outcome == "" {
-		outcome = "failed"
-		if r.main != nil {
-			if o, ok := r.main["outcome"].(string); ok {
-				outcome = o
-			}
-		}
-		msg = webErr
-		var failed []string
-		for _, st := range append(append([]step{}, r.before...), r.after...) {
-			if !st.OK {
-				failed = append(failed, st.Name+"："+st.Error)
-			}
-		}
-		if len(failed) > 0 {
-			if outcome == "ok" {
-				outcome, msg = "failed", ""
-			}
-			for _, f := range failed {
-				if msg != "" {
-					msg += "；"
-				}
-				msg += f
-			}
-		}
-	} else if r.main == nil && msg == "" {
-		msg = "网页没有交回结果"
-	}
-	rep["outcome"] = outcome
-	if msg != "" {
-		rep["error"] = msg
-	} else {
-		delete(rep, "error")
-	}
+	rep, outcome := r.reportLocked(outcome, msg)
 	code := exitFailed
 	switch outcome {
 	case "ok":
@@ -734,6 +678,76 @@ func (r *Run) finishWith(outcome, msg string) {
 		time.Sleep(5 * time.Second)
 		os.Exit(code)
 	}()
+}
+
+// reportLocked（持 r.mu）合起三段的步骤和网页交回的结果，定下结果 outcome 和原因 msg（见 finishWith），返回要输出的报告
+// （还没有客户端版本、数据目录）和定下的 outcome。
+func (r *Run) reportLocked(outcome, msg string) (map[string]any, string) {
+	rep := map[string]any{}
+	var steps []any
+	for _, st := range r.before {
+		steps = append(steps, st)
+	}
+	var webErr string
+	if r.main != nil {
+		for k, v := range r.main {
+			rep[k] = v
+		}
+		if list, ok := r.main["steps"].([]any); ok {
+			steps = append(steps, list...)
+		}
+		webErr, _ = r.main["error"].(string)
+	}
+	for _, st := range r.after {
+		steps = append(steps, st)
+	}
+	if steps == nil {
+		steps = []any{}
+	}
+	rep["steps"] = steps
+
+	if outcome == "" {
+		outcome, msg = r.judgeLocked(webErr)
+	} else if r.main == nil && msg == "" {
+		msg = "网页没有交回结果"
+	}
+	rep["outcome"] = outcome
+	if msg != "" {
+		rep["error"] = msg
+	} else {
+		delete(rep, "error")
+	}
+	return rep, outcome
+}
+
+// judgeLocked（持 r.mu）按网页交回的结果（webErr 是它的 error）和壳的步骤定结果和原因：壳有步骤失败时不算 ok，原因接上
+// 失败的步骤。
+func (r *Run) judgeLocked(webErr string) (outcome, msg string) {
+	outcome = "failed"
+	if r.main != nil {
+		if o, ok := r.main["outcome"].(string); ok {
+			outcome = o
+		}
+	}
+	msg = webErr
+	var failed []string
+	for _, st := range append(append([]step{}, r.before...), r.after...) {
+		if !st.OK {
+			failed = append(failed, st.Name+"："+st.Error)
+		}
+	}
+	if len(failed) > 0 {
+		if outcome == "ok" {
+			outcome, msg = "failed", ""
+		}
+		for _, f := range failed {
+			if msg != "" {
+				msg += "；"
+			}
+			msg += f
+		}
+	}
+	return outcome, msg
 }
 
 // ExitCode 是自检的退出码（还没结束时是 1）。

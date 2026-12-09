@@ -331,7 +331,12 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 	}
 	p, err := e.cfg.Env.Generate(ctx, path, imageops.Prelim(cur0, j.opList), opt)
 	cancel()
-	out := e.deliver(j, cur, p, err, coverData, steps)
+	var out outcome
+	if err != nil {
+		out = e.generateFailed(j, cur, err)
+	} else {
+		out = e.deliver(j, cur, p, coverData, steps)
+	}
 	if out.state == PageDone || out.state == PageSkipped {
 		out.unavailable = unavailable
 	}
@@ -352,41 +357,48 @@ func unavailableOps(ops []imageops.Op, results []imageops.Result) []OpNote {
 	return out
 }
 
-// deliver 按生成的结果（err 是生成的错误）交出去：edit 新版本（带处理记录 steps）、新文件、本机文件。
-func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, err error, cover []byte, steps []imageedit.Step) outcome {
-	if err != nil {
-		var ie *imageedit.Error
-		var oe *imageops.Error
-		switch {
-		case errors.As(err, &oe):
-			return failed(imageops.CodeInvalidOps, oe.Msg)
-		case errors.Is(err, errUnchanged):
-			return skipped(ReasonUnchanged)
-		case e.ctx.Err() != nil:
-			return outcome{pause: PauseClosed}
-		case !errors.As(err, &ie):
-			return failed("shell_internal", err.Error())
-		case ie.Code == imageedit.CodeTooLarge:
-			return skipped(ReasonTooLarge)
-		case ie.Code == "unsupported_format" || ie.Code == "unsupported" || ie.Code == "corrupt":
-			return skipped(ReasonUnsupported)
-		case ie.Code == imageedit.CodeCanceled:
-			return failed("canceled", "处理超时")
-		case ie.Code == "io" && cur == nil:
-			return failed("io", "读不了这张本机图片（可能被移走或改动了）")
-		case ie.Code == "io":
-			// 原因带本机路径（缓存里的原图）：只写日志。
-			e.cfg.Log.Warn("批量修图：读原图出错", "file_id", j.fileID, "err", ie.Msg)
-			return failed("io", "读原图时本机读写出错")
-		}
-		return failed(ie.Code, editenv.Message(ie))
+// generateFailed 把生成的错误 err 换成这一页的结果（cur 同 generateAndDeliver）。
+func (e *Executor) generateFailed(j pageJob, cur *Snapshot, err error) outcome {
+	var ie *imageedit.Error
+	var oe *imageops.Error
+	switch {
+	case errors.As(err, &oe):
+		return failed(imageops.CodeInvalidOps, oe.Msg)
+	case errors.Is(err, errUnchanged):
+		return skipped(ReasonUnchanged)
+	case e.ctx.Err() != nil:
+		return outcome{pause: PauseClosed}
+	case !errors.As(err, &ie):
+		return failed("shell_internal", err.Error())
+	case ie.Code == imageedit.CodeTooLarge:
+		return skipped(ReasonTooLarge)
+	case ie.Code == "unsupported_format" || ie.Code == "unsupported" || ie.Code == "corrupt":
+		return skipped(ReasonUnsupported)
+	case ie.Code == imageedit.CodeCanceled:
+		return failed("canceled", "处理超时")
+	case ie.Code == "io" && cur == nil:
+		return failed("io", "读不了这张本机图片（可能被移走或改动了）")
+	case ie.Code == "io":
+		// 原因带本机路径（缓存里的原图）：只写日志。
+		e.cfg.Log.Warn("批量修图：读原图出错", "file_id", j.fileID, "err", ie.Msg)
+		return failed("io", "读原图时本机读写出错")
 	}
+	return failed(ie.Code, editenv.Message(ie))
+}
+
+// deliver 把生成的图 p 按去向交出去：edit 新版本（带处理记录 steps）、新文件、本机文件。
+func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, cover []byte, steps []imageedit.Step) outcome {
 	switch j.dest.Type {
 	case DestFolder:
 		return e.deliverFolder(j, p, cover)
 	case DestLocal:
 		return e.deliverLocal(j, p)
 	}
+	return e.deliverEdit(j, cur, p, cover, steps)
+}
+
+// deliverEdit 把生成的图 p 存成 cur 那一页的 edit 新版本（带处理记录 steps）。
+func (e *Executor) deliverEdit(j pageJob, cur *Snapshot, p *imageedit.Product, cover []byte, steps []imageedit.Step) outcome {
 	ops, err := imageedit.EditOps(p.Settings, steps, j.batchID)
 	if err != nil {
 		return failed("shell_internal", err.Error())
