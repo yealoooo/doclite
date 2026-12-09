@@ -1656,7 +1656,8 @@
 
 ### [x] M25-3 client（2026-12-10，3aa65fc）
 - 修不稳定的测试 TestBatchRunAndUndo（单核 8 次挂 7 次 → 8/8）；合并 multipart 请求体、imagecache 的错误和来源、检测缓存的键、选图对话框；50 多个包内名字改小写；upload.Queue 接收者统一。
-- 遗留（要用户定）：单页预览和版本对比取快照经批量执行器，批次目录建不了时这两处也报"批量修图不可用"。
+- 单页预览和版本对比取快照原来经批量执行器，批次目录建不了时这两处也报"批量修图不可用"：用户同意后改掉（M25-5，`editbatch.FetchSnapshots`，
+  测试 TestVersionHistoryWithoutBatch）。
 
 ### [x] M25-4 web（2026-12-10，713116d）
 - 合并"按文件去抖加载"（useFileLoad，3 处）和确认框（useConfirmDialog，5 处）；53 个只在本文件用的导出去掉导出、没传过的 prop、没用的样式；
