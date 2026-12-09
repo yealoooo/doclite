@@ -387,7 +387,7 @@ func compareGroup(g string, prev, cur frame, own boxOwners) groupResult {
 		r.change = changeOf(p.Rotate != 0, c.Rotate != 0, p.Rotate != c.Rotate)
 		r.detail.Rotate = ptrTo((c.Rotate - p.Rotate + 360) % 360)
 	case groupDeskew:
-		a, b := angle(p.Deskew), angle(c.Deskew)
+		a, b := p.Deskew.Degrees(), c.Deskew.Degrees()
 		r.change = changeOf(a != 0, b != 0, a != b)
 		r.detail.Angle = ptrTo(b)
 	case imageops.TypeDewarp:
@@ -624,65 +624,56 @@ func cropKey(c *imageedit.Crop) [5]any { return [5]any{c.X, c.Y, c.W, c.H, c.Mod
 
 // eraseDiff 是 auto（找装订孔的）或手画的擦除框里这一版加的、去掉的（各自坐标系里的框；按 rotate 0 的坐标系比，不看先后）。
 func eraseDiff(prev, cur frame, auto bool) (added, removed []imageedit.EraseBox) {
-	pick := func(f frame) (raw, key []imageedit.EraseBox) {
+	pick := func(f frame) (raw []imageedit.EraseBox, key [][4]int) {
 		u := unrotated(f)
 		for i, e := range f.st.Erase {
 			if e.Auto == auto {
-				raw, key = append(raw, e), append(key, u.Erase[i])
+				k := u.Erase[i]
+				raw, key = append(raw, e), append(key, [4]int{k.X, k.Y, k.W, k.H})
 			}
 		}
 		return raw, key
 	}
 	pr, pk := pick(prev)
 	cr, ck := pick(cur)
-	k := func(e imageedit.EraseBox) [4]int { return [4]int{e.X, e.Y, e.W, e.H} }
-	count := map[[4]int]int{}
-	for _, e := range pk {
-		count[k(e)]++
+	for _, i := range unmatched(pk, ck) {
+		added = append(added, cr[i])
 	}
-	for i, e := range ck {
-		if count[k(e)] > 0 {
-			count[k(e)]--
-		} else {
-			added = append(added, cr[i])
-		}
-	}
-	count = map[[4]int]int{}
-	for _, e := range ck {
-		count[k(e)]++
-	}
-	for i, e := range pk {
-		if count[k(e)] > 0 {
-			count[k(e)]--
-		} else {
-			removed = append(removed, pr[i])
-		}
+	for _, i := range unmatched(ck, pk) {
+		removed = append(removed, pr[i])
 	}
 	return added, removed
 }
 
 // boxDiff 是原图坐标的两组框（章框、照片框）里 cur 加的、去掉的（不看先后）。
 func boxDiff(prev, cur []raster.Box) (added, removed []raster.Box) {
-	count := map[raster.Box]int{}
-	for _, b := range prev {
-		count[b]++
+	for _, i := range unmatched(prev, cur) {
+		added = append(added, cur[i])
 	}
-	for _, b := range cur {
-		if count[b] > 0 {
-			count[b]--
-		} else {
-			added = append(added, b)
-		}
-	}
-	for b, n := range count {
-		for ; n > 0; n-- {
-			removed = append(removed, b)
-		}
+	for _, i := range unmatched(cur, prev) {
+		removed = append(removed, prev[i])
 	}
 	slices.SortFunc(removed, func(a, b raster.Box) int {
 		return cmp.Or(cmp.Compare(a.Y, b.Y), cmp.Compare(a.X, b.X), cmp.Compare(a.W, b.W), cmp.Compare(a.H, b.H))
 	})
 	return added, removed
+}
+
+// unmatched 是 b 里在 a 中配不上的下标（按值一一配对：a 里的每个只配 b 里的一个；不看先后）。
+func unmatched[K comparable](a, b []K) []int {
+	count := map[K]int{}
+	for _, k := range a {
+		count[k]++
+	}
+	var out []int
+	for i, k := range b {
+		if count[k] > 0 {
+			count[k]--
+		} else {
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 func levelOf(st imageedit.Settings, g string) *string {
@@ -702,13 +693,6 @@ func adjustOf(st imageedit.Settings) imageedit.Adjust {
 		return imageedit.Adjust{}
 	}
 	return *st.Adjust
-}
-
-func angle(d *imageedit.Deskew) float64 {
-	if d == nil {
-		return 0
-	}
-	return d.Angle
 }
 
 func strOf(p *string) string {

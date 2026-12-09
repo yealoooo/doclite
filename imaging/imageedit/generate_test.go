@@ -57,7 +57,7 @@ func TestGenerateColorJPEG(t *testing.T) {
 		}}
 		need := src.estimate(OutputFor(src.Info, st), st)
 		var p *Product
-		got := allocated(func() { p, err = env.Generate(t.Context(), path, st, opt) })
+		got := testkit.Allocated(func() { p, err = env.Generate(t.Context(), path, st, opt) })
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,7 +11,7 @@ package imgdecode
 //   - ICC 要像个配置文件（≥ 132 字节、头里的长度不超过实际、`acsp`、设备类是 mntr / scnr / prtr / spac），颜色空间记下来
 //     （RGB 或 GRAY，其余不要），写的时候只在和结果的颜色一样时写（彩色开了灰度、黑白的结果、CMYK 的原图都不写）。
 //   - 文件里的偏移、长度、个数都不可信：读之前查范围，个数、大小有上限；读不出、写法不认识的就当没有，不报错。TIFF 结构
-//     （TIFF 文件，JPEG、PNG、WebP 里的 EXIF）用 imgdecode 的 IFD 读取（[readTIFFDir]，和解码同一套防坏数据的检查）。
+//     （TIFF 文件，JPEG、PNG、WebP 里的 EXIF）用 imgdecode 的 IFD 读取（[readTIFFAt]，和解码同一套防坏数据的检查）。
 
 import (
 	"bytes"
@@ -257,7 +257,7 @@ func (m *metaReader) webp() {
 // tiff 读 ra 里从 base 起、长 size 字节的 TIFF 结构：第一个 IFD 的几个文字标签、Exif 子 IFD 的两个时间，withICC 时还有
 // 34675 的 ICC（TIFF 文件；JPEG 里的 EXIF 不看）。读不出的部分当没有。
 func (m *metaReader) tiff(ra io.ReaderAt, base, size int64, withICC bool) {
-	ifd0, err := readTIFFDir(ra, base, size)
+	ifd0, err := readTIFFAt(ra, base, size)
 	if err != nil {
 		return
 	}
@@ -266,16 +266,16 @@ func (m *metaReader) tiff(ra io.ReaderAt, base, size int64, withICC bool) {
 		m.exifText(sub, tifftag.ExifSubTags)
 	}
 	if withICC {
-		if icc, err := ifd0.bytesTag(tifftag.ICC, maxICC); err == nil && icc != nil {
+		if icc, err := ifd0.bytes(tifftag.ICC, maxICC, false); err == nil && icc != nil {
 			m.setICC(icc)
 		}
 	}
 }
 
 // exifText 记下 d 里 tags 这几项文字：ASCII，到第一个 NUL 为止；全是空白、超过 maxExifString 的不要。
-func (m *metaReader) exifText(d *tiffDir, tags []uint16) {
+func (m *metaReader) exifText(d *ifd, tags []uint16) {
 	for _, tag := range tags {
-		v, err := d.ascii(tag, maxExifString)
+		v, err := d.bytes(tag, maxExifString, true)
 		if err != nil || v == nil {
 			continue
 		}

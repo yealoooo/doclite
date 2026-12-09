@@ -602,26 +602,6 @@ func dewarpLineFit(xs, v []float64, idx []int, x0 float64) (a, b float64) {
 	return (sy - b*sx) / k, b
 }
 
-// dewarpWeights 同 dewarpCubic（浮点，检测时拟合用）：网格坐标 s（0 ≤ s ≤ nodes − 1）处各网格点的权重（两端外面的点按
-// 直线延长折算到里面，同 dewarpTaps）。返回第一个点的下标（可能是 −1，权重为 0）和 4 个权重。
-func dewarpWeights(s float64, nodes int) (base int, w [4]float64) {
-	k := min(int(s), nodes-2)
-	t := s - float64(k)
-	t2, t3 := t*t, t*t*t
-	w = [4]float64{(-t3 + 2*t2 - t) / 2, (3*t3 - 5*t2 + 2) / 2, (-3*t3 + 4*t2 + t) / 2, (t3 - t2) / 2}
-	if k-1 < 0 {
-		w[1] += 2 * w[0]
-		w[2] -= w[0]
-		w[0] = 0
-	}
-	if k+2 > nodes-1 {
-		w[2] += 2 * w[3]
-		w[1] -= w[3]
-		w[3] = 0
-	}
-	return k - 1, w
-}
-
 // dewarpObs 是一个观测：某一行的一段，网格上用到的 16 个点和权重，位移 d（图高的万分之一）。
 type dewarpObs struct {
 	idx [16]int
@@ -811,15 +791,13 @@ func (f *dewarpFitter) observations(lines []dewarpLine) []dewarpObs {
 	var data []dewarpObs
 	for _, l := range lines {
 		v := (l.t + 0.5) / H * float64(rows-1)
-		by, wy := dewarpWeights(min(max(v, 0), float64(rows-1)), rows)
+		ny, wy, _ := catmullTaps(v, rows)
 		for k, x := range l.xs {
-			u := (x + 0.5) / float64(w) * float64(cols-1)
-			bx, wx := dewarpWeights(min(max(u, 0), float64(cols-1)), cols)
+			nx, wx, _ := catmullTaps((x+0.5)/float64(w)*float64(cols-1), cols)
 			o := dewarpObs{d: (l.ys[k] - l.t) / H * 10000, x: x, y: l.t}
 			for j := 0; j < 4; j++ {
 				for i := 0; i < 4; i++ {
-					yy, xx := min(max(by+j, 0), rows-1), min(max(bx+i, 0), cols-1)
-					o.idx[j*4+i] = yy*cols + xx
+					o.idx[j*4+i] = ny[j]*cols + nx[i]
 					o.wt[j*4+i] = wy[j] * wx[i]
 				}
 			}

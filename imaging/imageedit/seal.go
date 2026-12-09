@@ -71,24 +71,23 @@ var sealGain = func() map[string]*[256]int32 {
 }()
 
 // sealHue 是色相（0～1536，一圈 1536，红是 0）的权重 0～256：210°～360°～8° 算满，190°～210°、8°～16° 线性过渡。
-var sealHue = func() *[1537]int32 {
+var sealHue = hueWeights(811, 896, 34, 68) // 190°、210°、8°、16°
+
+// hueWeights 是色相（[hue6]，一圈 1536）的权重表 0～256：from1～360°～red1 算满，from0～from1、red1～red0 线性过渡。
+func hueWeights(from0, from1, red1, red0 int) *[1537]int32 {
 	var w [1537]int32
-	const (
-		blue0, blue1 = 811, 896 // 190°、210°
-		red1, red0   = 34, 68   // 8°、16°
-	)
 	for h := range w {
 		switch {
-		case h >= blue1 || h <= red1:
+		case h >= from1 || h <= red1:
 			w[h] = 256
-		case h > blue0 && h < blue1:
-			w[h] = int32((h - blue0) * 256 / (blue1 - blue0))
+		case h > from0 && h < from1:
+			w[h] = int32((h - from0) * 256 / (from1 - from0))
 		case h > red1 && h < red0:
 			w[h] = int32((red0 - h) * 256 / (red0 - red1))
 		}
 	}
 	return &w
-}()
+}
 
 // hue6 是归一后的颜色的色相（0～1536，红 0、绿 512、蓝 1024）；mx 是三个通道里最大的，c 是最大减最小（> 0）。
 func hue6(r, g, b, mx, c int) int {

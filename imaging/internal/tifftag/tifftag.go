@@ -23,6 +23,7 @@ const (
 	XResolution       = 282
 	YResolution       = 283
 	PlanarConfig      = 284
+	T4Options         = 292
 	T6Options         = 293
 	ResolutionUnit    = 296
 	DateTime          = 306
@@ -34,6 +35,7 @@ const (
 	TileByteCounts    = 325
 	InkSet            = 332
 	ExtraSamples      = 338
+	SampleFormat      = 339
 	JPEGTables        = 347
 	JPEGIF            = 513 // 旧式 JPEG：JPEGInterchangeFormat
 	JPEGIFLength      = 514
@@ -58,11 +60,16 @@ const (
 
 // Compression 的取值。
 const (
-	CompressionG3      = 3 // CCITT T.4
-	CompressionG4      = 4 // CCITT T.6
-	CompressionOJPEG   = 6 // 旧式 JPEG
-	CompressionJPEG    = 7
-	CompressionDeflate = 8 // Deflate（Adobe）
+	CompressionNone       = 1
+	CompressionMH         = 2 // CCITT 修改的 Huffman（RLE）
+	CompressionG3         = 3 // CCITT T.4
+	CompressionG4         = 4 // CCITT T.6
+	CompressionLZW        = 5
+	CompressionOJPEG      = 6 // 旧式 JPEG
+	CompressionJPEG       = 7
+	CompressionDeflate    = 8 // Deflate（Adobe）
+	CompressionPackBits   = 32773
+	CompressionDeflateOld = 32946 // 旧的 Deflate 编号（PKZIP）
 )
 
 // 原图里读、结果里写的 EXIF 文字（按标签号排好）：IFD0 的几项和 Exif 子 IFD 的两个时间。

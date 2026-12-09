@@ -83,7 +83,7 @@ func cString(s string) []byte { return append([]byte(s), 0) }
 
 // call 调函数表里的第 fn 个函数。
 //
-// go:uintptrescapes：参数里由指针转成的 uintptr，所指的东西放到堆上、调用期间不回收（同 purego.SyscallN）。不加的话，
+// 加 go:uintptrescapes 指令：参数里由指针转成的 uintptr，所指的东西放到堆上、调用期间不回收（同 purego.SyscallN）。不加的话，
 // 栈上的数组、变量会在栈扩容时挪走，C 读写到的是旧地址（验证时遇到过：Run 偶尔报 "NULL input supplied"）。
 // 交给 C 之后还要用的 Go 内存（张量的数据）由调用方 runtime.KeepAlive。
 //

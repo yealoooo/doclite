@@ -218,7 +218,7 @@ func TestComposeCrop(t *testing.T) {
 	if want := (imageedit.Crop{X: 100, Y: 150, W: 250, H: 350, Mode: "fill"}); *st.Crop != want || res[0].Status != StatusApplied {
 		t.Fatalf("crop_auto 取交集：%+v，要 %+v", *st.Crop, want)
 	}
-	st, res = compose(t, imageedit.Settings{}, `[{"type":"crop_auto","mode":"cut"}]`, true, imagehdr.ColorColor, d)
+	st, _ = compose(t, imageedit.Settings{}, `[{"type":"crop_auto","mode":"cut"}]`, true, imagehdr.ColorColor, d)
 	if !st.Crop.Auto || st.Crop.X != 50 {
 		t.Fatalf("没有框时 crop_auto 写成测出的、带 auto：%+v", st.Crop)
 	}
@@ -318,7 +318,7 @@ func TestComposeTone(t *testing.T) {
 	ops := `[{"type":"whiten","level":"small"},{"type":"despeckle","level":"small"},{"type":"sharpen","level":"small"},
 		{"type":"sharpen","level":"large"},{"type":"sharpen","level":"medium"},{"type":"adjust","brightness":50,"contrast":-50},
 		{"type":"binarize","threshold":0},{"type":"binarize","threshold":140},{"type":"grayscale"},{"type":"spine"}]`
-	st, res := compose(t, cur, ops, true, imagehdr.ColorColor, &fakeDetector{})
+	st, _ := compose(t, cur, ops, true, imagehdr.ColorColor, &fakeDetector{})
 	if *st.Whiten != "medium" || *st.Despeckle != "large" || *st.Sharpen != "large" ||
 		*st.Adjust != (imageedit.Adjust{Brightness: 100, Contrast: -100}) || st.Binarize.Threshold != 140 || !st.Grayscale || !st.Spine {
 		t.Fatalf("彩色：%+v", st)
@@ -326,7 +326,7 @@ func TestComposeTone(t *testing.T) {
 	if !reflect.DeepEqual(Prelim(cur, parse(t, ops)), st) {
 		t.Fatal("彩色的原图上 Prelim 应当和 Compose 一样")
 	}
-	st, res = compose(t, cur, ops, true, imagehdr.ColorBW, &fakeDetector{})
+	st, res := compose(t, cur, ops, true, imagehdr.ColorBW, &fakeDetector{})
 	if *st.Whiten != "medium" || st.Sharpen != nil || st.Spine || st.Grayscale || *st.Despeckle != "large" || st.Binarize == nil ||
 		res[0].Status != StatusNotApplicable || res[2].Status != StatusNotApplicable || res[8].Status != StatusNotApplicable ||
 		res[9].Status != StatusNotApplicable || res[1].Status != StatusApplied {

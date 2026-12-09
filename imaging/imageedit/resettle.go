@@ -93,23 +93,28 @@ func Resettle(prev, st Settings, d AutoDetector) Settings {
 	}
 	if slices.ContainsFunc(st.Erase, func(e EraseBox) bool { return e.Auto }) {
 		if found := d.DetectHoles(st.Rotate, angle, st.Dewarp); len(found) > 0 {
-			var erase []EraseBox
-			for _, e := range st.Erase {
-				if !e.Auto {
-					erase = append(erase, e)
-				}
-			}
-			for _, e := range found {
-				if len(erase) >= MaxErase {
-					break
-				}
-				e.Auto = true
-				erase = append(erase, e)
-			}
-			st.Erase = erase
+			st.Erase = WithHoles(st.Erase, found)
 		}
 	}
 	return st
+}
+
+// WithHoles 是找到的装订孔 found 换掉 erase 里自动的框（手画的留着，找到的标成 Auto）：合起来超过 MaxErase 时多出的找到的不要。
+func WithHoles(erase, found []EraseBox) []EraseBox {
+	var out []EraseBox
+	for _, e := range erase {
+		if !e.Auto {
+			out = append(out, e)
+		}
+	}
+	for _, e := range found {
+		if len(out) >= MaxErase {
+			break
+		}
+		e.Auto = true
+		out = append(out, e)
+	}
+	return out
 }
 
 // Same：两组参数生成的图一样——不看 auto，纠斜 0° 和不纠斜一样，擦除框不看先后，亮度对比度都是 0 和不调一样，弯曲矫正的
@@ -182,46 +187,28 @@ func sameBoxes(a, b []EraseBox) bool {
 // Clone 复制一份参数（指针、切片指向的值也复制）。
 func (st Settings) Clone() Settings {
 	out := st
-	if st.Deskew != nil {
-		d := *st.Deskew
-		out.Deskew = &d
-	}
+	out.Deskew = clonePtr(st.Deskew)
 	out.Dewarp = st.Dewarp.clone()
-	if st.Crop != nil {
-		c := *st.Crop
-		out.Crop = &c
-	}
+	out.Crop = clonePtr(st.Crop)
 	out.Erase = slices.Clone(st.Erase)
-	if st.Despeckle != nil {
-		v := *st.Despeckle
-		out.Despeckle = &v
-	}
-	if st.Whiten != nil {
-		v := *st.Whiten
-		out.Whiten = &v
-	}
-	if st.Seal != nil {
-		v := *st.Seal
-		out.Seal = &v
-	}
-	if st.TextEnhance != nil {
-		v := *st.TextEnhance
-		out.TextEnhance = &v
-	}
+	out.Despeckle = clonePtr(st.Despeckle)
+	out.Whiten = clonePtr(st.Whiten)
+	out.Seal = clonePtr(st.Seal)
+	out.TextEnhance = clonePtr(st.TextEnhance)
 	out.Seals = slices.Clone(st.Seals) // nil 还是 nil，空的还是空的
 	out.Photos = slices.Clone(st.Photos)
 	out.Areas = st.Areas.Clone()
-	if st.Adjust != nil {
-		v := *st.Adjust
-		out.Adjust = &v
-	}
-	if st.Sharpen != nil {
-		v := *st.Sharpen
-		out.Sharpen = &v
-	}
-	if st.Binarize != nil {
-		v := *st.Binarize
-		out.Binarize = &v
-	}
+	out.Adjust = clonePtr(st.Adjust)
+	out.Sharpen = clonePtr(st.Sharpen)
+	out.Binarize = clonePtr(st.Binarize)
 	return out
+}
+
+// clonePtr 是 *p 的副本（nil 还是 nil）。
+func clonePtr[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
 }

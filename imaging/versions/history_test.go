@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"testing"
 
 	"doclite/imaging/imageedit"
@@ -86,18 +87,6 @@ func stepLines(steps []StepInfo) []string {
 	return out
 }
 
-func sameLines(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // 几步：有 steps 的按记下的（extra 补上记下的没有的），没有 steps 的按固定顺序推出，restore 用被恢复那一版的，同一种两步时变化算在
 // 最后一步，去掉的框记 removed。
 func TestHistory(t *testing.T) {
@@ -120,7 +109,7 @@ func TestHistory(t *testing.T) {
 		7: {"dewarp/applied/added"},
 	}
 	for _, v := range h.Versions {
-		if got := stepLines(v.Steps); !sameLines(got, want[v.VersionNo]) {
+		if got := stepLines(v.Steps); !slices.Equal(got, want[v.VersionNo]) {
 			t.Errorf("v%d：%v，应为 %v", v.VersionNo, got, want[v.VersionNo])
 		}
 		if v.Steps == nil {
@@ -168,7 +157,7 @@ func TestHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := stepLines(h.Versions[2].Steps); !sameLines(got, []string{"rotate/applied/added"}) {
+	if got := stepLines(h.Versions[2].Steps); !slices.Equal(got, []string{"rotate/applied/added"}) {
 		t.Fatalf("只转方向、框跟着转：%v", got)
 	}
 }
@@ -325,7 +314,7 @@ func TestHistoryAreas(t *testing.T) {
 	want := [][]string{{}, {"sharpen/applied/added"}, {"sharpen/applied/changed*"}, {"whiten/applied/added*", "photo_boxes/applied/added"},
 		{"photo_boxes/applied/removed"}}
 	for i, v := range hist.Versions {
-		if got := stepLines(v.Steps); !sameLines(got, want[i]) {
+		if got := stepLines(v.Steps); !slices.Equal(got, want[i]) {
 			t.Errorf("v%d：%v，应是 %v", v.VersionNo, got, want[i])
 		}
 	}

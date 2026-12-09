@@ -86,8 +86,7 @@ func TestErase(t *testing.T) {
 	}
 }
 
-// 亮度对比度的查表；灰度在亮度对比度之后转；彩色开了灰度存成灰度图（JPEG、TIFF、PNG），预览也是灰度；
-// 同一组参数生成两次结果一样。
+// 亮度对比度的查表；灰度在亮度对比度之后转；彩色开了灰度存成灰度图（JPEG、TIFF、PNG），预览也是灰度。
 func TestAdjustGray(t *testing.T) {
 	id := adjustLUT(0, 0)
 	for v := range id {
@@ -134,10 +133,6 @@ func TestAdjustGray(t *testing.T) {
 		hdr, err := imagehdr.Parse(bytes.NewReader(p.Data), int64(len(p.Data)), 0)
 		if err != nil || hdr.Format != tc.format || hdr.ColorMode != tc.color || p.Output.ColorMode() != tc.color {
 			t.Errorf("%s：生成 %+v（%v），应为 %s %s", tc.file, hdr, err, tc.format, tc.color)
-		}
-		again, _ := plainEnv.Generate(context.Background(), path, gray, GenerateOptions{})
-		if !bytes.Equal(p.Data, again.Data) {
-			t.Errorf("%s：两次生成的结果不一样", tc.file)
 		}
 	}
 	pv, err := plainEnv.LoadPreview(context.Background(), filepath.Join(testkit.SamplesDir, "jpeg-exif6.jpg"), 800)

@@ -32,14 +32,14 @@ type SealBox = raster.Box
 // MaxSeals 是章框的个数上限（当初按 edit_ops ≤ 4 KiB 定的；现在 edit_ops 的上限是 32 KiB）。
 const MaxSeals = 20
 
-// validSeals 校验 settings.seals：最多 MaxSeals 个，x、y 不是负数，宽高大于 0（超出图的生成时不算，这里不查）。
-func validSeals(seals []SealBox) error {
-	if len(seals) > MaxSeals {
-		return invalid("章框最多 %d 个，现在是 %d 个", MaxSeals, len(seals))
+// validBoxes 校验章框、照片框（what）：最多 limit 个，x、y 不是负数，宽高大于 0（超出图的生成时不算，这里不查）。
+func validBoxes(what string, boxes []raster.Box, limit int) error {
+	if len(boxes) > limit {
+		return invalid("%s最多 %d 个，现在是 %d 个", what, limit, len(boxes))
 	}
-	for _, b := range seals {
+	for _, b := range boxes {
 		if b.W <= 0 || b.H <= 0 || b.X < 0 || b.Y < 0 {
-			return invalid("章框不对（x、y 不能是负数，宽高要大于 0）")
+			return invalid("%s不对（x、y 不能是负数，宽高要大于 0）", what)
 		}
 	}
 	return nil

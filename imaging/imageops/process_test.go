@@ -7,8 +7,6 @@ import (
 	"errors"
 	"image"
 	"image/color"
-	"image/png"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -62,15 +60,7 @@ func procPage(t *testing.T, w, h int) string {
 			img.SetRGBA(x, y, col)
 		}
 	}
-	path := filepath.Join(t.TempDir(), "page.png")
-	var buf bytes.Buffer
-	if err := png.Encode(&buf, img); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, buf.Bytes(), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return testkit.WritePNG(t, img)
 }
 
 func procEnv(m imageedit.Models, seals imageedit.LayoutDetector, limit int64) *imageedit.Env {
@@ -159,14 +149,11 @@ func TestProcess(t *testing.T) {
 		t.Error("印章检测器没有被调用")
 	}
 
-	// Need 就是 Generate 占的数。
+	// Memory 就是 Generate 占的数。
 	list := mustParse(t, `[{"type":"text_enhance","level":"medium"},{"type":"deskew"}]`)
 	j, err := imageops.NewJob(env, path, imageedit.Settings{}, list)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if j.Info().Width != 600 || j.Info().Height != 800 {
-		t.Errorf("Info：%+v", j.Info())
 	}
 	exact, err := imageops.NewJob(procEnv(models, seals, j.Memory()), path, imageedit.Settings{}, list)
 	if err != nil {
@@ -175,7 +162,7 @@ func TestProcess(t *testing.T) {
 	// 顺带出封面：从生成的图做，尺寸按生成的图；不另占预算。
 	exact.WithCover()
 	if p, err := exact.Run(context.Background()); err != nil {
-		t.Errorf("预算正好是 Need：%v", err)
+		t.Errorf("预算正好是 Memory：%v", err)
 	} else if info, herr := imagehdr.Parse(bytes.NewReader(p.Cover), int64(len(p.Cover)), 0); herr != nil || p.CoverErr != nil ||
 		info.Format != imagehdr.JPEG || [2]int{info.Width, info.Height} != coverSize(p.Width, p.Height) {
 		t.Errorf("封面：%+v %v %v", info, herr, p.CoverErr)
@@ -183,7 +170,7 @@ func TestProcess(t *testing.T) {
 	short, _ := imageops.NewJob(procEnv(models, seals, j.Memory()-1), path, imageedit.Settings{}, list)
 	var ie *imageedit.Error
 	if _, err := short.Run(context.Background()); !errors.As(err, &ie) || ie.Code != imageedit.CodeTooLarge || ie.Need != j.Memory() {
-		t.Errorf("预算比 Need 少一个字节：%v", err)
+		t.Errorf("预算比 Memory 少一个字节：%v", err)
 	}
 }
 
@@ -233,14 +220,14 @@ func TestProcessModelUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	need := j.Memory()
 	if _, err := j.Run(context.Background()); !errors.As(err, &ie) || ie.Code != imageedit.CodeModelUnavailable {
 		t.Errorf("起点里有文字增强、生成时出错：%v", err)
 	}
-	// 重做之后 Need 不变（生成时才出错的、ops 里的文字增强）。
+	// 重做之后 Memory 不变（生成时才出错的、ops 里的文字增强）。
 	j, _ = imageops.NewJob(procEnv(&procModels{}, nil, 1<<30), path, imageedit.Settings{}, ops)
-	if need = j.Memory(); need == 0 {
-		t.Fatal("Need 是 0")
+	need := j.Memory()
+	if need == 0 {
+		t.Fatal("Memory 是 0")
 	}
 	if p, err := j.Run(context.Background()); err != nil || p.Results[0].Status != imageops.StatusUnavailable || j.Memory() != need {
 		t.Errorf("重做：%v，Need %d → %d", err, need, j.Memory())

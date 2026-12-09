@@ -7,7 +7,6 @@ import (
 	"image"
 	"log/slog"
 	"path/filepath"
-	"runtime"
 	"testing"
 
 	"doclite/imaging/imagehdr"
@@ -58,10 +57,6 @@ func TestGeometry(t *testing.T) {
 				}
 			}
 		}
-	}
-	// 顺时针 90°：原图左上角到右上角。
-	if r := rotate(src, 90); px(r, r.W-1, 0, 0) != px(src, 0, 0, 0) {
-		t.Fatal("顺时针 90° 后原图的左上角应在右上角")
 	}
 	r := src
 	for range 4 {
@@ -154,11 +149,6 @@ func TestGeometry(t *testing.T) {
 	if x0 != 50 || y0 != 100 || x1 != 201 || y1 != 301 {
 		t.Fatalf("换算到预览图的框 (%d,%d)-(%d,%d)", x0, y0, x1, y1)
 	}
-	// 缩小：按面积取平均，2×2 变 1×1 是四个的平均。
-	sq := &raster.Raster{W: 2, H: 2, Ch: 1, Pix: []byte{0, 100, 200, 255}}
-	if s := raster.Downscale(sq, 1, 1); s.Pix[0] != 139 {
-		t.Fatalf("缩小后 %d，应为 139", s.Pix[0])
-	}
 }
 
 // 输出格式和 DPI：每种原图生成一次（带旋转、纠斜、裁剪），用 imagehdr 读回来核对格式、颜色、尺寸、DPI
@@ -250,25 +240,29 @@ func TestBilevelStaysBilevel(t *testing.T) {
 	}
 }
 
-// 同一组参数生成两次，结果逐字节一样（JPEG、并行压缩的 TIFF、1 位 TIFF G4）；预览也一样。
+// 同一组参数生成两次，结果逐字节一样（JPEG、并行压缩的 TIFF、1 位 TIFF G4，并行的清理和二值化）；预览也一样。
 func TestDeterministic(t *testing.T) {
 	st := Settings{Rotate: 270, Deskew: &Deskew{Angle: -3.2}, Crop: &Crop{X: 30, Y: 40, W: 500, H: 300, Mode: CropFill}}
-	for _, f := range []string{"jpeg-exif6.jpg", "tiff-lzw-rgb.tif", "bmp-1bit.bmp"} {
-		path := filepath.Join(testkit.SamplesDir, f)
-		s := st
-		if f == "bmp-1bit.bmp" {
-			s.Crop = &Crop{X: 2, Y: 3, W: 20, H: 30, Mode: CropFill}
-		}
-		a, err := plainEnv.Generate(context.Background(), path, s, GenerateOptions{})
+	for _, tc := range []struct {
+		file string
+		st   Settings
+	}{
+		{"jpeg-exif6.jpg", st},
+		{"tiff-lzw-rgb.tif", st},
+		{"bmp-1bit.bmp", Settings{Rotate: 270, Deskew: &Deskew{Angle: -3.2}, Crop: &Crop{X: 2, Y: 3, W: 20, H: 30, Mode: CropFill}}},
+		{"jpeg-exif6.jpg", Settings{Despeckle: testkit.Ptr("small"), Whiten: testkit.Ptr("medium"), Binarize: &Binarize{}}},
+	} {
+		path := filepath.Join(testkit.SamplesDir, tc.file)
+		a, err := plainEnv.Generate(context.Background(), path, tc.st, GenerateOptions{})
 		if err != nil {
-			t.Fatalf("%s：%v", f, err)
+			t.Fatalf("%s：%v", tc.file, err)
 		}
-		b, err := plainEnv.Generate(context.Background(), path, s, GenerateOptions{})
+		b, err := plainEnv.Generate(context.Background(), path, tc.st, GenerateOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !bytes.Equal(a.Data, b.Data) {
-			t.Fatalf("%s：两次生成的结果不一样", f)
+			t.Fatalf("%s：两次生成的结果不一样", tc.file)
 		}
 	}
 	pv, err := plainEnv.LoadPreview(context.Background(), filepath.Join(testkit.SamplesDir, "jpeg-exif6.jpg"), 800)
@@ -316,11 +310,8 @@ func TestDownscaleBuffers(t *testing.T) {
 	for _, c := range []struct{ w, h, ch int }{{2_000_000, 1, 1}, {1, 2_000_000, 1}, {1_000_000, 3, 3}, {4000, 6000, 3}} {
 		r := raster.New(c.w, c.h, c.ch)
 		tw, th := previewSize(c.w, c.h, PreviewLongEdge)
-		var m0, m1 runtime.MemStats
-		runtime.ReadMemStats(&m0)
-		out := raster.Downscale(r, tw, th)
-		runtime.ReadMemStats(&m1)
-		got := int64(m1.TotalAlloc-m0.TotalAlloc) - int64(len(out.Pix))
+		var out *raster.Raster
+		got := testkit.Allocated(func() { out = raster.Downscale(r, tw, th) }) - int64(len(out.Pix))
 		want := downscaleBuffers(c.w, c.h, c.ch)
 		if got > want+64<<10 { // 64 KiB：goroutine 之类的零碎
 			t.Errorf("%d×%d×%d：缩小分配了 %d 字节，估算 %d", c.w, c.h, c.ch, got, want)

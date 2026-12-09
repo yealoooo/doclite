@@ -42,19 +42,6 @@ const (
 	photoPaperHi = 248
 )
 
-// validPhotos 校验 settings.photos：最多 MaxPhotos 个，x、y 不是负数，宽高大于 0（超出图的生成时不算，这里不查）。
-func validPhotos(photos []PhotoBox) error {
-	if len(photos) > MaxPhotos {
-		return invalid("照片框最多 %d 个，现在是 %d 个", MaxPhotos, len(photos))
-	}
-	for _, b := range photos {
-		if b.W <= 0 || b.H <= 0 || b.X < 0 || b.Y < 0 {
-			return invalid("照片框不对（x、y 不能是负数，宽高要大于 0）")
-		}
-	}
-	return nil
-}
-
 // samePhotos：两组照片框生成的结果一样（不看先后；没有框的 nil 和空的一样）。
 func samePhotos(a, b []PhotoBox) bool {
 	if len(a) == 0 && len(b) == 0 {

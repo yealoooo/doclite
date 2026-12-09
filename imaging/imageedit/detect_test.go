@@ -80,9 +80,7 @@ func TestDetectCrop(t *testing.T) {
 	paper := testkit.Plain(900, 1250, 245, 245, 245)
 	testkit.TextPage(paper, 0, 0, 900, 1250, 5)
 	rot := deskew(testkit.WithBorder(paper, 100, 25), -4) // 先放在底板中间（边上 100 像素），整张转 4°，补白的角再涂黑
-	for i := range rot.Pix {
-		board.Pix[i] = rot.Pix[i]
-	}
+	copy(board.Pix, rot.Pix)
 	m := outsideMask(board.W, board.H, -4, nil)
 	for i, out := range m {
 		if out {

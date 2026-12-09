@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"image"
-	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -151,7 +150,7 @@ func TestCCITTBlackIsZero(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := readIFD(bytesReaderAt(b), int64(len(b)))
+	src, err := readIFD(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,17 +189,4 @@ func TestCCITTBlackIsZero(t *testing.T) {
 	if !bytes.Equal(want.Pix, got.Pix) {
 		t.Error("BlackIsZero 的 G4 解出来没有和 WhiteIsZero 的黑白相反")
 	}
-}
-
-type bytesReaderAt []byte
-
-func (b bytesReaderAt) ReadAt(p []byte, off int64) (int, error) {
-	if off >= int64(len(b)) {
-		return 0, io.EOF
-	}
-	n := copy(p, b[off:])
-	if n < len(p) {
-		return n, io.EOF
-	}
-	return n, nil
 }

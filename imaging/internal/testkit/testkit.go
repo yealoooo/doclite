@@ -3,11 +3,14 @@
 package testkit
 
 import (
+	"bytes"
 	"image"
 	"image/color"
 	_ "image/jpeg" // 样本是 JPEG
+	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"doclite/imaging/raster"
@@ -50,5 +53,29 @@ func WriteTemp(t testing.TB, data []byte) string {
 	return p
 }
 
+// WritePNG 把 img 编成 PNG 写进临时目录，返回路径。
+func WritePNG(t testing.TB, img image.Image) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(t.TempDir(), "page.png")
+	if err := os.WriteFile(p, buf.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
 // Ptr 是 v 的指针（参数里可选的项）。
 func Ptr[T any](v T) *T { return &v }
+
+// Allocated 是 fn 分配的字节数（runtime 的累计分配：调用的测试不能和别的测试并行）。
+func Allocated(fn func()) int64 {
+	runtime.GC()
+	var m0, m1 runtime.MemStats
+	runtime.ReadMemStats(&m0)
+	fn()
+	runtime.ReadMemStats(&m1)
+	return int64(m1.TotalAlloc - m0.TotalAlloc)
+}

@@ -88,7 +88,7 @@ func (c *countingReader) ReadAt(p []byte, off int64) (int, error) {
 	return c.r.ReadAt(p, off)
 }
 
-// 样本文件的解析结果和 README 的表格一致；目录里的每个文件都在表里；只读了开头一段（不读整个文件）。
+// 样本文件的解析结果和 README 的表格一致（上传时也一样）；目录里的每个文件都在表里；只读了开头一段（不读整个文件）。
 func TestSamplesMatchReadme(t *testing.T) {
 	rows := readSampleTable(t)
 	listed := map[string]bool{}
@@ -108,6 +108,10 @@ func TestSamplesMatchReadme(t *testing.T) {
 			info, err := Parse(cr, st.Size(), DefaultMaxPixels)
 			if cr.bytes > headBytes+4096 {
 				t.Errorf("读了 %d 字节，应该只读开头一段（文件 %d 字节）", cr.bytes, st.Size())
+			}
+			// 上传（多查一步编码）：常见样本照常通过，结果一样。
+			if uinfo, uerr := ParseUpload(f, st.Size(), DefaultMaxPixels); uinfo != info || (uerr == nil) != (err == nil) {
+				t.Errorf("上传时：%+v %v，Parse 是 %+v %v", uinfo, uerr, info, err)
 			}
 			if r.multiPage {
 				if !errors.Is(err, ErrMultiPage) {

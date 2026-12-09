@@ -72,41 +72,6 @@ func jpegEncoding(sof byte, precision, comps int) string {
 	return ""
 }
 
-// TIFF 的标签（imagehdr 读文件头时不用的那些）。
-const (
-	tagCompression     = 259
-	tagStripOffsets    = 273
-	tagRowsPerStrip    = 278
-	tagStripByteCounts = 279
-	tagPlanarConfig    = 284
-	tagT4Options       = 292
-	tagT6Options       = 293
-	tagPredictor       = 317
-	tagTileWidth       = 322
-	tagTileLength      = 323
-	tagTileOffsets     = 324
-	tagTileByteCounts  = 325
-	tagInkSet          = 332
-	tagSampleFormat    = 339
-	tagJPEGTables      = 347
-	tagJPEGIF          = 513 // 旧式 JPEG：JPEGInterchangeFormat
-	tagJPEGIFLength    = 514
-)
-
-// 压缩方式（导出认的那些）。
-const (
-	compNone     = 1
-	compMH       = 2
-	compG3       = 3
-	compG4       = 4
-	compLZW      = 5
-	compOJPEG    = 6
-	compJPEG     = 7
-	compDeflate  = 8
-	compPackBits = 32773
-	compDeflate2 = 32946
-)
-
 // maxBlocks：条带、分块最多这么多个（和导出一致）。
 const maxBlocks = 1 << 18
 
@@ -266,7 +231,7 @@ func tiffEncoding(h *header) (string, error) {
 	if why, done := f.colorModel(); done {
 		return why, nil
 	}
-	if f.comp == compOJPEG {
+	if f.comp == tifftag.CompressionOJPEG {
 		return f.oldJPEG()
 	}
 	if why, done, err := f.blockLayout(r); done {
@@ -282,21 +247,21 @@ func tiffEncoding(h *header) (string, error) {
 func readTIFFFields(h *header, r *tiffReader) *tiffFields {
 	f := &tiffFields{h: h, t: h.tiff}
 	f.spp = r.first(tifftag.SamplesPerPixel, 1)
-	f.comp = r.first(tagCompression, compNone)
+	f.comp = r.first(tifftag.Compression, tifftag.CompressionNone)
 	defPhoto := uint32(1)
 	switch {
-	case f.comp == compMH || f.comp == compG3 || f.comp == compG4:
+	case f.comp == tifftag.CompressionMH || f.comp == tifftag.CompressionG3 || f.comp == tifftag.CompressionG4:
 		defPhoto = 0
 	case f.spp >= 3:
 		defPhoto = 2
 	}
 	f.photo = r.first(tifftag.Photometric, defPhoto)
-	f.planar = r.first(tagPlanarConfig, 1)
-	f.predictor = r.first(tagPredictor, 1)
-	f.t4, f.t6 = r.first(tagT4Options, 0), r.first(tagT6Options, 0)
-	f.inkSet = r.first(tagInkSet, 1)
+	f.planar = r.first(tifftag.PlanarConfig, 1)
+	f.predictor = r.first(tifftag.Predictor, 1)
+	f.t4, f.t6 = r.first(tifftag.T4Options, 0), r.first(tifftag.T6Options, 0)
+	f.inkSet = r.first(tifftag.InkSet, 1)
 	f.bitsList = r.all(tifftag.BitsPerSample)
-	f.formats = r.all(tagSampleFormat)
+	f.formats = r.all(tifftag.SampleFormat)
 	return f
 }
 
@@ -328,7 +293,7 @@ func (f *tiffFields) sampleFormat() string {
 // 导出时按损坏报）。
 func (f *tiffFields) colorModel() (why string, done bool) {
 	switch f.comp {
-	case compNone, compMH, compG3, compG4, compLZW, compOJPEG, compJPEG, compDeflate, compPackBits, compDeflate2:
+	case tifftag.CompressionNone, tifftag.CompressionMH, tifftag.CompressionG3, tifftag.CompressionG4, tifftag.CompressionLZW, tifftag.CompressionOJPEG, tifftag.CompressionJPEG, tifftag.CompressionDeflate, tifftag.CompressionPackBits, tifftag.CompressionDeflateOld:
 	default:
 		if name, ok := tiffCompressionNames[f.comp]; ok {
 			return name + " 压缩的 TIFF", true
@@ -346,7 +311,7 @@ func (f *tiffFields) colorModel() (why string, done bool) {
 		}
 		f.colors = 4
 	case 6:
-		if f.comp != compJPEG && f.comp != compOJPEG {
+		if f.comp != tifftag.CompressionJPEG && f.comp != tifftag.CompressionOJPEG {
 			return "YCbCr 颜色、不是 JPEG 压缩的 TIFF", true
 		}
 		f.colors = 3
@@ -386,11 +351,11 @@ func (f *tiffFields) jpegReason() string {
 func (f *tiffFields) oldJPEG() (string, error) {
 	t := f.t
 	const noIF = "旧式 JPEG 压缩、找不到完整 JPEG 的 TIFF"
-	off, okOff, err := t.optUint(f.h.ifd0, tagJPEGIF)
+	off, okOff, err := t.optUint(f.h.ifd0, tifftag.JPEGIF)
 	if err != nil {
 		return "", err
 	}
-	n, okLen, err := t.optUint(f.h.ifd0, tagJPEGIFLength)
+	n, okLen, err := t.optUint(f.h.ifd0, tifftag.JPEGIFLength)
 	if err != nil {
 		return "", err
 	}
@@ -413,11 +378,11 @@ func (f *tiffFields) oldJPEG() (string, error) {
 // blockLayout 读条带或分块的大小（导出 readTIFFLayout：先按块数设上限），填 tiled、blockW、blockH 和位置标签。
 func (f *tiffFields) blockLayout(r *tiffReader) (why string, done bool, err error) {
 	width, height := uint64(f.h.width), uint64(f.h.height)
-	f.tiled = r.has(tagTileWidth)
+	f.tiled = r.has(tifftag.TileWidth)
 	if f.tiled {
-		f.blockW, f.blockH = uint64(r.first(tagTileWidth, 0)), uint64(r.first(tagTileLength, 0))
+		f.blockW, f.blockH = uint64(r.first(tifftag.TileWidth, 0)), uint64(r.first(tifftag.TileLength, 0))
 	} else {
-		f.blockW, f.blockH = width, uint64(r.first(tagRowsPerStrip, uint32(min(height, 1<<32-1))))
+		f.blockW, f.blockH = width, uint64(r.first(tifftag.RowsPerStrip, uint32(min(height, 1<<32-1))))
 		if f.blockH == 0 || f.blockH > height {
 			f.blockH = height
 		}
@@ -429,9 +394,9 @@ func (f *tiffFields) blockLayout(r *tiffReader) (why string, done bool, err erro
 	if across > maxBlocks || down > maxBlocks || across*down*uint64(f.planes) > maxBlocks {
 		return "条带或分块太多的 TIFF", true, nil
 	}
-	f.offTag, f.cntTag = uint16(tagStripOffsets), uint16(tagStripByteCounts)
+	f.offTag, f.cntTag = uint16(tifftag.StripOffsets), uint16(tifftag.StripByteCounts)
 	if f.tiled {
-		f.offTag, f.cntTag = tagTileOffsets, tagTileByteCounts
+		f.offTag, f.cntTag = tifftag.TileOffsets, tifftag.TileByteCounts
 	}
 	return "", false, nil
 }
@@ -456,24 +421,24 @@ func (f *tiffFields) firstBlock() (off, n int64, ok bool, err error) {
 // compressed 看 CCITT、JPEG（7）、LZW 各自的条件。done 为假时接着按无损写法判断。
 func (f *tiffFields) compressed() (why string, done bool, err error) {
 	switch f.comp {
-	case compMH, compG3, compG4:
+	case tifftag.CompressionMH, tifftag.CompressionG3, tifftag.CompressionG4:
 		if f.bits != 1 || f.spp != 1 || f.photo > 1 {
 			return "", true, nil // 导出时按损坏报
 		}
 		if f.tiled {
 			return "分块存的 CCITT 压缩 TIFF", true, nil
 		}
-		if (f.comp == compG3 && f.t4&2 != 0) || (f.comp == compG4 && f.t6&2 != 0) {
+		if (f.comp == tifftag.CompressionG3 && f.t4&2 != 0) || (f.comp == tifftag.CompressionG4 && f.t6&2 != 0) {
 			return "CCITT 非压缩模式的 TIFF", true, nil
 		}
 		return "", true, nil
-	case compJPEG:
+	case tifftag.CompressionJPEG:
 		if why := f.jpegReason(); why != "" {
 			return why, true, nil
 		}
 		why, err := f.t.jpegTIFFStrip(f.h.ifd0, f.firstBlock)
 		return why, true, err
-	case compLZW:
+	case tifftag.CompressionLZW:
 		// 旧式 LZW（低位在前，开头是 00 01）导出和 PDF 都解不了。
 		off, n, ok, err := f.firstBlock()
 		if err != nil {
@@ -521,8 +486,8 @@ func (t *tiffBlock) jpegTIFFStrip(d ifd, firstBlock func() (int64, int64, bool, 
 		return "", ignoreHeaderErr(err)
 	}
 	// JPEGTables（BYTE 或 UNDEFINED）：SOI + DQT、DHT…… + EOI。SOF 一般在条带里，表里有时也照样认。
-	if e, found := d.get(tagJPEGTables); found {
-		if (e.typ != tifftag.TypeByte && e.typ != 7) || e.count < 4 || e.count > maxJPEGTables {
+	if e, found := d.get(tifftag.JPEGTables); found {
+		if (e.typ != tifftag.TypeByte && e.typ != tifftag.TypeUndefined) || e.count < 4 || e.count > maxJPEGTables {
 			return "", nil
 		}
 		tOff := int64(t.bo.Uint32(e.value))

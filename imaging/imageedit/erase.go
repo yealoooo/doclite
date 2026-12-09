@@ -33,15 +33,20 @@ func eraseBoxes(r *raster.Raster, boxes []EraseBox, gw, gh int, mm float64, bile
 	for _, b := range boxes {
 		x0, y0, x1, y1 := scaleBox(raster.Box{X: b.X, Y: b.Y, W: b.W, H: b.H}, r.W, r.H, gw, gh)
 		if bilevel {
-			for y := y0; y < y1; y++ {
-				row := r.Pix[(y*r.W+x0)*r.Ch : (y*r.W+x1)*r.Ch]
-				for i := range row {
-					row[i] = 255
-				}
-			}
+			fillWhite(r, x0, y0, x1, y1)
 			continue
 		}
 		fillPaper(r, x0, y0, x1, y1, mm)
+	}
+}
+
+// fillWhite 把 [x0, x1)×[y0, y1) 填成白色。
+func fillWhite(r *raster.Raster, x0, y0, x1, y1 int) {
+	for y := y0; y < y1; y++ {
+		row := r.Pix[(y*r.W+x0)*r.Ch : (y*r.W+x1)*r.Ch]
+		for i := range row {
+			row[i] = 255
+		}
 	}
 }
 
@@ -73,12 +78,7 @@ func fillPaper(r *raster.Raster, x0, y0, x1, y1 int, mm float64) {
 	}
 	w, h := x1-x0, y1-y0
 	if total == 0 {
-		for y := y0; y < y1; y++ {
-			row := r.Pix[(y*r.W+x0)*ch : (y*r.W+x1)*ch]
-			for i := range row {
-				row[i] = 255
-			}
-		}
+		fillWhite(r, x0, y0, x1, y1)
 		return
 	}
 	ref := raster.Percentile(&hist, erasePaperQ)
@@ -168,16 +168,15 @@ func (e *eraseRing) side(n int, band func(p0, p1 int) (bx0, by0, bx1, by1 int)) 
 // 上下（左右）都没有时用另外两边的平均按位置过渡。四条都没有时 ok 为 false。
 func completeSides(s [4]eraseSide, w, h, ch int) ([4]eraseSide, bool) {
 	top, bot, lft, rgt := s[0], s[1], s[2], s[3]
-	mean := func(s eraseSide) []int64 { return sideAverage(s, ch) }
 	switch {
 	case !top.ok && !bot.ok && !lft.ok && !rgt.ok:
 		return s, false
 	case !top.ok && !bot.ok:
-		lm, rm := sideMean(lft, rgt, mean), sideMean(rgt, lft, mean)
+		lm, rm := sideMean(lft, rgt, ch), sideMean(rgt, lft, ch)
 		top = rampSide(w, lm, rm, ch)
 		bot = top
 	case !lft.ok && !rgt.ok:
-		tm, bm := sideMean(top, bot, mean), sideMean(bot, top, mean)
+		tm, bm := sideMean(top, bot, ch), sideMean(bot, top, ch)
 		lft = rampSide(h, tm, bm, ch)
 		rgt = lft
 	}
@@ -255,9 +254,9 @@ func coonsFill(r *raster.Raster, x0, y0, w, h int, s [4]eraseSide) {
 }
 
 // sideMean 是边 s 的平均颜色；s 没有时用 alt 的。
-func sideMean(s, alt eraseSide, mean func(eraseSide) []int64) []int64 {
+func sideMean(s, alt eraseSide, ch int) []int64 {
 	if s.ok {
-		return mean(s)
+		return sideAverage(s, ch)
 	}
-	return mean(alt)
+	return sideAverage(alt, ch)
 }

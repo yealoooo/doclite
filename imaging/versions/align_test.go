@@ -3,21 +3,10 @@ package versions
 import (
 	"math"
 	"math/rand"
-	"slices"
 	"testing"
 
 	"doclite/imaging/imageedit"
 )
-
-// cloneDewarp 复制一份网格（nil 还是 nil）。
-func cloneDewarp(d *imageedit.Dewarp) *imageedit.Dewarp {
-	if d == nil {
-		return nil
-	}
-	c := *d
-	c.DY = slices.Clone(d.DY)
-	return &c
-}
 
 // alignCases 是对齐测试用的几种参数（原图 900×1300）：转角 0/90/180/270、纠斜、展平、裁掉（cut、fill）的组合。
 func alignCases() []imageedit.Settings {
@@ -27,7 +16,7 @@ func alignCases() []imageedit.Settings {
 		for _, angle := range []float64{0, 3.7, -11.2} {
 			for _, dw := range []*imageedit.Dewarp{nil, grid} {
 				for _, crop := range []*imageedit.Crop{nil, {X: 40, Y: 70, W: 700, H: 800, Mode: imageedit.CropCut}, {X: 10, Y: 30, W: 600, H: 500, Mode: imageedit.CropFill}} {
-					st := imageedit.Settings{Rotate: rot, Dewarp: cloneDewarp(dw), Crop: crop}
+					st := imageedit.Settings{Rotate: rot, Dewarp: dw, Crop: crop}
 					if angle != 0 {
 						st.Deskew = &imageedit.Deskew{Angle: angle}
 					}

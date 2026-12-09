@@ -30,13 +30,10 @@ func TestSteps(t *testing.T) {
 	if s := Steps(nil, nil); s != nil {
 		t.Fatalf("没有操作：%v", s)
 	}
-	// edit_ops 里 steps 在 settings 后面；没有 steps 不写。
+	// edit_ops 里 steps 在 settings 后面（没有 steps 不写：见 imageedit 的 TestParseSettings）。
 	raw, _ := imageedit.EditOps(imageedit.Settings{Rotate: 90}, Steps(ops[:1], res[:1]), "b-1")
 	if string(raw) != `{"engine":"doclite-client/3","settings":{"rotate":90},"steps":[{"type":"orient","status":"nothing"}],"batch_id":"b-1"}` {
 		t.Fatalf("edit_ops：%s", raw)
-	}
-	if raw, _ = imageedit.EditOps(imageedit.Settings{}, nil, ""); string(raw) != `{"engine":"doclite-client/3","settings":{"rotate":0}}` {
-		t.Fatalf("没有 steps 的 edit_ops：%s", raw)
 	}
 }
 

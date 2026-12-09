@@ -31,7 +31,7 @@ const (
 //
 // 框是 img 的像素、带分数。推理出错时问了的都是测不了（OK 为 false）。宽或高不到 2 像素的图（1×N 的图缩成的预览）不可能有章、
 // 照片，不跑模型，当没有。
-func (d *Model) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
+func (m *Model) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	var out raster.LayoutFound
 	if !want.Seals && !want.Photos {
 		return out
@@ -47,9 +47,9 @@ func (d *Model) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.
 	if want.Photos {
 		minScore = min(minScore, photoMinScore)
 	}
-	regs, err := d.detect(img, minScore)
+	regs, err := m.detect(img, minScore)
 	if err != nil {
-		d.log.Warn("版面模型出错", "err", err)
+		m.log.Warn("版面模型出错", "err", err)
 		if want.Seals {
 			out.Seals.Reason = reasonFailed
 		}
@@ -67,7 +67,7 @@ func (d *Model) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.
 			continue
 		}
 		x0, y0, x1, y1, ok := photoBox(img, r)
-		if ok && x1 > x0 && y1 > y0 && !tooMuchText(img, x0, y0, x1, y1, d.text) {
+		if ok && x1 > x0 && y1 > y0 && !tooMuchText(img, x0, y0, x1, y1, m.text) {
 			out.Photos.Boxes = append(out.Photos.Boxes, raster.FoundBox{X: x0, Y: y0, W: x1 - x0, H: y1 - y0, Score: r.Score})
 		}
 	}

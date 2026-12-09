@@ -32,8 +32,6 @@ import (
 )
 
 const (
-	// orientDirRatio：横、竖两个方向投影的最高分要差这么多倍才算分得清。
-	orientDirRatio = 1.25
 	// orientSmall：标点的长边不超过行高的这个比例；orientMinSize：不小于（太小的是噪点）。
 	orientSmall   = 0.42
 	orientMinSize = 0.08
@@ -94,20 +92,10 @@ func orientFrames(r *raster.Raster) ([2]orientFrame, bool) {
 			ys = append(ys, int32(2*(i/w)+1-h))
 		}
 	}
-	n := len(xs)
-	if n < max(500, w*h/2000) || n > w*h*3/10 {
+	score, ok := skewScore(xs, ys, w, h)
+	if !ok {
 		return frames, false
 	}
-	if step := (n + skewMaxPoints - 1) / skewMaxPoints; step > 1 {
-		k := 0
-		for i := 0; i < n; i += step {
-			xs[k], ys[k] = xs[i], ys[i]
-			k++
-		}
-		xs, ys = xs[:k], ys[:k]
-	}
-	nb := int(math.Hypot(float64(w), float64(h))) + 4
-	score := func(deg float64) int64 { return projectionScore(xs, ys, deg, nb) }
 	mask := raster.New(w, h, 1)
 	for i, d := range glyph {
 		if !d {
@@ -119,18 +107,12 @@ func orientFrames(r *raster.Raster) ([2]orientFrame, bool) {
 	for k, base := range []int{0, 90} {
 		f := &frames[k]
 		f.base = base
-		center := float64(base)
-		as := angles(center-skewRange, center+skewRange, skewCoarse)
-		ss := scores(as, score)
-		bi := argmax(ss)
-		med := raster.Median(ss)
-		if med <= 0 || float64(ss[bi]) < skewMinPeak*float64(med) {
+		fine, fs, ok := skewPeak(score, float64(base))
+		if !ok {
 			continue
 		}
-		fine := angles(max(center-skewRange, as[bi]-skewCoarse), min(center+skewRange, as[bi]+skewCoarse), skewFine)
-		fs := scores(fine, score)
 		// 投影的角度 deg 就是纠斜要转的角度（同 detectSkew）；按 90° 转过以后要再转 deg − 90。
-		angle := fine[argmax(fs)] - center
+		angle := fine[argmax(fs)] - float64(base)
 		m := deskew(rotate(mask, base), angle)
 		ink := make([]bool, len(m.Pix))
 		for i, x := range m.Pix {

@@ -69,11 +69,7 @@ func Prelim(cur imageedit.Settings, ops []Op) imageedit.Settings {
 	st := cur.Clone()
 	for _, op := range ops {
 		if op.boxed() {
-			var boxes []raster.Box
-			for _, b := range op.Boxes {
-				boxes = append(boxes, raster.Box{X: b.X, Y: b.Y, W: b.W, H: b.H})
-			}
-			st.Areas = addAreas(st.Areas, op, boxes)
+			st.Areas = addAreas(st.Areas, op, op.Boxes)
 			continue
 		}
 		tone(&st, op, imagehdr.ColorColor)
@@ -483,19 +479,6 @@ func (g geoStep) holes() (imageedit.Settings, Result, *Error) {
 	if len(found) == 0 {
 		return st, nothing(), nil
 	}
-	var erase []imageedit.EraseBox
-	for _, e := range st.Erase {
-		if !e.Auto {
-			erase = append(erase, e)
-		}
-	}
-	for _, e := range found {
-		if len(erase) >= imageedit.MaxErase { // 合起来超过上限：多出的 auto 框不要（同 imageedit.Resettle）
-			break
-		}
-		e.Auto = true
-		erase = append(erase, e)
-	}
-	st.Erase = erase
+	st.Erase = imageedit.WithHoles(st.Erase, found)
 	return st, applied(), nil
 }

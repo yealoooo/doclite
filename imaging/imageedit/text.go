@@ -290,9 +290,6 @@ func (d *previewDetector) textBoxes(deg int, angle float64, dw *Dewarp) ([]raste
 	if !t.baseOK {
 		return nil, false
 	}
-	w, h := d.p.Img.W, d.p.Img.H
-	if deg == 90 || deg == 270 {
-		w, h = h, w
-	}
+	w, h := GeometrySize(d.p.Img.W, d.p.Img.H, deg)
 	return rotateBoxes(t.base, angle, w, h), true
 }

@@ -252,10 +252,10 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 			return Settings{}, invalid("亮度、对比度要在 −100 到 100 之间")
 		}
 	}
-	if err := validSeals(st.Seals); err != nil {
+	if err := validBoxes("章框", st.Seals, MaxSeals); err != nil {
 		return Settings{}, err
 	}
-	if err := validPhotos(st.Photos); err != nil {
+	if err := validBoxes("照片框", st.Photos, MaxPhotos); err != nil {
 		return Settings{}, err
 	}
 	if err := validAreas(st.Areas); err != nil {

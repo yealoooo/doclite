@@ -12,7 +12,7 @@ import (
 )
 
 // 按操作列表从原图生成（服务端的处理接口 POST imaging/process；处理流程也走它；requirements 5.14，
-// docs/design-models-ocr.md 5.5）。做法同客户端的批量处理（client/internal/imagebatch 的 generateAndDeliver）：
+// docs/design-models-ocr.md 5.5）。做法同客户端的批量处理（client/internal/editbatch 的 generateAndDeliver）：
 // [Prelim] 定初始参数（输出格式、内存预算按它）→ imageedit.Env.Generate：解码、转正，在预览的缩小图上 [Compose]（Prepare）→
 // 全尺寸生成、编码（格式、ICC、EXIF、DPI 同客户端保存）。差别：
 //   - 带【手动】的操作都生效（manual = true，同客户端单页编辑）；
@@ -21,7 +21,7 @@ import (
 //
 // 调用方先 [NewJob]（读文件头、定初始参数），按 [Job.Memory] 占好自己的内存预算，再 [Job.Run]。合成时要版面检测（找印章、照片，
 // [Job.NeedsLayout]）的，调用方可以先只按读预览的内存（[Job.PreviewMemory]）读缩小图（[imageedit.Env.LoadWorkPreview] 按 [Job.Initial]），
-// [Job.PreDetect] 在它上面把检测做完，再按 Need 占整张的预算 Run：等版面模型（一次跑一个）时不占着整张的预约。
+// [Job.PreDetect] 在它上面把检测做完，再按 [Job.Memory] 占整张的预算 Run：等版面模型（一次跑一个）时不占着整张的预约。
 
 // Job 是一次"按操作列表从原图生成"。不并发用。
 type Job struct {
@@ -105,9 +105,6 @@ func (j *Job) skip(op Op) (Result, bool) {
 	return Result{Status: StatusUnavailable, Reason: j.noText}, j.noText != "" && isTextEnhance(op)
 }
 
-// Info 是原图的文件头（宽高是转正后的）。
-func (j *Job) Info() imagehdr.Info { return j.src.Info }
-
 // Initial 是生成的初始参数（[Prelim]）：[Job.PreDetect] 用的缩小图要按它读（[imageedit.Env.LoadWorkPreview]）。
 func (j *Job) Initial() imageedit.Settings { return j.initial }
 
@@ -176,7 +173,7 @@ func (j *Job) generate(ctx context.Context) (*Processed, error) {
 		if err := canceled(); err != nil {
 			return imageedit.Settings{}, err
 		}
-		var d imageedit.AutoDetector = pv.Detector()
+		d := pv.Detector()
 		if j.memo != nil {
 			j.memo.d, d = d, j.memo
 		}

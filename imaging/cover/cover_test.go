@@ -24,11 +24,11 @@ func decode(t *testing.T, data []byte) image.Image {
 // TestEncodeSize：长边缩到 400（或给的长边）、短边按比例；原图更小时不放大；文件头不带方向，以 FF D9 结尾。
 func TestEncodeSize(t *testing.T) {
 	for _, c := range []struct{ w, h, long, cw, ch int }{
-		{2480, 3508, LongEdge, 283, 400},
-		{3508, 2480, LongEdge, 400, 283},
+		{1240, 1754, LongEdge, 283, 400},
+		{1754, 1240, LongEdge, 400, 283},
 		{300, 120, LongEdge, 300, 120},
 		{5000, 3, LongEdge, 400, 1},
-		{2480, 3508, 360, 255, 360},
+		{1240, 1754, 360, 255, 360},
 		{300, 120, 360, 300, 120},
 	} {
 		img := image.NewGray(image.Rect(0, 0, c.w, c.h))

@@ -6,12 +6,26 @@ import (
 	"testing"
 )
 
+// testDir 是这个包的测试共用的目录：推理库解一次（每次约 1–2 秒），TestExtract 先在空目录里解，后面的直接用。
+var testDir string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "infer-test-")
+	if err != nil {
+		panic(err)
+	}
+	testDir = dir
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
 // 解推理库：没有就解出来；文件坏了（比如上次写到一半）重新解；别的版本的目录删掉。
 func TestExtract(t *testing.T) {
 	if libGz == nil {
 		t.Skip("这个平台没有嵌入推理库")
 	}
-	dir := t.TempDir()
+	dir := testDir
 	path, err := extract(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +63,7 @@ func TestBadModel(t *testing.T) {
 	if libGz == nil {
 		t.Skip("这个平台没有嵌入推理库")
 	}
-	rt, err := Open(t.TempDir())
+	rt, err := Open(testDir)
 	if err != nil {
 		t.Fatal(err)
 	}

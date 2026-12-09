@@ -126,7 +126,7 @@ func checkIO(s *infer.Session) error {
 }
 
 // Close 释放会话（测试里用；服务端的跟进程一样长）。
-func (d *Model) Close() { d.sess.Close() }
+func (m *Model) Close() { m.sess.Close() }
 
 // region 是找到的一块版面元素：类别（inference.yml 的 label_list，比如 seal、text、doc_title）、分数（0～1）、框（输入图的像素，
 // 可以带小数）。
@@ -136,13 +136,13 @@ type region struct {
 	X0, Y0, X1, Y1 float64
 }
 
-// Detect 找 img（1 或 3 通道，至少 2×2）上分数不低于 minScore 的版面元素（同一类重叠的只留分数高的），框是 img 的像素，按分数
+// detect 找 img（1 或 3 通道，至少 2×2）上分数不低于 minScore 的版面元素（同一类重叠的只留分数高的），框是 img 的像素，按分数
 // 从高到低。
-func (d *Model) detect(img *raster.Raster, minScore float64) ([]region, error) {
+func (m *Model) detect(img *raster.Raster, minScore float64) ([]region, error) {
 	if img == nil || img.W < 2 || img.H < 2 || (img.Ch != 1 && img.Ch != 3) || len(img.Pix) != img.W*img.H*img.Ch {
 		return nil, errors.New("图不对")
 	}
-	outs, err := d.sess.RunNamed(map[string]infer.Tensor{
+	outs, err := m.sess.RunNamed(map[string]infer.Tensor{
 		inImage:   {Shape: []int64{1, 3, inputSize, inputSize}, Float32: inputTensor(img, inputSize)},
 		inImShape: {Shape: []int64{1, 2}, Float32: []float32{inputSize, inputSize}},
 		inScale:   {Shape: []int64{1, 2}, Float32: []float32{float32(inputSize) / float32(img.H), float32(inputSize) / float32(img.W)}},

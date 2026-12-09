@@ -16,7 +16,7 @@ import (
 // TIFF：先读第一个 IFD 看压缩方式，JPEG 压缩（7、旧式 6）自己解，其余交给 x/image/tiff。
 // 只读 JPEG 压缩要用的几个标签（imaging/imagehdr 的 IFD 读取没有导出；server 的 export/bundle 有一份更全的，
 // 共用模块不能用 server 的 internal 包）。文件头里的个数、偏移都不可信：读之前检查范围，数组有上限。
-// 同一套 IFD 读取也给读原图的 ICC、EXIF（meta.go，[readTIFFDir]：TIFF 文件，或嵌在 JPEG、PNG、WebP 里的 EXIF）。
+// 同一套 IFD 读取也给读原图的 ICC、EXIF（meta.go，[readTIFFAt]：TIFF 文件，或嵌在 JPEG、PNG、WebP 里的 EXIF）。
 
 // 压缩方式只认 G3、G4、旧式 JPEG、JPEG（tifftag）；MH（2，CCITT 一维）x/image/tiff 不支持（解码报不支持），这里也不管它。
 const (
@@ -67,7 +67,8 @@ func readFull(ra io.ReaderAt, b []byte, off int64) error {
 // readIFD 读 TIFF 文件的第一个 IFD。
 func readIFD(ra io.ReaderAt, size int64) (*ifd, error) { return readTIFFAt(ra, 0, size) }
 
-// readTIFFAt 读 ra 里从 base 起、长 size 字节的 TIFF 结构：文件头和第一个 IFD。
+// readTIFFAt 读 ra 里从 base 起、长 size 字节的 TIFF 结构：文件头和第一个 IFD（偏移都相对 base：TIFF 文件是 0 和文件大小，
+// JPEG 的 EXIF 是 APP1 里 `Exif\0\0` 之后的那段）。读原图的 ICC、EXIF 也用它（meta.go）：读不出的调用方当没有。
 func readTIFFAt(ra io.ReaderAt, base, size int64) (*ifd, error) {
 	d := &ifd{ra: ra, base: base, size: size}
 	h, err := d.read(0, 8)
@@ -182,43 +183,17 @@ func (d *ifd) bytes(tag uint16, maxCount int, ascii bool) ([]byte, error) {
 	return d.read(int64(d.bo.Uint32(e.val[:])), int64(e.count))
 }
 
-// tiffDir 是一段 TIFF 结构里的一个 IFD，给读原图的 ICC、EXIF 用（meta.go；读法、防坏数据同解码：偏移、长度不超出
-// 这一段，条目个数、值的长度有上限）。读不出的都返回错误，调用方当没有。
-type tiffDir struct{ d *ifd }
-
-// readTIFFDir 读 ra 里从 base 起、长 size 字节的 TIFF 结构的第一个 IFD（偏移都相对 base：TIFF 文件是 0 和文件大小，
-// JPEG 的 EXIF 是 APP1 里 `Exif\0\0` 之后的那段）。
-func readTIFFDir(ra io.ReaderAt, base, size int64) (*tiffDir, error) {
-	d, err := readTIFFAt(ra, base, size)
-	if err != nil {
-		return nil, err
-	}
-	return &tiffDir{d}, nil
-}
-
 // subDir 读标签 tag（LONG 或 IFD 类型、一个值）指向的 IFD，例如 34665 的 Exif 子 IFD；没有这个标签时为 nil。
-func (t *tiffDir) subDir(tag uint16) (*tiffDir, error) {
-	e, ok := t.d.entries[tag]
+func (d *ifd) subDir(tag uint16) (*ifd, error) {
+	e, ok := d.entries[tag]
 	if !ok {
 		return nil, nil
 	}
 	if (e.typ != tifftag.TypeLong && e.typ != tifftag.TypeIFD) || e.count != 1 {
 		return nil, corruptf("TIFF 标签 %d 不是指向 IFD 的偏移", tag)
 	}
-	d, err := t.d.ifdAt(int64(t.d.bo.Uint32(e.val[:])))
-	if err != nil {
-		return nil, err
-	}
-	return &tiffDir{d}, nil
+	return d.ifdAt(int64(d.bo.Uint32(e.val[:])))
 }
-
-// bytesTag 读 BYTE、UNDEFINED 类型的标签（1–maxLen 个）；没有这个标签时为 nil。
-func (t *tiffDir) bytesTag(tag uint16, maxLen int) ([]byte, error) {
-	return t.d.bytes(tag, maxLen, false)
-}
-
-// ascii 读 ASCII 类型的标签（原样，带结尾的 NUL；1–maxLen 个）；没有这个标签时为 nil。
-func (t *tiffDir) ascii(tag uint16, maxLen int) ([]byte, error) { return t.d.bytes(tag, maxLen, true) }
 
 // tiffSamples 读 TIFF 第一个 IFD 的每个样本的位数（BitsPerSample 的第一个值，没写按 1）和每像素的样本数
 // （SamplesPerPixel，没写按 1），估算整张解码要多少内存用（[Source.DecodeSizes]）。读不出来时 ok 为 false。

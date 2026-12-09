@@ -134,32 +134,27 @@ func TestBinarizeManual(t *testing.T) {
 	}
 }
 
-// 1 位黑白的原图开二值化（自动、手动）：结果和原图一样（自动也是整页一个阈值；按局部定会去掉孤立的点）。
+// 1 位黑白的原图开二值化（自动、手动、带照片框）：结果和原图一样（自动也是整页一个阈值；按局部定会去掉孤立的点）。同样的点
+// 当成灰度图按局部定时，孤立的 1 像素点不要了（所以 1 位黑白的原图不这样做）。
 func TestBinarizeBilevelSource(t *testing.T) {
-	path := filepath.Join(testkit.SamplesDir, "tiff-g4-1bit.tif")
-	ref, err := plainEnv.Generate(context.Background(), path, Settings{}, GenerateOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r := testkit.Plain(200, 200, 255)
+	testkit.Rect(r, 20, 30, 180, 34, 0) // 一行"字"
+	r.Pix[100*200+100] = 0              // 孤立的点
+	info := imagehdr.Info{Width: 200, Height: 200, DPI: 300, ColorMode: imagehdr.ColorBW}
 	for _, st := range []Settings{
 		{Binarize: &Binarize{}},
 		{Binarize: &Binarize{Threshold: 128}},
-		{Binarize: &Binarize{}, Photos: []PhotoBox{{X: 100, Y: 100, W: 2000, H: 2000}}},
+		{Binarize: &Binarize{}, Photos: []PhotoBox{{X: 10, Y: 10, W: 150, H: 150}}},
 	} {
-		p, err := plainEnv.Generate(context.Background(), path, st, GenerateOptions{})
-		if err != nil || !bytes.Equal(p.Data, ref.Data) {
+		out, _, err := plainEnv.Render(r, st, info, false)
+		if err != nil || !bytes.Equal(out.Pix, r.Pix) {
 			t.Errorf("%+v：结果应当和原图一样（%v）", st.Binarize, err)
 		}
 	}
-	// 同样的点当成灰度图按局部定时，孤立的 1 像素点不要了（所以 1 位黑白的原图不这样做）。
-	r := testkit.Plain(200, 200, 255)
-	r.Pix[100*200+100] = 0
-	info := imagehdr.Info{Width: 200, Height: 200, DPI: 300, ColorMode: imagehdr.ColorBW}
-	bw, _, _ := plainEnv.Render(r, Settings{Binarize: &Binarize{}}, info, false)
 	info.ColorMode = imagehdr.ColorGray
 	gray, _, _ := plainEnv.Render(r, Settings{Binarize: &Binarize{}}, info, false)
-	if !bytes.Equal(bw.Pix, r.Pix) || gray.Pix[100*200+100] != 255 {
-		t.Error("1 位黑白的原图应当原样；灰度图上孤立的点应当不要")
+	if gray.Pix[100*200+100] != 255 {
+		t.Error("灰度图上孤立的点应当不要")
 	}
 }
 
@@ -323,10 +318,5 @@ func TestBinarize(t *testing.T) {
 	r, thr, err := pv.Render(st, false)
 	if err != nil || r.Ch != 1 || thr == 0 {
 		t.Fatalf("预览：%d 通道，阈值 %d，%v", r.Ch, thr, err)
-	}
-	// 同一组参数两次结果一样
-	q, _ := plainEnv.Generate(context.Background(), path, st, GenerateOptions{})
-	if !bytes.Equal(p.Data, q.Data) {
-		t.Fatal("清理两次结果不一样")
 	}
 }

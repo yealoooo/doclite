@@ -12,13 +12,12 @@ import (
 
 // gridShift 是网格在 w×h 的图上 (x, y) 处的位移（像素；同生成的插值，浮点）。
 func gridShift(d *Dewarp, w, h int, x, y float64) float64 {
-	bx, wx := dewarpWeights(min(max((x+0.5)/float64(w)*float64(d.Cols-1), 0), float64(d.Cols-1)), d.Cols)
-	by, wy := dewarpWeights(min(max((y+0.5)/float64(h)*float64(d.Rows-1), 0), float64(d.Rows-1)), d.Rows)
+	nx, wx, _ := catmullTaps((x+0.5)/float64(w)*float64(d.Cols-1), d.Cols)
+	ny, wy, _ := catmullTaps((y+0.5)/float64(h)*float64(d.Rows-1), d.Rows)
 	s := 0.0
 	for j := 0; j < 4; j++ {
 		for i := 0; i < 4; i++ {
-			yy, xx := min(max(by+j, 0), d.Rows-1), min(max(bx+i, 0), d.Cols-1)
-			s += wy[j] * wx[i] * float64(d.DY[yy*d.Cols+xx])
+			s += wy[j] * wx[i] * float64(d.DY[ny[j]*d.Cols+nx[i]])
 		}
 	}
 	return s * float64(h) / 10000

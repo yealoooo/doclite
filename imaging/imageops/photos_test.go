@@ -4,9 +4,6 @@ import (
 	"context"
 	"image"
 	"image/color"
-	"image/png"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -172,7 +169,7 @@ func TestComposePhotosFromPreview(t *testing.T) {
 			img.Set(x, y, c)
 		}
 	}
-	path := writePNG(t, img)
+	path := testkit.WritePNG(t, img)
 	ops := parse(t, `[{"type":"rotate","by":90},{"type":"seal","level":"medium"},{"type":"whiten","level":"medium"}]`)
 	src := &photoSource{}
 	env := imageedit.NewEnv(imageedit.EnvConfig{Layout: src, Memory: membudget.New(1 << 30)})
@@ -203,19 +200,4 @@ func TestComposePhotosFromPreview(t *testing.T) {
 	if err != nil || len(p.Settings.Photos) != imageedit.MaxPhotos {
 		t.Fatalf("生成：%v %+v", err, p)
 	}
-}
-
-// writePNG 把 img 存成测试临时目录里的 PNG，返回路径。
-func writePNG(t *testing.T, img image.Image) string {
-	t.Helper()
-	path := filepath.Join(t.TempDir(), "page.png")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if err := png.Encode(f, img); err != nil {
-		t.Fatal(err)
-	}
-	return path
 }

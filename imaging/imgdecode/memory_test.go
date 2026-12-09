@@ -11,13 +11,13 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
 	"golang.org/x/image/tiff"
 
 	"doclite/imaging/internal/testkit"
+	"doclite/imaging/internal/tifftag"
 )
 
 // TIFF 解压炸弹、几类图的内存估算偏小。
@@ -103,8 +103,8 @@ func TestTIFFInflateBomb(t *testing.T) {
 		comp int
 		data []byte
 	}{
-		"deflate":  {compDeflate, deflate(t, make([]byte, w*h*8))},
-		"packbits": {compPackBits, packBits(nil, w*h*8)},
+		"deflate":  {tifftag.CompressionDeflate, deflate(t, make([]byte, w*h*8))},
+		"packbits": {tifftag.CompressionPackBits, packBits(nil, w*h*8)},
 	} {
 		path := filepath.Join(dir, name+".tif")
 		stripTIFF(t, path, w, h, 1, h, strip.comp, [][]byte{strip.data})
@@ -147,11 +147,11 @@ func TestTIFFInflateLegit(t *testing.T) {
 		name string
 		comp int
 		rps  int
-	}{{"deflate", compDeflate, rps}, {"packbits", compPackBits, rps}, {"deflate-1", compDeflate, 1}, {"packbits-all", compPackBits, h}} {
+	}{{"deflate", tifftag.CompressionDeflate, rps}, {"packbits", tifftag.CompressionPackBits, rps}, {"deflate-1", tifftag.CompressionDeflate, 1}, {"packbits-all", tifftag.CompressionPackBits, h}} {
 		var strips [][]byte
 		for y := 0; y < h; y += c.rps {
 			raw := rows(y, y+c.rps) // 最后一个条带按满行写
-			if c.comp == compDeflate {
+			if c.comp == tifftag.CompressionDeflate {
 				strips = append(strips, deflate(t, raw))
 			} else {
 				strips = append(strips, packBits(raw, 0))
@@ -181,15 +181,6 @@ func TestTIFFInflateLegit(t *testing.T) {
 	}
 }
 
-// allocated 是 fn 分配的字节数（runtime 的累计分配；这个包的测试不并行）。
-func allocated(fn func()) int64 {
-	var m0, m1 runtime.MemStats
-	runtime.ReadMemStats(&m0)
-	fn()
-	runtime.ReadMemStats(&m1)
-	return int64(m1.TotalAlloc - m0.TotalAlloc)
-}
-
 // decodeAlloc 解 path，返回解码分配的字节数（含读文件的缓冲等零碎）。
 func decodeAlloc(t *testing.T, path string) (*Source, image.Image, int64) {
 	t.Helper()
@@ -198,7 +189,7 @@ func decodeAlloc(t *testing.T, path string) (*Source, image.Image, int64) {
 		t.Fatal(err)
 	}
 	var img image.Image
-	n := allocated(func() { img, err = src.Decode(context.Background()) })
+	n := testkit.Allocated(func() { img, err = src.Decode(context.Background()) })
 	if err != nil {
 		t.Fatal(err)
 	}

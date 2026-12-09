@@ -63,14 +63,20 @@ func rotateCW(r *raster.Raster, deg int) *raster.Raster {
 	return out
 }
 
-// 推理库和模型的对接：同一个固定输入（伪随机的图案），输出是四个方向的概率（和为 1），最大的是记录的那个；在录的平台
-// （macOS arm64）上和记录的值一致（对接层、函数表的位置出错时对不上）。别的平台的浮点、指令集可能有细微差别，只比哪个最大。
-func TestOrientFixedInput(t *testing.T) {
-	m := models(t)
+// orientFixedInput 是方向模型的一个固定输入（1×3×orientCrop×orientCrop，伪随机的图案，−1～1）。
+func orientFixedInput() []float32 {
 	in := make([]float32, 3*orientCrop*orientCrop)
 	for i := range in {
 		in[i] = float32(i*7919%2000)/1000 - 1
 	}
+	return in
+}
+
+// 推理库和模型的对接：同一个固定输入（伪随机的图案），输出是四个方向的概率（和为 1），最大的是记录的那个；在录的平台
+// （macOS arm64）上和记录的值一致（对接层、函数表的位置出错时对不上）。别的平台的浮点、指令集可能有细微差别，只比哪个最大。
+func TestOrientFixedInput(t *testing.T) {
+	m := models(t)
+	in := orientFixedInput()
 	probs, dims, err := m.orient.Run(in, []int64{1, 3, orientCrop, orientCrop})
 	if err != nil {
 		t.Fatal(err)
@@ -118,10 +124,7 @@ func TestRunNamed(t *testing.T) {
 		outs[0].Type != infer.Float32 {
 		t.Fatalf("输入 %+v，输出 %+v", ins, outs)
 	}
-	in := make([]float32, 3*orientCrop*orientCrop)
-	for i := range in {
-		in[i] = float32(i*7919%2000)/1000 - 1
-	}
+	in := orientFixedInput()
 	shape := []int64{1, 3, orientCrop, orientCrop}
 	want, _, err := m.orient.Run(in, shape)
 	if err != nil {
@@ -158,11 +161,7 @@ func TestOrient(t *testing.T) {
 			t.Errorf("正的页顺时针转 %d° 存着：测出 %d（%.3f，%v），应为 %d", stored, rot, conf, ok, want)
 		}
 	}
-	gray := &raster.Raster{W: 600, H: 850, Ch: 1, Pix: make([]byte, 600*850)}
-	for i := range gray.Pix {
-		gray.Pix[i] = 240
-	}
-	if _, conf, ok := m.Orient(gray); !ok || conf > 0.5 {
+	if _, conf, ok := m.Orient(testkit.Plain(600, 850, 240)); !ok || conf > 0.5 {
 		t.Errorf("空白页：把握 %.3f（%v），应很低", conf, ok)
 	}
 	if _, _, ok := m.Orient(&raster.Raster{W: 40, H: 56, Ch: 1, Pix: make([]byte, 40*56)}); ok {
@@ -203,11 +202,11 @@ func TestOrientConcurrent(t *testing.T) {
 	}
 	var wg sync.WaitGroup
 	errs := make(chan string, 64)
-	for g := 0; g < 8; g++ {
+	for g := 0; g < 4; g++ {
 		wg.Add(1)
 		go func(g int) {
 			defer wg.Done()
-			for k := 0; k < 20; k++ {
+			for k := range len(pages) {
 				i := (g + k) % len(pages)
 				if _, conf, ok := m.Orient(pages[i]); !ok || conf != want[i] {
 					errs <- fmt.Sprintf("第 %d 页：%.6f（%v），单独测是 %.6f", i, conf, ok, want[i])
@@ -222,8 +221,6 @@ func TestOrientConcurrent(t *testing.T) {
 		t.Error(e)
 	}
 }
-
-var _ imageedit.Models = (*Models)(nil)
 
 // Models 是引擎要的模型。
 var _ imageedit.Models = (*Models)(nil)

@@ -82,24 +82,7 @@ const (
 )
 
 // textSealHue 是色相（[hue6]，一圈 1536）算印章色的程度 0～256：285°～360°～8° 算满，260°～285°、8°～20° 线性过渡。
-var textSealHue = func() *[1537]int32 {
-	var w [1537]int32
-	const (
-		purple0, purple1 = 1109, 1216 // 260°、285°
-		red1, red0       = 34, 85     // 8°、20°
-	)
-	for h := range w {
-		switch {
-		case h >= purple1 || h <= red1:
-			w[h] = 256
-		case h > purple0 && h < purple1:
-			w[h] = int32((h - purple0) * 256 / (purple1 - purple0))
-		case h > red1 && h < red0:
-			w[h] = int32((red0 - h) * 256 / (red0 - red1))
-		}
-	}
-	return &w
-}()
+var textSealHue = hueWeights(1109, 1216, 34, 85) // 260°、285°、8°、20°
 
 // textLevel 是各档的 t（剩下的白去掉多少，/256）和倍数的上限（×256）。
 var textLevel = map[string]struct{ t, cap int64 }{

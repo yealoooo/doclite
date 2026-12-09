@@ -3,7 +3,6 @@ package versions
 import (
 	"math/rand"
 	"testing"
-	"time"
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
@@ -172,9 +171,7 @@ func TestDiffLarge(t *testing.T) {
 	// 右边转 270°（3508×2480），擦除框在转过之后的坐标上：原图的 (600, 800) 起 500×300 的一块。
 	rs := imageedit.Settings{Rotate: 270, Deskew: &imageedit.Deskew{Angle: -0.7}, Whiten: testkit.Ptr("medium"),
 		Erase: []imageedit.EraseBox{{X: 800, Y: w - 600 - 500, W: 300, H: 500}}, Crop: &imageedit.Crop{X: 60, Y: 50, W: 3350, H: 2350, Mode: imageedit.CropCut}}
-	start := time.Now()
 	res := diffRun(t, page, info, ls, rs)
-	t.Logf("生成两版、缩小、比：%v，%d 处", time.Since(start), len(res.Regions))
 	e := rs.Erase[0]
 	ex, ey := e.X-rs.Crop.X, e.Y-rs.Crop.Y // 裁掉之后的坐标
 	if len(res.Regions) == 0 {

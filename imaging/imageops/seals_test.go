@@ -5,9 +5,6 @@ import (
 	"encoding/json"
 	"image"
 	"image/color"
-	"image/png"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -112,15 +109,7 @@ func TestComposeSealsFromPreview(t *testing.T) {
 			img.Set(x, y, c)
 		}
 	}
-	path := filepath.Join(t.TempDir(), "page.png")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(f, img); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	path := testkit.WritePNG(t, img)
 	ops := parse(t, `[{"type":"rotate","by":90},{"type":"seal","level":"medium"}]`)
 	src := &testkit.RedSeals{}
 	for _, sd := range []imageedit.LayoutDetector{nil, src} {

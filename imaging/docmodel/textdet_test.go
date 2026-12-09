@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	"doclite/imaging/internal/testkit"
 	"doclite/imaging/raster"
 )
 
@@ -143,11 +144,7 @@ func TestTextBoxesScan(t *testing.T) {
 	if n, lines := count(rotateCW(page, 90), true); n < 17 || n > 23 || lines < 15 {
 		t.Errorf("转 90° 的页：%d 个框，其中竖的长行 %d", n, lines)
 	}
-	blank := &raster.Raster{W: 600, H: 850, Ch: 1, Pix: make([]byte, 600*850)}
-	for i := range blank.Pix {
-		blank.Pix[i] = 240
-	}
-	if boxes, ok := m.TextBoxes(blank); !ok || len(boxes) != 0 {
+	if boxes, ok := m.TextBoxes(testkit.Plain(600, 850, 240)); !ok || len(boxes) != 0 {
 		t.Errorf("空白页：%d 个框（%v）", len(boxes), ok)
 	}
 }

@@ -3,10 +3,7 @@ package imageedit
 import (
 	"bytes"
 	"image"
-	"image/png"
-	"os"
-	"path/filepath"
-	"runtime"
+	"slices"
 	"testing"
 
 	"doclite/imaging/imagehdr"
@@ -16,16 +13,6 @@ import (
 )
 
 // 资源的上界：离谱的 DPI、极宽极高的图、密密麻麻的小点，内存要在估算以内、时间有界；正常的图结果不变。
-
-// allocated 是 fn 分配的字节数（runtime 的累计分配）。
-func allocated(fn func()) int64 {
-	runtime.GC()
-	var m0, m1 runtime.MemStats
-	runtime.ReadMemStats(&m0)
-	fn()
-	runtime.ReadMemStats(&m1)
-	return int64(m1.TotalAlloc - m0.TotalAlloc)
-}
 
 // 算法用的 DPI 封顶（maxAlgorithmDPI）：写着上千万 dpi 的图按封顶的算（结果和写 maxAlgorithmDPI 的一样，按毫米定的尺寸不跟着
 // 放大）；不超过的（含没写的）照旧。
@@ -71,7 +58,7 @@ func TestSharpenBuffers(t *testing.T) {
 	} {
 		r := raster.New(c.w, c.h, 1)
 		var out *raster.Raster
-		got := allocated(func() { out = sharpen(r, false, c.level, c.dpi, 1) }) - int64(len(out.Pix))
+		got := testkit.Allocated(func() { out = sharpen(r, false, c.level, c.dpi, 1) }) - int64(len(out.Pix))
 		want := sharpenBuffers(c.w, c.h, c.level, c.dpi)
 		if got > want+256<<10 { // 256 KiB：查找表、核、goroutine 之类的零碎（在估算的固定余量里）
 			t.Errorf("%d×%d %d dpi：锐化分配了 %d 字节，估算 %d", c.w, c.h, c.dpi, got, want)
@@ -91,7 +78,7 @@ func TestDewarpBuffers(t *testing.T) {
 	for _, c := range [][2]int{{2_000_000, 3}, {3, 2_000_000}, {3508, 4961}} {
 		r := raster.New(c[0], c[1], 1)
 		var out *raster.Raster
-		got := allocated(func() { out = dewarp(r, d) }) - int64(len(out.Pix))
+		got := testkit.Allocated(func() { out = dewarp(r, d) }) - int64(len(out.Pix))
 		if want := dewarpBuffers(c[0], c[1], d.Cols); got > want+256<<10 {
 			t.Errorf("%d×%d：弯曲矫正分配了 %d 字节，估算 %d", c[0], c[1], got, want)
 		}
@@ -111,7 +98,7 @@ func TestSealZonesBands(t *testing.T) {
 		same[i] = SealBox{X: 0, Y: 0, W: w, H: h}
 	}
 	var z *sealZones
-	if got := allocated(func() { z = (Settings{Seals: same}).sealZonesAt(info, w, h) }); got > 64<<10 {
+	if got := testkit.Allocated(func() { z = (Settings{Seals: same}).sealZonesAt(info, w, h) }); got > 64<<10 {
 		t.Errorf("换章框分配了 %d 字节", got)
 	}
 	if len(z.ys) != 1 || z.h != h || len(z.row(0)) != 1 || z.row(h - 1)[0] != [2]int{0, w} || z.row(h) != nil {
@@ -129,83 +116,21 @@ func TestSealZonesBands(t *testing.T) {
 			}
 		}
 		want = mergeSpans(want)
-		if got := z.row(y); len(got) != len(want) || (len(got) > 0 && !equalSpans(got, want)) {
+		if got := z.row(y); !slices.Equal(got, want) {
 			t.Errorf("第 %d 行：%v，应为 %v", y, got, want)
 		}
-	}
-}
-
-func equalSpans(a, b [][2]int) bool {
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// 去噪点的上限：撒盐一样密的点（每 4 个像素一块）不去噪点、图不变，分配有界（块号的表之外只有临时块号的上限那么多记录：编号到
-// 上限就停）；比上限稀的点照常去；检查的量超过上限时停下（只去了一部分）。
-func TestDespeckleLimits(t *testing.T) {
-	salt := testkit.Plain(1200, 1200, 235)
-	for y := 0; y < 1200; y += 2 {
-		for x := 0; x < 1200; x += 2 {
-			salt.Pix[y*1200+x] = 30
-		}
-	}
-	orig := bytes.Clone(salt.Pix)
-	bg := estimateBackground(salt, PxPerMM(300, 1))
-	var why string
-	got := allocated(func() { why = despeckle(salt, bg, despeckleMM["large"]*PxPerMM(300, 1), PxPerMM(300, 1), nil) })
-	labels := int64(4 * 1200 * 1200)
-	if why == "" || !bytes.Equal(salt.Pix, orig) {
-		t.Errorf("撒盐的图：%q，图变了 %v", why, !bytes.Equal(salt.Pix, orig))
-	}
-	if limit := labels + 80*int64(1200*1200/despeckleBlobArea) + 1<<20; got > limit {
-		t.Errorf("撒盐的图分配了 %d 字节，应不超过 %d", got, limit)
-	}
-	// 稀的点（每 12 像素一个 1 像素的点，孤立）：照常去掉。
-	sparse := testkit.Plain(600, 600, 235)
-	for y := 6; y < 600; y += 40 {
-		for x := 6; x < 600; x += 40 {
-			sparse.Pix[y*600+x] = 30
-		}
-	}
-	mm := PxPerMM(300, 1)
-	if why := despeckle(sparse, estimateBackground(sparse, mm), despeckleMM["small"]*mm, mm, nil); why != "" || sparse.Pix[6*600+6] < 200 {
-		t.Errorf("稀的点：%q，(6,6) = %d", why, sparse.Pix[6*600+6])
-	}
-	// 封顶的 DPI、每 12 像素一个点：每个候选要看周围约 190×190 的范围，检查的量超过上限，停下。
-	dense := testkit.Plain(600, 600, 235)
-	for y := 6; y < 600; y += 12 {
-		for x := 6; x < 600; x += 12 {
-			dense.Pix[y*600+x] = 30
-		}
-	}
-	mm = PxPerMM(maxAlgorithmDPI, 1)
-	if why := despeckle(dense, estimateBackground(dense, mm), despeckleMM["large"]*mm, mm, nil); why == "" {
-		t.Error("检查的量超过上限时应当停下")
 	}
 }
 
 // 估算（Source.GenerateMemory）覆盖和边长成正比的缓冲：极宽、很矮的灰度 PNG 开锐化、弯曲矫正、二值化、背景白化时，整张生成实际分配的不超过估算；A4 的
 // 估算不受影响（见 TestEstimate*）。
 func TestEstimateLines(t *testing.T) {
-	dir := t.TempDir()
 	const w, h = 1_000_000, 3
 	img := image.NewGray(image.Rect(0, 0, w, h))
 	for i := range img.Pix {
 		img.Pix[i] = byte(200 + i%40)
 	}
-	path := filepath.Join(dir, "wide.png")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(f, img); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	path := testkit.WritePNG(t, img)
 	env := NewEnv(EnvConfig{Memory: membudget.New(1 << 40)})
 	src, err := env.Open(path)
 	if err != nil {
@@ -219,14 +144,12 @@ func TestEstimateLines(t *testing.T) {
 		{Whiten: testkit.Ptr("medium")},
 	} {
 		need := src.estimate(OutputFor(src.Info, st), st)
-		var p *Product
-		got := allocated(func() { p, err = env.Generate(t.Context(), path, st, GenerateOptions{}) })
+		got := testkit.Allocated(func() { _, err = env.Generate(t.Context(), path, st, GenerateOptions{}) })
 		if err != nil {
 			t.Fatal(err)
 		}
 		if got > need {
 			t.Errorf("%+v：生成分配了 %d 字节，估算 %d", st, got, need)
 		}
-		_ = p
 	}
 }

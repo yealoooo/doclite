@@ -80,16 +80,19 @@ func reddish(r *raster.Raster, i int) bool {
 
 // floodFromEdges：从图的四条边出发，沿 pass 为 true 的像素（4 连通）能走到的地方。
 func floodFromEdges(w, h int, pass []bool) []bool {
-	return flood(w, h, pass, func(push func(int)) {
-		for x := 0; x < w; x++ {
-			push(x)
-			push((h-1)*w + x)
-		}
-		for y := 0; y < h; y++ {
-			push(y * w)
-			push(y*w + w - 1)
-		}
-	})
+	return flood(w, h, pass, func(push func(int)) { pushEdges(w, h, push) })
+}
+
+// pushEdges 把图的四条边上的像素都给 push。
+func pushEdges(w, h int, push func(int)) {
+	for x := 0; x < w; x++ {
+		push(x)
+		push((h-1)*w + x)
+	}
+	for y := 0; y < h; y++ {
+		push(y * w)
+		push(y*w + w - 1)
+	}
 }
 
 // flood：从 seeds 给出的像素出发，沿 pass 为 true 的像素（4 连通）能走到的地方（起点本身也要 pass）。
@@ -159,31 +162,14 @@ func detectSkew(r *raster.Raster) (angle float64, ok bool) {
 	}
 	// 只用字大小的连通块（8 连通，外接框高不超过图高的 1/25）：照片、大片深色、印章、表格的框线都去掉。
 	xs, ys := smallComponents(dark, w, h, max(8, h/25))
-	n := len(xs)
-	// 太少（空白页、几个污点）、太多（大片深色）都测不出。
-	if n < max(500, w*h/2000) || n > w*h*3/10 {
+	score, ok := skewScore(xs, ys, w, h)
+	if !ok {
 		return 0, false
 	}
-	if step := (n + skewMaxPoints - 1) / skewMaxPoints; step > 1 {
-		k := 0
-		for i := 0; i < n; i += step {
-			xs[k], ys[k] = xs[i], ys[i]
-			k++
-		}
-		xs, ys = xs[:k], ys[:k]
-	}
-	nb := int(math.Hypot(float64(w), float64(h))) + 4
-	score := func(deg float64) int64 { return projectionScore(xs, ys, deg, nb) }
-
-	coarse := angles(-skewRange, skewRange, skewCoarse)
-	cs := scores(coarse, score)
-	bi := argmax(cs)
-	med := raster.Median(cs)
-	if med <= 0 || float64(cs[bi]) < skewMinPeak*float64(med) {
+	fine, fs, ok := skewPeak(score, 0)
+	if !ok {
 		return 0, false
 	}
-	fine := angles(max(-skewRange, coarse[bi]-skewCoarse), min(skewRange, coarse[bi]+skewCoarse), skewFine)
-	fs := scores(fine, score)
 	fi := argmax(fs)
 	a := fine[fi]
 	if fi > 0 && fi < len(fs)-1 {
@@ -202,6 +188,39 @@ func detectSkew(r *raster.Raster) (angle float64, ok bool) {
 		a = 0 // 去掉 -0
 	}
 	return a, true
+}
+
+// skewScore 是文字点（相对画布中心的 2 倍坐标）按角度投影的打分：点太少（空白页、几个污点）、太多（大片深色）时 ok 为
+// false；多于 skewMaxPoints 时等距抽稀。xs、ys 会被改。
+func skewScore(xs, ys []int32, w, h int) (score func(deg float64) int64, ok bool) {
+	n := len(xs)
+	if n < max(500, w*h/2000) || n > w*h*3/10 {
+		return nil, false
+	}
+	if step := (n + skewMaxPoints - 1) / skewMaxPoints; step > 1 {
+		k := 0
+		for i := 0; i < n; i += step {
+			xs[k], ys[k] = xs[i], ys[i]
+			k++
+		}
+		xs, ys = xs[:k], ys[:k]
+	}
+	nb := int(math.Hypot(float64(w), float64(h))) + 4
+	return func(deg float64) int64 { return projectionScore(xs, ys, deg, nb) }, true
+}
+
+// skewPeak 在 center ± skewRange 里按 skewCoarse 粗找投影的峰（峰不到中位数的 skewMinPeak 倍时 ok 为 false），再在峰的
+// 两边按 skewFine 细找：返回细找的角度和分数。
+func skewPeak(score func(float64) int64, center float64) (fine []float64, fs []int64, ok bool) {
+	coarse := angles(center-skewRange, center+skewRange, skewCoarse)
+	cs := scores(coarse, score)
+	bi := argmax(cs)
+	med := raster.Median(cs)
+	if med <= 0 || float64(cs[bi]) < skewMinPeak*float64(med) {
+		return nil, nil, false
+	}
+	fine = angles(max(center-skewRange, coarse[bi]-skewCoarse), min(center+skewRange, coarse[bi]+skewCoarse), skewFine)
+	return fine, scores(fine, score), true
 }
 
 // smallComponents 是 dark 里外接框高不超过 maxH 的 8 连通块的像素，坐标是相对画布中心的 2 倍坐标（按扫描顺序）。
@@ -274,7 +293,7 @@ func projectionScore(xs, ys []int32, deg float64, nb int) int64 {
 
 // cropParams 是去黑边的参数（按缩小图的尺寸算）。
 const (
-	cropBorderDark    = 0.75 // 比纸面暗到这个比例算黑边（和图边连着时）
+	cropBorderDark    = 0.75 // 比纸面暗到这个比例算黑边（和图边连着时；同 paperPass 的门槛）
 	cropVeryDark      = 0.50 // 黑边里要有比纸面暗到这个比例的像素，而且离纸边不超过 cropMaxTransition%（纸边是陡的）
 	cropMaxTransition = 3
 	cropTextDark      = 0.70 // 比纸面暗到这个比例算字（框不能越过）
@@ -330,26 +349,40 @@ func detectCrop(r *raster.Raster, outside []bool) (x0, y0, x1, y1 int, ok bool) 
 	return x0, y0, x1, y1, true
 }
 
-// newCropPage 算一页的纸面亮度和门槛（见 [cropPage]）；纸面太暗（不像纸）时返回 nil。
-func newCropPage(r *raster.Raster, outside []bool) *cropPage {
-	w, h := r.W, r.H
-	g := luma(r)
-	// 纸面亮度：中间一块的 75% 分位（字只占一小部分，黑边在外圈）。
+// minPaper：纸面亮度低于它的不像纸（不找黑边、装订孔）。
+const minPaper = 80
+
+// paperPass 是纸面亮度 P（中间一块的 75% 分位：字只占一小部分，黑边在外圈）和"纸外"的候选（比 0.75P 暗，或 outside 标出的
+// 纠斜后角上补白的）；P 低于 minPaper 时 ok 为 false。
+func paperPass(g []byte, w, h int, outside []bool) (paper int, pass []bool, ok bool) {
 	var hist [256]int
 	for y := h / 4; y < h*3/4; y++ {
 		for _, v := range g[y*w+w/4 : y*w+w*3/4] {
 			hist[v]++
 		}
 	}
-	paper := float64(raster.Percentile(&hist, 0.75))
-	if paper < 80 {
-		return nil
+	paper = raster.Percentile(&hist, 0.75)
+	if paper < minPaper {
+		return paper, nil, false
 	}
-	tb, tt := int(paper*cropBorderDark), int(paper*cropTextDark)
-	pass := make([]bool, w*h)
+	tb := paper * 3 / 4
+	pass = make([]bool, w*h)
 	for i, v := range g {
 		pass[i] = int(v) < tb || (outside != nil && outside[i])
 	}
+	return paper, pass, true
+}
+
+// newCropPage 算一页的纸面亮度和门槛（见 [cropPage]）；纸面太暗（不像纸）时返回 nil。
+func newCropPage(r *raster.Raster, outside []bool) *cropPage {
+	w, h := r.W, r.H
+	g := luma(r)
+	p, pass, ok := paperPass(g, w, h, outside)
+	if !ok {
+		return nil
+	}
+	paper := float64(p)
+	tb, tt := int(paper*cropBorderDark), int(paper*cropTextDark)
 	long := max(w, h)
 	return &cropPage{g: g, paper: paper, pass: pass, dark: func(i int) bool { return int(g[i]) < tb && (outside == nil || !outside[i]) },
 		textDark: tt, shadowEnd: int(paper * cropShadowEnd), veryDark: int(paper * cropVeryDark), frameCore: int(paper * cropFrameCore),
@@ -387,14 +420,7 @@ func (c *cropFind) findBands() bool {
 func (c *cropFind) markOff() {
 	w, h := c.w, c.h
 	c.pg.off = flood(w, h, c.pg.pass, func(push func(int)) {
-		for x := 0; x < w; x++ {
-			push(x)
-			push((h-1)*w + x)
-		}
-		for y := 0; y < h; y++ {
-			push(y * w)
-			push(y*w + w - 1)
-		}
+		pushEdges(w, h, push)
 		for i, band := range c.bands {
 			for _, o := range band {
 				for k := o.start; k < o.pos; k++ {
@@ -430,16 +456,20 @@ func (c *cropFind) edges() (e, lim [4]int) {
 
 // wedges：卷角处一头宽一头窄的黑边（[cropSide.wedge]）：靠框的角还连着的黑，再往里裁一点。
 func (c *cropFind) wedges(e *[4]int, lim [4]int) {
-	w, h := c.w, c.h
 	for i := range e {
 		if e[i] > 0 && !c.valley[i] {
-			lo, hi := e[2], h-e[3]
-			if i >= 2 {
-				lo, hi = e[0], w-e[1]
-			}
+			lo, hi := c.along(*e, i)
 			e[i] += c.sides[i].wedge(e[i], lo, hi, max(c.pg.minBorder, c.sides[i].length*3/100), lim[i])
 		}
 	}
+}
+
+// along 是第 i 条边在框 e 里的那一段：左右两边是 [上, 下)，上下两边是 [左, 右)。
+func (c *cropFind) along(e [4]int, i int) (lo, hi int) {
+	if i >= 2 {
+		return e[0], c.w - e[1]
+	}
+	return e[2], c.h - e[3]
 }
 
 // keepGlyphs：框边切过和黑边连着的字的、相邻页的边上有东西穿过的，这条边不裁；不裁了以后框变大，别的边再看一遍。
@@ -452,11 +482,7 @@ func (c *cropFind) keepGlyphs(e *[4]int) {
 			if e[i] == 0 {
 				continue
 			}
-			// 这条边在框里的那一段：左右两边是 [上, 下)，上下两边是 [左, 右)。
-			lo, hi := e[2], h-e[3]
-			if i >= 2 {
-				lo, hi = e[0], w-e[1]
-			}
+			lo, hi := c.along(*e, i)
 			if seen == nil {
 				seen = make([]bool, w*h)
 			} else {

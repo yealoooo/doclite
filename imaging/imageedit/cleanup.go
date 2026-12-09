@@ -208,7 +208,7 @@ func (e *Env) cleanup(r *raster.Raster, owned bool, st Settings, sg *stage) (*ra
 	text := st.textOn() && !bilevelSrc
 	despeck := st.despeckleOn()
 	if !owned && (despeck || whiten || seal || text || st.adjustOn() || st.Binarize != nil) {
-		r, owned = &raster.Raster{W: r.W, H: r.H, Ch: r.Ch, Pix: append([]byte(nil), r.Pix...)}, true
+		r, owned = r.Clone(), true
 	}
 	if despeck || whiten {
 		bg := estimatePaper(r, mm, false, photos)
@@ -279,6 +279,12 @@ func toGray(r *raster.Raster) *raster.Raster {
 type background struct {
 	cell, gx, gy, nc int
 	v                []int32 // [(gy·gx + gx) · nc + c]
+}
+
+// cellAt 是像素 (x, y) 所在格子的各通道（不插值）。
+func (b *background) cellAt(x, y int) []int32 {
+	c := min(y/b.cell, b.gy-1)*b.gx + min(x/b.cell, b.gx-1)
+	return b.v[c*b.nc : c*b.nc+b.nc]
 }
 
 // paperGrid 是纸色格子的公共部分（清理的纸色 [estimateBackground]、书脊阴影的纸面亮度共用）：图分成 cell 像素的格子
@@ -602,7 +608,6 @@ func (g bgGrid) growShadow(v []int32, known, paper []bool, page int32, pageColor
 	return src
 }
 
-// fill：不算的格子用相邻（8 邻）算了的格子的平均一圈圈补上；一个都没有时是白色。ok 是算了的格子（会被改）。
 // knownAround 是格子 (i, j) 周围 3×3 里（含自己）ok 的格子的个数和各通道的和。
 func (g bgGrid) knownAround(mx []int32, ok []bool, i, j int) (sum [4]int64, cnt int64) {
 	for jj := j - 1; jj <= j+1; jj++ {
@@ -618,6 +623,7 @@ func (g bgGrid) knownAround(mx []int32, ok []bool, i, j int) (sum [4]int64, cnt 
 	return sum, cnt
 }
 
+// fill：不算的格子用相邻（8 邻）算了的格子的平均一圈圈补上；一个都没有时是白色。ok 是算了的格子（会被改）。
 func (g bgGrid) fill(mx []int32, ok []bool) {
 	gx, gy, nc := g.gx, g.gy, g.nc
 	if !slices.Contains(ok, true) {
@@ -648,9 +654,6 @@ func (g bgGrid) fill(mx []int32, ok []bool) {
 	}
 }
 
-// smooth 平滑两遍（3×3 平均；图外的一圈按直线外推：2 × 边上的格子 − 里面一格，渐变到图边不被抬高）。像整页的纸的格子（plain，
-// 含接上来的阴影）再取平滑前后亮度小的那个：平滑只把纸色往暗里改，书脊最暗的那条这种窄的暗带不被旁边抬高（抬高了
-// 纸面发灰，压低了只是更白）；别的格子（补出来的、照片里浅色的部分）用平滑后的。
 // gridTap 是一个方向上第 i 格（可以在图外一格）由哪几格、按什么权重得到：图内是它自己；图外是 2 × 边上的 − 里面一格（只有一格时
 // 就是边上的）。角外两个方向的权重相乘。
 func gridTap(i, cnt int) (idx [2]int, w [2]int64, m int) {
@@ -683,6 +686,9 @@ func (g bgGrid) box3(cur []int32, i, j int) (sum [4]int64) {
 	return sum
 }
 
+// smooth 平滑两遍（3×3 平均；图外的一圈按直线外推：2 × 边上的格子 − 里面一格，渐变到图边不被抬高）。像整页的纸的格子（plain，
+// 含接上来的阴影）再取平滑前后亮度小的那个：平滑只把纸色往暗里改，书脊最暗的那条这种窄的暗带不被旁边抬高（抬高了
+// 纸面发灰，压低了只是更白）；别的格子（补出来的、照片里浅色的部分）用平滑后的。
 func (g bgGrid) smooth(mx []int32, plain []bool) {
 	gx, gy, nc := g.gx, g.gy, g.nc
 	raw := slices.Clone(mx)
@@ -1438,9 +1444,8 @@ func labelInk(r *raster.Raster, bg *background, labels []int32, maxBlobs int) (c
 
 // coreSize 是块 id 的"芯"的外接框的长边：块里亮度 ≤ （纸色 + 最暗的）/ 2 的像素。纸色取块中心所在格子的。
 func coreSize(r *raster.Raster, labels []int32, id int32, c *component, bg *background) int32 {
-	cx, cy := int((c.x0+c.x1)/2), int((c.y0+c.y1)/2)
-	g := (min(cy/bg.cell, bg.gy-1)*bg.gx + min(cx/bg.cell, bg.gx-1)) * bg.nc
-	paper := (bg.v[g+bg.nc-1] + 8) / 16
+	cell := bg.cellAt(int((c.x0+c.x1)/2), int((c.y0+c.y1)/2))
+	paper := (cell[bg.nc-1] + 8) / 16
 	mid := (paper + c.minL) / 2
 	w := int32(r.W)
 	x0, y0, x1, y1 := int32(math.MaxInt32), int32(math.MaxInt32), int32(-1), int32(-1)
@@ -1491,10 +1496,9 @@ func fillComponent(r *raster.Raster, labels []int32, id int32, c component, bg *
 		}
 	} else {
 		// 纸色：外接框中心所在格子的值
-		cx, cy := int((c.x0+c.x1)/2), int((c.y0+c.y1)/2)
-		g := (min(cy/bg.cell, bg.gy-1)*bg.gx + min(cx/bg.cell, bg.gx-1)) * bg.nc
+		cell := bg.cellAt(int((c.x0+c.x1)/2), int((c.y0+c.y1)/2))
 		for i := 0; i < ch; i++ {
-			col[i] = byte(min(255, (bg.v[g+i]+8)/16))
+			col[i] = byte(min(255, (cell[i]+8)/16))
 		}
 	}
 	near := func(x, y int32) bool {

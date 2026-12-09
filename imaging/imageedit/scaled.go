@@ -2,7 +2,6 @@ package imageedit
 
 import (
 	"context"
-	"runtime/debug"
 
 	"doclite/imaging/imgdecode"
 	"doclite/imaging/raster"
@@ -20,14 +19,11 @@ func (s *Source) ScaledMemory(tw, th int) int64 {
 // 不用缩小时两张都是解码出来的图）。占内存预算（[Source.ScaledMemory]；超过整个预算的报 too_large）。比差异用（imaging/versions）。
 func (s *Source) LoadScaled(ctx context.Context, tw, th int) (img, dark *raster.Raster, err error) {
 	need := s.ScaledMemory(tw, th)
-	if err := s.acquire(ctx, need); err != nil {
+	release, big, err := s.acquire(ctx, need)
+	if err != nil {
 		return nil, nil, err
 	}
-	defer s.release(need)
-	big := need > bigImage
-	if big {
-		defer debug.FreeOSMemory()
-	}
+	defer release()
 	r, err := s.decode(ctx, 1, big)
 	if err != nil {
 		return nil, nil, err

@@ -35,15 +35,14 @@ const (
 	holeCenterTol = 0.2  // 一排孔的中心离纸边中点最远（边长的比例）
 	holeMarginK   = 0.2  // 框比孔大一圈：至少直径的这么多倍
 
-	holeMinPaper = 80   // 纸面亮度 P 低于它的不找
-	holeMinCell  = 16   // 局部纸色的格子至少这么多像素
-	holePaperQ   = 0.90 // 局部纸色取格子里亮度的这个分位
-	holeInkMin   = 14   // 墨比局部纸色至少暗这么多级，
-	holeInkPct   = 7    // 或局部纸色的这么多 %（取大的）
-	holeColor    = 48   // 各通道最大减最小至少这么多的像素算有颜色
-	holeAspect   = 1.2  // 孔的外接框宽高比最大
-	holeFillMin  = 0.88 // 面积是外接框内切椭圆的这么多倍以上，
-	holeFillMax  = 1.10 // 以下（实心的圆）
+	holeMinCell = 16   // 局部纸色的格子至少这么多像素
+	holePaperQ  = 0.90 // 局部纸色取格子里亮度的这个分位
+	holeInkMin  = 14   // 墨比局部纸色至少暗这么多级，
+	holeInkPct  = 7    // 或局部纸色的这么多 %（取大的）
+	holeColor   = 48   // 各通道最大减最小至少这么多的像素算有颜色
+	holeAspect  = 1.2  // 孔的外接框宽高比最大
+	holeFillMin = 0.88 // 面积是外接框内切椭圆的这么多倍以上，
+	holeFillMax = 1.10 // 以下（实心的圆）
 	// holeColoredMax：有颜色的像素不到这么多（比例）。
 	holeColoredMax = 0.1
 )
@@ -67,20 +66,9 @@ func detectHoles(r *raster.Raster, outside []bool, mm float64) [][4]int {
 		return nil
 	}
 	g := luma(r)
-	var hist [256]int
-	for y := h / 4; y < h*3/4; y++ {
-		for _, v := range g[y*w+w/4 : y*w+w*3/4] {
-			hist[v]++
-		}
-	}
-	paper := raster.Percentile(&hist, 0.75)
-	if paper < holeMinPaper {
+	paper, pass, ok := paperPass(g, w, h, outside)
+	if !ok {
 		return nil
-	}
-	tb := paper * 3 / 4
-	pass := make([]bool, w*h)
-	for i, v := range g {
-		pass[i] = int(v) < tb || (outside != nil && outside[i])
 	}
 	hp := &holePage{r: r, g: g, w: w, h: h, mm: mm, off: floodFromEdges(w, h, pass)}
 	hp.findEdges()

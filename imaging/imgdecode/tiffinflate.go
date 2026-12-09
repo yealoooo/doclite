@@ -23,20 +23,12 @@ import (
 // 的编码器）。只看超没超：解压出错、标签不全之类留给 x/image/tiff 自己报，正常的图交给它的东西和以前一模一样（解码结果不变）。
 // CCITT 的解码器本来就只解出给定的行数，不用查；不压缩的按文件里的字节读，受上传的大小限制。
 
-// 压缩方式（TIFF 的 Compression）。
-const (
-	compLZW        = 5
-	compDeflate    = 8
-	compDeflateOld = 32946
-	compPackBits   = 32773
-)
-
 // inflateSlack 是解压上限在应有的字节之外另留的固定余量。
 const inflateSlack = 64 << 10
 
 // checkInflate 见上：comp 不是 LZW、Deflate、PackBits 时什么都不做。r 是整个文件（ctx 到期时读出错，这里不管，留给解码报）。
 func (d *ifd) checkInflate(r io.ReaderAt, comp uint32) error {
-	if comp != compLZW && comp != compDeflate && comp != compDeflateOld && comp != compPackBits {
+	if comp != tifftag.CompressionLZW && comp != tifftag.CompressionDeflate && comp != tifftag.CompressionDeflateOld && comp != tifftag.CompressionPackBits {
 		return nil
 	}
 	bad := false
@@ -87,18 +79,18 @@ func satMul(a, b int64) int64 {
 func inflatedSize(r io.Reader, comp uint32, max int64) (int64, error) {
 	var src io.Reader
 	switch comp {
-	case compLZW:
+	case tifftag.CompressionLZW:
 		lr := lzw.NewReader(r, lzw.MSB, 8) // 同 x/image/tiff
 		defer lr.Close()
 		src = lr
-	case compDeflate, compDeflateOld:
+	case tifftag.CompressionDeflate, tifftag.CompressionDeflateOld:
 		zr, err := zlib.NewReader(r)
 		if err != nil {
 			return 0, err
 		}
 		defer zr.Close()
 		src = zr
-	case compPackBits:
+	case tifftag.CompressionPackBits:
 		return packBitsSize(bufio.NewReader(r), max)
 	default:
 		return 0, nil

@@ -105,9 +105,7 @@ func (m *memoDetector) DetectLayout(deg int, want raster.LayoutWant) imageedit.L
 
 // cloneFind 复制一份（框是 nil 还是 nil、空的还是空的：合成按它写 seals: []、photos: []）。
 func cloneFind(r imageedit.FindResult) imageedit.FindResult {
-	if r.Boxes != nil {
-		r.Boxes = append(make([]imageedit.ScoredBox, 0, len(r.Boxes)), r.Boxes...)
-	}
+	r.Boxes = slices.Clone(r.Boxes)
 	return r
 }
 

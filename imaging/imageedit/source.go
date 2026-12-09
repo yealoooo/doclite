@@ -134,7 +134,7 @@ func (s *Source) WorkPreviewMemory(st Settings) int64 {
 	return s.previewMemory(workChannels(s.Info, st))
 }
 
-// previewEstimate 是解码后缩成预览用的缩小图时内存峰值的估算：解码、转正同 Estimate，缩小图很小；缩小时每行每列一份的缓冲
+// previewMemory 是解码后缩成预览用的缩小图时内存峰值的估算：解码、转正同 [Source.estimate]，缩小图很小；缩小时每行每列一份的缓冲
 // 超过余量的另加（[Source.downscaleExtra]）。
 func (s *Source) previewMemory(ch int) int64 {
 	px := min(int64(s.Info.Width)*int64(s.Info.Height), 1<<40)
@@ -173,19 +173,23 @@ func (s *Source) tooLarge(need int64) *Error {
 	return err
 }
 
-// acquire 占内存预算（超过整个预算的报 too_large；ctx 先取消时报 canceled）。用完调 s.release(need)。
-func (s *Source) acquire(ctx context.Context, need int64) error {
+// acquire 占内存预算 need（超过整个预算的报 too_large；ctx 先取消时报 canceled）。big：need 超过 bigImage（阶段之间主动回收
+// 内存）。用完调 release：big 时先把内存还给系统（调用方是常驻的），再还预算。
+func (s *Source) acquire(ctx context.Context, need int64) (release func(), big bool, err error) {
 	if need > s.env.memory.Limit() {
-		return s.tooLarge(need)
+		return nil, false, s.tooLarge(need)
 	}
 	if s.env.memory.Acquire(ctx, need) != nil {
-		return errorf(CodeCanceled, "已取消")
+		return nil, false, errorf(CodeCanceled, "已取消")
 	}
-	return nil
+	big = need > bigImage
+	return func() {
+		if big {
+			debug.FreeOSMemory()
+		}
+		s.env.memory.Release(need)
+	}, big, nil
 }
-
-// release 还回 acquire 占的内存预算。
-func (s *Source) release(need int64) { s.env.memory.Release(need) }
 
 // decode 整张解码、转正、铺白，ch 个通道。调用方已经占好内存预算。
 func (s *Source) decode(ctx context.Context, ch int, big bool) (*raster.Raster, error) {
@@ -284,14 +288,11 @@ func (e *Env) Generate(ctx context.Context, path string, st Settings, opt Genera
 	}
 	out := OutputFor(s.Info, st)
 	need := s.GenerateMemory(st, opt.Prepare != nil)
-	if err := s.acquire(ctx, need); err != nil {
+	release, big, err := s.acquire(ctx, need)
+	if err != nil {
 		return nil, err
 	}
-	defer s.release(need)
-	big := need > bigImage
-	if big {
-		defer debug.FreeOSMemory() // 整张处理占的内存尽快还给系统（调用方是常驻的）
-	}
+	defer release()
 
 	progress(PhaseDecoding)
 	t := time.Now()
@@ -379,14 +380,11 @@ func (e *Env) loadPreview(ctx context.Context, path string, longEdge int, st Set
 	}
 	ch := workChannels(s.Info, st)
 	need := s.previewMemory(ch)
-	if err := s.acquire(ctx, need); err != nil {
+	release, big, err := s.acquire(ctx, need)
+	if err != nil {
 		return nil, err
 	}
-	defer s.release(need)
-	big := need > bigImage
-	if big {
-		defer debug.FreeOSMemory()
-	}
+	defer release()
 	r, err := s.decode(ctx, ch, big)
 	if err != nil {
 		return nil, err

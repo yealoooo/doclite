@@ -123,13 +123,7 @@ func sharpen(r *raster.Raster, owned bool, level string, dpi int, scale float64)
 		sh.y = r.Pix
 		out = raster.New(r.W, r.H, 1)
 	} else {
-		sh.y = make([]byte, r.W*r.H)
-		parallel.For(r.H, parallel.MinRows, func(y0, y1 int) {
-			for i := y0 * r.W; i < y1*r.W; i++ {
-				p := r.Pix[i*3 : i*3+3]
-				sh.y[i] = raster.Luma(p[0], p[1], p[2])
-			}
-		})
+		sh.y = toGray(r).Pix
 		if !owned {
 			out = raster.New(r.W, r.H, 3)
 		}
