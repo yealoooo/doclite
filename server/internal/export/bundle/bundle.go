@@ -6,7 +6,7 @@
 //   - 原图包：每件一个文件夹 `<名字>/`，里面 `0001.<jpg|png|tif|bmp|gif|webp>`……（字节原样拷贝），然后 `清单.csv`、
 //     `目录.xlsx`。
 //
-// `<名字>` 一般就是档号，规则见 [ItemNames]。
+// `<名字>` 一般就是档号，规则见 [itemNames]。
 //
 // 流式：一次处理一页。PDF 的页先从数据源读到临时文件（边读边核对大小和 sha256），读文件头、定下原样嵌入还是转换，
 // 再写进 PDF；PDF 直接写进 zip 条目，不在本机生成整个 PDF。原图包的页从数据源直接拷进 zip（边拷边核对）。
@@ -89,8 +89,8 @@ type PageSource interface {
 	ReadAt(ctx context.Context, p Page, b []byte, off int64) (n int, err error)
 }
 
-// DefaultConvertMemoryLimit 是转换时内存上限的默认值。
-const DefaultConvertMemoryLimit = 512 << 20
+// defaultConvertMemoryLimit 是转换时内存上限的默认值。
+const defaultConvertMemoryLimit = 512 << 20
 
 // Options 是生成时的选项。
 type Options struct {
@@ -98,7 +98,7 @@ type Options struct {
 	TmpDir string
 	// Now 是导出时间：zip 条目的时间（按它的时区写 DOS 时间）、PDF 的 CreationDate。零值用 time.Now()。
 	Now time.Time
-	// ConvertMemoryLimit 是转换一页时解码像素用的内存上限（字节），<= 0 用 DefaultConvertMemoryLimit。超过报 KindTooLarge。
+	// ConvertMemoryLimit 是转换一页时解码像素用的内存上限（字节），<= 0 用 defaultConvertMemoryLimit。超过报 KindTooLarge。
 	ConvertMemoryLimit int64
 
 	// forceConvert 只给测试用：能转换的页一律转换（核对转换的像素）。
@@ -113,29 +113,9 @@ func (o Options) withDefaults() Options {
 		o.Now = time.Now()
 	}
 	if o.ConvertMemoryLimit <= 0 {
-		o.ConvertMemoryLimit = DefaultConvertMemoryLimit
+		o.ConvertMemoryLimit = defaultConvertMemoryLimit
 	}
 	return o
-}
-
-// Progress 是进度，每处理完一页、每写完一件、最后各回调一次（节流由调用方做）。
-type Progress struct {
-	PagesDone, PagesTotal int
-	ItemsDone, ItemsTotal int
-	// BytesWritten 是已经写进 writer 的字节数。
-	BytesWritten int64
-}
-
-// Summary 是生成的结果。
-type Summary struct {
-	// Size 是写进 writer 的字节数（整个 zip）。
-	Size  int64
-	Items int
-	Pages int
-	// EmbeddedPages、ConvertedPages：PDF 里原样嵌入、转换的页数（原图包都是 0）。
-	EmbeddedPages, ConvertedPages int
-	// Names 是每件在 zip 里的名字（PDF 是 `<名字>.pdf`，原图包是文件夹 `<名字>`），和 Job.Items 一一对应。
-	Names []string
 }
 
 // zip 里另外两个文件的名字。
@@ -144,20 +124,21 @@ const (
 	manifestName = "清单.csv"
 )
 
-// Generate 生成导出物，写进 w。
+// Generate 生成导出物，写进 w。progress 不为 nil 时，每处理完一页、每写完一件、最后各回调一次已处理的页数
+// （节流由调用方做）。
 //
 // 成功时 zip 已经写完整（central directory 也写了），w 没有关闭，由调用方关闭（完成分片上传）；失败、取消时 w 里
 // 是写了一半的 zip，调用方丢弃（中止上传）。返回的错误都是 *[Error]。
 //
 // 任何一页有问题整个导出失败，不跳过；之后可以用 [Inspect] 把剩下的页检查一遍，一次列出所有有问题的页。
-func Generate(ctx context.Context, job *Job, src PageSource, w io.Writer, opts Options, progress func(Progress)) (Summary, error) {
+func Generate(ctx context.Context, job *Job, src PageSource, w io.Writer, opts Options, progress func(pagesDone int)) error {
 	if err := validateJob(job); err != nil {
-		return Summary{}, err
+		return err
 	}
 	opts = opts.withDefaults()
 	tmp, err := os.MkdirTemp(opts.TmpDir, "export-*")
 	if err != nil {
-		return Summary{}, classify(ctx, tempErr("建临时目录失败", err), KindTemp)
+		return classify(ctx, tempErr("建临时目录失败", err), KindTemp)
 	}
 	defer os.RemoveAll(tmp)
 
@@ -167,49 +148,30 @@ func Generate(ctx context.Context, job *Job, src PageSource, w io.Writer, opts O
 		src:      src,
 		opts:     opts,
 		tmp:      tmp,
-		out:      &countWriter{w: w},
+		out:      &outputWriter{w: w},
 		progress: progress,
 		buf:      make([]byte, copyBufSize),
 	}
 	g.zw = zip.NewWriter(g.out)
-	g.names = ItemNames(job.Items, job.Format)
-	for _, it := range job.Items {
-		g.prog.PagesTotal += len(it.Pages)
-	}
-	g.prog.ItemsTotal = len(job.Items)
-
-	if err := g.run(); err != nil {
-		return Summary{}, err
-	}
-	g.sum.Size = g.out.n
-	g.sum.Items = len(job.Items)
-	g.sum.Pages = g.prog.PagesTotal
-	g.sum.Names = make([]string, len(job.Items))
-	for i, n := range g.names {
-		if job.Format == FormatPDF {
-			n += ".pdf"
-		}
-		g.sum.Names[i] = n
-	}
-	return g.sum, nil
+	g.names = itemNames(job.Items, job.Format)
+	return g.run()
 }
 
 // copyBufSize 是拷贝时一块的大小；每块之间检查一次取消。
 const copyBufSize = 1 << 20
 
 type generator struct {
-	ctx      context.Context
-	job      *Job
-	src      PageSource
-	opts     Options
-	tmp      string
-	out      *countWriter
-	zw       *zip.Writer
-	names    []string
-	progress func(Progress)
-	prog     Progress
-	sum      Summary
-	buf      []byte
+	ctx       context.Context
+	job       *Job
+	src       PageSource
+	opts      Options
+	tmp       string
+	out       *outputWriter
+	zw        *zip.Writer
+	names     []string
+	progress  func(pagesDone int)
+	pagesDone int
+	buf       []byte
 }
 
 func (g *generator) run() error {
@@ -226,7 +188,6 @@ func (g *generator) run() error {
 		if err != nil {
 			return err
 		}
-		g.prog.ItemsDone++
 		g.report()
 	}
 	if err := g.writeManifest(); err != nil {
@@ -244,9 +205,7 @@ func (g *generator) run() error {
 
 func (g *generator) report() {
 	if g.progress != nil {
-		p := g.prog
-		p.BytesWritten = g.out.n
-		g.progress(p)
+		g.progress(g.pagesDone)
 	}
 }
 
@@ -276,16 +235,10 @@ func (g *generator) pdfItem(i int) error {
 		if err := g.ctx.Err(); err != nil {
 			return g.pageErr(err, i, j)
 		}
-		converted, err := g.pdfPage(pw, page)
-		if err != nil {
+		if err := g.pdfPage(pw, page); err != nil {
 			return g.pageErr(err, i, j)
 		}
-		if converted {
-			g.sum.ConvertedPages++
-		} else {
-			g.sum.EmbeddedPages++
-		}
-		g.prog.PagesDone++
+		g.pagesDone++
 		g.report()
 	}
 	if err := pw.finish(); err != nil {
@@ -294,11 +247,11 @@ func (g *generator) pdfItem(i int) error {
 	return nil
 }
 
-// pdfPage 把一页读到临时文件、核对，再写进 PDF。返回这一页是不是转换的。
-func (g *generator) pdfPage(pw *pdfWriter, page *Page) (converted bool, err error) {
+// pdfPage 把一页读到临时文件、核对，再写进 PDF。
+func (g *generator) pdfPage(pw *pdfWriter, page *Page) (err error) {
 	f, err := g.fetch(page)
 	if err != nil {
-		return false, err
+		return err
 	}
 	defer func() {
 		f.Close()
@@ -307,18 +260,15 @@ func (g *generator) pdfPage(pw *pdfWriter, page *Page) (converted bool, err erro
 	defer func() {
 		// 解析、解码时程序内部出错也算这一页的问题，不让整个进程崩掉。
 		if r := recover(); r != nil {
-			converted, err = false, corruptf("处理这一页时出错：%v", r)
+			err = corruptf("处理这一页时出错：%v", r)
 		}
 	}()
-	ra := tempReaderAt{f}
+	ra := tempFile{f}
 	plan, err := analyze(ra, page, g.opts, false)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if err := pw.addPage(g.ctx, plan, ra, page, g.buf); err != nil {
-		return false, err
-	}
-	return plan.convert != nil, nil
+	return pw.addPage(g.ctx, plan, ra, page, g.buf)
 }
 
 // fetch 把原图读到临时文件，边读边核对大小和 sha256。
@@ -357,7 +307,7 @@ func (g *generator) imagesItem(i int) error {
 		if err := g.imagesPage(dir, &item.Pages[j]); err != nil {
 			return g.pageErr(err, i, j)
 		}
-		g.prog.PagesDone++
+		g.pagesDone++
 		g.report()
 	}
 	return nil
@@ -398,7 +348,7 @@ func pageFileName(pageNo int, ext string) string {
 }
 
 // copyVerified 从 r 读整个原图写进 w，边读边算 sha256；读多了、sha256 不对算 Integrity，读少了算 Source。
-// w 的写入错误：writeOp 不为空时按临时文件算（KindTemp），为空时 w 是 zip 条目（countWriter 已经包好了）。
+// w 的写入错误：writeOp 不为空时按临时文件算（KindTemp），为空时 w 是 zip 条目（outputWriter 已经包好了）。
 func (g *generator) copyVerified(w io.Writer, r io.Reader, page *Page, writeOp string) error {
 	h := sha256.New()
 	var n int64
@@ -444,15 +394,11 @@ func (g *generator) copyVerified(w io.Writer, r io.Reader, page *Page, writeOp s
 	return nil
 }
 
-// countWriter 记下写了多少字节，写失败时包成 KindOutput。
-type countWriter struct {
-	w io.Writer
-	n int64
-}
+// outputWriter 把写 writer 的错误包成 KindOutput。
+type outputWriter struct{ w io.Writer }
 
-func (c *countWriter) Write(p []byte) (int, error) {
+func (c *outputWriter) Write(p []byte) (int, error) {
 	n, err := c.w.Write(p)
-	c.n += int64(n)
 	if err != nil {
 		return n, outputErr(err)
 	}
@@ -470,10 +416,18 @@ func (s *sourceReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// tempReaderAt 是临时文件，读取错误包成 KindTemp。
-type tempReaderAt struct{ f *os.File }
+// tempFile 是临时文件，读取错误包成 KindTemp。
+type tempFile struct{ f *os.File }
 
-func (t tempReaderAt) ReadAt(p []byte, off int64) (int, error) {
+func (t tempFile) Read(p []byte) (int, error) {
+	n, err := t.f.Read(p)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return n, tempErr("读临时文件失败", err)
+	}
+	return n, err
+}
+
+func (t tempFile) ReadAt(p []byte, off int64) (int, error) {
 	n, err := t.f.ReadAt(p, off)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return n, tempErr("读临时文件失败", err)

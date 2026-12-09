@@ -30,8 +30,20 @@ const (
 // （档号可能用作导出时的目录名、文件名）。另外控制字符也都不能有。
 const ForbiddenChars = `\/:*?"<>|`
 
-// WindowsReservedHint 是保留名的说明（不带"文件名"这类前缀）。
-const WindowsReservedHint = "不能是 Windows 保留名（CON、PRN、AUX、NUL、COM1–COM9、LPT1–LPT9，不区分大小写，带扩展名也不行）"
+// ReplaceForbidden 把 [ForbiddenChars] 里的字符和控制字符都换成 `_`（导出时的文件名、文件夹名兜底用）。
+func ReplaceForbidden(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strings.ContainsRune(ForbiddenChars, r) || unicode.IsControl(r) {
+			r = '_'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+// windowsReservedHint 是保留名的说明（不带"文件名"这类前缀）。
+const windowsReservedHint = "不能是 Windows 保留名（CON、PRN、AUX、NUL、COM1–COM9、LPT1–LPT9，不区分大小写，带扩展名也不行）"
 
 // IsWindowsReserved：取第一个点之前的部分（没有点就是整个名字），去掉尾部空格后，不区分大小写等于
 // CON、PRN、AUX、NUL、COM1–COM9、LPT1–LPT9（用户决定 2026-09-28）。
@@ -108,7 +120,7 @@ func validateName(name, label string, maxChars int) error {
 		return invalid("不能以点结尾")
 	}
 	if IsWindowsReserved(name) {
-		return invalid("%s", WindowsReservedHint)
+		return invalid("%s", windowsReservedHint)
 	}
 	return nil
 }
@@ -123,20 +135,17 @@ func NumberedName(name string, n int) string {
 	if i := strings.LastIndexByte(name, '.'); i > 0 {
 		stem, ext := name[:i], name[i:]
 		if budget := MaxNameChars - suffixChars - utf8.RuneCountInString(ext); budget >= 1 {
-			return truncate(stem, budget) + suffix + ext
+			return Truncate(stem, budget) + suffix + ext
 		}
 	}
-	return truncate(name, MaxNameChars-suffixChars) + suffix
+	return Truncate(name, MaxNameChars-suffixChars) + suffix
 }
 
-// truncate 截到前 n 个字符。
-func truncate(s string, n int) string {
-	i := 0
-	for j := range s {
-		if i == n {
-			return s[:j]
-		}
-		i++
+// Truncate 截到前 n 个字符（按码点；超长时按 []rune 截，不合法的字节随之换成 U+FFFD）。
+func Truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) > n {
+		return string(r[:n])
 	}
 	return s
 }

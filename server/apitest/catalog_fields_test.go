@@ -64,67 +64,24 @@ func TestItemFields(t *testing.T) {
 	})
 
 	c.Step(t, "草稿只查格式", func(t *testing.T) {
-		// 草稿只查格式（表驱动）：keys 为空表示通过。
-		cases := []struct {
-			name   string
-			title  any
-			fields map[string]any
-			keys   []string
-			msg    string
-		}{
-			{"题名超长", strings.Repeat("题", 1001), nil, []string{"title"}, "题名最长 1000 个字符"},
-			{"题名换行", "第一行\n第二行", nil, []string{"title"}, "题名不能有控制字符"},
-			{"题名 1000 字", strings.Repeat("题", 1000), nil, nil, ""},
-			{"文本超长", nil, map[string]any{"doc_no": "123456"}, []string{"doc_no"}, "文号最长 5 个字符"},
-			{"文本控制字符", nil, map[string]any{"remark": "a\x07b"}, []string{"remark"}, "备注不能有控制字符"},
-			{"文本换行可以", nil, map[string]any{"remark": "第一行\n第二行"}, nil, ""},
-			{"默认最长 500", nil, map[string]any{"remark": strings.Repeat("字", 501)}, []string{"remark"}, "备注最长 500 个字符"},
-			{"日期不存在", nil, map[string]any{"doc_date": "2025-02-30"}, []string{"doc_date"}, "日期不是合法的日期"},
-			{"日期格式", nil, map[string]any{"doc_date": "2025/03"}, []string{"doc_date"}, "日期不是合法的日期"},
-			{"闰年", nil, map[string]any{"doc_date": "2024-02-29"}, nil, ""},
-			{"年月", nil, map[string]any{"doc_date": "2025-03"}, nil, ""},
-			{"不在选项里", nil, map[string]any{"secret": "绝密"}, []string{"secret"}, "密级只能从选项里选（公开、内部、秘密）"},
-			{"不是字符串", nil, map[string]any{"author": 5}, []string{"author"}, "责任者要是字符串"},
-			{"设置里没有", nil, map[string]any{"nope": "x"}, []string{"nope"}, "项目设置里没有著录项“nope”"},
-			{"设置里没有的可以清空", nil, map[string]any{"nope": nil}, nil, ""},
-			{"空串清空", nil, map[string]any{"doc_no": " "}, nil, ""},
-			{"一次列全，按题名、设置里的顺序、未知的在后", "a\tb", map[string]any{"nope": "x", "secret": "x", "doc_no": "123456"},
-				[]string{"title", "doc_no", "secret", "nope"}, "著录内容不对：题名不能有控制字符"},
+		// 草稿只查格式（各条规则见 internal/catalog 的单元测试）：一次列全（题名、设置里的顺序、未知的在后），不改条目。
+		before := c.item(it.ID)
+		e := errOf(c.admin.Patch("/api/archive-items/"+it.ID.String(), map[string]any{"row_version": before.RowVersion, "title": "a\tb",
+			"extra_fields": map[string]any{"nope": "x", "secret": "x", "doc_no": "123456"}}).ExpectError(400, "invalid_input"))
+		var keys []string
+		for _, f := range e.Details.Fields {
+			keys = append(keys, f.Key)
 		}
-		for _, tc := range cases {
-			before := c.item(it.ID)
-			body := map[string]any{"row_version": before.RowVersion}
-			if tc.title != nil {
-				body["title"] = tc.title
-			}
-			if tc.fields != nil {
-				body["extra_fields"] = tc.fields
-			}
-			res := c.admin.Patch("/api/archive-items/"+it.ID.String(), body)
-			if tc.keys == nil {
-				if res.Status != 200 {
-					t.Errorf("%s：%d %s", tc.name, res.Status, res.Body)
-				}
-				continue
-			}
-			if res.Status != 400 || res.Code() != "invalid_input" {
-				t.Errorf("%s：%d %s", tc.name, res.Status, res.Body)
-				continue
-			}
-			e := errOf(res)
-			var keys []string
-			for _, f := range e.Details.Fields {
-				keys = append(keys, f.Key)
-			}
-			if !slices.Equal(keys, tc.keys) || !strings.Contains(e.Message+e.Details.Fields[0].Message, tc.msg) {
-				t.Errorf("%s：%v %s %v", tc.name, keys, e.Message, e.Details.Fields)
-			}
-			if after := c.item(it.ID); after.RowVersion != before.RowVersion {
-				t.Errorf("%s：校验不过也改了条目", tc.name)
-			}
+		if !slices.Equal(keys, []string{"title", "doc_no", "secret", "nope"}) || !strings.HasPrefix(e.Message, "著录内容不对：题名不能有控制字符") {
+			t.Fatalf("一次列全：%v %s", keys, e.Message)
 		}
-		got := c.item(it.ID)
-		if got.ExtraFields["doc_no"] != nil || got.ExtraFields["doc_date"] != "2025-03" || got.Title != strings.Repeat("题", 1000) {
+		if after := c.item(it.ID); after.RowVersion != before.RowVersion {
+			t.Fatal("校验不过也改了条目")
+		}
+		// 合格的按 key 合并：空串清空。
+		c.patchItem(it.ID, map[string]any{"extra_fields": map[string]any{"doc_no": "123"}}).Expect(200)
+		got := Decode[itemView](c.patchItem(it.ID, map[string]any{"extra_fields": map[string]any{"doc_no": " ", "doc_date": "2025-03"}}).Expect(200))
+		if got.ExtraFields["doc_no"] != nil || got.ExtraFields["doc_date"] != "2025-03" || got.ExtraFields["author"] != "张三" {
 			t.Fatalf("合并后的著录：%+v", got.ExtraFields)
 		}
 	})

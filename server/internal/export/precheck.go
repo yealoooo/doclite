@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"doclite/server/internal/catalog"
+	"doclite/server/internal/export/bundle"
 	"doclite/server/internal/platform/db"
+	"doclite/server/internal/platform/xslices"
 	"doclite/server/internal/project"
 )
 
@@ -18,18 +20,12 @@ import (
 // require_locked_item）、not_locked、no_archive_no、no_pages、pages_not_approved（带不是通过的页数和前 5 页）。不就绪的
 // 条目最多列 500 件；件数、页数、各原因件数是全部的。单任务 ≤ 20 万页（按就绪的页数）。
 
-// 审核状态的叫法（"第 3 页：待审"）。
-var reviewLabels = map[string]string{"unassigned": "待分配", "pending": "待审", "approved": "通过", "rejected": "驳回"}
-
 func reviewLabel(s string) string {
-	if l, ok := reviewLabels[s]; ok {
+	if l, ok := bundle.ReviewLabels[s]; ok {
 		return l
 	}
 	return s
 }
-
-// 条目状态的叫法。
-var itemStatusLabels = map[string]string{"draft": "未锁定", "locked": "已锁定"}
 
 // PageRef 是不就绪原因里举例的一页。
 type PageRef struct {
@@ -119,7 +115,7 @@ func notReadyReasons(it *scopeItem, requireLocked, onlyApproved bool) []NotReady
 	if requireLocked && it.Status != "locked" {
 		st := it.Status
 		out = append(out, NotReadyReason{Code: "not_locked", ItemStatus: &st,
-			Message: fmt.Sprintf("没有锁定（现在是“%s”），项目设置要求导出的条目已锁定", itemStatusLabels[st])})
+			Message: fmt.Sprintf("没有锁定（现在是“%s”），项目设置要求导出的条目已锁定", bundle.ItemStatusLabels[st])})
 	}
 	if it.ArchiveNo == nil || *it.ArchiveNo == "" {
 		out = append(out, NotReadyReason{Code: "no_archive_no", Message: "没有档号（条目详情里有原因）"})
@@ -130,9 +126,6 @@ func notReadyReasons(it *scopeItem, requireLocked, onlyApproved bool) []NotReady
 	if onlyApproved && it.Unapproved > 0 {
 		n := it.Unapproved
 		pages := it.Examples
-		if len(pages) > MaxExamplePages {
-			pages = pages[:MaxExamplePages]
-		}
 		shown := make([]string, 0, messageExamples)
 		for _, p := range pages {
 			if len(shown) == messageExamples {
@@ -154,7 +147,7 @@ func notReadyReasons(it *scopeItem, requireLocked, onlyApproved bool) []NotReady
 func evaluate(req *request, requireLocked bool, items []*scopeItem) (*Precheck, []bool) {
 	p := &Precheck{
 		ScopeType: req.ScopeType, ScopeIDs: req.ScopeIDs, ResubmitOf: req.ResubmitOf, ExportFormat: string(req.Format),
-		OnlyApproved: req.OnlyApproved, RequireLockedItem: requireLocked, NotReady: []NotReadyItem{}, MaxPageCount: MaxTaskPages,
+		OnlyApproved: req.OnlyApproved, RequireLockedItem: requireLocked, NotReady: []NotReadyItem{}, MaxPageCount: maxTaskPages,
 	}
 	if p.ScopeIDs == nil {
 		p.ScopeIDs = []uuid.UUID{}
@@ -186,7 +179,7 @@ func evaluate(req *request, requireLocked bool, items []*scopeItem) (*Precheck, 
 				p.ReasonCounts.PagesNotApproved++
 			}
 		}
-		if len(p.NotReady) >= MaxListed {
+		if len(p.NotReady) >= maxListed {
 			p.NotReadyTruncated = true
 			continue
 		}
@@ -195,9 +188,9 @@ func evaluate(req *request, requireLocked bool, items []*scopeItem) (*Precheck, 
 			ArchiveNo: it.ArchiveNo, Title: it.Title, Status: it.Status, PageCount: it.PageCount, Reasons: reasons,
 		})
 	}
-	if p.ReadyPageCount > MaxTaskPages {
+	if p.ReadyPageCount > maxTaskPages {
 		p.PageLimitExceeded = true
-		m := fmt.Sprintf("这次要导出 %d 页，超过单个导出任务的上限 %d 页，请按分类分批导出", p.ReadyPageCount, MaxTaskPages)
+		m := fmt.Sprintf("这次要导出 %d 页，超过单个导出任务的上限 %d 页，请按分类分批导出", p.ReadyPageCount, maxTaskPages)
 		p.PageLimitMessage = &m
 	}
 	return p, ready
@@ -259,15 +252,11 @@ func (s *Service) readScope(ctx context.Context, tx pgx.Tx, projectID uuid.UUID,
 			return nil, err
 		}
 	}
-	catIDs := make([]uuid.UUID, 0)
-	seen := map[uuid.UUID]bool{}
-	for _, it := range out.items {
-		if !seen[it.CategoryID] {
-			seen[it.CategoryID] = true
-			catIDs = append(catIDs, it.CategoryID)
-		}
+	catIDs := make([]uuid.UUID, len(out.items))
+	for i, it := range out.items {
+		catIDs[i] = it.CategoryID
 	}
-	names, err := catalog.CategoryNames(ctx, tx, catIDs)
+	names, err := catalog.CategoryNames(ctx, tx, xslices.Unique(catIDs))
 	if err != nil {
 		return nil, err
 	}

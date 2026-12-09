@@ -50,8 +50,7 @@ func TestLoginLogout(t *testing.T) {
 
 	anon.Post("/api/auth/login", map[string]any{"username": "admin", "password": "wrong-pass"}).ExpectError(401, "invalid_credentials")
 	anon.Post("/api/auth/login", map[string]any{"username": "nobody", "password": "whatever"}).ExpectError(401, "invalid_credentials")
-	anon.Post("/api/auth/login", map[string]any{"username": " ", "password": "x"}).ExpectError(400, "invalid_input")
-	anon.Post("/api/auth/login", "not json").ExpectError(400, "invalid_input")
+	// 400：客户端类型不认识（请求体的格式见 httpx 的单元测试 TestReadJSON）。
 	bad := env.Anon()
 	bad.Header.Set("X-Client-Type", "mobile")
 	bad.Post("/api/auth/login", map[string]any{"username": "admin", "password": AdminPassword}).ExpectError(400, "invalid_input")
@@ -177,9 +176,9 @@ func TestInitialAdmin(t *testing.T) {
 	if n := QueryValue[int](env, "SELECT count(*) FROM users"); n != 1 {
 		t.Fatalf("应只有初始管理员，实际 %d 个用户", n)
 	}
-	if QueryValue[string](env, `SELECT detail->>'source' FROM audit_logs
-WHERE target_type = 'user' AND action = 'create' AND operator_id IS NULL`) != "init_admin" {
-		t.Fatal("初始管理员应写审计（操作人为系统）")
+	if logs := env.audits("user", "create"); len(logs) != 1 || logs[0].OperatorID != nil ||
+		!strings.Contains(string(logs[0].Detail), `"source":"init_admin"`) {
+		t.Fatalf("初始管理员应写审计（操作人为系统）：%+v", logs)
 	}
 	// 已经有用户时不再建。
 	must(t, env.App.EnsureInitialAdmin(context.Background(), &config.InitAdmin{Username: "other", Password: "other-pass", DisplayName: "x"}))

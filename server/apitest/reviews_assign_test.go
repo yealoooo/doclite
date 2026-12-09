@@ -64,7 +64,7 @@ func TestReviewAssign(t *testing.T) {
 	outsider := e.CreateUser("rv_out", "reviewer") // 没授权这个项目的审核员
 
 	e.Step(t, "审核人不合格", func(t *testing.T) {
-		// 审核人不合格 400：不存在、停用、没有 review 菜单、进不了项目。参数不对 400；文件夹不在这个项目里 404。
+		// 审核人不合格 400：不存在、停用、没有 review 菜单、进不了项目。文件夹不在这个项目里 404。
 		disabled := e.CreateUser("rv_off", "reviewer")
 		e.GrantProject(e.p.ID, e.mgrID, e.rv1ID, e.rv2ID, e.scanID, disabled)
 		e.admin.Post("/api/system/users/"+disabled.String()+"/disable", nil).Expect(200)
@@ -75,6 +75,8 @@ func TestReviewAssign(t *testing.T) {
 		e.mgr.Post(e.url("/review-assignments"), map[string]any{"reviewer_id": e.rv1ID, "folder_id": e.box.ID,
 			"file_ids": []uuid.UUID{a.FileID}}).ExpectError(400, "invalid_input")
 		e.mgr.Post(e.url("/review-assignments"), map[string]any{"reviewer_id": e.rv1ID, "file_ids": []uuid.UUID{}}).
+			ExpectError(400, "invalid_input")
+		e.mgr.Post(e.url("/review-assignments"), map[string]any{"reviewer_id": e.rv1ID, "file_ids": manyIDs(501)}).
 			ExpectError(400, "invalid_input")
 		e.mgr.Post(e.url("/review-assignments"), map[string]any{"reviewer_id": e.rv1ID, "folder_id": other.RootFolderID}).
 			ExpectError(404, "not_found")
@@ -87,7 +89,7 @@ func TestReviewAssign(t *testing.T) {
 		if ids := detailIDs(res); len(ids) != 2 || ids[0] != ghost || ids[1] != o.FileID {
 			t.Fatalf("details.ids：%s", res.Body)
 		}
-		if st, _ := e.status(a.FileID); st != "unassigned" {
+		if st := e.fileReviews(a.FileID).ReviewStatus; st != "unassigned" {
 			t.Fatal("404 却分配了")
 		}
 	})
@@ -166,7 +168,7 @@ func TestReviewAssign(t *testing.T) {
 			FromReviewerID uuid.UUID `json:"from_reviewer_id"`
 			Changed        bool      `json:"changed"`
 		}](e.mgr.Post("/api/review-assignments/"+old.String()+"/reassign", map[string]any{"reviewer_id": e.rv2ID}).Expect(200))
-		if !ro.Changed || ro.AssignmentID == old || ro.ReviewerID != e.rv2ID || ro.FromReviewerID != e.rv1ID || e.openReviewer(a.FileID) != e.rv2ID {
+		if !ro.Changed || ro.AssignmentID == old || ro.ReviewerID != e.rv2ID || ro.FromReviewerID != e.rv1ID || e.fileReviews(a.FileID).openReviewer() != e.rv2ID {
 			t.Fatalf("单个改派：%+v", ro)
 		}
 		if ev := stream.next(t); !hasIDs(ev["file_ids"], a.FileID) {
@@ -192,7 +194,7 @@ func TestReviewAssign(t *testing.T) {
 		// 批量改派（按文件）：a 已经是 rv2 的跳过；有不在的 404。按子树：rv1 在盒 1 子树下的（b、c）全部给 rv2；原审核人等于新的 400。
 		rm := Decode[reassignResult](e.mgr.Post(e.url("/review-assignments:reassign"), map[string]any{"to_reviewer_id": e.rv2ID,
 			"file_ids": []uuid.UUID{a.FileID, d.FileID}}).Expect(200))
-		if rm.Reassigned != 1 || rm.Skipped != 1 || !slices.Equal(rm.FileIDs, []uuid.UUID{d.FileID}) || e.openReviewer(d.FileID) != e.rv2ID {
+		if rm.Reassigned != 1 || rm.Skipped != 1 || !slices.Equal(rm.FileIDs, []uuid.UUID{d.FileID}) || e.fileReviews(d.FileID).openReviewer() != e.rv2ID {
 			t.Fatalf("批量改派：%+v", rm)
 		}
 		res := e.mgr.Post(e.url("/review-assignments:reassign"), map[string]any{"to_reviewer_id": e.rv2ID,
@@ -203,6 +205,8 @@ func TestReviewAssign(t *testing.T) {
 		e.mgr.Post(e.url("/review-assignments:reassign"), map[string]any{"to_reviewer_id": e.rv2ID, "from_reviewer_id": e.rv2ID,
 			"folder_id": e.box.ID}).ExpectError(400, "invalid_input")
 		e.mgr.Post(e.url("/review-assignments:reassign"), map[string]any{"to_reviewer_id": e.rv2ID, "from_reviewer_id": e.rv1ID}).
+			ExpectError(400, "invalid_input")
+		e.mgr.Post(e.url("/review-assignments:reassign"), map[string]any{"to_reviewer_id": e.rv2ID, "file_ids": manyIDs(501)}).
 			ExpectError(400, "invalid_input")
 		var many reassignResult
 		e.mgr.Post(e.url("/review-assignments:reassign"), map[string]any{"to_reviewer_id": e.rv2ID, "from_reviewer_id": e.rv1ID,
@@ -233,7 +237,6 @@ func TestReviewAssign(t *testing.T) {
 			t.Fatalf("翻页：%v", seen)
 		}
 		e.mgr.Get(e.url("/review-assignments?cursor=bad")).ExpectError(400, "invalid_input")
-		e.mgr.Get(e.url("/review-assignments?limit=2001")).ExpectError(400, "invalid_input")
 		e.admin.Post("/api/system/users/"+e.rv2ID.String()+"/enable", nil).Expect(200)
 	})
 
@@ -262,7 +265,7 @@ func TestReviewAssign(t *testing.T) {
 	INSERT INTO folder_files (id, project_id, folder_id, file_id, file_name, sort_no, created_by)
 	SELECT gen_random_uuid(), $1, $2, f.id, 'x' || f.g || '.jpg', f.g, $3 FROM f`, e.p.ID, big.ID, e.scanID)
 		e.mgr.Post(e.url("/review-assignments"), map[string]any{"reviewer_id": e.rv1ID, "folder_id": big.ID}).ExpectError(400, "invalid_input")
-		if st, _ := e.status(a.FileID); st != "pending" {
+		if st := e.fileReviews(a.FileID).ReviewStatus; st != "pending" {
 			t.Fatal("状态变了")
 		}
 	})

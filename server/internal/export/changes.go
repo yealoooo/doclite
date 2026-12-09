@@ -111,7 +111,7 @@ func (s *Service) Changes(ctx context.Context, id uuid.UUID) (*Changes, error) {
 		if t == nil {
 			return errTaskNotFound
 		}
-		if t.Status != StatusDone {
+		if t.Status != statusDone {
 			return httpx.InvalidState(fmt.Sprintf("交付后变更只对已完成的导出有意义，这个任务现在是“%s”", statusLabel(t.Status)))
 		}
 		out, err = s.changesIn(ctx, tx, t)
@@ -161,7 +161,7 @@ func (s *Service) changesIn(ctx context.Context, q db.Querier, t *taskRow) (*Cha
 			want = append(want, *p.ItemNow)
 		}
 	}
-	now, err := itemsNow(ctx, q, want)
+	now, err := currentItems(ctx, q, want)
 	if err != nil {
 		return nil, err
 	}
@@ -170,7 +170,7 @@ func (s *Service) changesIn(ctx context.Context, q db.Querier, t *taskRow) (*Cha
 
 // computeChanges 按冻结的条目、页和现在的样子算交付后变更。纯函数。
 func computeChanges(taskID uuid.UUID, onlyApproved bool, pl *payload, pages []*exportedPage, added []addedPage,
-	now map[uuid.UUID]*itemNow) *Changes {
+	now map[uuid.UUID]*currentItem) *Changes {
 	out := &Changes{ExportTaskID: taskID, OnlyApproved: onlyApproved, ItemCount: len(pl.Items), ReasonCounts: map[string]int{},
 		ResubmitItemIDs: []uuid.UUID{}, Items: []ChangedItem{}}
 	for _, c := range changeCodes {
@@ -220,7 +220,7 @@ func computeChanges(taskID uuid.UUID, onlyApproved bool, pl *payload, pages []*e
 		if !deleted {
 			out.ResubmitItemIDs = append(out.ResubmitItemIDs, item.ID)
 		}
-		if len(out.Items) >= MaxListed {
+		if len(out.Items) >= maxListed {
 			out.Truncated = true
 			continue
 		}
@@ -238,7 +238,7 @@ func computeChanges(taskID uuid.UUID, onlyApproved bool, pl *payload, pages []*e
 }
 
 // pageReasons 是一个没删除的条目和页有关的原因（ps 按导出的页号排好）。
-func pageReasons(itemID uuid.UUID, ps []*exportedPage, added []addedPage, onlyApproved bool, now map[uuid.UUID]*itemNow) []ChangeReason {
+func pageReasons(itemID uuid.UUID, ps []*exportedPage, added []addedPage, onlyApproved bool, now map[uuid.UUID]*currentItem) []ChangeReason {
 	note := func(p *exportedPage) ChangePage {
 		return ChangePage{FileID: p.FileID, FileName: p.FileName, ExportedPageNo: intp(p.PageNo), PageNo: p.PageNow}
 	}
@@ -310,8 +310,8 @@ func pageReasons(itemID uuid.UUID, ps []*exportedPage, added []addedPage, onlyAp
 func pageReason(code string, pages []ChangePage) ChangeReason {
 	n := len(pages)
 	ex := pages
-	if len(ex) > MaxExamplePages {
-		ex = ex[:MaxExamplePages]
+	if len(ex) > maxExamplePages {
+		ex = ex[:maxExamplePages]
 	}
 	num := func(v *int) string {
 		if v == nil {
@@ -372,7 +372,7 @@ func pageReason(code string, pages []ChangePage) ChangeReason {
 }
 
 // fieldChanges 比较题名、档号、著录（按当时设置里的顺序，设置里没有的排在后面、按 key）。
-func fieldChanges(item *frozenItem, cur *itemNow, labels map[string]string, order map[string]int) []FieldChange {
+func fieldChanges(item *frozenItem, cur *currentItem, labels map[string]string, order map[string]int) []FieldChange {
 	var out []FieldChange
 	if item.Title != cur.Title {
 		out = append(out, FieldChange{Key: "title", Label: "题名", Before: item.Title, After: cur.Title})

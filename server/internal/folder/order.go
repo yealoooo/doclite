@@ -7,7 +7,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"doclite/server/internal/audit"
-	"doclite/server/internal/catalog"
 	"doclite/server/internal/file"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
@@ -21,8 +20,8 @@ import (
 // 不锁 files 行：只改 sort_no，不碰审核、归类）。
 // 记一条 folder / reorder 审计（只记挪动过的文件，算法同重新归档的"调序"：最长递增子序列之外的）；提交后发 files.changed。
 
-// MaxReorderFiles 是一次调序最多的文件数（和删除文件夹的上限相同）。
-const MaxReorderFiles = MaxDeleteFiles
+// maxReorderFiles 是一次调序最多的文件数（和删除文件夹的上限相同）。
+const maxReorderFiles = maxDeleteFiles
 
 // ReorderFiles 把文件夹 folderID 里未删除的文件按 ids 的顺序排（sort_no 1..n）。ids 要正好是文件夹里现在的文件
 // （否则 409 conflict，界面刷新后再调）；空、重复、太多 400；文件夹封存 409 folder_archived；顺序没变不写库、不审计、
@@ -31,8 +30,8 @@ func (s *Service) ReorderFiles(ctx context.Context, userID, projectID, folderID 
 	if len(ids) == 0 {
 		return httpx.Invalid("folder_file_ids 不能为空")
 	}
-	if len(ids) > MaxReorderFiles {
-		return httpx.Invalid("文件夹里的文件超过 %d 个，不能调顺序", MaxReorderFiles)
+	if len(ids) > maxReorderFiles {
+		return httpx.Invalid("文件夹里的文件超过 %d 个，不能调顺序", maxReorderFiles)
 	}
 	if len(xslices.Unique(ids)) != len(ids) {
 		return httpx.Invalid("folder_file_ids 里有重复的")
@@ -41,15 +40,8 @@ func (s *Service) ReorderFiles(ctx context.Context, userID, projectID, folderID 
 		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
 			return err
 		}
-		locked, err := lockFolders(ctx, tx, folderID)
+		f, err := lockOpenFolder(ctx, tx, projectID, folderID, errFolderNotFound, "调顺序")
 		if err != nil {
-			return err
-		}
-		f := locked[folderID]
-		if f == nil || f.Deleted || f.ProjectID != projectID {
-			return errFolderNotFound
-		}
-		if err := catalog.SealedCheck(ctx, tx, "调顺序", folderID); err != nil {
 			return err
 		}
 		cur, err := folderOrder(ctx, tx, folderID)

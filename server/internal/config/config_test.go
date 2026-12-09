@@ -24,7 +24,7 @@ func minimal(extra map[string]string) map[string]string {
 }
 
 func TestFromLookupDefaults(t *testing.T) {
-	c, err := FromLookup(lookupOf(minimal(nil)))
+	c, err := fromLookup(lookupOf(minimal(nil)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestFromLookupDefaults(t *testing.T) {
 }
 
 func TestFromLookupValues(t *testing.T) {
-	c, err := FromLookup(lookupOf(minimal(map[string]string{
+	c, err := fromLookup(lookupOf(minimal(map[string]string{
 		"LISTEN_ADDR": "127.0.0.1:1", "TMP_DIR": "/t", "SESSION_TTL_HOURS": "2", "COOKIE_SECURE": "yes",
 		"INIT_ADMIN_USERNAME": " root ", "INIT_ADMIN_PASSWORD": " p w ", "MIN_CLIENT_VERSION": "1.2.0",
 		"CLIENT_LATEST_VERSION": "1.3.0", "S3_ENDPOINT": "http://s3", "S3_BUCKET": "b", "S3_ACCESS_KEY": "a",
@@ -81,7 +81,7 @@ func TestFromLookupErrors(t *testing.T) {
 		{"IMAGING_MEMORY_MB 太小", minimal(map[string]string{"IMAGING_MEMORY_MB": "100"}), "IMAGING_MEMORY_MB"},
 		{"MAX_UPLOAD_BYTES 不是数", minimal(map[string]string{"MAX_UPLOAD_BYTES": "1G"}), "MAX_UPLOAD_BYTES"},
 	} {
-		_, err := FromLookup(lookupOf(c.env))
+		_, err := fromLookup(lookupOf(c.env))
 		if err == nil || !strings.Contains(err.Error(), c.msg) {
 			t.Errorf("%s：%v", c.name, err)
 		}

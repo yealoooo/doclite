@@ -23,8 +23,8 @@ import (
 
 // 分页的上限。
 const (
-	DefaultLimit = 500
-	MaxLimit     = 2000
+	defaultLimit = 500
+	maxLimit     = 2000
 )
 
 // ListParams 是列表接口共同的参数（handler 解析好）。
@@ -55,18 +55,6 @@ func parseCursor(s string) (*keyset, error) {
 
 func (k keyset) String() string {
 	return k.PathCode + "_" + strconv.Itoa(k.SortNo) + "_" + k.FileID.String()
-}
-
-// scope 在只读事务里读范围文件夹（nil 是根文件夹）：不在这个项目里或已删除 404。
-func scope(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, folderID *uuid.UUID) (*scopeFolder, error) {
-	f, err := getScopeFolder(ctx, tx, projectID, folderID)
-	if err != nil {
-		return nil, err
-	}
-	if f == nil {
-		return nil, errFolderNotFound
-	}
-	return f, nil
 }
 
 // nextCursor：多取了一行时去掉它，返回这一页最后一行的 cursor；没有下一页为 nil。
@@ -165,7 +153,7 @@ var MyReviewStates = []string{"all", statusOpen, resultApproved, resultRejected}
 
 // MyReviews 是审核员的待办（项目授权已经查过）。
 func (s *Service) MyReviews(ctx context.Context, userID uuid.UUID, q MyReviewsQuery) (*MyReviews, error) {
-	out := &MyReviews{ProjectID: q.ProjectID, LowDPIThreshold: LowDPI, Folders: []MyReviewFolder{}, Items: []MyReviewItem{}}
+	out := &MyReviews{ProjectID: q.ProjectID, LowDPIThreshold: file.LowDPI, Folders: []MyReviewFolder{}, Items: []MyReviewItem{}}
 	err := db.ReadTx(ctx, s.pool, func(tx pgx.Tx) error {
 		sc, err := scope(ctx, tx, q.ProjectID, q.FolderID)
 		if err != nil {
@@ -575,14 +563,10 @@ type FileReviews struct {
 func (s *Service) FileReviews(ctx context.Context, projectID, fileID uuid.UUID) (*FileReviews, error) {
 	var out *FileReviews
 	err := db.ReadTx(ctx, s.pool, func(tx pgx.Tx) error {
-		list, err := rereadFiles(ctx, tx, projectID, []uuid.UUID{fileID})
+		f, err := rereadOne(ctx, tx, projectID, fileID)
 		if err != nil {
 			return err
 		}
-		if len(list) == 0 {
-			return errFileNotFound
-		}
-		f := list[0]
 		rows, err := fileReviewRows(ctx, tx, fileID)
 		if err != nil {
 			return err

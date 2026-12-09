@@ -19,46 +19,33 @@ import (
 // 清理被中断的测试留下的东西（强杀、超时、卡住被杀时 t.Cleanup 来不及跑）。每个测试进程第一次用到数据库、S3 时在后台
 // 各做一次，不耽误测试：
 //   - 测试库 `doclite_test_<16 位十六进制>`：建了超过 6 小时、而且没有任何连接的。建库时间看库名的前 8 位（Unix 秒，
-//     见 stale.DBName）；以前的随机库名看库目录的修改时间（pg_stat_file，要超级用户或 pg_read_server_files，
-//     没权限就不动它）。删库不带 FORCE：这时有人连上了就删不掉。模板库（doclite_test_tpl_…）不动；
+//     见 stale.DBName）；以前的随机库名（2026-10-16 以前）一律不动（用户要留着）。删库不带 FORCE：这时有人连上了就删不掉。
+//     模板库（doclite_test_tpl_…）不动；
 //   - 两个测试桶里 `apitest/<日期>/` 下日期早于今天的对象；零点到 6 点之间只删前天及更早的，跨零点还在跑的测试不受影响。
 //
 // 几个 worktree 同时跑测试时各清各的，不会删到别人正在用的：正在用的库有连接，刚建的库不到 6 小时，今天的前缀不删。
 
 // dropStaleDBs 删掉残留的测试库，返回删了哪些。
 func dropStaleDBs(ctx context.Context, mp *pgxpool.Pool, now time.Time) ([]string, error) {
-	rows, err := mp.Query(ctx, `SELECT d.datname, d.oid::text FROM pg_database d
+	rows, err := mp.Query(ctx, `SELECT d.datname FROM pg_database d
 WHERE d.datname ~ '^doclite_test_[0-9a-f]{16}$'
   AND NOT EXISTS (SELECT 1 FROM pg_stat_activity a WHERE a.datid = d.oid)`)
 	if err != nil {
 		return nil, err
 	}
-	type cand struct{ Name, OID string }
-	cands, err := pgx.CollectRows(rows, pgx.RowToStructByPos[cand])
+	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
 		return nil, err
 	}
 	var dropped []string
-	for _, c := range cands {
-		if !stale.DBPattern.MatchString(c.Name) {
+	for _, name := range names {
+		if created, ok := stale.DBCreatedAt(name, now); !ok || now.Sub(created) < stale.Age {
 			continue
 		}
-		if created, ok := stale.DBCreatedAt(c.Name, now); ok {
-			if now.Sub(created) < stale.Age {
-				continue
-			}
-		} else {
-			// 以前的随机库名：库目录最后一次改动（建库、第一次连上时都会改）在 6 小时前。没权限读就不动它。
-			var old bool
-			if err := mp.QueryRow(ctx, `SELECT now() - (pg_stat_file('base/' || $1)).modification > $2::interval`,
-				c.OID, fmt.Sprintf("%d seconds", int(stale.Age.Seconds()))).Scan(&old); err != nil || !old {
-				continue
-			}
-		}
-		if _, err := mp.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{c.Name}.Sanitize()); err != nil {
+		if _, err := mp.Exec(ctx, "DROP DATABASE IF EXISTS "+pgx.Identifier{name}.Sanitize()); err != nil {
 			continue // 这时有人连上了
 		}
-		dropped = append(dropped, c.Name)
+		dropped = append(dropped, name)
 	}
 	return dropped, nil
 }

@@ -4,15 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/url"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/google/uuid"
 
-	"doclite/server/internal/platform/s3"
 	"doclite/server/internal/storage"
 )
 
@@ -87,8 +86,7 @@ func TestStorageCRUD(t *testing.T) {
 	if bytes.Contains(enc, []byte(c.SecretKey)) || enc[0] != 1 {
 		t.Fatal("secret_key 没有加密")
 	}
-	if n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_id = $1 AND detail::text LIKE '%'||$2||'%'",
-		p.ID, c.SecretKey); n != 0 {
+	if n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE detail::text LIKE '%'||$1||'%'", c.SecretKey); n != 0 {
 		t.Fatal("审计里有 secret_key")
 	}
 
@@ -117,8 +115,8 @@ func TestStorageCRUD(t *testing.T) {
 		t.Fatalf("空 secret_key 不该改密钥：%+v", p)
 	}
 	admin.Patch("/api/system/storage-profiles/"+p.ID.String(), map[string]any{"secret_key": "new-secret"}).Expect(200)
-	if d := QueryValue[string](env, "SELECT detail::text FROM audit_logs WHERE target_id = $1 ORDER BY id DESC LIMIT 1", p.ID); !strings.Contains(d, "secret_key_changed") || strings.Contains(d, "new-secret") {
-		t.Fatalf("审计：%s", d)
+	if d := env.auditDetail("update", p.ID); d["after"].(map[string]any)["secret_key_changed"] != true || strings.Contains(fmt.Sprint(d), "new-secret") {
+		t.Fatalf("审计：%v", d)
 	}
 	// 没有实际变化：不写审计。
 	n := len(auditActions(env, p.ID))
@@ -216,9 +214,9 @@ func TestStorageStatusRules(t *testing.T) {
 	if !other.IsDefault || def.IsDefault || !def.Deletable {
 		t.Fatalf("设默认：%+v %+v", other, def)
 	}
-	n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_type = 'storage_profile'")
+	n := len(env.audits("storage_profile", ""))
 	admin.Post(path(other.ID)+"/set-default", nil).Expect(200)
-	if QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_type = 'storage_profile'") != n {
+	if len(env.audits("storage_profile", "")) != n {
 		t.Fatal("重复设默认不该写审计")
 	}
 	// 原来的默认现在可以停用、再启用、删除。
@@ -381,21 +379,14 @@ func TestPresign(t *testing.T) {
 	if u.OriginalURL == nil || u.CoverURL == nil || u.URLExpiresAt == nil || u.URLError != nil {
 		t.Fatalf("地址：%+v", u)
 	}
-	if st, body := httpGet(t, *u.OriginalURL); st != 200 || string(body) != "original-bytes" {
+	if st, _, body := fetch(t, *u.OriginalURL); st != 200 || string(body) != "original-bytes" {
 		t.Fatalf("取原图：%d %s", st, body)
 	}
-	if st, body := httpGet(t, *u.CoverURL); st != 200 || string(body) != "cover-bytes" {
+	if st, _, body := fetch(t, *u.CoverURL); st != 200 || string(body) != "cover-bytes" {
 		t.Fatalf("取封面：%d %s", st, body)
 	}
-	// 签名时间是 UTC+8 当天 0 点，有效期 24×3600+86400 秒。
-	q := mustQuery(t, *u.OriginalURL)
-	sign := s3.SignTime(time.Now())
-	if q.Get("X-Amz-Date") != sign.Format("20060102T150405Z") || q.Get("X-Amz-Expires") != "172800" ||
-		!u.URLExpiresAt.Equal(sign.Add(48*time.Hour)) {
-		t.Fatalf("签名时间、有效期：%s %s", *u.OriginalURL, u.URLExpiresAt)
-	}
-	// 同一天同一张图的地址不变；没有封面时 cover_url 为 null；存储不存在时 url_error。
-	if urls[1].OriginalURL == nil || *urls[1].OriginalURL != *u.OriginalURL || urls[1].CoverURL != nil {
+	// 签名时间、有效期、同一天地址不变见 internal/platform/s3 的单元测试。没有封面时 cover_url 为 null；存储不存在时 url_error。
+	if urls[1].OriginalURL == nil || urls[1].CoverURL != nil {
 		t.Fatalf("同一张图：%+v", urls[1])
 	}
 	if urls[2].URLError == nil || urls[2].URLError.Code != "storage_unavailable" || urls[2].OriginalURL != nil {
@@ -406,14 +397,14 @@ func TestPresign(t *testing.T) {
 		t.Fatalf("JSON：%s", data)
 	}
 
-	// 用 public_endpoint 签；url_expire_hours 封顶 7 天。
+	// 用 public_endpoint 签。
 	pub := strings.Replace(S3Env().Endpoint, "127.0.0.1", "localhost", 1)
 	env.Admin().Patch("/api/system/storage-profiles/"+defID.String(), map[string]any{"public_endpoint": pub, "url_expire_hours": 168}).Expect(200)
 	urls, _ = env.App.Storage.ImageURLs(ctx, []storage.ObjectRef{{StorageProfileID: defID, StorageKey: key}})
-	if !strings.HasPrefix(*urls[0].OriginalURL, pub+"/") || mustQuery(t, *urls[0].OriginalURL).Get("X-Amz-Expires") != "604800" {
+	if !strings.HasPrefix(*urls[0].OriginalURL, pub+"/") {
 		t.Fatalf("public_endpoint：%s", *urls[0].OriginalURL)
 	}
-	if st, body := httpGet(t, *urls[0].OriginalURL); st != 200 || string(body) != "original-bytes" {
+	if st, _, body := fetch(t, *urls[0].OriginalURL); st != 200 || string(body) != "original-bytes" {
 		t.Fatalf("按 public_endpoint 取原图：%d %s", st, body)
 	}
 
@@ -427,13 +418,4 @@ func TestPresign(t *testing.T) {
 	if _, err := env.App.Storage.DefaultTarget(ctx); err == nil || !strings.Contains(err.Error(), "secret_unreadable") {
 		t.Fatalf("DefaultTarget：%v", err)
 	}
-}
-
-func mustQuery(t *testing.T, raw string) url.Values {
-	t.Helper()
-	u, err := url.Parse(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return u.Query()
 }

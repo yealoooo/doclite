@@ -45,8 +45,8 @@ const (
 
 // 单个条目的状态动作（路径的最后一段）。
 const (
-	ActionLock   = "lock"
-	ActionUnlock = "unlock"
+	actionLock   = "lock"
+	actionUnlock = "unlock"
 )
 
 func errLockedEdit(what string) error {
@@ -58,7 +58,7 @@ const msgModifying = "条目修改中（来源文件夹解除了封存），不�
 // transition 是状态表的锁定、解锁两行：动作在这个状态下允许时返回新状态。
 func transition(action string, r *itemRow) (string, error) {
 	switch action {
-	case ActionLock:
+	case actionLock:
 		switch {
 		case r.Status == statusLocked:
 			return "", httpx.InvalidState("条目已经锁定了")
@@ -66,7 +66,7 @@ func transition(action string, r *itemRow) (string, error) {
 			return "", httpx.InvalidState(msgModifying)
 		}
 		return statusLocked, nil
-	case ActionUnlock:
+	case actionUnlock:
 		if r.Status == statusLocked {
 			return statusDraft, nil
 		}
@@ -137,15 +137,9 @@ func (s *Service) ItemAction(ctx context.Context, operatorID, projectID, id uuid
 	}
 	var out *Item
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockCatalogTree(ctx, tx, projectID, false); err != nil {
-			return err
-		}
-		r, err := lockItem(ctx, tx, id)
+		r, err := lockedLiveItem(ctx, tx, projectID, id)
 		if err != nil {
 			return err
-		}
-		if r == nil || r.Deleted {
-			return errItemNotFound
 		}
 		next, err := transition(action, r)
 		if err != nil {
@@ -156,7 +150,7 @@ func (s *Service) ItemAction(ctx context.Context, operatorID, projectID, id uuid
 		}
 		detail := map[string]any{"before": map[string]any{"status": r.Status}, "after": map[string]any{"status": next}}
 		switch action {
-		case ActionLock:
+		case actionLock:
 			if issues := st.completionIssues(r.Title, r.ExtraFields); len(issues) > 0 {
 				return fieldsError(issues)
 			}
@@ -173,7 +167,7 @@ func (s *Service) ItemAction(ctx context.Context, operatorID, projectID, id uuid
 			}
 			detail["archive_no"], detail["page_count"] = r.ArchiveNo, stats[id].Pages
 			detail["lock_requires_approved"] = st.LockRequiresApproved
-		case ActionUnlock:
+		case actionUnlock:
 			detail["archive_no"] = r.ArchiveNo
 		}
 		if err := setItemsStatus(ctx, tx, []uuid.UUID{id}, next, operatorID); err != nil {

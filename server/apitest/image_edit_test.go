@@ -42,52 +42,58 @@ func (e *reviewEnv) edited(c *Client, fileID uuid.UUID, expected, ops string) re
 	return Decode[rescanResponse](editPage(c, fileID, expected, ops, e.pngPage(fileID.String()+"-"+expected), nil).Expect(http.StatusCreated))
 }
 
-// editedSnap 是 file_snapshots 的一行（直接查库）。
-type editedSnap struct {
-	Type, Key    string
-	Cover        *string
-	SHA          []byte
-	Base, Parent *uuid.UUID
-	UploadName   *string
-	Ops          map[string]any
-}
-
-func (e *reviewEnv) snapOf(id uuid.UUID) editedSnap {
+// coverKey 是快照的 cover_key（接口不给，直接查库）。
+func (e *reviewEnv) coverKey(snapshotID uuid.UUID) *string {
 	e.t.Helper()
-	var r editedSnap
-	if err := e.Pool.QueryRow(e.t.Context(), `SELECT snapshot_type, storage_key, cover_key, content_sha256, base_snapshot_id,
-  parent_snapshot_id, upload_name, edit_ops FROM file_snapshots WHERE id = $1`, id).
-		Scan(&r.Type, &r.Key, &r.Cover, &r.SHA, &r.Base, &r.Parent, &r.UploadName, &r.Ops); err != nil {
-		e.t.Fatal(err)
-	}
-	return r
+	return QueryValue[*string](e.Env, `SELECT cover_key FROM file_snapshots WHERE id = $1`, snapshotID)
 }
 
 func is(p *uuid.UUID, id uuid.UUID) bool { return p != nil && *p == id }
 
-// snapshotList 是 `GET files/{fid}/snapshots` 里修图相关的字段。
+// snapshotEntry 是 `GET files/{fid}/snapshots` 的一个版本里修图相关的字段。
+type snapshotEntry struct {
+	SnapshotID       uuid.UUID      `json:"snapshot_id"`
+	VersionNo        int            `json:"version_no"`
+	SnapshotType     string         `json:"snapshot_type"`
+	WidthPx          *int           `json:"width_px"`
+	HeightPx         *int           `json:"height_px"`
+	CoverURL         *string        `json:"cover_url"`
+	CreatedBy        *uuid.UUID     `json:"created_by"`
+	StorageKey       string         `json:"storage_key"`
+	ContentSHA256    string         `json:"content_sha256"`
+	UploadName       *string        `json:"upload_name"`
+	BaseSnapshotID   *uuid.UUID     `json:"base_snapshot_id"`
+	ParentSnapshotID *uuid.UUID     `json:"parent_snapshot_id"`
+	EditOps          map[string]any `json:"edit_ops"`
+	Review           *struct {
+		Result        string   `json:"result"`
+		RejectReasons []string `json:"reject_reasons"`
+		Comment       *string  `json:"comment"`
+		ReviewerID    string   `json:"reviewer_id"`
+		ReviewerName  string   `json:"reviewer_name"`
+		ReviewedAt    string   `json:"reviewed_at"`
+	} `json:"review"`
+}
+
 type snapshotList struct {
-	Snapshots []struct {
-		SnapshotID       uuid.UUID      `json:"snapshot_id"`
-		VersionNo        int            `json:"version_no"`
-		SnapshotType     string         `json:"snapshot_type"`
-		BaseSnapshotID   *uuid.UUID     `json:"base_snapshot_id"`
-		ParentSnapshotID *uuid.UUID     `json:"parent_snapshot_id"`
-		EditOps          map[string]any `json:"edit_ops"`
-		Review           *struct {
-			Result        string   `json:"result"`
-			RejectReasons []string `json:"reject_reasons"`
-			Comment       *string  `json:"comment"`
-			ReviewerID    string   `json:"reviewer_id"`
-			ReviewerName  string   `json:"reviewer_name"`
-			ReviewedAt    string   `json:"reviewed_at"`
-		} `json:"review"`
-	} `json:"snapshots"`
+	Snapshots []snapshotEntry `json:"snapshots"`
 }
 
 func snapshotsOf(c *Client, fileID uuid.UUID) snapshotList {
 	c.t.Helper()
 	return Decode[snapshotList](c.Get("/api/files/" + fileID.String() + "/snapshots").Expect(http.StatusOK))
+}
+
+// snapOf 是文件 fileID 的版本 snapshotID（经 snapshots 接口）；没有时测试失败。
+func (e *reviewEnv) snapOf(fileID, snapshotID uuid.UUID) snapshotEntry {
+	e.t.Helper()
+	for _, s := range snapshotsOf(e.admin, fileID).Snapshots {
+		if s.SnapshotID == snapshotID {
+			return s
+		}
+	}
+	e.t.Fatalf("文件 %s 没有版本 %s", fileID, snapshotID)
+	return snapshotEntry{}
 }
 
 // editedOf 是 batch 给这一页的 edited（当前版本的内容和它的原图不一样）。
@@ -106,15 +112,11 @@ func editedOf(c *Client, fileID uuid.UUID) bool {
 func TestImageEdit(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, "IE")
-	prefix := QueryValue[string](e.Env, `SELECT path_prefix FROM storage_profiles WHERE is_default`)
+	prefix := e.Env.s3Prefix
 	u := e.upload(e.box.ID, "u.tif") // 待分配
 
-	// 参数 400（逐项见单元测试 TestParseEditForm）：版本号不是正整数、edit_ops 超过 32 KiB（multipart 字段的上限）、字段顺序不对。
-	for _, bad := range [][2]string{{"0", editOps}, {"1", `{"settings":{"note":"` + strings.Repeat("x", 32<<10) + `"}}`}} {
-		editPage(e.scan, u.FileID, bad[0], bad[1], e.pngPage("bad"), nil).ExpectError(400, "invalid_input")
-	}
-	body, ct := multipartBody(t, textPart("edit_ops", editOps), textPart("expected_version_no", "1"), filePart("file", e.pngPage("p2")))
-	e.scan.PostRaw("/api/files/"+u.FileID.String()+"/edit", ct, body).ExpectError(400, "invalid_input")
+	// 参数 400（逐项见单元测试 TestParseEditForm、TestFieldOrder）：版本号不是正整数。
+	editPage(e.scan, u.FileID, "0", editOps, e.pngPage("bad"), nil).ExpectError(400, "invalid_input")
 	// 文件不存在 404；版本号不对 409 conflict，在内容 400 之前（封面不合规也是 409）；版本号对了才查内容。
 	editPage(e.scan, uuid.New(), "1", editOps, e.pngPage("n"), nil).ExpectError(404, "not_found")
 	badCover := coverJPEG(t, 100, 100)
@@ -134,10 +136,13 @@ func TestImageEdit(t *testing.T) {
 		t.Fatalf("修图：%+v", r2)
 	}
 	base := prefix + "IE/" + u.FileID.String() + "/v2"
-	if s := e.snapOf(r2.SnapshotID); s.Type != "edit" || s.Key != base+".png" || s.Cover == nil || *s.Cover != base+".cover.jpg" ||
-		!is(s.Base, u.SnapshotID) || !is(s.Parent, u.SnapshotID) || s.UploadName != nil ||
-		s.Ops["engine"] != "doclite-client/1" || s.Ops["settings"].(map[string]any)["rotate"] != float64(90) {
+	if s := e.snapOf(u.FileID, r2.SnapshotID); s.SnapshotType != "edit" || s.StorageKey != base+".png" ||
+		!is(s.BaseSnapshotID, u.SnapshotID) || !is(s.ParentSnapshotID, u.SnapshotID) || s.UploadName != nil ||
+		s.EditOps["engine"] != "doclite-client/1" || s.EditOps["settings"].(map[string]any)["rotate"] != float64(90) {
 		t.Fatalf("v2 快照：%+v", s)
+	}
+	if c := e.coverKey(r2.SnapshotID); c == nil || *c != base+".cover.jpg" {
+		t.Fatalf("v2 的封面：%v", c)
 	}
 	if lg := e.lastLog(u.FileID, "edit"); lg["version_no"] != float64(2) || lg["review_status"] != "unassigned" ||
 		lg["review_round"] != float64(1) || lg["folder_path"] != "IE 项目/盒 1" || lg["folder"] != "盒 1" || lg["file_name"] != "u.tif" ||
@@ -155,8 +160,8 @@ func TestImageEdit(t *testing.T) {
 	steps := strings.TrimSuffix(strings.Repeat(`{"type":"erase","status":"applied"},`, 600), ",")
 	r3 := Decode[rescanResponse](editPage(e.scan, u.FileID, "2",
 		`{"settings":{"rotate":180,"note":"\\u0000 \ud83d\ude00"},"steps":[`+steps+`],"batch_id":"b-1"}`, otherBytes, nil).Expect(201))
-	if s := e.snapOf(r3.SnapshotID); r3.VersionNo != 3 || s.Key != prefix+"IE/"+u.FileID.String()+"/v3.tif" || s.Cover != nil ||
-		!is(s.Base, u.SnapshotID) || !is(s.Parent, r2.SnapshotID) {
+	if s := e.snapOf(u.FileID, r3.SnapshotID); r3.VersionNo != 3 || s.StorageKey != prefix+"IE/"+u.FileID.String()+"/v3.tif" ||
+		e.coverKey(r3.SnapshotID) != nil || !is(s.BaseSnapshotID, u.SnapshotID) || !is(s.ParentSnapshotID, r2.SnapshotID) {
 		t.Fatalf("v3：%+v %+v", r3, s)
 	}
 	if lg := e.lastLog(u.FileID, "edit"); lg["batch_id"] != "b-1" || lg["version_no"] != float64(3) {
@@ -218,9 +223,10 @@ func TestImageEdit(t *testing.T) {
 
 	// 复制修过的页：新文件的 v1 是 copy、base 为空（自己就是原图），parent 是源文件当前版本。
 	cp := Decode[struct {
+		FileID     uuid.UUID `json:"file_id"`
 		SnapshotID uuid.UUID `json:"snapshot_id"`
 	}](e.admin.Post("/api/folder-files/"+u.FolderFileID.String()+"/copy", map[string]any{"folder_id": box2.ID}).Expect(201))
-	if s := e.snapOf(cp.SnapshotID); s.Type != "copy" || s.Base != nil || !is(s.Parent, r3.SnapshotID) {
+	if s := e.snapOf(cp.FileID, cp.SnapshotID); s.SnapshotType != "copy" || s.BaseSnapshotID != nil || !is(s.ParentSnapshotID, r3.SnapshotID) {
 		t.Fatalf("复制修过的页：%+v", s)
 	}
 }
@@ -253,7 +259,7 @@ func TestImageEditStates(t *testing.T) {
 	if r := e.edited(e.mgr, a.FileID, "1", editOps); r.ReviewStatus != "approved" || r.ReviewRound != 1 || r.ReviewerID != nil {
 		t.Fatalf("已通过的：%+v", r)
 	}
-	if st, _ := e.status(a.FileID); st != "approved" {
+	if st := e.fileReviews(a.FileID).ReviewStatus; st != "approved" {
 		t.Fatalf("已通过的修完：%s", st)
 	}
 	ss := snapshotsOf(e.scan, a.FileID).Snapshots
@@ -267,7 +273,7 @@ func TestImageEditStates(t *testing.T) {
 	j := e.fileIn("rejected", "j.tif")
 	rj := e.edited(e.scan, j.FileID, "1", editOps)
 	if rj.ReviewStatus != "pending" || rj.ReviewRound != 2 || rj.ReviewerID == nil || *rj.ReviewerID != e.rv1ID ||
-		e.openReviewer(j.FileID) != e.rv1ID {
+		e.fileReviews(j.FileID).openReviewer() != e.rv1ID {
 		t.Fatalf("已驳回的：%+v", rj)
 	}
 	if lg := e.lastLog(j.FileID, "edit"); lg["review_status"] != "pending" || lg["review_round"] != float64(2) || lg["reviewer"] != "rv1" {
@@ -295,7 +301,7 @@ func TestImageEditStates(t *testing.T) {
 	if r := Decode[rescanResponse](rescan(e.scan, j.FileID, "j.tif", downloadSnapshot(t, e, j.FileID, 1)).Expect(201)); r.VersionNo != 3 ||
 		r.ReviewRound != 3 {
 		t.Fatalf("重扫回原图：%+v", r)
-	} else if s := e.snapOf(r.SnapshotID); s.Type != "rescan" || s.Base != nil || s.Ops != nil {
+	} else if s := e.snapOf(j.FileID, r.SnapshotID); s.SnapshotType != "rescan" || s.BaseSnapshotID != nil || s.EditOps != nil {
 		t.Fatalf("修图后重扫的快照：%+v", s)
 	}
 
@@ -334,11 +340,12 @@ func TestImageRestore(t *testing.T) {
 
 	// 恢复 v2 → v4：对象、封面、sha 同 v2（不复制）；base 是 v2 的原图 v1，parent 是 v2；edit_ops 带 v2 的 settings。
 	r4 := Decode[rescanResponse](restorePage(e.scan, u.FileID, r2.SnapshotID, 3).Expect(201))
-	s2, s4 := e.snapOf(r2.SnapshotID), e.snapOf(r4.SnapshotID)
-	if r4.VersionNo != 4 || r4.ReviewStatus != "unassigned" || r4.FileName != "u.tif" || s4.Type != "restore" || s4.Key != s2.Key ||
-		!bytes.Equal(s4.SHA, s2.SHA) || s4.UploadName != nil || !is(s4.Base, u.SnapshotID) || !is(s4.Parent, r2.SnapshotID) ||
-		s4.Ops["source_snapshot_id"] != r2.SnapshotID.String() || s4.Ops["source_version_no"] != float64(2) ||
-		s4.Ops["settings"].(map[string]any)["rotate"] != float64(90) {
+	s2, s4 := e.snapOf(u.FileID, r2.SnapshotID), e.snapOf(u.FileID, r4.SnapshotID)
+	if r4.VersionNo != 4 || r4.ReviewStatus != "unassigned" || r4.FileName != "u.tif" || s4.SnapshotType != "restore" ||
+		s4.StorageKey != s2.StorageKey || s4.ContentSHA256 != s2.ContentSHA256 || s4.UploadName != nil ||
+		!is(s4.BaseSnapshotID, u.SnapshotID) || !is(s4.ParentSnapshotID, r2.SnapshotID) ||
+		s4.EditOps["source_snapshot_id"] != r2.SnapshotID.String() || s4.EditOps["source_version_no"] != float64(2) ||
+		s4.EditOps["settings"].(map[string]any)["rotate"] != float64(90) {
 		t.Fatalf("恢复 v2：%+v %+v", r4, s4)
 	}
 	if !bytes.Equal(downloadSnapshot(t, e, u.FileID, 4), downloadSnapshot(t, e, u.FileID, 2)) {
@@ -352,8 +359,8 @@ func TestImageRestore(t *testing.T) {
 	}
 	// 恢复原图 v1 → v5：base 是 v1 自己，edit_ops 没有 settings；内容就是原图，edited 是 false。
 	r5 := Decode[rescanResponse](restorePage(e.scan, u.FileID, u.SnapshotID, 4).Expect(201))
-	if s := e.snapOf(r5.SnapshotID); !is(s.Base, u.SnapshotID) || !is(s.Parent, u.SnapshotID) || s.Ops["settings"] != nil ||
-		s.Ops["source_version_no"] != float64(1) || s.Key != e.snapOf(u.SnapshotID).Key {
+	if s := e.snapOf(u.FileID, r5.SnapshotID); !is(s.BaseSnapshotID, u.SnapshotID) || !is(s.ParentSnapshotID, u.SnapshotID) ||
+		s.EditOps["settings"] != nil || s.EditOps["source_version_no"] != float64(1) || s.StorageKey != e.snapOf(u.FileID, u.SnapshotID).StorageKey {
 		t.Fatalf("恢复 v1：%+v", s)
 	}
 	if editedOf(e.scan, u.FileID) {
@@ -367,7 +374,6 @@ func TestImageRestore(t *testing.T) {
 	restorePage(e.scan, u.FileID, other.SnapshotID, 5).ExpectError(404, "not_found")
 	restorePage(e.scan, uuid.New(), r2.SnapshotID, 5).ExpectError(404, "not_found")
 	e.scan.Post("/api/files/"+u.FileID.String()+"/restore", map[string]any{"expected_version_no": 5}).ExpectError(400, "invalid_input")
-	e.scan.Post("/api/files/"+u.FileID.String()+"/restore", map[string]any{"snapshot_id": r2.SnapshotID}).ExpectError(400, "invalid_input")
 
 	// 那一版所在的存储已停用 409 storage_unavailable（直接改库：把 v2 挪到一个停用的存储）。
 	old := uuid.New()
@@ -375,7 +381,7 @@ func TestImageRestore(t *testing.T) {
 SELECT $1, '旧存储', endpoint, bucket, path_prefix, access_key, secret_key_enc, 'disabled' FROM storage_profiles WHERE is_default`, old)
 	e.Exec(`UPDATE file_snapshots SET storage_profile_id = $1 WHERE id = $2`, old, r2.SnapshotID)
 	restorePage(e.scan, u.FileID, r2.SnapshotID, 5).ExpectError(409, "storage_unavailable")
-	if n := QueryValue[int](e.Env, `SELECT count(*) FROM file_snapshots WHERE file_id = $1`, u.FileID); n != 5 {
+	if n := len(snapshotsOf(e.admin, u.FileID).Snapshots); n != 5 {
 		t.Fatalf("快照数：%d", n)
 	}
 }
@@ -384,8 +390,7 @@ SELECT $1, '旧存储', endpoint, bucket, path_prefix, access_key, secret_key_en
 func TestImageEditSealed(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, "IL")
-	c := &catalogEnv{Env: e.Env, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
-		adminID: e.UserID(AdminUsername), admin: e.admin}
+	c := catalogEnvFor(e.Env, e.p)
 	_, _, _, _, org := c.mkChain()
 	fa := mkdir(e.admin, e.p.RootFolderID, "件 A").ID
 	a := e.upload(fa, "a.tif")
@@ -427,8 +432,6 @@ func TestImageEditBatchApprove(t *testing.T) {
 
 	approveMany(map[string]any{"file_ids": ids, "snapshot_ids": map[uuid.UUID]uuid.UUID{x.FileID: x.SnapshotID}}).
 		ExpectError(400, "invalid_input")
-	approveMany(map[string]any{"file_ids": ids, "snapshot_ids": map[uuid.UUID]uuid.UUID{x.FileID: x.SnapshotID,
-		y.FileID: y.SnapshotID, z.FileID: z.SnapshotID}}).ExpectError(400, "invalid_input")
 
 	ry := e.edited(e.scan, y.FileID, "1", editOps)
 	res := approveMany(map[string]any{"file_ids": ids, "snapshot_ids": map[uuid.UUID]uuid.UUID{x.FileID: x.SnapshotID,
@@ -437,7 +440,7 @@ func TestImageEditBatchApprove(t *testing.T) {
 		t.Fatalf("conflict 的 details.ids：%s", res.Body)
 	}
 	for _, f := range []uuid.UUID{x.FileID, y.FileID} {
-		if st, _ := e.status(f); st != "pending" {
+		if st := e.fileReviews(f).ReviewStatus; st != "pending" {
 			t.Fatalf("整批不做，却有页变成了 %s", st)
 		}
 	}
@@ -452,7 +455,7 @@ func TestImageEditBatchApprove(t *testing.T) {
 		t.Fatalf("带对的 snapshot_ids：%+v", ok)
 	}
 	approveMany(map[string]any{"file_ids": []uuid.UUID{z.FileID}}).Expect(200)
-	if st, _ := e.status(z.FileID); st != "approved" {
+	if st := e.fileReviews(z.FileID).ReviewStatus; st != "approved" {
 		t.Fatalf("不带 snapshot_ids：%s", st)
 	}
 }

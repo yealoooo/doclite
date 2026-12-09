@@ -34,7 +34,7 @@ type loginRequest struct {
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) error {
-	ci, err := ParseClientInfo(r)
+	ci, err := parseClientInfo(r)
 	if err != nil {
 		return err
 	}

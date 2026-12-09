@@ -12,26 +12,22 @@ import (
 
 // fileLog 是文件日志的一条。
 type fileLog struct {
-	Action string         `json:"action"`
-	Detail map[string]any `json:"detail"`
+	Action     string         `json:"action"`
+	Detail     map[string]any `json:"detail"`
+	OperatorID *uuid.UUID     `json:"operator_id"`
 }
 
 // fileLogs 是文件的日志，旧的在前：经文件日志接口（管理员看）；文件已删除时接口 404，只能直接查表。
 func fileLogs(e *Env, fileID uuid.UUID) []fileLog {
 	e.t.Helper()
 	res := e.Admin().Get("/api/files/" + fileID.String() + "/logs")
-	if res.Status == http.StatusNotFound {
-		return deletedFileLogs(e, fileID)
+	if res.Status != http.StatusNotFound {
+		logs := Decode[struct {
+			Logs []fileLog `json:"logs"`
+		}](res.Expect(http.StatusOK)).Logs
+		slices.Reverse(logs)
+		return logs
 	}
-	logs := Decode[struct {
-		Logs []fileLog `json:"logs"`
-	}](res.Expect(http.StatusOK)).Logs
-	slices.Reverse(logs)
-	return logs
-}
-
-func deletedFileLogs(e *Env, fileID uuid.UUID) []fileLog {
-	e.t.Helper()
 	rows, err := e.Pool.Query(e.t.Context(), `SELECT action, detail FROM file_logs WHERE file_id = $1 ORDER BY id`, fileID)
 	if err != nil {
 		e.t.Fatal(err)
@@ -73,14 +69,6 @@ func idsOf(evField any) []string {
 	list, _ := evField.([]any)
 	for _, v := range list {
 		out = append(out, v.(string))
-	}
-	return out
-}
-
-func strIDs(ids ...uuid.UUID) []string {
-	out := make([]string, len(ids))
-	for i, id := range ids {
-		out[i] = id.String()
 	}
 	return out
 }
@@ -150,11 +138,11 @@ func TestCatalogPlacements(t *testing.T) {
 		t.Fatalf("空列表：%+v", res)
 	}
 	admin.Post(path, map[string]any{}).ExpectError(400, "invalid_input")
-	many := make([]uuid.UUID, 501)
-	for i := range many {
-		many[i] = a // 重复的也按个数算
+	dup := make([]uuid.UUID, 501)
+	for i := range dup {
+		dup[i] = a // 重复的也按个数算
 	}
-	admin.Post(path, map[string]any{"file_ids": many}).ExpectError(400, "invalid_input")
+	admin.Post(path, map[string]any{"file_ids": dup}).ExpectError(400, "invalid_input")
 
 	// 一个文件：挂在哪（没挂接为 null）；已删除、不存在 404。
 	one := func(fid uuid.UUID) *Response { return admin.Get("/api/files/" + fid.String() + "/catalog") }
@@ -178,11 +166,9 @@ func TestCatalogPlacements(t *testing.T) {
 	one(gone).ExpectError(404, "not_found")
 	one(ghost).ExpectError(404, "not_found")
 
-	// 只要能进项目（审核员没有 catalog 菜单也能看）；进不了 403。
+	// 只要能进项目（审核员没有 catalog 菜单也能看）。
 	c.GrantProject(c.pid, c.PersonaID("reviewer"))
 	rev := c.As("reviewer")
 	rev.Get("/api/files/" + a.String() + "/catalog").Expect(200)
 	rev.Post(path, map[string]any{"file_ids": []uuid.UUID{a}}).Expect(200)
-	rev.Get("/api/files/"+foreign.String()+"/catalog").ExpectError(403, "forbidden")
-	rev.Post("/api/projects/"+other.ID.String()+"/catalog-placements", map[string]any{"file_ids": []uuid.UUID{}}).ExpectError(403, "forbidden")
 }

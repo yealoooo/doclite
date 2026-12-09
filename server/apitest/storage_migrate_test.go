@@ -3,8 +3,8 @@ package apitest
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -21,7 +21,7 @@ import (
 
 // 存储迁移：端到端（同一个桶换前缀、换到第二个桶；共用对象只复制一次；看图地址和导出照常；原存储能停用）、
 // 参数和状态检查、迁移进行中对存储配置的限制、迁移中上传（含查重命中正在迁的对象）、重扫和复制、核对不一致不改、
-// 取消（排队中、执行中）、优雅退出和被杀后从断点接着做、权限表。
+// 取消（排队中、执行中）、优雅退出和被杀后从断点接着做。
 
 type copiedEntry struct {
 	FolderFileID uuid.UUID `json:"folder_file_id"`
@@ -47,22 +47,17 @@ func (e *exportEnv) checkImages(fileIDs []uuid.UUID, wantCover []byte) {
 		if it.OriginalURL == nil {
 			e.t.Fatalf("%s 没有原图地址", it.FileID)
 		}
-		st, data := httpGet(e.t, *it.OriginalURL)
-		if st != http.StatusOK || sha256hex(data) != it.ContentSHA256 {
+		st, _, data := fetch(e.t, *it.OriginalURL)
+		if st != http.StatusOK || shaHex(data) != it.ContentSHA256 {
 			e.t.Fatalf("%s 的原图取不到或不对：%d", it.FileID, st)
 		}
 		if wantCover != nil && it.CoverURL != nil {
-			st, data := httpGet(e.t, *it.CoverURL)
+			st, _, data := fetch(e.t, *it.CoverURL)
 			if st != http.StatusOK || !bytes.Equal(data, wantCover) {
 				e.t.Fatalf("%s 的封面取不到或不对：%d", it.FileID, st)
 			}
 		}
 	}
-}
-
-func sha256hex(b []byte) string {
-	s := sha256.Sum256(b)
-	return hex.EncodeToString(s[:])
 }
 
 // TestStorageMigrate：A（测试桶、前缀 pA）→ D（同一个桶、前缀 pD）→ B（第二个桶）。共用对象（复制）、重扫的两个版本、
@@ -114,8 +109,6 @@ func TestStorageMigrate(t *testing.T) {
 		e.admin.Get(storagePath(a, "/migrate")).ExpectError(http.StatusNotFound, "not_found")
 		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": d}).ExpectError(http.StatusConflict, "storage_is_default")
 		e.setDefault(c)
-		e.admin.Post(storagePath(a, "/migrate"), map[string]any{}).ExpectError(http.StatusBadRequest, "invalid_input")
-		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": "x"}).ExpectError(http.StatusBadRequest, "invalid_input")
 		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": a}).ExpectError(http.StatusBadRequest, "invalid_input")
 		e.admin.Post(storagePath(a, "/migrate"), map[string]any{"target_profile_id": uuid.New()}).ExpectError(http.StatusNotFound, "not_found")
 		e.admin.Post(storagePath(uuid.New(), "/migrate"), map[string]any{"target_profile_id": d}).ExpectError(http.StatusNotFound, "not_found")
@@ -128,6 +121,7 @@ func TestStorageMigrate(t *testing.T) {
 	})
 
 	e.Step(t, "开始迁移（排队）", func(t *testing.T) {
+		// audit_mark 是建迁移时最大的审计 id（补数时只扫它之后的审计），接口不返回，直接查。
 		maxAudit := QueryValue[int64](e.Env, `SELECT max(id) FROM audit_logs`)
 		m = e.startMigration(a, d)
 		if mark := QueryValue[int64](e.Env, `SELECT (payload->'state'->>'audit_mark')::bigint FROM background_jobs WHERE id = $1`, m.ID); mark != maxAudit {
@@ -205,16 +199,15 @@ func TestStorageMigrate(t *testing.T) {
 		if objs := listAll(t, S3Client(t), pD); len(objs) != len(keys)+len(covers) || len(keys) != 8 || len(covers) != 4 {
 			t.Errorf("目标里的对象 %d 个（原图 %d、封面 %d）：%v", len(objs), len(keys), len(covers), objs)
 		}
-		if n := e.auditCount("file_snapshot", "storage_migrate"); n != 9 {
+		if n := len(e.audits("file_snapshot", "storage_migrate")); n != 9 {
 			t.Errorf("storage_migrate 审计 %d 条", n)
 		}
-		detail := QueryValue[map[string]any](e.Env, `SELECT detail FROM audit_logs WHERE target_type = 'file_snapshot' AND target_id = $1`,
-			ups[2].SnapshotID)
+		detail := e.auditDetail("storage_migrate", ups[2].SnapshotID)
 		if detail["job_id"] != m.ID.String() || detail["before"].(map[string]any)["storage_profile_id"] != a.String() ||
 			detail["after"].(map[string]any)["storage_key"] != pD+tail3(byID[ups[2].SnapshotID].Key) {
 			t.Errorf("审计的 detail：%v", detail)
 		}
-		if e.auditCount("storage_profile", "migrate_start") != 1 || e.auditCount("storage_profile", "migrate_end") != 1 {
+		if len(e.audits("storage_profile", "migrate_start")) != 1 || len(e.audits("storage_profile", "migrate_end")) != 1 {
 			t.Errorf("开始、结束的审计")
 		}
 		coverBytes = coverFor(t, 2480, 3508)
@@ -262,7 +255,7 @@ func TestStorageMigrate(t *testing.T) {
 		for name, b := range entries {
 			if strings.HasSuffix(name, ".tif") {
 				got++
-				if !want[sha256hex(b)] {
+				if !want[shaHex(b)] {
 					t.Errorf("导出的 %s 内容不对", name)
 				}
 			}
@@ -370,7 +363,7 @@ func TestStorageMigrateWhileWorking(t *testing.T) {
 			t.Errorf("%s 的对象应被 4 个快照共用：%d", f.FileName, keysOf[cur[f.FileID].Key])
 		}
 	}
-	if n := e.auditCount("file_snapshot", "storage_migrate"); n != done.Migrated+1 {
+	if n := len(e.audits("file_snapshot", "storage_migrate")); n != done.Migrated+1 {
 		t.Errorf("审计 %d 条，迁了 %d+1 个", n, done.Migrated)
 	}
 }
@@ -464,10 +457,13 @@ func TestStorageMigrateMismatch(t *testing.T) {
 			}
 		}
 	}
-	if n := e.auditCount("file_snapshot", "storage_migrate"); n != 1 {
+	if n := len(e.audits("file_snapshot", "storage_migrate")); n != 1 {
 		t.Errorf("storage_migrate 审计 %d 条", n)
 	}
-	end := QueryValue[map[string]any](e.Env, `SELECT detail FROM audit_logs WHERE action = 'migrate_end'`)
+	var end map[string]any
+	if err := json.Unmarshal(e.audits("storage_profile", "migrate_end")[0].Detail, &end); err != nil {
+		t.Fatal(err)
+	}
 	if end["result"] != "done" || end["failed"] != float64(26) || end["remaining"] != float64(26) {
 		t.Errorf("结束的审计：%v", end)
 	}
@@ -510,7 +506,7 @@ func TestStorageMigrateCancelResume(t *testing.T) {
 	if n := e.snapshotsIn(c); n != moved || fin.Migrated != moved || *fin.Remaining != total-moved || moved > total/2 {
 		t.Fatalf("取消后：目标 %d（取消时 %d），%+v", n, moved, fin)
 	}
-	if e.auditCount("storage_profile", "migrate_cancel") != 2 || e.auditCount("storage_profile", "migrate_end") != 2 {
+	if len(e.audits("storage_profile", "migrate_cancel")) != 2 || len(e.audits("storage_profile", "migrate_end")) != 2 {
 		t.Errorf("取消、结束的审计")
 	}
 	e.admin.Post(storagePath(a, "/migrate/cancel"), nil).ExpectError(http.StatusConflict, "invalid_state")
@@ -537,11 +533,15 @@ WHERE id = $1`, m3.ID)
 	if done.ID != m3.ID || done.Migrated != total-moved || done.Total != total-moved || done.Attempts != 2 || *done.Remaining != 0 {
 		t.Fatalf("重启后完成：%+v", done)
 	}
-	if n := e.auditCount("file_snapshot", "storage_migrate"); n != total {
+	if n := len(e.audits("file_snapshot", "storage_migrate")); n != total {
 		t.Errorf("storage_migrate 审计 %d 条（应每个快照一条）", n)
 	}
-	if n := QueryValue[int](e.Env, `SELECT count(DISTINCT target_id) FROM audit_logs WHERE action = 'storage_migrate'`); n != total {
-		t.Errorf("迁过的快照 %d 个", n)
+	targets := map[uuid.UUID]bool{}
+	for _, l := range e.audits("file_snapshot", "storage_migrate") {
+		targets[l.TargetID] = true
+	}
+	if len(targets) != total {
+		t.Errorf("迁过的快照 %d 个", len(targets))
 	}
 	e.admin.Post(storagePath(a, "/migrate/cancel"), nil).ExpectError(http.StatusConflict, "invalid_state")
 	// 源存储迁空，可以停用。

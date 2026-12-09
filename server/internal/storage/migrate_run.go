@@ -19,9 +19,7 @@ import (
 	"doclite/server/internal/project"
 )
 
-// 存储迁移在后台执行器里的 Handler（设计和并发见 migrate.go 开头）。
-
-// JobHandler 是迁移在执行器里的 Handler（app 里 Register(MigrateJobType, …)）。
+// JobHandler 是存储迁移在后台执行器里的 Handler（app 里 Register(MigrateJobType, …)；设计和并发见 migrate.go 开头）。
 func (m *Migrator) JobHandler() jobs.Handler { return &migrateRunner{m: m} }
 
 type migrateRunner struct{ m *Migrator }
@@ -83,8 +81,7 @@ func closeState(ctx context.Context, tx pgx.Tx, jobID uuid.UUID, p *migratePaylo
 	if err != nil {
 		return err
 	}
-	st.Migrated += n
-	st.AuditMark = mark
+	st.addMoved(n, mark)
 	st.Total = max(st.Total, st.Migrated+st.Failed)
 	remaining, err := countSnapshots(ctx, tx, p.SourceProfileID)
 	if err != nil {
@@ -99,10 +96,10 @@ func (r *migrateRunner) Notify(*jobs.Job) {}
 
 // endpoints 是源、目标存储的配置和客户端（每取一页对象之前重读配置，变了才换客户端）。
 type endpoints struct {
-	src, dst         *row
-	srcC, dstC       *s3.Client
-	cacheControl     string
-	srcStamp, dstStp time.Time
+	src, dst           *row
+	srcC, dstC         *s3.Client
+	cacheControl       string
+	srcStamp, dstStamp time.Time
 }
 
 func (r *migrateRunner) endpoints(ctx context.Context, p *migratePayload, prev *endpoints) (*endpoints, error) {
@@ -121,17 +118,17 @@ func (r *migrateRunner) endpoints(ctx context.Context, p *migratePayload, prev *
 	if dst == nil {
 		return nil, stop("目标存储“%s”已经删除了", p.TargetProfileName)
 	}
-	if dst.Status != StatusActive {
+	if dst.Status != statusActive {
 		return nil, stop("目标存储“%s”不再是可读写的（改成了只读或停用），迁移停下；已经迁的不受影响，改回可读写后可以重新迁移", dst.ProfileName)
 	}
-	e := &endpoints{src: src, dst: dst, srcStamp: src.UpdatedAt, dstStp: dst.UpdatedAt,
-		cacheControl: fmt.Sprintf("private, max-age=%d, immutable", int64(s3.PresignExpiry(dst.URLExpireHours).Seconds()))}
+	e := &endpoints{src: src, dst: dst, srcStamp: src.UpdatedAt, dstStamp: dst.UpdatedAt,
+		cacheControl: s3.CacheControl(dst.URLExpireHours)}
 	if prev != nil && prev.srcStamp.Equal(src.UpdatedAt) {
 		e.srcC = prev.srcC
 	} else if e.srcC, err = s.clientOf(src); err != nil {
 		return nil, stop("源存储的连接配置不能用：%v", err)
 	}
-	if prev != nil && prev.dstStp.Equal(dst.UpdatedAt) {
+	if prev != nil && prev.dstStamp.Equal(dst.UpdatedAt) {
 		e.dstC = prev.dstC
 	} else if e.dstC, err = s.clientOf(dst); err != nil {
 		return nil, stop("目标存储的连接配置不能用：%v", err)
@@ -144,8 +141,7 @@ func (r *migrateRunner) endpoints(ctx context.Context, p *migratePayload, prev *
 //     变了换客户端），交给几个 worker；
 //   - worker（[migratePipe.work]）一个对象一个对象地复制、核对、改位置（每个对象一个短事务）；
 //   - 这里收结果（[migratePipe.collect]）：按取出的顺序找从头连续处理完的那一段，cursor 推进到它的最后一个 key，这一段里
-//     核对不一致的进失败清单；大约每秒写一次断点，结束、出错、取消、退出时再写一次。已经迁走但还在那一段后面的不影响（它们
-//     不在源存储里了），那一段后面核对不一致的不记，下次执行会再试。
+//     核对不一致的进失败清单；断点什么时候写、怎么接着做见 migrate.go 开头第 5 点。
 //
 // 有一个出了要停下的错误（读写存储、写库失败，取消，目标存储不再可读写），别的 worker 做完手上这个就停。
 func (r *migrateRunner) Run(ctx context.Context, job *jobs.Job, run *jobs.Run) error {
@@ -196,8 +192,7 @@ func (r *migrateRunner) resume(ctx context.Context, job *jobs.Job, run *jobs.Run
 	if err != nil {
 		return jobs.Retry(err)
 	}
-	st.Migrated += n
-	st.AuditMark = mark
+	st.addMoved(n, mark)
 	run.Progress(st.Migrated + st.Failed)
 	r.m.log.Info("存储迁移：开始执行", "job_id", job.ID, "attempt", job.Attempt, "cursor", st.Cursor, "migrated", st.Migrated,
 		"failed", st.Failed)
@@ -373,19 +368,14 @@ func (r *migrateRunner) checkpoint(ctx context.Context, job *jobs.Job, st *migra
 	defer cancel()
 	next := *st
 	err := db.InTx(wctx, r.m.svc.pool, func(tx pgx.Tx) error {
-		owned, err := jobs.LockOwned(wctx, tx, job)
-		if err != nil {
+		if err := jobs.LockOwned(wctx, tx, job); err != nil {
 			return err
-		}
-		if !owned {
-			return jobs.ErrLost
 		}
 		n, mark, err := countMovedSince(wctx, tx, job.ID, st.AuditMark)
 		if err != nil {
 			return err
 		}
-		next.Migrated += n
-		next.AuditMark = mark
+		next.addMoved(n, mark)
 		next.Total = max(next.Total, next.Migrated+next.Failed)
 		return saveState(wctx, tx, job.ID, &next)
 	})
@@ -404,12 +394,8 @@ func (r *migrateRunner) checkpoint(ctx context.Context, job *jobs.Job, st *migra
 func (r *migrateRunner) finish(ctx context.Context, job *jobs.Job, p *migratePayload, st *migrateState) error {
 	m := r.m
 	err := db.InTx(ctx, m.svc.pool, func(tx pgx.Tx) error {
-		owned, err := jobs.LockOwned(ctx, tx, job)
-		if err != nil {
+		if err := jobs.LockOwned(ctx, tx, job); err != nil {
 			return err
-		}
-		if !owned {
-			return jobs.ErrLost
 		}
 		if canceled, err := cancelRequested(ctx, tx, job.ID); err != nil || canceled {
 			if err == nil {
@@ -574,7 +560,7 @@ func (r *migrateRunner) switchObject(ctx context.Context, job *jobs.Job, ends *e
 		if err != nil {
 			return err
 		}
-		if !found || status != StatusActive {
+		if !found || status != statusActive {
 			return stop("目标存储“%s”不再是可读写的（改成了只读或停用），迁移停下；已经迁的不受影响", ends.dst.ProfileName)
 		}
 		if err := project.LockContents(ctx, tx, projects, mv.sha); err != nil {

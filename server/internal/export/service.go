@@ -1,18 +1,10 @@
 // Package export 是导出（requirements 5.11）：范围和预检、建任务（冻结）、任务列表和明细、交付后变更和补交、取消、
 // 后台执行（jobs.Handler）、下载、到期清理。导出物的生成在子包 bundle。
 //
-// 规则摘要：
-//   - 范围：`category`（节点子树里未删除的条目，重叠算一次）或 `item`；scope_ids 1–5000；补交用 resubmit_of（server 在
-//     同一个快照里按那个任务的交付后变更算条目，不受 5000 的限制）。条目按节点 path_code、件号、id 排；页 = 挂接行里
-//     文件和文件夹都未删除的，页号 1..n；
-//   - 预检、建任务、交付后变更都在一个 REPEATABLE READ 快照里读，不拿树锁、不锁行（建任务只插新行）；
-//   - 冻结：建任务时把就绪条目的页和每页当时的最新快照写进 export_task_files，条目当时的状态写进 job 的 payload
-//     （payload.go），之后的变化不影响这次导出，归入交付后变更；
-//   - 执行（run.go）：后台执行器（internal/platform/jobs）领取，读冻结的页 → bundle.Generate → 分片上传；成功时任务
-//     done、job done、每页一条 file_logs `export` 在一个事务里；执行器改任务状态都带 `WHERE status = 'running'`；
-//   - 取消：排队中的任务和 job 一起取消；执行中的任务立即取消，job 等执行器停下、中止上传后再取消（期间
-//     `cleaning_up: true`）；
-//   - 加锁顺序：job 行 → 任务行（取消接口、执行器都一样）。
+// 各部分的规则写在各自的文件头：范围 scope.go、预检 precheck.go、建任务和冻结 create.go（条目当时的状态 payload.go）、
+// 执行 run.go、取消 cancel.go、交付后变更 changes.go、下载 download.go、到期清理 cleanup.go。共同的几点：预检、建任务、
+// 交付后变更都在一个 REPEATABLE READ 快照里读，不拿树锁；加锁顺序 job 行 → 任务行（取消接口、执行器都一样）；执行器
+// 改任务状态都带 `WHERE status = 'running'`。
 //
 // 检查顺序：菜单 403 → 项目 404/403（`{id}` 的：任务不存在 404、进不了任务所在的项目 403）→ 参数 400 → 范围里的
 // id 404（details.ids）、补交的任务 404 → 状态 409 `invalid_state`。
@@ -40,16 +32,16 @@ const JobType = "export"
 
 // 规模和分页。
 const (
-	// MaxScopeIDs：手选的范围最多多少个节点或条目（按请求里的个数算）。
-	MaxScopeIDs = 5000
-	// MaxListed：预检的不就绪条目、交付后变更的条目最多列多少件。
-	MaxListed = 500
-	// MaxExamplePages：每种原因最多举几页的例子。
-	MaxExamplePages = 5
+	// maxScopeIDs：手选的范围最多多少个节点或条目（按请求里的个数算）。
+	maxScopeIDs = 5000
+	// maxListed：预检的不就绪条目、交付后变更的条目最多列多少件。
+	maxListed = 500
+	// maxExamplePages：每种原因最多举几页的例子。
+	maxExamplePages = 5
 	// messageExamples：说明文字里最多写几页。
 	messageExamples = 3
-	// MaxTaskPages：一个任务最多导出多少页（建任务是同步的）。
-	MaxTaskPages = 200_000
+	// maxTaskPages：一个任务最多导出多少页（建任务是同步的）。
+	maxTaskPages = 200_000
 
 	defaultTaskLimit = 50
 	maxTaskLimit     = 200
@@ -59,15 +51,15 @@ const (
 
 // 任务状态（export_tasks.status，和 jobs.Status 的取值一样）。
 const (
-	StatusQueued   = "queued"
-	StatusRunning  = "running"
-	StatusDone     = "done"
-	StatusFailed   = "failed"
-	StatusCanceled = "canceled"
+	statusQueued   = "queued"
+	statusRunning  = "running"
+	statusDone     = "done"
+	statusFailed   = "failed"
+	statusCanceled = "canceled"
 )
 
 var statusLabels = map[string]string{
-	StatusQueued: "排队中", StatusRunning: "执行中", StatusDone: "已完成", StatusFailed: "失败", StatusCanceled: "已取消",
+	statusQueued: "排队中", statusRunning: "执行中", statusDone: "已完成", statusFailed: "失败", statusCanceled: "已取消",
 }
 
 func statusLabel(s string) string {
@@ -167,7 +159,7 @@ func (r *taskRow) view() Task {
 		ID: r.ID, ProjectID: r.ProjectID, ScopeType: r.ScopeType, ScopeIDs: ids, ScopeCategories: cats,
 		ResubmitOf: r.Header.ResubmitOf, ExportFormat: r.Format, OnlyApproved: r.OnlyApproved, OnlyReady: r.Header.OnlyReady,
 		RequireLockedItem: r.Header.RequireLockedItem, Status: r.Status,
-		CleaningUp: r.Status == StatusCanceled && r.JobStatus != nil && *r.JobStatus == StatusRunning,
+		CleaningUp: r.Status == statusCanceled && r.JobStatus != nil && *r.JobStatus == statusRunning,
 		ItemCount:  r.Header.ItemCount, PageCount: r.Header.PageCount, SkippedItemCount: r.Header.SkippedItemCount,
 		ProgressDone: r.ProgressDone, ProgressTotal: r.ProgressTotal, Attempts: r.Attempts, MaxAttempts: r.MaxAttempts,
 		ErrorMessage: r.ErrorMessage, OutputSize: r.OutputSize, ExpiresAt: r.ExpiresAt, Expired: r.Expired,

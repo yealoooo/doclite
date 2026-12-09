@@ -75,10 +75,10 @@ func TestErrors(t *testing.T) {
 			opts.TmpDir = t.TempDir()
 			var err error
 			if c.w != nil {
-				_, err = Generate(context.Background(), job, src, c.w, opts, nil)
+				err = Generate(context.Background(), job, src, c.w, opts, nil)
 				assertEmptyDir(t, opts.TmpDir)
 			} else {
-				_, _, err = generate(t, job, src, opts)
+				_, err = generate(t, job, src, opts)
 			}
 			var e *Error
 			if !errors.As(err, &e) {
@@ -123,7 +123,7 @@ func TestErrors(t *testing.T) {
 		src := &cancelSource{memSource: ms, cancelAt: 2, cancel: cancel}
 		job := &Job{Format: FormatPDF, Items: []Item{testItem("A-1", ms.addSample(t, 1, "jpeg-gray.jpg"), ms.addSample(t, 2, "jpeg-rgb.jpg"))}}
 		tmp := t.TempDir()
-		_, err := Generate(ctx, job, src, io.Discard, Options{TmpDir: tmp}, nil)
+		err := Generate(ctx, job, src, io.Discard, Options{TmpDir: tmp}, nil)
 		assertEmptyDir(t, tmp)
 		if kindOf(err) != KindCanceled || !errors.Is(err, context.Canceled) {
 			t.Fatalf("应该是取消：%v", err)
@@ -144,7 +144,7 @@ func TestErrors(t *testing.T) {
 			"mime 不认识": {Format: FormatPDF, Items: []Item{testItem("A", unknownMIME)}},
 			"著录项个数不对":  {Format: FormatPDF, FieldNames: []string{"年度"}, Items: []Item{testItem("A", p)}},
 		} {
-			_, _, err := generate(t, job, ms, Options{})
+			_, err := generate(t, job, ms, Options{})
 			if kindOf(err) != KindInvalidInput || isRetryable(err) {
 				t.Errorf("%s：应该是 invalid_input，却是 %v", name, err)
 			}

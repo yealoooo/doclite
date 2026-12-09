@@ -46,10 +46,10 @@ const (
 
 // 默认值。
 const (
-	DefaultHeartbeat    = 10 * time.Second
-	DefaultRetryBackoff = 30 * time.Second
-	// MaxRetryDelay 是重试前最多等多久。
-	MaxRetryDelay = time.Hour
+	defaultHeartbeat    = 10 * time.Second
+	defaultRetryBackoff = 30 * time.Second
+	// maxRetryDelay 是重试前最多等多久。
+	maxRetryDelay = time.Hour
 	// progressEvery：进度最多这么久写一次库、发一次事件。
 	progressEvery = time.Second
 	// defaultPoll：没有可领的任务时多久再看一次（建任务时另有 Wake，马上领）。
@@ -73,10 +73,10 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.Heartbeat <= 0 {
-		o.Heartbeat = DefaultHeartbeat
+		o.Heartbeat = defaultHeartbeat
 	}
 	if o.RetryBackoff <= 0 {
-		o.RetryBackoff = DefaultRetryBackoff
+		o.RetryBackoff = defaultRetryBackoff
 	}
 	if o.PollInterval <= 0 {
 		o.PollInterval = defaultPoll
@@ -84,13 +84,13 @@ func (o Options) withDefaults() Options {
 	return o
 }
 
-// RetryDelay 是第 attempt 次执行失败后、重试前等多久：backoff × 4^(attempt−1)，最多 1 小时。
-func RetryDelay(backoff time.Duration, attempt int) time.Duration {
+// retryDelay 是第 attempt 次执行失败后、重试前等多久：backoff × 4^(attempt−1)，最多 1 小时。
+func retryDelay(backoff time.Duration, attempt int) time.Duration {
 	d := backoff
-	for i := 1; i < attempt && d < MaxRetryDelay; i++ {
+	for i := 1; i < attempt && d < maxRetryDelay; i++ {
 		d *= 4
 	}
-	return min(d, MaxRetryDelay)
+	return min(d, maxRetryDelay)
 }
 
 // Job 是领到的一次执行。
@@ -220,36 +220,39 @@ WHERE id = $1 AND status = 'running' AND attempts = $2`, job.ID, job.Attempt)
 	return nil
 }
 
-// LockOwned 在调用方的事务里锁住 job 行（FOR NO KEY UPDATE），返回它是不是还归这次执行（running、attempts 对得上）。
-// 加锁顺序：job 行 → 业务对象的行（和取消接口一样）。
-func LockOwned(ctx context.Context, tx pgx.Tx, job *Job) (bool, error) {
+// LockOwned 在调用方的事务里锁住 job 行（FOR NO KEY UPDATE），核对它还归这次执行（running、attempts 对得上），
+// 不归时返回 [ErrLost]。加锁顺序：job 行 → 业务对象的行（和取消接口一样）。
+func LockOwned(ctx context.Context, tx pgx.Tx, job *Job) error {
 	var status string
 	var attempts int
 	err := tx.QueryRow(ctx, `SELECT status, attempts FROM background_jobs WHERE id = $1 FOR NO KEY UPDATE`, job.ID).
 		Scan(&status, &attempts)
 	if db.IsNoRows(err) {
-		return false, nil
+		return ErrLost
 	}
 	if err != nil {
-		return false, err
+		return err
 	}
-	return status == string(Running) && attempts == job.Attempt, nil
+	if status != string(Running) || attempts != job.Attempt {
+		return ErrLost
+	}
+	return nil
 }
 
-// FailureMessage 是写进 error_message 的失败信息：要重试时"第 n 次执行失败，x 后自动重试：……"；不再重试时第一次
+// failureMessage 是写进 error_message 的失败信息：要重试时"第 n 次执行失败，x 后自动重试：……"；不再重试时第一次
 // 就是原因本身，之后"已经执行了 n 次，都没有成功。最后一次：……"。
-func FailureMessage(attempt int, message string, retryIn time.Duration) string {
+func failureMessage(attempt int, message string, retryIn time.Duration) string {
 	switch {
 	case retryIn > 0:
-		return fmt.Sprintf("第 %d 次执行失败，%s后自动重试：%s", attempt, HumanDuration(retryIn), message)
+		return fmt.Sprintf("第 %d 次执行失败，%s后自动重试：%s", attempt, humanDuration(retryIn), message)
 	case attempt > 1:
 		return fmt.Sprintf("已经执行了 %d 次，都没有成功。最后一次：%s", attempt, message)
 	}
 	return message
 }
 
-// HumanDuration："30 秒"、"2 分钟"、"2 分 30 秒"、"1 小时 5 分钟"（不到 1 秒按 1 秒）。
-func HumanDuration(d time.Duration) string {
+// humanDuration："30 秒"、"2 分钟"、"2 分 30 秒"、"1 小时 5 分钟"（不到 1 秒按 1 秒）。
+func humanDuration(d time.Duration) string {
 	secs := int((d + time.Second - 1) / time.Second)
 	secs = max(secs, 1)
 	switch {

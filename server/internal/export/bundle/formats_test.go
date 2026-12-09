@@ -3,6 +3,7 @@ package bundle
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
 	"image"
 	"image/color"
 	_ "image/gif"
@@ -35,7 +36,33 @@ func onePage(t *testing.T, d *pdfDoc) pdfPage {
 	return pages[0]
 }
 
+// samplePage 把一个样本生成单页 PDF，返回解析后的 PDF 和那一页。
+func samplePage(t *testing.T, opts Options, name string) (*pdfDoc, pdfPage) {
+	t.Helper()
+	src := newMemSource()
+	d := pdfOf(t, opts, src, src.addSample(t, 1, name))
+	return d, onePage(t, d)
+}
+
+// tiffPage 同 samplePage，TIFF 是现场拼的（或测试夹具）。
+func tiffPage(t *testing.T, file []byte) (*pdfDoc, pdfPage) {
+	t.Helper()
+	src := newMemSource()
+	d := pdfOf(t, Options{}, src, src.add(1, file, nil, "image/tiff"))
+	return d, onePage(t, d)
+}
+
 func near(a, b float64) bool { return math.Abs(a-b) < 0.0002 }
+
+// assertMatrix：图像的矩阵和 want 在误差内一致。what 是报错时说的哪个图像（"第 2 块"）。
+func assertMatrix(t *testing.T, what string, got, want [6]float64) {
+	t.Helper()
+	for i := range want {
+		if !near(got[i], want[i]) {
+			t.Fatalf("%s的矩阵是 %v，应该是 %v", what, got, want)
+		}
+	}
+}
 
 func assertBox(t *testing.T, pg pdfPage, w, h float64) {
 	t.Helper()
@@ -48,12 +75,7 @@ func assertBox(t *testing.T, pg pdfPage, w, h float64) {
 // assertFills：图像（单个）铺满页面、不转（方向 1）。
 func assertFills(t *testing.T, img pdfPlaced, pg pdfPage) {
 	t.Helper()
-	want := [6]float64{pg.mediaBox[2], 0, 0, pg.mediaBox[3], 0, 0}
-	for i := range want {
-		if !near(img.matrix[i], want[i]) {
-			t.Fatalf("图像的矩阵是 %v，应该是 %v", img.matrix, want)
-		}
-	}
+	assertMatrix(t, "图像", img.matrix, [6]float64{pg.mediaBox[2], 0, 0, pg.mediaBox[3], 0, 0})
 }
 
 func assertColorTransform(t *testing.T, d *pdfDoc, img pdfPlaced, want float64) {
@@ -93,9 +115,7 @@ func TestJPEG(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.file, func(t *testing.T) {
-			src := newMemSource()
-			d := pdfOf(t, Options{}, src, src.addSample(t, 1, c.file))
-			pg := onePage(t, d)
+			_, pg := samplePage(t, Options{}, c.file)
 			assertBox(t, pg, c.w, c.h)
 			img := onlyImage(t, pg)
 			assertFills(t, img, pg)
@@ -108,28 +128,19 @@ func TestJPEG(t *testing.T) {
 	}
 
 	t.Run("EXIF 方向 6", func(t *testing.T) {
-		src := newMemSource()
-		d := pdfOf(t, Options{}, src, src.addSample(t, 1, "jpeg-exif6.jpg"))
-		pg := onePage(t, d)
+		_, pg := samplePage(t, Options{}, "jpeg-exif6.jpg")
 		// 文件里存的是横的 1754×1240，转正后是竖的 A4（150 DPI）。
 		pw, ph := 1240*72.0/150, 1754*72.0/150
 		assertBox(t, pg, pw, ph)
 		img := onlyImage(t, pg)
 		assertEmbedded(t, img, "DCTDecode", "DeviceRGB", sample(t, "jpeg-exif6.jpg"))
-		want := [6]float64{0, -ph, pw, 0, 0, ph} // 顺时针转 90°：原图的第一行在页面右边
-		for i := range want {
-			if !near(img.matrix[i], want[i]) {
-				t.Fatalf("矩阵是 %v，应该是 %v", img.matrix, want)
-			}
-		}
+		assertMatrix(t, "图像", img.matrix, [6]float64{0, -ph, pw, 0, 0, ph}) // 顺时针转 90°：原图的第一行在页面右边
 	})
 }
 
 func TestPNG(t *testing.T) {
 	t.Run("1 位灰度：原样嵌入", func(t *testing.T) {
-		src := newMemSource()
-		d := pdfOf(t, Options{}, src, src.addSample(t, 1, "png-1bit.png"))
-		pg := onePage(t, d)
+		d, pg := samplePage(t, Options{}, "png-1bit.png")
 		dpi := 11811 * 0.0254 // pHYs 是每米 11811 像素，不取整
 		assertBox(t, pg, 2480*72/dpi, 3508*72/dpi)
 		img := onlyImage(t, pg)
@@ -169,10 +180,8 @@ func TestPNG(t *testing.T) {
 	})
 
 	t.Run("带透明：转换", func(t *testing.T) {
-		src := newMemSource()
 		file := sample(t, "png-alpha.png")
-		d := pdfOf(t, Options{}, src, src.addSample(t, 1, "png-alpha.png"))
-		pg := onePage(t, d)
+		d, pg := samplePage(t, Options{}, "png-alpha.png")
 		// pHYs 写的是 50 DPI，不合理，按 300。
 		assertBox(t, pg, 413*72.0/300, 585*72.0/300)
 		img := onlyImage(t, pg)
@@ -208,10 +217,8 @@ func TestPNG(t *testing.T) {
 
 func TestTIFF(t *testing.T) {
 	t.Run("无压缩 8 位灰度：原样嵌入", func(t *testing.T) {
-		src := newMemSource()
 		file := sample(t, "tiff-none-gray8.tif")
-		d := pdfOf(t, Options{}, src, src.addSample(t, 1, "tiff-none-gray8.tif"))
-		pg := onePage(t, d)
+		_, pg := samplePage(t, Options{}, "tiff-none-gray8.tif")
 		assertBox(t, pg, 595*72.0/300, 842*72.0/300)
 		img := onlyImage(t, pg)
 		assertFills(t, img, pg)
@@ -223,10 +230,8 @@ func TestTIFF(t *testing.T) {
 	})
 
 	t.Run("LZW RGB：每个条带一个图像对象", func(t *testing.T) {
-		src := newMemSource()
 		file := sample(t, "tiff-lzw-rgb.tif")
-		d := pdfOf(t, Options{}, src, src.addSample(t, 1, "tiff-lzw-rgb.tif"))
-		pg := onePage(t, d)
+		_, pg := samplePage(t, Options{}, "tiff-lzw-rgb.tif")
 		pw, ph := 595*72.0/300, 842*72.0/300
 		assertBox(t, pg, pw, ph)
 		off, cnt := tiffStrips(t, file)
@@ -243,21 +248,14 @@ func TestTIFF(t *testing.T) {
 			}
 			// 条带从上往下首尾相接，铺满整页的宽。
 			h := float64(rows) / 842 * ph
-			want := [6]float64{pw, 0, 0, h, 0, top - h}
-			for k := range want {
-				if !near(img.matrix[k], want[k]) {
-					t.Fatalf("第 %d 个条带的矩阵是 %v，应该是 %v", i+1, img.matrix, want)
-				}
-			}
+			assertMatrix(t, fmt.Sprintf("第 %d 个条带", i+1), img.matrix, [6]float64{pw, 0, 0, h, 0, top - h})
 			top -= h
 		}
 	})
 
 	t.Run("G4：原样嵌入", func(t *testing.T) {
-		src := newMemSource()
 		file := sample(t, "tiff-g4-1bit.tif")
-		d := pdfOf(t, Options{}, src, src.addSample(t, 1, "tiff-g4-1bit.tif"))
-		pg := onePage(t, d)
+		d, pg := samplePage(t, Options{}, "tiff-g4-1bit.tif")
 		assertBox(t, pg, 2480*72.0/300, 3508*72.0/300)
 		img := onlyImage(t, pg)
 		off, cnt := tiffStrips(t, file)
@@ -274,10 +272,8 @@ func TestTIFF(t *testing.T) {
 	})
 
 	t.Run("JPEG 压缩，单条带、没有 JPEGTables：条带原样嵌入", func(t *testing.T) {
-		src := newMemSource()
 		file := sample(t, "tiff-jpeg-ycbcr.tif")
-		d := pdfOf(t, Options{}, src, src.addSample(t, 1, "tiff-jpeg-ycbcr.tif"))
-		pg := onePage(t, d)
+		d, pg := samplePage(t, Options{}, "tiff-jpeg-ycbcr.tif")
 		assertBox(t, pg, 595*72.0/300, 842*72.0/300)
 		img := onlyImage(t, pg)
 		assertFills(t, img, pg)
@@ -298,9 +294,7 @@ func TestTIFF(t *testing.T) {
 	for _, c := range jpegCases {
 		t.Run(c.name, func(t *testing.T) {
 			file := fixture(t, c.file)
-			src := newMemSource()
-			d := pdfOf(t, Options{}, src, src.add(1, file, nil, "image/tiff"))
-			pg := onePage(t, d)
+			d, pg := tiffPage(t, file)
 			const W, H = 400, 421
 			pw, ph := W*72.0/100, H*72.0/100
 			assertBox(t, pg, pw, ph)
@@ -336,12 +330,8 @@ func TestTIFF(t *testing.T) {
 				if img.dict["Width"] != float64(w) || img.dict["Height"] != float64(h) {
 					t.Fatalf("第 %d 块是 %v×%v，应该是 %d×%d", i+1, img.dict["Width"], img.dict["Height"], w, h)
 				}
-				m := [6]float64{float64(w) / W * pw, 0, 0, float64(h) / H * ph, float64(x0) / W * pw, ph - float64(y0+h)/H*ph}
-				for k := range m {
-					if !near(img.matrix[k], m[k]) {
-						t.Fatalf("第 %d 块的矩阵是 %v，应该是 %v", i+1, img.matrix, m)
-					}
-				}
+				assertMatrix(t, fmt.Sprintf("第 %d 块", i+1), img.matrix,
+					[6]float64{float64(w) / W * pw, 0, 0, float64(h) / H * ph, float64(x0) / W * pw, ph - float64(y0+h)/H*ph})
 			}
 		})
 	}
@@ -354,9 +344,7 @@ func TestTIFF(t *testing.T) {
 			{262, 3, []uint32{1}}, {273, 4, []uint32{8}}, {277, 3, []uint32{1}}, {278, 4, []uint32{2339}},
 			{279, 4, []uint32{n}}, {513, 4, []uint32{8}}, {514, 4, []uint32{n}},
 		})
-		src := newMemSource()
-		d := pdfOf(t, Options{}, src, src.add(1, file, nil, "image/tiff"))
-		pg := onePage(t, d)
+		_, pg := tiffPage(t, file)
 		assertBox(t, pg, 1654*72.0/300, 2339*72.0/300) // TIFF 没写分辨率，按 300
 		img := onlyImage(t, pg)
 		assertEmbedded(t, img, "DCTDecode", "DeviceGray", jpg)
@@ -366,10 +354,9 @@ func TestTIFF(t *testing.T) {
 	})
 
 	t.Run("LZW RGB 强制转换：像素不变", func(t *testing.T) {
-		src := newMemSource()
 		file := sample(t, "tiff-lzw-rgb.tif")
-		d := pdfOf(t, Options{forceConvert: true}, src, src.addSample(t, 1, "tiff-lzw-rgb.tif"))
-		img := onlyImage(t, onePage(t, d))
+		d, pg := samplePage(t, Options{forceConvert: true}, "tiff-lzw-rgb.tif")
+		img := onlyImage(t, pg)
 		ref, err := tiff.Decode(bytes.NewReader(file))
 		if err != nil {
 			t.Fatal(err)
@@ -401,9 +388,8 @@ func TestTIFF(t *testing.T) {
 		pix := pixels(3)
 		file := synthTIFF{w: w, h: h, spp: 3, photometric: 2, compression: 8, planar: 2, predictor: 2,
 			rps: 8, xres: 300, yres: 300, pix: pix}.encode()
-		src := newMemSource()
-		d := pdfOf(t, Options{}, src, src.add(1, file, nil, "image/tiff"))
-		img := onlyImage(t, onePage(t, d))
+		d, pg := tiffPage(t, file)
+		img := onlyImage(t, pg)
 		if img.dict["ColorSpace"] != pdfName("DeviceRGB") {
 			t.Fatalf("ColorSpace 是 %v", img.dict["ColorSpace"])
 		}
@@ -421,9 +407,8 @@ func TestTIFF(t *testing.T) {
 		pix := pixels(4)
 		file := synthTIFF{w: w, h: h, spp: 4, photometric: 2, compression: 1, planar: 1,
 			rps: h, xres: 300, yres: 300, extra: []uint16{2}, pix: pix}.encode()
-		src := newMemSource()
-		d := pdfOf(t, Options{}, src, src.add(1, file, nil, "image/tiff"))
-		img := onlyImage(t, onePage(t, d))
+		d, pg := tiffPage(t, file)
+		img := onlyImage(t, pg)
 		smask := d.resolve(img.dict["SMask"]).(*pdfStream)
 		if _, ok := smask.dict["Matte"]; ok {
 			t.Fatal("非预乘的 alpha 不该写 Matte")
@@ -447,9 +432,7 @@ func TestDPIPerAxis(t *testing.T) {
 	const w, h = 170, 110
 	file := synthTIFF{w: w, h: h, spp: 1, photometric: 1, compression: 1, planar: 1, rps: 16,
 		xres: 204, yres: 98, pix: make([]byte, w*h)}.encode()
-	src := newMemSource()
-	d := pdfOf(t, Options{}, src, src.add(1, file, nil, "image/tiff"))
-	pg := onePage(t, d)
+	_, pg := tiffPage(t, file)
 	assertBox(t, pg, w*72.0/204, h*72.0/98)
 	img := onlyImage(t, pg) // 无压缩的条带拼成一个图像对象
 	if img.dict["Height"] != float64(h) {
@@ -497,9 +480,7 @@ func TestDecodedFormats(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			src := newMemSource()
-			d := pdfOf(t, Options{}, src, src.addSample(t, 1, c.file))
-			pg := onePage(t, d)
+			d, pg := samplePage(t, Options{}, c.file)
 			assertBox(t, pg, 40*72/c.dpi, 56*72/c.dpi)
 			img := onlyImage(t, pg)
 			assertFills(t, img, pg)

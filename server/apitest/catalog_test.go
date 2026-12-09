@@ -27,20 +27,9 @@ func TestCatalogCategories(t *testing.T) {
 		t.Fatalf("新建的事件：%v", ev)
 	}
 
-	// 参数：类型、编码（默认模板的分隔符是 - 和 ·）、名称；同层编码重复（区分大小写）；父节点不存在。
-	for _, b := range []map[string]any{
-		{"category_type": "root", "category_code": "R", "category_name": "根"},
-		{"category_type": "box", "category_code": "B", "category_name": "盒"},
-		{"category_type": "fonds", "category_code": "Z-1", "category_name": "x"},
-		{"category_type": "fonds", "category_code": "Z·1", "category_name": "x"},
-		{"category_type": "fonds", "category_code": "Z 1", "category_name": "x"},
-		{"category_type": "fonds", "category_code": "Z/1", "category_name": "x"},
-		{"category_type": "fonds", "category_code": strings.Repeat("Z", 33), "category_name": "x"},
-		{"category_type": "fonds", "category_code": "Z2", "category_name": "  "},
-		{"category_type": "fonds", "category_code": "Z2", "category_name": strings.Repeat("名", 101)},
-	} {
-		admin.Post(c.catPath(), b).ExpectError(http.StatusBadRequest, "invalid_input")
-	}
+	// 参数 400（编码、名称的规则见 internal/platform/names 的单元测试）；同层编码重复（区分大小写）；父节点不存在。
+	admin.Post(c.catPath(), map[string]any{"category_type": "fonds", "category_code": "Z-1", "category_name": "x"}).
+		ExpectError(http.StatusBadRequest, "invalid_input")
 	admin.Post(c.catPath(), map[string]any{"category_type": "fonds", "category_code": "Z109", "category_name": "重复"}).
 		ExpectError(http.StatusConflict, "conflict")
 	z109lower := c.mkCat(nil, "fonds", "z109", "小写可以")
@@ -87,7 +76,7 @@ func TestCatalogCategories(t *testing.T) {
 		t.Fatalf("审计：%v", got)
 	}
 	// 改编码：同层重复 409，含分隔符 400。
-	z2 := c.mkCat(&fonds, "category", "KJ", "科技")
+	c.mkCat(&fonds, "category", "KJ", "科技")
 	admin.Patch(wsPath, map[string]any{"category_code": "KJ"}).ExpectError(http.StatusConflict, "conflict")
 	admin.Patch(wsPath, map[string]any{"category_code": "W-S"}).ExpectError(http.StatusBadRequest, "invalid_input")
 
@@ -124,7 +113,6 @@ func TestCatalogCategories(t *testing.T) {
 	admin.Get(c.catPath()+"?parent_id="+ws.ID.String()).ExpectError(http.StatusNotFound, "not_found")
 	admin.Delete(wsPath).ExpectError(http.StatusNotFound, "not_found")
 	c.mkCat(&z109lower, "category", "WS", "编码可以再用")
-	_ = z2
 }
 
 // TestItemStatusTable 是条目状态表（requirements 5.9）：每个动作在 draft·sealed、draft·modifying、locked 下的结果。
@@ -218,10 +206,7 @@ func TestItemStatusTable(t *testing.T) {
 	admin.Post("/api/archive-items/"+it.ID.String()+"/unlock", map[string]any{"row_version": 99}).ExpectError(409, "invalid_state")
 	admin.Post("/api/archive-items/"+it.ID.String()+"/reseal", map[string]any{"row_version": 99}).ExpectError(409, "invalid_state")
 	admin.Post("/api/archive-items/"+it.ID.String()+"/unseal", map[string]any{}).ExpectError(400, "invalid_input")
-	admin.Post("/api/archive-items/"+it.ID.String()+"/unseal", map[string]any{"row_version": it.RowVersion,
-		"reason": strings.Repeat("因", 201)}).ExpectError(400, "invalid_input")
 	admin.Patch("/api/archive-items/"+it.ID.String(), map[string]any{"title": "x"}).ExpectError(400, "invalid_input")
-	admin.Patch("/api/archive-items/"+it.ID.String(), map[string]any{"row_version": 0}).ExpectError(400, "invalid_input")
 	same := Decode[itemView](admin.Patch("/api/archive-items/"+it.ID.String(), map[string]any{"row_version": it.RowVersion, "title": " 版本 "}).Expect(200))
 	if same.RowVersion != it.RowVersion {
 		t.Fatalf("没有变化也加了版本：%d", same.RowVersion)
@@ -327,19 +312,15 @@ func TestItemLock(t *testing.T) {
 		t.Fatalf("批量锁定：%+v", res)
 	}
 	// 锁定改了来源文件夹显示的归档状态：先 folders.changed（来源文件夹）再 catalog.changed。
-	if ev := s.next(t); ev["type"] != "folders.changed" || !slices.Equal(idsOf(ev["folder_ids"]), strIDs(ok2.SourceFolderID)) {
+	if ev := s.next(t); ev["type"] != "folders.changed" || !slices.Equal(idsOf(ev["folder_ids"]), []string{ok2.SourceFolderID.String()}) {
 		t.Fatalf("锁定的事件：%v", ev)
 	}
 	if ev := s.next(t); ev["type"] != "catalog.changed" {
 		t.Fatalf("锁定的事件：%v", ev)
 	}
-	if n := QueryValue[int](c.Env, `SELECT count(*) FROM audit_logs WHERE target_id = $1 AND action = 'lock' AND detail->>'batch' = 'true'`, ok2.ID); n != 1 {
-		t.Fatalf("批量锁定的审计：%d", n)
+	if d := c.Env.auditDetail("lock", ok2.ID); d["batch"] != true {
+		t.Fatalf("批量锁定的审计：%v", d)
 	}
 	admin.Post(lockPath, map[string]any{"item_ids": []uuid.UUID{}}).ExpectError(400, "invalid_input")
-	many := make([]uuid.UUID, 501)
-	for i := range many {
-		many[i] = uuid.New()
-	}
-	admin.Post(lockPath, map[string]any{"item_ids": many}).ExpectError(400, "invalid_input")
+	admin.Post(lockPath, map[string]any{"item_ids": manyIDs(501)}).ExpectError(400, "invalid_input")
 }

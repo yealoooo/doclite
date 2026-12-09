@@ -17,21 +17,21 @@ func TestOverflowResync(t *testing.T) {
 	defer slow.Close()
 	defer other.Close()
 
-	for i := 0; i < SubscriptionBuffer; i++ {
+	for i := 0; i < subscriptionBuffer; i++ {
 		b.Publish(FoldersChanged(p, uuid.New()))
 	}
-	if len(slow.C) != SubscriptionBuffer || slow.resyncCount() != 0 {
+	if len(slow.C) != subscriptionBuffer || slow.resyncCount() != 0 {
 		t.Fatalf("积压 %d，resync %d", len(slow.C), slow.resyncCount())
 	}
 	b.Publish(FoldersChanged(p, uuid.New()))
 	if len(slow.C) != 1 || slow.resyncCount() != 1 {
 		t.Fatalf("溢出后积压 %d，resync %d", len(slow.C), slow.resyncCount())
 	}
-	if ev := <-slow.C; ev.Type != TypeResync || ev.ProjectID != p {
+	if ev := <-slow.C; ev.Type != typeResync || ev.ProjectID != p {
 		t.Fatalf("溢出后第一条：%+v", ev)
 	}
 	b.Publish(FoldersChanged(p, uuid.New()))
-	if ev := <-slow.C; ev.Type != TypeFoldersChanged {
+	if ev := <-slow.C; ev.Type != typeFoldersChanged {
 		t.Fatalf("之后的事件：%+v", ev)
 	}
 	if len(other.C) != 0 {
@@ -65,13 +65,13 @@ func TestEventJSON(t *testing.T) {
 	if got := js(FoldersChanged(p, f, f)); got != `{"type":"folders.changed","project_id":"`+p.String()+`","folder_ids":["`+f.String()+`"]}` {
 		t.Fatalf("folders.changed：%s", got)
 	}
-	if got := js(Resync(p)); got != `{"type":"resync","project_id":"`+p.String()+`"}` {
+	if got := js(resync(p)); got != `{"type":"resync","project_id":"`+p.String()+`"}` {
 		t.Fatalf("resync：%s", got)
 	}
 	if got := js(CatalogChanged(p, []uuid.UUID{f}, nil)); !strings.Contains(got, `"item_ids":[]`) {
 		t.Fatalf("catalog.changed 没有条目：%s", got)
 	}
-	many := make([]uuid.UUID, MaxIDs+1)
+	many := make([]uuid.UUID, maxIDs+1)
 	for i := range many {
 		many[i] = uuid.New()
 	}
@@ -81,7 +81,7 @@ func TestEventJSON(t *testing.T) {
 	if got := js(FilesChanged(p, []uuid.UUID{f}, many)); strings.Contains(got, "file_ids") || !strings.Contains(got, "folder_ids") {
 		t.Fatalf("files.changed 超过 500 个：%s", got)
 	}
-	if got := js(FilesChanged(p, []uuid.UUID{f}, many[:MaxIDs])); strings.Count(got, ",") < MaxIDs {
+	if got := js(FilesChanged(p, []uuid.UUID{f}, many[:maxIDs])); strings.Count(got, ",") < maxIDs {
 		t.Fatalf("files.changed 500 个应全带：%d", len(got))
 	}
 }

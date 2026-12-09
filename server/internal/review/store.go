@@ -47,14 +47,22 @@ type fileState struct {
 	SnapshotType   string
 	BaseSnapshotID *uuid.UUID
 	// Open 是 open 的那一行分配；没有为 nil。
-	Open *openRow
+	Open *assignment
 	// FolderName、FolderPath 由 Service.withPaths 填（日志用）。
 	FolderName string
 	FolderPath string
 }
 
-// openRow 是 open 的分配。
-type openRow struct {
+// originalID 是当前快照的原图（base_snapshot_id；为空时是它自己，同 [file.Snapshot.OriginalID]）。
+func (f *fileState) originalID() uuid.UUID {
+	if f.BaseSnapshotID != nil {
+		return *f.BaseSnapshotID
+	}
+	return f.SnapshotID
+}
+
+// assignment 是一行分配（open 的那一行，或最近一次通过、驳回的那一行）。
+type assignment struct {
 	ID           uuid.UUID
 	ReviewerID   uuid.UUID
 	ReviewerName string
@@ -94,11 +102,23 @@ ORDER BY f.path_code, ff.sort_no, ff.file_id`, ids, projectID)
 			return nil, err
 		}
 		if openID != nil {
-			f.Open = &openRow{ID: *openID, ReviewerID: *reviewer, ReviewerName: *reviewerName, AssignedBy: *assignedBy}
+			f.Open = &assignment{ID: *openID, ReviewerID: *reviewer, ReviewerName: *reviewerName, AssignedBy: *assignedBy}
 		}
 		out = append(out, &f)
 	}
 	return out, rows.Err()
+}
+
+// rereadOne 是只读一个文件的 rereadFiles：不在（不存在、已删除、不在这个项目里）404。
+func rereadOne(ctx context.Context, q db.Querier, projectID, fileID uuid.UUID) (*fileState, error) {
+	list, err := rereadFiles(ctx, q, projectID, []uuid.UUID{fileID})
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return nil, errFileNotFound
+	}
+	return list[0], nil
 }
 
 // reviewerFacts 是一个用户能不能审这个项目的三个条件（requirements 5.8"能分给的人"）。
@@ -221,17 +241,9 @@ u AS (
 SELECT max(reviewed_at) FROM u`, ids, snaps, v.Result, reasons, v.Comment).QueryRow(func(row pgx.Row) error { return row.Scan(at) })
 }
 
-// resultRow 是最近一次通过或驳回的那一行（按 id 倒序）。
-type resultRow struct {
-	ID           uuid.UUID
-	ReviewerID   uuid.UUID
-	ReviewerName string
-	AssignedBy   uuid.UUID
-}
-
 // latestResult 是文件最近一次结果为 result 的分配（done，按 id 倒序）；没有为 nil。
-func latestResult(ctx context.Context, q db.Querier, fileID uuid.UUID, result string) (*resultRow, error) {
-	var r resultRow
+func latestResult(ctx context.Context, q db.Querier, fileID uuid.UUID, result string) (*assignment, error) {
+	var r assignment
 	err := q.QueryRow(ctx, `SELECT r.id, r.reviewer_id, u.display_name, r.assigned_by
 FROM file_reviews r JOIN users u ON u.id = r.reviewer_id
 WHERE r.file_id = $1 AND r.status = 'done' AND r.result = $2
@@ -258,12 +270,6 @@ WHERE r.id = $1`, id).Scan(&fileID, &projectID)
 	return fileID, projectID, err == nil, err
 }
 
-// assignmentRow 读一行分配的审核人和状态（锁住 files 行之后读）。
-func assignmentRow(ctx context.Context, q db.Querier, id uuid.UUID) (reviewerID uuid.UUID, status string, err error) {
-	err = q.QueryRow(ctx, `SELECT reviewer_id, status FROM file_reviews WHERE id = $1`, id).Scan(&reviewerID, &status)
-	return reviewerID, status, err
-}
-
 // scopeFolder 是范围文件夹（未删除、在这个项目里）。
 type scopeFolder struct{ file.LiveFolder }
 
@@ -275,11 +281,14 @@ func (f *scopeFolder) subtreeRange() (lo, hi string) {
 // inSubtree：path 在这棵子树里（含自己）。
 func (f *scopeFolder) inSubtree(path string) bool { return pathcode.InSubtree(path, f.PathCode) }
 
-// getScopeFolder 读范围文件夹：folderID 为 nil 时是项目的根文件夹；不在这个项目里或已删除为 nil。
-func getScopeFolder(ctx context.Context, q db.Querier, projectID uuid.UUID, folderID *uuid.UUID) (*scopeFolder, error) {
+// scope 读范围文件夹：folderID 为 nil 时是项目的根文件夹；不在这个项目里或已删除 404。
+func scope(ctx context.Context, q db.Querier, projectID uuid.UUID, folderID *uuid.UUID) (*scopeFolder, error) {
 	f, err := file.GetLiveFolder(ctx, q, projectID, folderID)
-	if f == nil || err != nil {
+	if err != nil {
 		return nil, err
+	}
+	if f == nil {
+		return nil, errFolderNotFound
 	}
 	return &scopeFolder{*f}, nil
 }

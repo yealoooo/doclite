@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -16,6 +15,7 @@ import (
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/platform/names"
 	"doclite/server/internal/platform/xslices"
 	"doclite/server/internal/project"
 )
@@ -41,10 +41,11 @@ import (
 // 操作锁到文件夹行时（READ COMMITTED，锁后的新语句看得到刚提交的条目）就看到封存、409；先写的提交后，归档读到的
 // 清单里就有它。顺序上文件夹行在 files 行之后，所以归档、重新归档锁了文件夹之后不再锁 files 行（往这个文件夹里放、
 // 拿文件都要先锁文件夹行，锁文件夹已经够了）。解除封存、锁定、解锁、撤销归档只改条目，不锁文件夹：写操作看到的是
-// 提交了的状态，最多晚一步看到"已解除"。
+// 提交了的状态，最多晚一步看到"已解除"。files 行在 folders 行之前：锁了文件夹再锁 files 行会和"先锁 files 行再锁
+// 文件夹"的删除、移动成环。
 
-// MaxUnsealReasonChars 是解除封存原因的最大字符数。
-const MaxUnsealReasonChars = 200
+// maxUnsealReasonChars 是解除封存原因的最大字符数。
+const maxUnsealReasonChars = 200
 
 // SealedDetails 是 409 `folder_archived` 的 details：第一个封存的文件夹和它对应的条目（界面据此给"解除封存去修改"
 // 的引导），folder_ids 是这次碰到的全部封存的文件夹。
@@ -68,11 +69,9 @@ func SealedCheck(ctx context.Context, q db.Querier, what string, folderIDs ...uu
 		return err
 	}
 	first := sealed[0]
-	names, err := CategoryNames(ctx, q, []uuid.UUID{first.CategoryID})
-	if err != nil {
+	if err := fillCategoryNames(ctx, q, []*archivedAs{&first.archivedAs}); err != nil {
 		return err
 	}
-	first.CategoryNames = names[first.CategoryID]
 	d := SealedDetails{FolderID: first.FolderID, FolderName: first.FolderName, archivedAs: first.archivedAs,
 		Locked: first.Status == statusLocked, FolderIDs: make([]uuid.UUID, len(sealed))}
 	for i, s := range sealed {
@@ -98,10 +97,10 @@ func normalizeReason(v *string) (*string, error) {
 	if r == "" {
 		return nil, nil
 	}
-	if utf8.RuneCountInString(r) > MaxUnsealReasonChars {
-		return nil, httpx.Invalid("解除封存的原因最长 %d 个字", MaxUnsealReasonChars)
+	if utf8.RuneCountInString(r) > maxUnsealReasonChars {
+		return nil, httpx.Invalid("解除封存的原因最长 %d 个字", maxUnsealReasonChars)
 	}
-	if strings.IndexFunc(r, func(c rune) bool { return unicode.IsControl(c) && c != '\n' && c != '\r' && c != '\t' }) >= 0 {
+	if names.HasControlChars(r) {
 		return nil, httpx.Invalid("解除封存的原因不能有控制字符")
 	}
 	return &r, nil
@@ -305,19 +304,22 @@ func planReseal(ctx context.Context, q db.Querier, r *itemRow) (*resealPlan, err
 	return out, nil
 }
 
+// problemFolderDeleted 是 [ResealProblem] 的 code：来源文件夹已删除（其余的 code 同归档跳过的原因）。
+const problemFolderDeleted = "folder_deleted"
+
 // resealProblem 是来源文件夹现在不能重新归档的原因（409 invalid_state）：删了、有了子文件夹、空了、页太多；能的为 nil。
 func resealProblem(node *folderNode, fs *folderState) *ResealProblem {
 	switch {
 	case node.Deleted:
-		return &ResealProblem{Code: "folder_deleted", Message: "来源文件夹「" + node.Name + "」已经删除了，不能重新归档；不要这一件就撤销归档"}
+		return &ResealProblem{Code: problemFolderDeleted, Message: "来源文件夹「" + node.Name + "」已经删除了，不能重新归档；不要这一件就撤销归档"}
 	case fs.Subfolders > 0:
 		return &ResealProblem{Code: skipHasSubfolders, Message: fmt.Sprintf(
 			"来源文件夹「%s」里有了 %d 个子文件夹，只能归档没有子文件夹的文件夹；先把子文件夹移走", node.Name, fs.Subfolders)}
 	case fs.Files == 0:
 		return &ResealProblem{Code: skipEmpty, Message: "来源文件夹「" + node.Name + "」里没有文件了，不能重新归档；不要这一件就撤销归档"}
-	case fs.Files > MaxItemPages:
+	case fs.Files > maxItemPages:
 		return &ResealProblem{Code: skipTooManyPages, Message: fmt.Sprintf(
-			"来源文件夹「%s」里有 %d 个文件，一件最多 %d 页", node.Name, fs.Files, MaxItemPages)}
+			"来源文件夹「%s」里有 %d 个文件，一件最多 %d 页", node.Name, fs.Files, maxItemPages)}
 	}
 	return nil
 }
@@ -445,18 +447,13 @@ func (s *Service) Reseal(ctx context.Context, operatorID, projectID, id uuid.UUI
 	return out, nil
 }
 
-// MaxModifyingItems 是"修改中的件"一次最多返回多少件。
-const MaxModifyingItems = 500
+// maxModifyingItems 是"修改中的件"一次最多返回多少件。
+const maxModifyingItems = 500
 
 // ModifyingItem 是项目里一件修改中的条目（归类页顶部"修改中 n 件"的清单）。
 type ModifyingItem struct {
-	ItemID     uuid.UUID `json:"item_id"`
-	ItemNo     int       `json:"item_no"`
-	ArchiveNo  *string   `json:"archive_no"`
-	Title      string    `json:"title"`
-	CategoryID uuid.UUID `json:"category_id"`
-	// CategoryNames 是所在节点的名称链（不含根）。
-	CategoryNames    []string  `json:"category_names"`
+	// archivedAs 的 CategoryNames 是所在节点的名称链（不含根）。
+	archivedAs
 	SourceFolderID   uuid.UUID `json:"source_folder_id"`
 	SourceFolderName string    `json:"source_folder_name"`
 	// SourceFolderPath 从项目根文件夹起用 / 连接。
@@ -479,17 +476,16 @@ type ModifyingList struct {
 func (s *Service) Modifying(ctx context.Context, projectID uuid.UUID) (*ModifyingList, error) {
 	var out *ModifyingList
 	err := db.ReadTx(ctx, s.pool, func(tx pgx.Tx) error {
-		items, total, err := listModifying(ctx, tx, projectID, MaxModifyingItems)
+		items, total, err := listModifying(ctx, tx, projectID, maxModifyingItems)
 		if err != nil {
 			return err
 		}
-		cats := make([]uuid.UUID, len(items))
+		as := make([]*archivedAs, len(items))
 		folders := make([]uuid.UUID, len(items))
-		for i, m := range items {
-			cats[i], folders[i] = m.CategoryID, m.SourceFolderID
+		for i := range items {
+			as[i], folders[i] = &items[i].archivedAs, items[i].SourceFolderID
 		}
-		names, err := CategoryNames(ctx, tx, cats)
-		if err != nil {
+		if err := fillCategoryNames(ctx, tx, as); err != nil {
 			return err
 		}
 		paths, err := file.FolderPaths(ctx, tx, folders)
@@ -497,7 +493,6 @@ func (s *Service) Modifying(ctx context.Context, projectID uuid.UUID) (*Modifyin
 			return err
 		}
 		for i := range items {
-			items[i].CategoryNames = names[items[i].CategoryID]
 			items[i].SourceFolderPath = paths[items[i].SourceFolderID]
 		}
 		out = &ModifyingList{Items: items, Total: total}

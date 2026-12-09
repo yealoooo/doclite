@@ -104,23 +104,44 @@ func reject(c *Client, fileID uuid.UUID, reasons ...string) *Response {
 	return review(c, fileID, map[string]any{"result": "rejected", "reject_reasons": reasons})
 }
 
-// status 是文件现在的审核状态和轮次。
-func (e *reviewEnv) status(fileID uuid.UUID) (string, int) {
-	e.t.Helper()
-	var s string
-	var r int
-	if err := e.Pool.QueryRow(e.t.Context(), `SELECT review_status, review_round FROM folder_files WHERE file_id = $1`, fileID).
-		Scan(&s, &r); err != nil {
-		e.t.Fatal(err)
-	}
-	return s, r
+// fileReviewsView 是 `GET /api/files/{fid}/reviews`：文件现在的审核状态、轮次和全部分配。
+type fileReviewsView struct {
+	ReviewStatus string `json:"review_status"`
+	ReviewRound  int    `json:"review_round"`
+	Reviews      []struct {
+		AssignmentID  uuid.UUID  `json:"assignment_id"`
+		ReviewerID    uuid.UUID  `json:"reviewer_id"`
+		Status        string     `json:"status"`
+		Result        *string    `json:"result"`
+		SnapshotID    *uuid.UUID `json:"snapshot_id"`
+		RejectReasons []string   `json:"reject_reasons"`
+		Comment       *string    `json:"comment"`
+	} `json:"reviews"`
 }
 
-// openReviewer 是文件 open 的那一行的审核人；没有为 uuid.Nil。
-func (e *reviewEnv) openReviewer(fileID uuid.UUID) uuid.UUID {
+// fileReviews 读文件的审核状态和分配（以管理员身份）。
+func (e *reviewEnv) fileReviews(fileID uuid.UUID) fileReviewsView {
 	e.t.Helper()
-	return QueryValue[uuid.UUID](e.Env, `SELECT COALESCE((SELECT reviewer_id FROM file_reviews WHERE file_id = $1 AND status = 'open'),
-  '00000000-0000-0000-0000-000000000000'::uuid)`, fileID)
+	return Decode[fileReviewsView](e.admin.Get("/api/files/" + fileID.String() + "/reviews").Expect(http.StatusOK))
+}
+
+// openReviewers 是 open 的分配的审核人（正常时至多一个）。
+func (v fileReviewsView) openReviewers() []uuid.UUID {
+	var out []uuid.UUID
+	for _, r := range v.Reviews {
+		if r.Status == "open" {
+			out = append(out, r.ReviewerID)
+		}
+	}
+	return out
+}
+
+// openReviewer 是 open 的那一行的审核人；没有为 uuid.Nil。
+func (v fileReviewsView) openReviewer() uuid.UUID {
+	if o := v.openReviewers(); len(o) > 0 {
+		return o[0]
+	}
+	return uuid.Nil
 }
 
 // lastLog 是文件最近一条 action 日志的 detail。

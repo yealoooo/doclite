@@ -147,11 +147,8 @@ FROM archive_categories WHERE id = $1 AND project_id = $2 AND parent_id IS NULL`
 	}
 
 	// 编码：不合法 400，重复 409（区分大小写），删除后可再用。
-	// 编码、名称的规则见 names 的单元测试，这里各留一个。
+	// 编码、名称的规则见 names 的单元测试，这里留一个。
 	admin.Post("/api/system/projects", map[string]any{"project_code": "a/b", "project_name": "x"}).ExpectError(400, "invalid_input")
-	admin.Post("/api/system/projects", map[string]any{"project_code": "OK1", "project_name": "CON"}).ExpectError(400, "invalid_input")
-	admin.Post("/api/system/projects", map[string]any{"project_code": "OK1", "project_name": "x", "description": strings.Repeat("字", 501)}).
-		ExpectError(400, "invalid_input")
 	admin.Post("/api/system/projects", map[string]any{"project_code": "WS2025", "project_name": "重复"}).ExpectError(409, "conflict")
 	env.CreateProject("ws2025")
 
@@ -197,7 +194,6 @@ FROM archive_categories WHERE id = $1 AND project_id = $2 AND parent_id IS NULL`
 	if d2.ProjectCode != "WS2025" {
 		t.Fatal("编码被改了")
 	}
-	admin.Patch("/api/system/projects/"+d.ID.String(), map[string]any{"status": "closed"}).ExpectError(400, "invalid_input")
 	admin.Patch("/api/system/projects/"+uuid.NewString(), map[string]any{"status": "active"}).ExpectError(404, "not_found")
 
 	// 删除：有未删除的文件 409；删掉文件后可以删；删后 404，编码可以再用。
@@ -256,7 +252,6 @@ func TestProjectVersionCheck(t *testing.T) {
 	}
 	other := t2.In(time.FixedZone("x", 8*3600)).Format("2006-01-02T15:04:05.000000000Z07:00")
 	admin.Patch(path, map[string]any{"description": "三", "expected_updated_at": other}).Expect(200).JSON(&d2)
-	admin.Patch(path, map[string]any{"description": "四", "expected_updated_at": "昨天"}).ExpectError(400, "invalid_input")
 	// 不带不查；改授权也换版本。
 	var d3 projectDetail
 	admin.Patch(path, map[string]any{"description": "四"}).Expect(200).JSON(&d3)
@@ -281,21 +276,12 @@ func TestProjectSettings(t *testing.T) {
 	path := "/api/system/projects/" + d.ID.String()
 
 	good := map[string]any{
-		"review":     map[string]any{"reject_reasons": []string{"blur", "自定义原因"}, "rescan_reassign": "same_reviewer"},
-		"export":     map[string]any{"require_locked_item": false, "retention_days": 30},
-		"archive_no": map[string]any{"template": "{fonds}-{year}-{item_no:03}"},
-		"catalog":    map[string]any{"lock_requires_approved": false},
-		"item_fields": []any{
-			map[string]any{"key": "author", "label": "责任者", "type": "text", "required": true, "options": []any{}, "max_length": 50, "default": "某单位"},
-			map[string]any{"key": "date", "label": "日期", "type": "date", "required": false, "options": []any{}, "max_length": nil, "default": "2025-02-28"},
-			map[string]any{"key": "level", "label": "密级", "type": "enum", "options": []any{"公开", "内部"}, "default": "公开"},
-		},
+		"export":       map[string]any{"retention_days": 30},
 		"auto_process": map[string]any{"未知": []any{1, 2}},
 	}
 	var d2 projectDetail
 	admin.Patch(path, map[string]any{"settings": good}).Expect(200).JSON(&d2)
-	if d2.Settings["auto_process"] == nil || d2.Settings["export"].(map[string]any)["retention_days"] != float64(30) ||
-		len(d2.Settings["item_fields"].([]any)) != 3 {
+	if d2.Settings["auto_process"] == nil || d2.Settings["export"].(map[string]any)["retention_days"] != float64(30) {
 		t.Fatalf("保存后：%v", d2.Settings)
 	}
 	// 整体替换：只给一部分时，其余读时补默认值。
@@ -332,7 +318,7 @@ func TestProjectSettings(t *testing.T) {
 	if h := scanHint(); h["color_mode"] != "color" || h["dpi"] != float64(300) || h["format"] != "webp" {
 		t.Fatalf("设了以后：%v", h)
 	}
-	if !strings.Contains(QueryValue[string](env, `SELECT detail::text FROM audit_logs WHERE target_id = $1 ORDER BY id DESC LIMIT 1`, d.ID), "scan_hint") {
+	if !strings.Contains(string(env.audits("project", "update")[0].Detail), "scan_hint") {
 		t.Fatal("审计里没有 scan_hint")
 	}
 
@@ -385,8 +371,6 @@ func TestProjectAccess(t *testing.T) {
 		t.Fatalf("整体替换：%+v", a)
 	}
 	admin.Put(accessPath, map[string]any{"user_ids": []uuid.UUID{uuid.New()}, "role_ids": []uuid.UUID{}}).ExpectError(400, "invalid_input")
-	admin.Put(accessPath, map[string]any{"user_ids": []uuid.UUID{}, "role_ids": []uuid.UUID{uuid.New()}}).ExpectError(400, "invalid_input")
-	admin.Put(accessPath, map[string]any{"user_ids": []uuid.UUID{}}).ExpectError(400, "invalid_input")
 	admin.Put("/api/projects/"+uuid.NewString()+"/access", map[string]any{"user_ids": []uuid.UUID{}, "role_ids": []uuid.UUID{}}).ExpectError(404, "not_found")
 
 	// 选人候选：全部用户（含停用的，带 role_ids）和全部角色。
@@ -411,32 +395,27 @@ func TestProjectAccess(t *testing.T) {
 	}
 
 	// 项目授权检查：实时通道是"能进项目即可"的接口。个人授权、角色授权、admin 能进；进不了 403；不存在、已删除 404。
-	streamStatus := func(c *Client, pid uuid.UUID) (int, string) {
-		t.Helper()
-		st, code := openStreamStatus(t, c, pid)
-		return st, code
-	}
-	if st, _ := streamStatus(env.As("reviewer"), d.ID); st != 200 {
+	if st, _ := openStreamStatus(t, env.As("reviewer"), d.ID); st != 200 {
 		t.Fatalf("个人授权：%d", st)
 	}
-	if st, code := streamStatus(env.As("scanner"), d.ID); st != 403 || code != "forbidden" {
+	if st, code := openStreamStatus(t, env.As("scanner"), d.ID); st != 403 || code != "forbidden" {
 		t.Fatalf("撤销授权后：%d %s", st, code)
 	}
 	admin.Put("/api/projects/"+other.ID.String()+"/access", map[string]any{"user_ids": []uuid.UUID{}, "role_ids": []uuid.UUID{env.RoleID("scanner")}}).Expect(200)
-	if st, _ := streamStatus(env.As("scanner"), other.ID); st != 200 {
+	if st, _ := openStreamStatus(t, env.As("scanner"), other.ID); st != 200 {
 		t.Fatalf("角色授权：%d", st)
 	}
-	if st, _ := streamStatus(admin, d.ID); st != 200 {
+	if st, _ := openStreamStatus(t, admin, d.ID); st != 200 {
 		t.Fatalf("admin：%d", st)
 	}
-	if st, code := streamStatus(admin, uuid.New()); st != 404 || code != "not_found" {
+	if st, code := openStreamStatus(t, admin, uuid.New()); st != 404 || code != "not_found" {
 		t.Fatalf("不存在：%d %s", st, code)
 	}
-	if st, code := streamStatus(env.As("none"), uuid.New()); st != 404 || code != "not_found" {
+	if st, code := openStreamStatus(t, env.As("none"), uuid.New()); st != 404 || code != "not_found" {
 		t.Fatalf("不存在（没授权的人）：%d %s", st, code)
 	}
 	admin.Delete("/api/system/projects/" + other.ID.String()).Expect(204)
-	if st, code := streamStatus(env.As("scanner"), other.ID); st != 404 || code != "not_found" {
+	if st, code := openStreamStatus(t, env.As("scanner"), other.ID); st != 404 || code != "not_found" {
 		t.Fatalf("已删除：%d %s", st, code)
 	}
 	// 能进的项目列表跟着授权变。

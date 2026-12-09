@@ -6,7 +6,7 @@
 // handler 返回 error：
 //   - [*Error] 按它的状态码和错误码输出；
 //   - 客户端已经断开造成的（[clientGone]）不算错误：只写状态码 499，日志不报错；
-//   - 等锁超时（lock_timeout，见 db.LockTimeout）503 `busy`；
+//   - 等锁超时（lock_timeout，见 db 的 lockTimeout）503 `busy`；
 //   - 其他错误一律 500 `internal`，细节只写日志，不返回给调用方。
 package httpx
 
@@ -66,6 +66,9 @@ const (
 	CodeItemLocked     = "item_locked"
 	CodeTreeFull       = "tree_full"
 	CodeTreeCycle      = "tree_cycle"
+	// 单个模块的业务错误码。
+	CodeRootFolderLocked = "root_folder_locked" // 根文件夹不能改名、移动、删除（folder）
+	CodeCategoryNotEmpty = "category_not_empty" // 归类节点的子树里还有条目，不能删除（catalog）
 	// 许可证。登录和请求被拒（403）：没有有效的许可证、已到期、在线会话满了；导入时（400）：文件不对或签名
 	// 验不过、install_id 不符、已经过期。
 	CodeLicenseMissing     = "license_missing"
@@ -79,6 +82,11 @@ const (
 // Invalid 是 400 `invalid_input`。
 func Invalid(format string, args ...any) *Error {
 	return NewError(http.StatusBadRequest, CodeInvalidInput, fmt.Sprintf(format, args...))
+}
+
+// InvalidField 是 400 `invalid_input`，details.field 写是哪个字段。
+func InvalidField(field, format string, args ...any) *Error {
+	return Invalid(format, args...).WithDetails(map[string]any{"field": field})
 }
 
 // NotFound 是 404 `not_found`，what 是东西的中文名称，例如"用户"。
@@ -176,7 +184,7 @@ func WriteError(w http.ResponseWriter, r *http.Request, err error) {
 			return
 		}
 		if db.LockTimedOut(err) {
-			// 等锁超过了 lock_timeout（db.LockTimeout）：别的大操作正拿着锁，稍后再试就好。
+			// 等锁超过了 lock_timeout（db 的 lockTimeout）：别的大操作正拿着锁，稍后再试就好。
 			LoggerFrom(r.Context()).Warn("等锁超时", "method", r.Method, "path", r.URL.Path, "error", err)
 			e = NewError(http.StatusServiceUnavailable, CodeBusy, "有别的操作正在进行（比如删除或移动很大的文件夹），请稍后再试")
 		} else {

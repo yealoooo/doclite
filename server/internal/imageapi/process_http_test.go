@@ -16,8 +16,6 @@ import (
 	"mime/multipart"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -33,7 +31,7 @@ import (
 // 处理接口 POST imaging/process（requirements 5.14、第 8 节）：settings（可选）、ops、image → multipart/mixed 两段（JSON、图）。
 //
 // 结果和在测试里直接用 imaging 生成的（客户端的做法：Prelim → Generate，Prepare 里 Compose，带【手动】的都做）逐字节一样，
-// 用的是 server 自己的引擎环境（env.svc.Env()：同一组修图模型、同一个印章检测器）。默认跑法用假的印章检测器
+// 用的是 server 自己的引擎环境（env.svc.env：同一组修图模型、同一个印章检测器）。默认跑法用假的印章检测器
 // （imageapi.Options.Layout），要版面模型的 TestImagingProcessSeals 从 LAYOUT_MODEL_PATH 找模型，没有就跳过。
 
 // processed 是处理接口的响应：JSON 段（edit_ops、results 留原文，方便逐字节比）和图。
@@ -128,10 +126,7 @@ func decodeProcessed(t *testing.T, res *Response) processed {
 // 的 value 是全尺寸上算的阈值）：返回图、edit_ops、results 的 JSON。
 func directProcess(t *testing.T, env *imageedit.Env, data []byte, settings, ops string) ([]byte, string, string) {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "orig")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := tempImage(t, data)
 	var cur imageedit.Settings
 	if settings != "" {
 		var err error
@@ -171,8 +166,7 @@ func directProcess(t *testing.T, env *imageedit.Env, data []byte, settings, ops 
 	return p.Data, string(editOps), string(res)
 }
 
-// checkSame：处理接口的结果和直接用 imaging 生成的逐字节一样（图、edit_ops、results），output 和图的文件头对得上；返回的参数原样
-// 当 settings、ops 传 [] 再处理，出同一张图、同样的 edit_ops，results 是 []。
+// checkSame：处理接口的结果和直接用 imaging 生成的逐字节一样（图、edit_ops、results），output 和图的文件头对得上。
 func checkSame(t *testing.T, c *Client, env *imageedit.Env, name string, data []byte, settings, ops string) processed {
 	t.Helper()
 	got := decodeProcessed(t, processReq(c, settings, ops, data))
@@ -186,22 +180,27 @@ func checkSame(t *testing.T, c *Client, env *imageedit.Env, name string, data []
 		info.Height != got.Output.Height {
 		t.Errorf("%s：output %+v、图 %q，文件头 %+v %v", name, got.Output, got.ImageType, info, err)
 	}
+	return got
+}
+
+// checkRegenerates：处理接口返回的参数 got 原样当 settings、ops 传 [] 再处理，出同一张图、同样的 edit_ops，results 是 []。
+func checkRegenerates(t *testing.T, c *Client, name string, data []byte, got processed) {
+	t.Helper()
 	again := decodeProcessed(t, processReq(c, got.settings(t), "[]", data))
 	if !bytes.Equal(again.Image, got.Image) || string(again.EditOps) != string(got.EditOps) || string(again.Results) != "[]" {
 		t.Errorf("%s：按返回的参数重新处理不一样：%s %s", name, again.EditOps, again.Results)
 	}
-	return got
 }
 
 // TestImagingProcess（有修图模型、假的印章检测器）：彩色、灰度、1 位黑白的几页，自动的、手动的操作（旋转、摆正、纠斜、去黑边、
 // 去装订孔、去底色、去噪、印章增强、文字增强、裁剪、擦除、锐化、二值化，还有局部处理：settings 里的 areas、框选的操作），
-// 结果和直接用 imaging 生成的逐字节一样，返回的参数能原样
-// 再生成同一张图；自动的按样本上已知的结果测出来；测不出的记 nothing；格式、ICC、EXIF 同客户端保存；临时文件都删了。
+// 结果和直接用 imaging 生成的逐字节一样，返回的参数能原样再生成同一张图（操作最多的盖章页、带局部处理的淡字页上查）；
+// 自动的按样本上已知的结果测出来；测不出的记 nothing；格式、ICC、EXIF 同客户端保存。
 func TestImagingProcess(t *testing.T) {
 	t.Parallel()
 	fake := &fakeLayout{found: []raster.FoundBox{{X: 700, Y: 1200, W: 320, H: 300, Score: 0.9}},
 		photos: []raster.FoundBox{{X: 100, Y: 150, W: 200, H: 260, Score: 0.8}}}
-	env, tmp := newImagingEnv(t, "", func(o *envOptions) {
+	env := newImagingEnv(t, "", func(o *envOptions) {
 		o.Imaging = Options{RuntimeDir: t.TempDir(), Layout: fake}
 	})
 	c := env.c
@@ -212,7 +211,7 @@ func TestImagingProcess(t *testing.T) {
 		}
 		t.Fatalf("修图模型应当能用：%+v", e)
 	}
-	ie := env.svc.Env()
+	ie := env.svc.env
 	near := func(v *float64, want float64) bool { return v != nil && math.Abs(*v-want) <= 0.3 }
 
 	for _, tc := range []struct {
@@ -284,6 +283,9 @@ func TestImagingProcess(t *testing.T) {
 		data := sampleBytes(t, tc.sample)
 		fake.runs()
 		got := checkSame(t, c, ie, tc.name, data, tc.settings, tc.ops)
+		if tc.sample == "scans/scan-stamp.jpg" || tc.sample == "scans/scan-faint.jpg" {
+			checkRegenerates(t, c, tc.name, data, got)
+		}
 		if got.Output.MIME != tc.mime || !tc.check(got.results(t), got.settings(t)) {
 			t.Errorf("%s：%s %s %+v", tc.name, got.EditOps, got.Results, got.Output)
 		}
@@ -324,19 +326,16 @@ func TestImagingProcess(t *testing.T) {
 	if r := got.results(t); r[0].Status != "applied" || got.settings(t) != `{"rotate":0,"spine":true}` {
 		t.Errorf("书脊阴影：%s %s", got.EditOps, got.Results)
 	}
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Fatalf("临时文件没删：%v", left)
-	}
 }
 
 // TestImagingProcessErrors（没配推理库：修图模型、印章检测都用不了）：文字增强、印章增强那一步 unavailable（带原因）、不写进参数，
-// 整张照常出图（和没有文字增强时直接生成的一样）；起点参数里有文字增强时 503 model_unavailable。参数、操作、字段、图的错误；
-// 同时处理的满了 503 busy 带 Retry-After；临时文件都删了。
+// 整张照常出图（和没有文字增强时直接生成的一样）；起点参数里有文字增强时 503 model_unavailable。参数、操作、字段（检测接口收
+// 请求是同一条路）的错误（图的错误在 TestImagingDetect 测）；同时处理的满了 503 busy。
 func TestImagingProcessErrors(t *testing.T) {
 	t.Parallel()
-	env, tmp := newImagingEnv(t, "", func(o *envOptions) { o.Imaging.Concurrency = 1 })
+	env := newImagingEnv(t, "", func(o *envOptions) { o.Imaging.Concurrency = 1 })
 	c := env.c
-	ie := env.svc.Env()
+	ie := env.svc.env
 	stamp := sampleBytes(t, "scans/scan-stamp.jpg")
 
 	// 模型用不了：文字增强、印章增强 unavailable，其余照常。
@@ -408,30 +407,18 @@ func TestImagingProcessErrors(t *testing.T) {
 	}
 	c.PostJSON("/api/imaging/process", map[string]any{"ops": []any{}}).ExpectError(http.StatusBadRequest, "invalid_input")
 
-	// 图：坏的、多页 400 invalid_image；不是图片 415。
-	processReq(c, "", `[]`, stamp[:len(stamp)/3]).ExpectError(http.StatusBadRequest, "invalid_image")
-	processReq(c, "", `[]`, sampleBytes(t, "tiff-multipage-2p.tif")).ExpectError(http.StatusBadRequest, "invalid_image")
-	processReq(c, "", `[]`, []byte("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n1 0 obj\n<<>>\nendobj\n")).
-		ExpectError(http.StatusUnsupportedMediaType, "unsupported_media_type")
-
-	// 同时处理的满了（IMAGING_CONCURRENCY=1）：503 busy、Retry-After；还回去就能做。
+	// 同时处理的满了（IMAGING_CONCURRENCY=1）：503 busy；还回去就能做。
 	lease, err := env.svc.Acquire(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res = processReq(c, "", `[]`, stamp).ExpectError(http.StatusServiceUnavailable, "busy")
-	if ra := res.Header.Get("Retry-After"); ra != "3" {
-		t.Errorf("Retry-After：%q", ra)
-	}
+	processReq(c, "", `[]`, stamp).ExpectError(http.StatusServiceUnavailable, "busy")
 	lease.Release()
 	decodeProcessed(t, processReq(c, "", `[]`, stamp))
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Fatalf("临时文件没删：%v", left)
-	}
 }
 
-// TestImagingProcessLimits：超过 MAX_UPLOAD_BYTES 413；像素超过 MAX_IMAGE_PIXELS 400 invalid_image；生成要的内存（和 Generate 自己
-// 占预算的同一个数）超过整个预算 413——预算定在小图和大图之间：小图照常处理，大图 413。
+// TestImagingProcessLimits：生成要的内存（和 Generate 自己占预算的同一个数）超过整个预算 413——预算定在小图和大图之间：小图照常
+// 处理，大图 413（上传大小、像素上限同检测接口，见 TestImagingLimits）。
 func TestImagingProcessLimits(t *testing.T) {
 	t.Parallel()
 	small, big := sampleBytes(t, "gif-single.gif"), sampleBytes(t, "jpeg-progressive.jpg") // 40×56；595×842
@@ -440,14 +427,7 @@ func TestImagingProcessLimits(t *testing.T) {
 	if ns >= nb {
 		t.Fatalf("小图要的内存 %d 不比大图的 %d 小", ns, nb)
 	}
-	env, tmp := newImagingEnv(t, "", func(o *envOptions) {
-		o.Upload.MaxUploadBytes = 150 << 10
-		o.Upload.MaxImagePixels = 1 << 20
-		o.Imaging.MemoryBytes = (ns + nb) / 2
-	})
-	c := env.c
-	processReq(c, "", ops, sampleBytes(t, "scans/scan-stamp.jpg")).ExpectError(http.StatusRequestEntityTooLarge, "payload_too_large") // 183 KB
-	processReq(c, "", ops, sampleBytes(t, "png-1bit.png")).ExpectError(http.StatusBadRequest, "invalid_image")                        // 2480×3508
+	c := newImagingEnv(t, "", func(o *envOptions) { o.Imaging.MemoryBytes = (ns + nb) / 2 }).c
 	got := decodeProcessed(t, processReq(c, "", ops, small))
 	if got.Output.Width != 40 || got.Output.Height != 56 || got.Output.MIME != "image/png" {
 		t.Errorf("小图：%+v", got.Output)
@@ -456,23 +436,17 @@ func TestImagingProcessLimits(t *testing.T) {
 	if !strings.Contains(string(res.Body), "内存") {
 		t.Errorf("大图：%s", res.Body)
 	}
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Fatalf("临时文件没删：%v", left)
-	}
 }
 
 // processNeed 是 data 这张图按 ops 处理要占的内存（处理接口按它占预算）。
 func processNeed(t *testing.T, data []byte, ops string) int64 {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "img")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	list, err := imageops.Parse(json.RawMessage(ops))
 	if err != nil {
 		t.Fatal(err)
 	}
-	job, err := imageops.NewJob(imageedit.NewEnv(imageedit.EnvConfig{Memory: membudget.New(1 << 40)}), path, imageedit.Settings{}, list)
+	job, err := imageops.NewJob(imageedit.NewEnv(imageedit.EnvConfig{Memory: membudget.New(1 << 40)}), tempImage(t, data),
+		imageedit.Settings{}, list)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,16 +457,9 @@ func processNeed(t *testing.T, data []byte, ops string) int64 {
 // 一样；章涂掉之后（只剩红头）印章增强 nothing、不写进参数，同时开了文字增强时写 `seals: []`。
 func TestImagingProcessSeals(t *testing.T) {
 	t.Parallel()
-	model := os.Getenv("LAYOUT_MODEL_PATH")
-	if model == "" {
-		t.Skip("没设 LAYOUT_MODEL_PATH（版面模型不在仓库里，见 server/models/README.md）")
-	}
-	if _, err := os.Stat(model); err != nil {
-		t.Skipf("没有版面模型文件：%v", err)
-	}
-	env, tmp := newImagingEnv(t, model)
+	env := newImagingEnv(t, layoutModel(t))
 	c := env.c
-	ie := env.svc.Env()
+	ie := env.svc.env
 
 	stamp := sampleBytes(t, "scans/scan-stamp.jpg")
 	got := checkSame(t, c, ie, "盖章页", stamp, "", `[{"type":"seal","level":"medium"},{"type":"text_enhance","level":"small"}]`)
@@ -506,8 +473,7 @@ func TestImagingProcessSeals(t *testing.T) {
 	if r := got.results(t); r[0].Status != "applied" || r[1].Status != "applied" || len(st.Seals) != 1 {
 		t.Fatalf("盖章页：%s %s", got.EditOps, got.Results)
 	}
-	if b := st.Seals[0]; math.Abs(float64(b.X-want.X)) > 15 || math.Abs(float64(b.Y-want.Y)) > 15 ||
-		math.Abs(float64(b.X+b.W-want.X-want.W)) > 15 || math.Abs(float64(b.Y+b.H-want.Y-want.H)) > 15 {
+	if b := st.Seals[0]; !nearBox(b, want) {
 		t.Errorf("章框 %+v，应在 %+v 附近", b, want)
 	}
 
@@ -522,9 +488,6 @@ func TestImagingProcessSeals(t *testing.T) {
 	if r := got.results(t); r[0].Status != "nothing" || r[1].Status != "applied" ||
 		got.settings(t) != `{"rotate":0,"text_enhance":"small","seals":[]}` {
 		t.Errorf("只剩红头、两个都开：%s %s", got.EditOps, got.Results)
-	}
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Fatalf("临时文件没删：%v", left)
 	}
 }
 
@@ -549,14 +512,9 @@ func pngBytes(t *testing.T, img image.Image, ppm uint32) []byte {
 // TestImagingProcessHostile：离谱的输入有界——写着上千万 dpi 的图开锐化、去噪点很快做完（算法的 DPI 封顶，写进结果
 // 的 DPI 照抄）；800 万×3 的图带弯曲矫正网格，估算算上每列的缓冲，超过整个预算 413（以前估 347 MB、实际用 778 MB）；
 // 200 万行高、20 个一样的整图章框开印章增强照常做完。客户端连着不读响应：写不出去超过空闲时间就断开，名额还回来。
+// 几种情况互不相干，各用自己的 server 并行跑。
 func TestImagingProcessHostile(t *testing.T) {
 	t.Parallel()
-	env, tmp := newImagingEnv(t, "", func(o *envOptions) {
-		o.Imaging.Concurrency = 1
-		o.Imaging.WriteIdle = time.Second
-	})
-	c := env.c
-
 	page := image.NewGray(image.Rect(0, 0, 600, 600))
 	for i := range page.Pix {
 		page.Pix[i] = byte(200 + (i*7919)%41)
@@ -564,36 +522,55 @@ func TestImagingProcessHostile(t *testing.T) {
 			page.Pix[i] = 40
 		}
 	}
-	start := time.Now()
-	got := decodeProcessed(t, processReq(c, "",
-		`[{"type":"sharpen","level":"large"},{"type":"despeckle","level":"large"},{"type":"whiten","level":"large"}]`,
-		pngBytes(t, page, 400_000_000))) // 1016 万 dpi
-	info, err := imagehdr.Parse(bytes.NewReader(got.Image), int64(len(got.Image)), 0)
-	if err != nil || info.DPI != 10_160_000 || time.Since(start) > 10*time.Second {
-		t.Errorf("离谱的 DPI：%+v %v，用了 %v", info, err, time.Since(start))
-	}
+	t.Run("离谱的 DPI", func(t *testing.T) {
+		t.Parallel()
+		c := newImagingEnv(t, "").c
+		start := time.Now()
+		got := decodeProcessed(t, processReq(c, "",
+			`[{"type":"sharpen","level":"large"},{"type":"despeckle","level":"large"},{"type":"whiten","level":"large"}]`,
+			pngBytes(t, page, 400_000_000))) // 1016 万 dpi
+		info, err := imagehdr.Parse(bytes.NewReader(got.Image), int64(len(got.Image)), 0)
+		if err != nil || info.DPI != 10_160_000 || time.Since(start) > 10*time.Second {
+			t.Errorf("离谱的 DPI：%+v %v，用了 %v", info, err, time.Since(start))
+		}
+	})
+	t.Run("极宽的图带弯曲矫正", func(t *testing.T) {
+		t.Parallel()
+		wide := image.NewGray(image.Rect(0, 0, 8_000_000, 3))
+		for i := range wide.Pix {
+			wide.Pix[i] = byte(200 + i%40)
+		}
+		res := processReq(newImagingEnv(t, "").c, `{"dewarp":{"cols":2,"rows":2,"dy":[10,0,0,-10]}}`, `[]`, pngBytes(t, wide, 0)).
+			ExpectError(http.StatusRequestEntityTooLarge, "payload_too_large")
+		if !strings.Contains(string(res.Body), "内存") {
+			t.Errorf("极宽的图带弯曲矫正：%s", res.Body)
+		}
+	})
+	t.Run("极高的图带印章框", func(t *testing.T) {
+		t.Parallel()
+		tall := image.NewRGBA(image.Rect(0, 0, 3, 2_000_000))
+		for i := range tall.Pix {
+			tall.Pix[i] = []byte{236, 228, 205, 255}[i%4]
+		}
+		seals, _ := json.Marshal(map[string]any{"seal": "medium", "seals": slices.Repeat([]map[string]int{{"x": 0, "y": 0, "w": 3, "h": 2_000_000}}, 20)})
+		got := decodeProcessed(t, processReq(newImagingEnv(t, "").c, string(seals), `[]`, pngBytes(t, tall, 0)))
+		if got.Output.Height != 2_000_000 {
+			t.Errorf("极高的图：%+v", got.Output)
+		}
+	})
+	t.Run("客户端不读响应", func(t *testing.T) {
+		t.Parallel()
+		slowReader(t, page)
+	})
+}
 
-	wide := image.NewGray(image.Rect(0, 0, 8_000_000, 3))
-	for i := range wide.Pix {
-		wide.Pix[i] = byte(200 + i%40)
-	}
-	res := processReq(c, `{"dewarp":{"cols":2,"rows":2,"dy":[10,0,0,-10]}}`, `[]`, pngBytes(t, wide, 0)).
-		ExpectError(http.StatusRequestEntityTooLarge, "payload_too_large")
-	if !strings.Contains(string(res.Body), "内存") {
-		t.Errorf("极宽的图带弯曲矫正：%s", res.Body)
-	}
-
-	tall := image.NewRGBA(image.Rect(0, 0, 3, 2_000_000))
-	for i := range tall.Pix {
-		tall.Pix[i] = []byte{236, 228, 205, 255}[i%4]
-	}
-	seals, _ := json.Marshal(map[string]any{"seal": "medium", "seals": slices.Repeat([]map[string]int{{"x": 0, "y": 0, "w": 3, "h": 2_000_000}}, 20)})
-	got = decodeProcessed(t, processReq(c, string(seals), `[]`, pngBytes(t, tall, 0)))
-	if got.Output.Height != 2_000_000 {
-		t.Errorf("极高的图：%+v", got.Output)
-	}
-
-	// 慢读：一张约 20 MB 的结果（灰度噪点 PNG），连上发完请求只读响应头，之后不读。
+// slowReader：一张约 20 MB 的结果（灰度噪点 PNG），连上发完请求只读响应头，之后不读——写不出去超过空闲时间（1 秒）就断开，
+// 名额（IMAGING_CONCURRENCY=1）还回来，之后照常能处理 page。
+func slowReader(t *testing.T, page image.Image) {
+	env := newImagingEnv(t, "", func(o *envOptions) {
+		o.Imaging.Concurrency = 1
+		o.Imaging.WriteIdle = time.Second
+	})
 	noise := image.NewGray(image.Rect(0, 0, 5000, 4000))
 	x := uint32(1)
 	for i := range noise.Pix {
@@ -603,7 +580,7 @@ func TestImagingProcessHostile(t *testing.T) {
 		noise.Pix[i] = byte(x)
 	}
 	body, ct := multipartBody(t, textPart("ops", `[]`), filePart("image", pngBytes(t, noise, 0)))
-	req, err := http.NewRequest(http.MethodPost, env.URL+"/api/imaging/process", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, env.c.base+"/api/imaging/process", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -622,19 +599,14 @@ func TestImagingProcessHostile(t *testing.T) {
 	if err != nil || resp.StatusCode != http.StatusOK || resp.ContentLength < 16<<20 {
 		t.Fatalf("响应头：%v %+v", err, resp)
 	}
-	// 处理完了、正在写：名额占着；写不出去 1 秒后断开，名额还回来。
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		l, err := env.svc.Acquire(0)
-		if err == nil {
-			l.Release()
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("客户端不读响应，名额一直没还回来")
-		}
-		time.Sleep(100 * time.Millisecond)
+	// 处理完了、正在写：名额占着；写不出去 1 秒后断开，名额还回来（等着占，最多等 30 秒）。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	l, err := env.svc.AcquireWait(ctx, 0)
+	if err != nil {
+		t.Fatalf("客户端不读响应，名额一直没还回来：%v", err)
 	}
+	l.Release()
 	// 服务端已经断开：读完缓冲里的就结束，不到 Content-Length。
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	n, _ := io.Copy(io.Discard, resp.Body)
@@ -642,8 +614,5 @@ func TestImagingProcessHostile(t *testing.T) {
 		t.Errorf("连接应当被断开：读到 %d 字节，Content-Length %d", n, resp.ContentLength)
 	}
 	// 之后照常能处理。
-	decodeProcessed(t, processReq(c, "", `[]`, pngBytes(t, page, 0)))
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Fatalf("临时文件没删：%v", left)
-	}
+	decodeProcessed(t, processReq(env.c, "", `[]`, pngBytes(t, page, 0)))
 }

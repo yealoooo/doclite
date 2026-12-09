@@ -57,7 +57,7 @@ func TestUpload(t *testing.T) {
 	f1 := mkdir(admin, p.RootFolderID, "盒 1")
 	f2 := mkdir(admin, p.RootFolderID, "盒 2")
 	stream := openStream(t, admin, p.ID)
-	prefix := QueryValue[string](env, `SELECT path_prefix FROM storage_profiles WHERE is_default`)
+	prefix := env.s3Prefix
 
 	jpg := unique(sampleBytes(t, "jpeg-rgb.jpg"), "u1")
 	cover := coverFor(t, 2480, 3508)
@@ -90,17 +90,12 @@ FROM file_snapshots s JOIN folder_files ff ON ff.file_id = s.file_id WHERE s.id 
 		br.Items[0].ProjectID != p.ID || br.Items[0].CoverURL == nil || br.Items[0].OriginalURL == nil || br.Items[0].URLExpiresAt == nil {
 		t.Fatalf("batch：%+v", br)
 	}
-	res, err := testHTTP.Get(*br.Items[0].OriginalURL)
-	if err != nil {
-		t.Fatal(err)
+	st, hdr, body := fetch(t, *br.Items[0].OriginalURL)
+	if st != 200 || !bytes.Equal(body, jpg) || !strings.HasPrefix(hdr.Get("Cache-Control"), "private, max-age=") ||
+		hdr.Get("X-Amz-Meta-Original-Name") != url.PathEscape("IMG_0001.jpg") || hdr.Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("原图：%d %v", st, hdr)
 	}
-	body, _ := io.ReadAll(res.Body)
-	res.Body.Close()
-	if res.StatusCode != 200 || !bytes.Equal(body, jpg) || !strings.HasPrefix(res.Header.Get("Cache-Control"), "private, max-age=") ||
-		res.Header.Get("X-Amz-Meta-Original-Name") != url.PathEscape("IMG_0001.jpg") || res.Header.Get("Content-Type") != "image/jpeg" {
-		t.Fatalf("原图：%d %v", res.StatusCode, res.Header)
-	}
-	if code, data := httpGet(t, *br.Items[0].CoverURL); code != 200 || !bytes.Equal(data, cover) {
+	if code, _, data := fetch(t, *br.Items[0].CoverURL); code != 200 || !bytes.Equal(data, cover) {
 		t.Fatalf("封面：%d", code)
 	}
 
@@ -190,11 +185,7 @@ FROM file_snapshots s JOIN folder_files ff ON ff.file_id = s.file_id WHERE s.id 
 	scanner.Get("/api/files/"+op.FileID.String()+"/snapshots").ExpectError(404, "not_found")
 	scanner.Get("/api/files/"+pngUp.FileID.String()+"/snapshots").ExpectError(404, "not_found")
 	scanner.Post("/api/files/batch", map[string]any{"file_ids": []uuid.UUID{}}).Expect(200)
-	many := make([]uuid.UUID, 501)
-	for i := range many {
-		many[i] = uuid.New()
-	}
-	scanner.Post("/api/files/batch", map[string]any{"file_ids": many}).ExpectError(400, "invalid_input")
+	scanner.Post("/api/files/batch", map[string]any{"file_ids": manyIDs(501)}).ExpectError(400, "invalid_input")
 
 	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
 		t.Fatalf("临时文件没删：%v", left)
@@ -216,33 +207,14 @@ func TestUploadErrors(t *testing.T) {
 	big := append(append([]byte{}, jpg[:4]...), make([]byte, (1<<20)+1)...)
 	admin.Upload(f.ID, "big.jpg", big, nil).ExpectError(413, "payload_too_large")
 	admin.Upload(f.ID, "a.heic", append([]byte("\x00\x00\x00\x18ftypheic"), make([]byte, 100)...), nil).ExpectError(415, "unsupported_media_type")
-	admin.Upload(f.ID, "a.jpg", jpg[:20], nil).ExpectError(400, "invalid_image")
 	admin.Upload(f.ID, "a.tif", sampleBytes(t, "tiff-multipage-2p.tif"), nil).ExpectError(400, "invalid_image")
 	admin.UploadParts(f.ID, name, textPart("content_sha256", strings.Repeat("0", 64)), filePart("file", jpg)).
 		ExpectError(400, "checksum_mismatch")
 
-	// 封面：不是 JPEG、横竖不一致、长边超过 400、长宽比不对、超过 256 KiB。
-	var pngCover bytes.Buffer
-	_ = png.Encode(&pngCover, image.NewGray(image.Rect(0, 0, 283, 400)))
-	for _, c := range [][]byte{pngCover.Bytes(), coverJPEG(t, 400, 283), coverJPEG(t, 354, 500), coverJPEG(t, 250, 400),
-		append(coverJPEG(t, 283, 400), make([]byte, 256<<10)...)} {
-		admin.Upload(f.ID, "a.jpg", jpg, c).ExpectError(400, "invalid_cover")
-	}
-
-	// 字段：顺序、缺、重复、多余、不认识；名字不合法；不是 multipart。
-	for _, parts := range [][]part{
-		{filePart("file", jpg), name},
-		{name},
-		{name, name, filePart("file", jpg)},
-		{name, filePart("file", jpg), textPart("extra", "x")},
-		{name, textPart("folder", "x"), filePart("file", jpg)},
-		{name, filePart("cover", cover), textPart("content_sha256", shaHex(jpg)), filePart("file", jpg)},
-		{textPart("file_name", "CON.jpg"), filePart("file", jpg)},
-		{textPart("file_name", strings.Repeat("长", 2000)), filePart("file", jpg)},
-		{name, textPart("content_sha256", strings.ToUpper(shaHex(jpg))), filePart("file", jpg)},
-	} {
-		admin.UploadParts(f.ID, parts...).ExpectError(400, "invalid_input")
-	}
+	// 封面不合格、字段顺序不对、content_sha256 大写、不是 multipart（各条规则见 internal/file 的单元测试）。
+	admin.Upload(f.ID, "a.jpg", jpg, coverJPEG(t, 400, 283)).ExpectError(400, "invalid_cover")
+	admin.UploadParts(f.ID, filePart("file", jpg), name).ExpectError(400, "invalid_input")
+	admin.UploadParts(f.ID, name, textPart("content_sha256", strings.ToUpper(shaHex(jpg))), filePart("file", jpg)).ExpectError(400, "invalid_input")
 	admin.Post("/api/folders/"+f.ID.String()+"/files", map[string]any{"file_name": "a.jpg"}).ExpectError(400, "invalid_input")
 
 	// 原图有 2.5 MiB 还没发完就出错：名字不合法（处理函数里）、文件夹已删除（项目授权的反查里）、没登录（鉴权里），
@@ -257,7 +229,7 @@ func TestUploadErrors(t *testing.T) {
 	if n := QueryValue[int](env, `SELECT count(*) FROM files`); n != 0 {
 		t.Fatalf("失败的上传写了 %d 个文件", n)
 	}
-	if keys := s3Keys(t, env); len(keys) != 0 {
+	if keys := listAll(t, S3Client(t), env.s3Prefix); len(keys) != 0 {
 		t.Fatalf("失败的上传留下了对象：%v", keys)
 	}
 	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
@@ -368,15 +340,10 @@ func TestUploadSameContentConcurrently(t *testing.T) {
 		if created != 1 {
 			t.Fatalf("第 %d 轮：%d 个入库，应只有 1 个：%+v", round, created, results)
 		}
-		if got := QueryValue[int](env, `SELECT count(*) FROM file_snapshots WHERE content_sha256 = $1`, sha256Of(data)); got != 1 {
+		if got := QueryValue[int](env, `SELECT count(*) FROM file_snapshots WHERE encode(content_sha256, 'hex') = $1`, shaHex(data)); got != 1 {
 			t.Fatalf("第 %d 轮：库里有 %d 个相同内容的快照", round, got)
 		}
 	}
-}
-
-func sha256Of(b []byte) []byte {
-	s := sha256.Sum256(b)
-	return s[:]
 }
 
 // TestUploadIdleTimeout：请求体超过空闲时间收不到数据时 400 invalid_input，临时文件删掉。

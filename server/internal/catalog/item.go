@@ -20,7 +20,7 @@ import (
 )
 
 // 档案条目（requirements 5.9"条目"，只做"件"）：
-//   - 条目只能由整个文件夹归档产生（archive.go）；不能新建空条目、不能单独挂页（2026-10-19）；
+//   - 条目只能由整个文件夹归档产生（archive.go）；不能新建空条目、不能单独挂页（用户 2026-10-19）；
 //   - PATCH：改题名、著录（按 key 合并）、移到别的节点（件号取目标的 max+1，同时带 item_no 就用它）、改件号
 //     （1–999999999，节点里已占，含已删除的，409 `conflict`）；移动、改件号时用当前模板重算档号，只有显式改件号时
 //     撞号 409；没有实际变化不写库；封存、修改中都可以改，著录只查格式（必填在锁定时查）；
@@ -32,11 +32,11 @@ import (
 //     的 key、category_id、category_path、item_no、archive_no），撞号时 after 带 archive_no_conflict。
 
 const (
-	// MaxItemNo 是件号的上限。
-	MaxItemNo = 999_999_999
-	// DefaultItemLimit、MaxItemLimit 是条目列表每页的个数。
-	DefaultItemLimit = 500
-	MaxItemLimit     = 2000
+	// maxItemNo 是件号的上限。
+	maxItemNo = 999_999_999
+	// defaultItemLimit、maxItemLimit 是条目列表每页的个数。
+	defaultItemLimit = 500
+	maxItemLimit     = 2000
 )
 
 // Item 是条目详情（新建、修改、状态动作也返回它）。
@@ -161,18 +161,26 @@ func (s *Service) ListItems(ctx context.Context, projectID, categoryID uuid.UUID
 	return out, err
 }
 
-// assignArchiveNo 在共享归类树锁下给条目生成档号：拿这个档号的咨询锁后查占用，被别的条目（except 以外）占着就
-// 留空，返回撞了谁（审计用）。缺级时为空、conflict 也为空。st.tmpl 不能为 nil。
-func assignArchiveNo(ctx context.Context, tx pgx.Tx, st *settings, projectID, except uuid.UUID, ch chain, itemNo int) (*string, map[string]any, error) {
-	no, _ := render(st.tmpl, ch, itemNo)
+// reserveArchiveNo 在共享归类树锁下按模板生成条目的档号，拿这个档号的咨询锁后查占用：h 是占着它的（except 以外的）
+// 未删除条目，没有为 nil。缺级时 no 为空串（不拿锁、不查）。st.tmpl 不能为 nil。
+func reserveArchiveNo(ctx context.Context, tx pgx.Tx, st *settings, projectID, except uuid.UUID, ch chain, itemNo int) (no string,
+	h *holder, err error) {
+	no, _ = render(st.tmpl, ch, itemNo)
 	if no == "" {
-		return nil, nil, nil
+		return "", nil, nil
 	}
 	if err := lockArchiveNo(ctx, tx, projectID, no); err != nil {
-		return nil, nil, err
+		return "", nil, err
 	}
-	h, err := archiveNoHolder(ctx, tx, projectID, no, except)
-	if err != nil {
+	h, err = archiveNoHolder(ctx, tx, projectID, no, except)
+	return no, h, err
+}
+
+// assignArchiveNo 给条目生成档号（[reserveArchiveNo]），被别的条目占着就留空，返回撞了谁（审计用）。缺级时为空、
+// conflict 也为空。
+func assignArchiveNo(ctx context.Context, tx pgx.Tx, st *settings, projectID, except uuid.UUID, ch chain, itemNo int) (*string, map[string]any, error) {
+	no, h, err := reserveArchiveNo(ctx, tx, st, projectID, except, ch, itemNo)
+	if err != nil || no == "" {
 		return nil, nil, err
 	}
 	if h != nil {
@@ -181,19 +189,24 @@ func assignArchiveNo(ctx context.Context, tx pgx.Tx, st *settings, projectID, ex
 	return &no, nil, nil
 }
 
-// ItemPatch 是修改条目的输入；nil 表示不改。
+// ItemPatch 是修改条目的输入（`PATCH /api/archive-items/{id}` 的请求体）；nil 表示不改。RowVersion 必填。
 type ItemPatch struct {
-	RowVersion int
-	Title      *string
-	// Fields 按 key 合并（nil 或空串清空）；nil map 表示不改著录项。
-	Fields     map[string]any
-	CategoryID *uuid.UUID
-	ItemNo     *int
+	RowVersion *int    `json:"row_version"`
+	Title      *string `json:"title"`
+	// ExtraFields 按 key 合并（nil 或空串清空）；nil map 表示不改著录项。
+	ExtraFields map[string]any `json:"extra_fields"`
+	CategoryID  *uuid.UUID     `json:"category_id"`
+	ItemNo      *int           `json:"item_no"`
 }
+
+var (
+	errMissingRowVersion = httpx.Invalid("缺少 row_version（用读到的条目里的 row_version）")
+	errBadRowVersion     = httpx.Invalid("row_version 要是正整数（用读到的条目里的 row_version）")
+)
 
 func checkRowVersion(v int) error {
 	if v <= 0 {
-		return httpx.Invalid("row_version 要是正整数（用读到的条目里的 row_version）")
+		return errBadRowVersion
 	}
 	return nil
 }
@@ -270,11 +283,14 @@ func (s *Service) UpdateItem(ctx context.Context, operatorID, id uuid.UUID, in I
 
 // checkItemPatch 校验修改条目的参数（400）。
 func checkItemPatch(in ItemPatch) error {
-	if err := checkRowVersion(in.RowVersion); err != nil {
+	if in.RowVersion == nil {
+		return errMissingRowVersion
+	}
+	if err := checkRowVersion(*in.RowVersion); err != nil {
 		return err
 	}
-	if in.ItemNo != nil && (*in.ItemNo < 1 || *in.ItemNo > MaxItemNo) {
-		return httpx.Invalid("件号要是 1–%d 的整数", MaxItemNo)
+	if in.ItemNo != nil && (*in.ItemNo < 1 || *in.ItemNo > maxItemNo) {
+		return httpx.Invalid("件号要是 1–%d 的整数", maxItemNo)
 	}
 	return nil
 }
@@ -303,12 +319,9 @@ func (u *itemUpdate) lock(ctx context.Context, tx pgx.Tx) (*itemRow, *catRow, er
 		lockID = u.cur.CategoryID
 	}
 	if lockID != uuid.Nil {
-		locked, err := lockCategories(ctx, tx, u.projectID, lockID)
-		if err != nil {
+		var err error
+		if cat, err = lockLiveCategory(ctx, tx, u.projectID, lockID, httpx.NotFound("目标归类节点")); err != nil {
 			return nil, nil, err
-		}
-		if cat = locked[lockID]; cat == nil || cat.Deleted {
-			return nil, nil, httpx.NotFound("目标归类节点")
 		}
 	}
 	r, err := lockItem(ctx, tx, u.cur.ID)
@@ -321,7 +334,7 @@ func (u *itemUpdate) lock(ctx context.Context, tx pgx.Tx) (*itemRow, *catRow, er
 	if r.Status == statusLocked {
 		return nil, nil, errLockedEdit("修改")
 	}
-	if r.RowVersion != u.in.RowVersion || r.CategoryID != u.cur.CategoryID {
+	if r.RowVersion != *u.in.RowVersion || r.CategoryID != u.cur.CategoryID {
 		return nil, nil, staleVersion(r.RowVersion)
 	}
 	return r, cat, nil
@@ -329,10 +342,10 @@ func (u *itemUpdate) lock(ctx context.Context, tx pgx.Tx) (*itemRow, *catRow, er
 
 // applyFields 把题名、著录的修改写进 after，返回变了没有。
 func (u *itemUpdate) applyFields(r, after *itemRow) (bool, error) {
-	if u.in.Title == nil && u.in.Fields == nil {
+	if u.in.Title == nil && u.in.ExtraFields == nil {
 		return false, nil
 	}
-	t, f, issues := u.st.applyEdits(r.Title, r.ExtraFields, edits{Title: u.in.Title, Fields: u.in.Fields})
+	t, f, issues := u.st.applyEdits(r.Title, r.ExtraFields, edits{Title: u.in.Title, Fields: u.in.ExtraFields})
 	if len(issues) > 0 {
 		return false, fieldsError(issues)
 	}
@@ -361,8 +374,8 @@ func (u *itemUpdate) place(ctx context.Context, tx pgx.Tx, r, after *itemRow, ca
 		if after.ItemNo, err = nextItemNo(ctx, tx, after.CategoryID); err != nil {
 			return nil, nil, err
 		}
-		if after.ItemNo > MaxItemNo {
-			return nil, nil, httpx.InvalidState(fmt.Sprintf("目标节点里的件号已经用到 %d，不能再移进条目", MaxItemNo))
+		if after.ItemNo > maxItemNo {
+			return nil, nil, httpx.InvalidState(fmt.Sprintf("目标节点里的件号已经用到 %d，不能再移进条目", maxItemNo))
 		}
 	}
 	if u.st.tmpl == nil {
@@ -381,17 +394,13 @@ func (u *itemUpdate) place(ctx context.Context, tx pgx.Tx, r, after *itemRow, ca
 		after.ArchiveNo, conflict, err = assignArchiveNo(ctx, tx, u.st, u.projectID, r.ID, afterChain, after.ItemNo)
 		return afterChain, conflict, err
 	}
-	no, _ := render(u.st.tmpl, afterChain, after.ItemNo)
+	no, h, err := reserveArchiveNo(ctx, tx, u.st, u.projectID, r.ID, afterChain, after.ItemNo)
+	if err != nil {
+		return nil, nil, err
+	}
 	if no == "" {
 		after.ArchiveNo = nil // 缺级
 		return afterChain, nil, nil
-	}
-	if err := lockArchiveNo(ctx, tx, u.projectID, no); err != nil {
-		return nil, nil, err
-	}
-	h, err := archiveNoHolder(ctx, tx, u.projectID, no, r.ID)
-	if err != nil {
-		return nil, nil, err
 	}
 	if h != nil {
 		return nil, nil, httpx.Conflict("", fmt.Sprintf("改了件号之后档号“%s”和已有的条目（第 %d 件，%s）重复，请换一个件号",
@@ -474,15 +483,9 @@ func (s *Service) DeleteItem(ctx context.Context, operatorID, projectID, id uuid
 		}
 	}
 	return s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		if err := project.LockCatalogTree(ctx, tx, projectID, false); err != nil {
-			return err
-		}
-		r, err := lockItem(ctx, tx, id)
+		r, err := lockedLiveItem(ctx, tx, projectID, id)
 		if err != nil {
 			return err
-		}
-		if r == nil || r.Deleted {
-			return errItemNotFound
 		}
 		if r.Status == statusLocked {
 			return errLockedEdit("撤销归档")
@@ -505,13 +508,11 @@ func (s *Service) DeleteItem(ctx context.Context, operatorID, projectID, id uuid
 		before := map[string]any{"category_id": r.CategoryID, "category_path": ch.path(),
 			"item_no": r.ItemNo, "archive_no": r.ArchiveNo, "title": r.Title, "status": r.Status,
 			"source_status": r.SourceStatus, "page_count": len(pages.Plan.Unlinked)}
-		if r.SourceFolderID != nil {
-			paths, err := file.FolderPaths(ctx, tx, []uuid.UUID{*r.SourceFolderID})
-			if err != nil {
-				return err
-			}
-			before["source_folder_id"], before["source_folder_path"] = *r.SourceFolderID, paths[*r.SourceFolderID]
+		paths, err := file.FolderPaths(ctx, tx, []uuid.UUID{*r.SourceFolderID})
+		if err != nil {
+			return err
 		}
+		before["source_folder_id"], before["source_folder_path"] = *r.SourceFolderID, paths[*r.SourceFolderID]
 		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &projectID, OperatorID: audit.Operator(operatorID),
 			TargetType: audit.TargetArchiveItem, TargetID: id, Action: "delete",
 			Detail: map[string]any{"before": before}}); err != nil {

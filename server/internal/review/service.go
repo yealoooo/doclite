@@ -52,10 +52,6 @@ const (
 	MaxCommentChars = 500
 	// maxReasons：驳回原因最多的个数（另外不能超过项目原因列表的长度）。
 	maxReasons = 64
-	// LowDPI："DPI 不足"的界限（参照 DA/T 31），和上传的 low_dpi 提示一致。
-	LowDPI = file.LowDPI
-	// RescanReassign 是 review.rescan_reassign 唯一的取值。
-	RescanReassign = "same_reviewer"
 )
 
 // file_reviews.status（open、done、cancelled）、result。
@@ -67,8 +63,8 @@ const (
 
 // 错误码。
 const (
-	// CodeNotAssignee：审的、批量通过的、撤回的不是分给自己的（403，不用 forbidden，免得前端刷新会话）。
-	CodeNotAssignee = "not_assignee"
+	// codeNotAssignee：审的、批量通过的、撤回的不是分给自己的（403，不用 forbidden，免得前端刷新会话）。
+	codeNotAssignee = "not_assignee"
 )
 
 // 存新版本（重扫、修图、恢复）存不了的两种情况：不经 HTTP 的调用方（处理流程的后台任务）用 errors.Is 认，决定跳过。
@@ -86,7 +82,7 @@ var (
 )
 
 func notAssignee(msg string) *httpx.Error {
-	return httpx.NewError(403, CodeNotAssignee, msg)
+	return httpx.NewError(403, codeNotAssignee, msg)
 }
 
 // Service 是审核的业务规则。
@@ -133,6 +129,19 @@ func (s *Service) lockFilesHeld(ctx context.Context, tx pgx.Tx, projectID uuid.U
 		out.byID[f.FileID] = f
 	}
 	return out, nil
+}
+
+// lockFile 是只锁一个文件的 lockFiles：不在（不存在、已删除、不在这个项目里）404。
+func (s *Service) lockFile(ctx context.Context, tx pgx.Tx, projectID, fileID uuid.UUID) (*fileState, error) {
+	locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
+	if err != nil {
+		return nil, err
+	}
+	f := locked.byID[fileID]
+	if f == nil {
+		return nil, errFileNotFound
+	}
+	return f, nil
 }
 
 // lockedFiles 是锁住之后重读的文件。

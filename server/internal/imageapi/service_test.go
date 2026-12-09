@@ -4,9 +4,7 @@ import (
 	"context"
 	"errors"
 	"image"
-	"image/png"
 	"log/slog"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -110,20 +108,20 @@ func TestCapabilitiesNoRuntime(t *testing.T) {
 	s := NewService(Options{}, discardLog)
 	s.Start()
 	caps := s.Capabilities(context.Background())
-	if len(caps) != 3 || caps[0].Name != CapSeals || caps[1].Name != CapPhotos || caps[2].Name != CapEditModels {
+	if len(caps) != 3 || caps[0].Name != capSeals || caps[1].Name != capPhotos || caps[2].Name != capEditModels {
 		t.Fatalf("%+v", caps)
 	}
 	for _, c := range caps {
-		if c.Available || c.Reason != ReasonNoRuntimeDir {
+		if c.Available || c.Reason != reasonNoRuntimeDir {
 			t.Errorf("%+v", c)
 		}
 	}
-	if s.Env() == nil {
+	if s.env == nil {
 		t.Fatal("没有 Env")
 	}
 	img := &raster.Raster{W: 2, H: 2, Ch: 3, Pix: make([]byte, 12)}
 	if f := (layoutDetector{s}).DetectLayout(img, raster.LayoutWant{Seals: true, Photos: true}); f.Seals.OK || f.Photos.OK ||
-		f.Seals.Reason != ReasonNoRuntimeDir || f.Photos.Reason != ReasonNoRuntimeDir {
+		f.Seals.Reason != reasonNoRuntimeDir || f.Photos.Reason != reasonNoRuntimeDir {
 		t.Fatalf("版面检测：%+v", f)
 	}
 	if f := (layoutDetector{s}).DetectLayout(img, raster.LayoutWant{Photos: true}); f.Seals.Reason != "" || f.Photos.Reason == "" {
@@ -137,89 +135,30 @@ func TestCapabilitiesNoLayoutModel(t *testing.T) {
 	s := NewService(Options{RuntimeDir: filepath.Join(dir, "runtime"), LayoutModel: filepath.Join(dir, "none.onnx")}, discardLog)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if caps := s.Capabilities(ctx); caps[0].Available || caps[0].Reason != ReasonLoading {
+	if caps := s.Capabilities(ctx); caps[0].Available || caps[0].Reason != reasonLoading {
 		t.Fatalf("没开始加载：%+v", caps)
 	}
 	s.Start()
 	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel2()
 	caps := s.Capabilities(ctx2)
-	if caps[2].Name != CapEditModels || !caps[2].Available {
+	if caps[2].Name != capEditModels || !caps[2].Available {
 		if strings.Contains(caps[2].Reason, "没有这个系统") {
 			t.Skip(caps[2].Reason)
 		}
 		t.Fatalf("修图模型：%+v", caps[2])
 	}
 	for _, c := range caps[:2] {
-		if c.Available || c.Reason != ReasonLayoutMissing || c.Model != layout.ModelName {
+		if c.Available || c.Reason != reasonLayoutMissing || c.Model != layout.ModelName {
 			t.Fatalf("印章、照片检测：%+v", c)
 		}
-	}
-}
-
-// countLayout 是假的版面检测器（Options.Layout）：数被调了几次、记下问了什么，印章、照片各给一个框。
-type countLayout struct {
-	calls []raster.LayoutWant
-}
-
-func (c *countLayout) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
-	c.calls = append(c.calls, want)
-	box := []raster.FoundBox{{X: 1, Y: 1, W: float64(img.W) / 2, H: float64(img.H) / 2, Score: 0.8}}
-	var out raster.LayoutFound
-	if want.Seals {
-		out.Seals = raster.FoundSet{OK: true, Boxes: box}
-	}
-	if want.Photos {
-		out.Photos = raster.FoundSet{OK: true, Boxes: box}
-	}
-	return out
-}
-
-// 检测：what 里印章、照片都有时版面检测器只调一次（两样一起问），只问一样时只给那一样；能力里照片和印章一样能用。
-func TestDetectOnce(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "page.png")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(f, image.NewRGBA(image.Rect(0, 0, 300, 400))); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
-	fake := &countLayout{}
-	s := NewService(Options{Layout: fake}, discardLog)
-	s.Start()
-	for _, c := range s.Capabilities(context.Background()) {
-		if c.Name != CapEditModels && (!c.Available || c.Reason != "") {
-			t.Errorf("装了检测器：%+v", c)
-		}
-	}
-	d, err := s.Detect(context.Background(), path, []string{CapPhotos, CapSeals})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(fake.calls) != 1 || fake.calls[0] != (raster.LayoutWant{Seals: true, Photos: true}) || d.Seals == nil || d.Photos == nil ||
-		len(d.Seals.Boxes) != 1 || len(d.Photos.Boxes) != 1 || d.Photos.Boxes[0].W != 150 {
-		t.Fatalf("两样一起：%v %+v", fake.calls, d)
-	}
-	if d, err = s.Detect(context.Background(), path, []string{CapPhotos}); err != nil || d.Seals != nil || d.Photos == nil ||
-		len(fake.calls) != 2 || fake.calls[1] != (raster.LayoutWant{Photos: true}) {
-		t.Fatalf("只问照片：%v %+v %v", err, d, fake.calls)
 	}
 }
 
 // 处理的时限（Options.ProcessTimeout）：到了是 ErrTimeout（接口回 503 busy），名额和预算还回去；客户端断开（ctx 取消）不是超时。
 // 能做完的照常交给 deliver，deliver 返回之前名额一直占着。
 func TestProcessTimeout(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "page.png")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(f, image.NewGray(image.Rect(0, 0, 300, 400))); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	path := tempImage(t, pngBytes(t, image.NewGray(image.Rect(0, 0, 300, 400)), 0))
 	ops := []imageops.Op{}
 	s := NewService(Options{Concurrency: 1, ProcessTimeout: time.Nanosecond}, discardLog)
 	s.Start()
@@ -235,7 +174,7 @@ func TestProcessTimeout(t *testing.T) {
 	}
 	s = NewService(Options{Concurrency: 1}, discardLog)
 	s.Start()
-	err = s.Process(context.Background(), path, imageedit.Settings{}, ops, ProcessOptions{}, func(p *imageops.Processed) error {
+	err := s.Process(context.Background(), path, imageedit.Settings{}, ops, ProcessOptions{}, func(p *imageops.Processed) error {
 		if _, err := s.Acquire(0); !errors.Is(err, ErrBusy) {
 			t.Errorf("deliver 时名额应当还占着：%v", err)
 		}
@@ -271,23 +210,15 @@ func (b *blockLayout) DetectLayout(_ *raster.Raster, want raster.LayoutWant) ras
 // 处理接口要版面检测时：先在缩小图上把检测做完，排队等版面模型时只占着缩小图那么多的预约（另一张整张的图照样排得上）；
 // 等完再把预约加到整张要的，生成照常；整张要的现在排不上时 503 busy。不要版面检测的照旧一开始就按整张占。
 func TestProcessLayoutWaitsSmall(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "page.png")
-	f, err := os.Create(path)
-	if err != nil {
-		t.Fatal(err)
-	}
 	img := image.NewGray(image.Rect(0, 0, 6000, 4000))
 	for i := range img.Pix {
 		img.Pix[i] = 220
 	}
-	if err := png.Encode(f, img); err != nil {
-		t.Fatal(err)
-	}
-	f.Close()
+	path := tempImage(t, pngBytes(t, img, 0))
 	whiten := []imageops.Op{{Type: imageops.TypeWhiten, Level: "medium"}}
 	fake := &blockLayout{started: make(chan struct{}, 1), release: make(chan struct{})}
 	probe := NewService(Options{}, discardLog)
-	job, err := imageops.NewJob(probe.Env(), path, imageedit.Settings{}, whiten)
+	job, err := imageops.NewJob(probe.env, path, imageedit.Settings{}, whiten)
 	if err != nil || !job.NeedsLayout() {
 		t.Fatalf("%v", err)
 	}

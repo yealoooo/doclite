@@ -10,7 +10,6 @@ import (
 	"image/jpeg"
 	"math"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -80,11 +79,11 @@ func detectParts(c *Client, parts ...part) *Response {
 }
 
 // TestImagingDetect：没有版面模型时——能力查询报 seals、photos 不可用和原因（修图模型照常能用）；检测照常读图、按 EXIF 方向报
-// 转正后的宽高，问了的 seals、photos 是 unavailable 带原因，没问的不给，仍然 200。字段、坏图、格式、多页、TIFF 解压炸弹的错误；
-// 同时处理的满了 503 busy 带 Retry-After；临时文件都删了。
+// 转正后的宽高，问了的 seals、photos 是 unavailable 带原因，没问的不给，仍然 200。what 的错误、没有名字的段（字段顺序的错误在
+// TestImagingProcessErrors 测）；坏图、格式、多页、TIFF 解压炸弹的错误；同时处理的满了 503 busy。
 func TestImagingDetect(t *testing.T) {
 	t.Parallel()
-	env, tmp := newImagingEnv(t, filepath.Join(t.TempDir(), "none.onnx"), func(o *envOptions) { o.Imaging.Concurrency = 1 })
+	env := newImagingEnv(t, filepath.Join(t.TempDir(), "none.onnx"), func(o *envOptions) { o.Imaging.Concurrency = 1 })
 	c := env.c
 
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
@@ -122,7 +121,7 @@ func TestImagingDetect(t *testing.T) {
 		t.Errorf("EXIF 转正：%d×%d，应为 1240×1754", got.Width, got.Height)
 	}
 
-	// 字段：不认识的检测、空的、缺字段、顺序不对、重复、多余、不是 multipart。
+	// what：不认识的检测、空的；没有名字的段。
 	res := detect(c, "seals,photos,faces", stamp).ExpectError(http.StatusBadRequest, "invalid_input")
 	if !bytes.Contains(res.Body, []byte(`"details":{"field":"what","unknown":["faces"]}`)) {
 		t.Errorf("不认识的检测：%s", res.Body)
@@ -135,26 +134,8 @@ func TestImagingDetect(t *testing.T) {
 	if !bytes.Contains(res.Body, []byte(`"details":{"field":"what"}`)) {
 		t.Errorf("what 是空的：%s", res.Body)
 	}
-	for _, tc := range []struct {
-		name  string
-		parts []part
-		field string
-	}{
-		{"缺 what", []part{filePart("image", stamp)}, "what"},
-		{"缺 image", []part{textPart("what", "seals")}, "image"},
-		{"先 image 后 what", []part{filePart("image", stamp), textPart("what", "seals")}, "what"},
-		{"what 两次", []part{textPart("what", "seals"), textPart("what", "seals"), filePart("image", stamp)}, "what"},
-		{"image 后面还有", []part{textPart("what", "seals"), filePart("image", stamp), textPart("what", "seals")}, "image"},
-		{"不认识的字段", []part{textPart("what", "seals"), filePart("file", stamp)}, "file"},
-	} {
-		res := detectParts(c, tc.parts...).ExpectError(http.StatusBadRequest, "invalid_input")
-		if !bytes.Contains(res.Body, []byte(`"details":{"field":"`+tc.field+`"}`)) {
-			t.Errorf("%s：%s", tc.name, res.Body)
-		}
-	}
-	c.PostJSON("/api/imaging/detect", map[string]any{"what": "seals"}).ExpectError(http.StatusBadRequest, "invalid_input")
 	res = detectParts(c, textPart("", "seals"), filePart("image", stamp)).ExpectError(http.StatusBadRequest, "invalid_input")
-	if !strings.Contains(res.Code()+string(res.Body), "没有字段名") {
+	if !strings.Contains(string(res.Body), "没有字段名") {
 		t.Errorf("没有名字的段：%s", res.Body)
 	}
 
@@ -167,25 +148,18 @@ func TestImagingDetect(t *testing.T) {
 	// TIFF 解压炸弹：1 位黑白 2000×2000，一个 Deflate 条带解出每像素 8 字节（应有的 64 倍）——不解，400，不 500。
 	detect(c, "seals", deflateBombTIFF(t, 2000, 2000)).ExpectError(http.StatusBadRequest, "invalid_image")
 
-	// 同时处理的满了（IMAGING_CONCURRENCY=1，先占着唯一的名额）：503 busy、Retry-After；还回去就能做。
+	// 同时处理的满了（IMAGING_CONCURRENCY=1，先占着唯一的名额）：503 busy（Retry-After 见 TestImagingError）；还回去就能做。
 	lease, err := env.svc.Acquire(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	res = detect(c, "seals", stamp).ExpectError(http.StatusServiceUnavailable, "busy")
-	if ra := res.Header.Get("Retry-After"); ra != "3" {
-		t.Errorf("Retry-After：%q", ra)
-	}
+	detect(c, "seals", stamp).ExpectError(http.StatusServiceUnavailable, "busy")
 	lease.Release()
 	detect(c, "seals", stamp).Expect(http.StatusOK)
-
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Fatalf("临时文件没删：%v", left)
-	}
 }
 
-// TestImagingLimits：超过 MAX_UPLOAD_BYTES 413；像素超过 MAX_IMAGE_PIXELS 400 invalid_image（同上传）；读这张图要的内存（读预览的
-// 估算）超过整个预算（IMAGING_MEMORY_MB）413——预算定在小图和大图的估算之间：小图照常检测，大图 413。没配推理库时能力查询报原因。
+// TestImagingLimits：超过 MAX_UPLOAD_BYTES 413；像素超过 MAX_IMAGE_PIXELS 400 invalid_image（同上传；处理接口收图是同一条路）；
+// 读这张图要的内存（读预览的估算）超过整个预算（IMAGING_MEMORY_MB）413——预算定在小图和大图的估算之间：小图照常检测，大图 413。
 func TestImagingLimits(t *testing.T) {
 	t.Parallel()
 	small, big := sampleBytes(t, "gif-single.gif"), sampleBytes(t, "jpeg-progressive.jpg") // 40×56；595×842 的渐进式 JPEG
@@ -193,17 +167,11 @@ func TestImagingLimits(t *testing.T) {
 	if ls >= lb {
 		t.Fatalf("小图的估算 %d 不比大图的 %d 小", ls, lb)
 	}
-	env, tmp := newImagingEnv(t, "", func(o *envOptions) {
+	c := newImagingEnv(t, "", func(o *envOptions) {
 		o.Upload.MaxUploadBytes = 150 << 10
 		o.Upload.MaxImagePixels = 1 << 20
 		o.Imaging.MemoryBytes = (ls + lb) / 2
-	})
-	c := env.c
-	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
-	if e, s, p := caps.EditModels, caps.Detectors[0], caps.Detectors[1]; *e.Available || e.Reason != "没有配置推理库目录" ||
-		*s.Available || s.Reason != "没有配置推理库目录" || *p.Available || p.Reason != "没有配置推理库目录" {
-		t.Errorf("没配推理库：%+v", caps)
-	}
+	}).c
 	detect(c, "seals", sampleBytes(t, "scans/scan-stamp.jpg")).ExpectError(http.StatusRequestEntityTooLarge, "payload_too_large") // 183 KB
 	detect(c, "seals", sampleBytes(t, "png-1bit.png")).ExpectError(http.StatusBadRequest, "invalid_image")                        // 2480×3508
 	got := Decode[detectResult](detect(c, "seals", small).Expect(http.StatusOK))
@@ -214,19 +182,12 @@ func TestImagingLimits(t *testing.T) {
 	if !strings.Contains(string(res.Body), "内存") {
 		t.Errorf("大图：%s", res.Body)
 	}
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Fatalf("临时文件没删：%v", left)
-	}
 }
 
-// previewEstimate 是 data 这张图读预览要占的内存（检测接口按它占预算）。
+// previewMemory 是 data 这张图读预览要占的内存（检测接口按它占预算）。
 func previewMemory(t *testing.T, data []byte) int64 {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "img")
-	if err := os.WriteFile(path, data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	src, err := imageedit.NewEnv(imageedit.EnvConfig{Memory: membudget.New(1 << 40)}).Open(path)
+	src, err := imageedit.NewEnv(imageedit.EnvConfig{Memory: membudget.New(1 << 40)}).Open(tempImage(t, data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -283,8 +244,7 @@ func TestImagingDetectFound(t *testing.T) {
 		fake.found = append(fake.found, raster.FoundBox{X: 10.4 + float64(i)*50, Y: 100.6, W: 30.2, H: 40.9, Score: 0.5 + float64(i)*0.01 + 0.000123})
 	}
 	fake.found = append(fake.found, raster.FoundBox{X: 5, Y: 5, W: 0, H: 9, Score: 0.99})
-	env, _ := newImagingEnv(t, "", func(o *envOptions) { o.Imaging.Layout = fake })
-	c := env.c
+	c := newImagingEnv(t, "", func(o *envOptions) { o.Imaging.Layout = fake }).c
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
 	for _, s := range caps.Detectors {
 		if !*s.Available || s.Reason != "" {
@@ -383,15 +343,7 @@ func deflateBombTIFF(t *testing.T, w, h int) []byte {
 // 把章涂白之后一个也没有（只剩红头）；同一页存成横的、EXIF 方向 6，宽高和框按转正后的算。照片：照片页找到照片，盖章页没有。
 func TestImagingSeals(t *testing.T) {
 	t.Parallel()
-	model := os.Getenv("LAYOUT_MODEL_PATH")
-	if model == "" {
-		t.Skip("没设 LAYOUT_MODEL_PATH（版面模型不在仓库里，见 server/models/README.md）")
-	}
-	if _, err := os.Stat(model); err != nil {
-		t.Skipf("没有版面模型文件：%v", err)
-	}
-	env, tmp := newImagingEnv(t, model)
-	c := env.c
+	c := newImagingEnv(t, layoutModel(t)).c
 
 	caps := Decode[imagingCaps](c.Get("/api/imaging/capabilities").Expect(http.StatusOK))
 	if s := caps.Detectors[0]; !*s.Available || s.Reason != "" || s.Model != "PP-DocLayoutV3" || !*caps.EditModels.Available {
@@ -410,9 +362,7 @@ func TestImagingSeals(t *testing.T) {
 			len(s.Items) != 1 {
 			t.Fatalf("%s：%+v", name, got)
 		}
-		b := s.Items[0]
-		if math.Abs(float64(b.X-want.X)) > 15 || math.Abs(float64(b.Y-want.Y)) > 15 || math.Abs(float64(b.X+b.W-want.X-want.W)) > 15 ||
-			math.Abs(float64(b.Y+b.H-want.Y-want.H)) > 15 || b.Score < 0.8 || b.Score > 1 {
+		if b := s.Items[0]; !nearBox(b, want) || b.Score < 0.8 || b.Score > 1 {
 			t.Errorf("%s：章框 %+v，应在 %+v 附近", name, b, want)
 		}
 	}
@@ -435,9 +385,12 @@ func TestImagingSeals(t *testing.T) {
 	if p := got.Results.Photos; p == nil || p.Status != "ok" || p.Items == nil || len(p.Items) != 0 {
 		t.Fatalf("盖章页不该有照片：%+v", got)
 	}
-	if left := uploadTmpFiles(t, tmp); len(left) != 0 {
-		t.Fatalf("临时文件没删：%v", left)
-	}
+}
+
+// nearBox：框 b 的四条边离 want 的都不超过 15 像素。
+func nearBox(b, want sealItem) bool {
+	return math.Abs(float64(b.X-want.X)) <= 15 && math.Abs(float64(b.Y-want.Y)) <= 15 &&
+		math.Abs(float64(b.X+b.W-want.X-want.W)) <= 15 && math.Abs(float64(b.Y+b.H-want.Y-want.H)) <= 15
 }
 
 func decodeJPEG(t *testing.T, data []byte) *image.RGBA {

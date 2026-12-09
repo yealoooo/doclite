@@ -7,8 +7,8 @@ import (
 	"doclite/imaging/imagehdr"
 )
 
-// CoverLongEdge 是封面的长边（像素）：客户端按原图转正后的方向缩到长边 400（原图更小时不放大）。
-const CoverLongEdge = 400
+// coverLongEdge 是封面的长边（像素）：客户端按原图转正后的方向缩到长边 400（原图更小时不放大）。
+const coverLongEdge = 400
 
 // ValidateCover 校验客户端生成的封面（requirements 5.6"封面"，用户决定 2026-09-28）。server 只读封面的文件头，
 // 不解码（硬性规则 11）：
@@ -20,8 +20,8 @@ const CoverLongEdge = 400
 //
 // 不合规返回 400 invalid_cover（message 写明是哪一条）；这时还什么都没写，客户端去掉封面重传。
 func ValidateCover(data []byte, original imagehdr.Info) error {
-	if len(data) > MaxCoverBytes {
-		return coverError("超过 %s", HumanBytes(MaxCoverBytes))
+	if len(data) > maxCoverBytes {
+		return coverError("超过 %s", HumanBytes(maxCoverBytes))
 	}
 	info, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
 	if err != nil {
@@ -40,8 +40,8 @@ func ValidateCover(data []byte, original imagehdr.Info) error {
 	ow, oh := original.Width, original.Height
 	cLong, cShort := max(cw, ch), min(cw, ch)
 	oLong, oShort := max(ow, oh), min(ow, oh)
-	if cLong > CoverLongEdge {
-		return coverError("长边 %d 像素，超过 %d", cLong, CoverLongEdge)
+	if cLong > coverLongEdge {
+		return coverError("长边 %d 像素，超过 %d", cLong, coverLongEdge)
 	}
 	if cLong > oLong {
 		return coverError("%d×%d 比原图 %d×%d 还大", cw, ch, ow, oh)

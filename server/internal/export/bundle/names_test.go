@@ -22,8 +22,8 @@ func TestNames(t *testing.T) {
 		{"NUL.", "NUL_._"},
 	}
 	for _, c := range safe {
-		if got := SafeName(c.in); got != c.want {
-			t.Errorf("SafeName(%q) = %q，应该是 %q", c.in, got, c.want)
+		if got := safeName(c.in); got != c.want {
+			t.Errorf("safeName(%q) = %q，应该是 %q", c.in, got, c.want)
 		}
 	}
 
@@ -46,8 +46,8 @@ func TestNames(t *testing.T) {
 		for _, n := range c.in {
 			items = append(items, Item{ArchiveNo: n})
 		}
-		if got := ItemNames(items, c.format); !slices.Equal(got, c.want) {
-			t.Errorf("ItemNames(%q, %s) = %q，应该是 %q", c.in, c.format, got, c.want)
+		if got := itemNames(items, c.format); !slices.Equal(got, c.want) {
+			t.Errorf("itemNames(%q, %s) = %q，应该是 %q", c.in, c.format, got, c.want)
 		}
 	}
 }

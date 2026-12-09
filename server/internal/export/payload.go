@@ -26,8 +26,8 @@ import (
 // items 按导出顺序。列表、详情只取 `payload - 'items'`（每个 job 读一次后缓存在进程里，见 store.go 的 fillHeaders）。
 // 读 payload 先查 payload_version，不认识是内部错误。
 
-// PayloadVersion 是 payload 的格式版本。
-const PayloadVersion = 1
+// payloadVersion 是 payload 的格式版本。
+const payloadVersion = 1
 
 type payload struct {
 	ExportTaskID      uuid.UUID       `json:"export_task_id"`
@@ -80,8 +80,8 @@ func parsePayload(raw []byte) (*payload, error) {
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, errInternal("导出任务的 payload 不对：%v", err)
 	}
-	if p.PayloadVersion != PayloadVersion {
-		return nil, errInternal("导出任务的 payload 是第 %d 版格式，这个版本的 server 只认第 %d 版", p.PayloadVersion, PayloadVersion)
+	if p.PayloadVersion != payloadVersion {
+		return nil, errInternal("导出任务的 payload 是第 %d 版格式，这个版本的 server 只认第 %d 版", p.PayloadVersion, payloadVersion)
 	}
 	return &p, nil
 }

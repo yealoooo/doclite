@@ -81,7 +81,7 @@ func TestRescan(t *testing.T) {
 		*r.ReviewerID != e.rv1ID || r.FileName != "f.jpg" || r.Renamed || r.FolderID != e.box.ID || r.FolderFileID != f.FolderFileID {
 		t.Fatalf("重扫：%+v", r)
 	}
-	prefix := QueryValue[string](e.Env, `SELECT path_prefix FROM storage_profiles WHERE is_default`)
+	prefix := e.Env.s3Prefix
 	if got := QueryValue[string](e.Env, `SELECT snapshot_type || ' ' || storage_key || ' ' || upload_name FROM file_snapshots WHERE id = $1`,
 		r.SnapshotID); got != "rescan "+prefix+"RS/"+f.FileID.String()+"/v2.jpg IMG_重扫.jpg" {
 		t.Fatalf("快照：%s", got)
@@ -158,7 +158,7 @@ func downloadSnapshot(t *testing.T, e *reviewEnv, fileID uuid.UUID, v int) []byt
 	}](e.admin.Get("/api/files/" + fileID.String() + "/snapshots").Expect(200))
 	for _, s := range snaps.Snapshots {
 		if s.VersionNo == v {
-			code, data := httpGet(t, *s.OriginalURL)
+			code, _, data := fetch(t, *s.OriginalURL)
 			if code != 200 {
 				t.Fatalf("下载 v%d：%d", v, code)
 			}

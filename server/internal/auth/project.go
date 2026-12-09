@@ -21,15 +21,10 @@ import (
 //	r.Handle("POST /api/projects/{pid}/review-assignments",
 //	         g.InProject(g.AnyMenu(auth.MenuReviewAssign), auth.PathProject("pid")), h.assign)
 //
-// 以资源 id 为参数的接口：自己写一个 ProjectResolver 反查项目（找不到、已删除、所在文件夹已删除都返回 404），
+// 以资源 id 为参数的接口：用 [ByPath] 按资源 id 反查项目（找不到、已删除、所在文件夹已删除都返回 404），
 // 项目已删除由 InProject 统一按 404 处理：
 //
-//	func (h *Handler) folderProject(r *http.Request) (uuid.UUID, error) {
-//		id, err := httpx.PathUUID(r, "id")
-//		if err != nil { return uuid.Nil, err }
-//		return h.svc.ProjectOfFolder(r.Context(), id) // 不存在或已删除 → httpx.NotFound("文件夹")
-//	}
-//	r.Handle("GET /api/folders/{id}", g.InProject(g.AnyMenu(auth.MenuScan, auth.MenuFiles), h.folderProject), h.get)
+//	r.Handle("GET /api/folders/{id}", g.InProject(g.AnyMenu(auth.MenuScan, auth.MenuFiles), auth.ByPath("id", h.svc.ProjectOf)), h.get)
 //
 // handler 里用 auth.ProjectID(ctx) 取检查过的项目 id。请求体里带项目或资源的（批量接口），在 handler / service 里调
 // [Service.CheckProjectAccess] 或 [Service.AccessibleProjects]。
@@ -40,6 +35,17 @@ type ProjectResolver func(r *http.Request) (uuid.UUID, error)
 // PathProject 是"路径参数 name 就是项目 id"的 ProjectResolver。不是合法的 UUID 时 400。
 func PathProject(name string) ProjectResolver {
 	return func(r *http.Request) (uuid.UUID, error) { return httpx.PathUUID(r, name) }
+}
+
+// ByPath 是"路径参数 name 是资源 id，用 projectOf 反查项目"的 ProjectResolver。不是合法的 UUID 时 400。
+func ByPath(name string, projectOf func(context.Context, uuid.UUID) (uuid.UUID, error)) ProjectResolver {
+	return func(r *http.Request) (uuid.UUID, error) {
+		id, err := httpx.PathUUID(r, name)
+		if err != nil {
+			return uuid.Nil, err
+		}
+		return projectOf(r.Context(), id)
+	}
 }
 
 type projectKey struct{}

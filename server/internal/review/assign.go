@@ -8,6 +8,7 @@ import (
 
 	"doclite/server/internal/file"
 	"doclite/server/internal/folder"
+	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
 	"doclite/server/internal/platform/xslices"
@@ -95,24 +96,21 @@ func (s *Service) Assign(ctx context.Context, userID, projectID uuid.UUID, in As
 
 // assignCandidates 是要分配的候选文件：按文件夹时是子树里待分配的（超过 1 万个 400；notUnassigned 是子树里不是待分配的
 // 个数），按文件时是去重后的 file_ids（scope 为 nil）。
-func assignCandidates(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in AssignInput) (scope *scopeFolder,
+func assignCandidates(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in AssignInput) (sc *scopeFolder,
 	candidates []uuid.UUID, notUnassigned int, err error) {
 	if in.FolderID == nil {
 		return nil, xslices.Unique(in.FileIDs), 0, nil
 	}
-	if scope, err = getScopeFolder(ctx, tx, projectID, in.FolderID); err != nil {
+	if sc, err = scope(ctx, tx, projectID, in.FolderID); err != nil {
 		return nil, nil, 0, err
 	}
-	if scope == nil {
-		return nil, nil, 0, errFolderNotFound
-	}
-	if candidates, notUnassigned, err = subtreeUnassigned(ctx, tx, projectID, scope, MaxFolderFiles+1); err != nil {
+	if candidates, notUnassigned, err = subtreeUnassigned(ctx, tx, projectID, sc, MaxFolderFiles+1); err != nil {
 		return nil, nil, 0, err
 	}
 	if len(candidates) > MaxFolderFiles {
 		return nil, nil, 0, httpx.Invalid("这个文件夹（含子文件夹）待分配的文件超过 %d 个，请选子文件夹分别分配", MaxFolderFiles)
 	}
-	return scope, candidates, notUnassigned, nil
+	return sc, candidates, notUnassigned, nil
 }
 
 // pickUnassigned 是锁住后仍然待分配、没有 open 分配（按文件夹时还在子树里）的文件。
@@ -205,21 +203,15 @@ func (s *Service) ReassignOne(ctx context.Context, userID, projectID, assignment
 		if !ok {
 			return errAssignmentNotFound
 		}
-		locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
+		f, err := s.lockFile(ctx, tx, projectID, fileID)
 		if err != nil {
 			return err
 		}
-		f := locked.byID[fileID]
-		if f == nil {
-			return errFileNotFound
-		}
-		from, status, err := assignmentRow(ctx, tx, assignmentID)
-		if err != nil {
-			return err
-		}
-		if status != statusOpen || f.Status != folder.ReviewPending || f.Open == nil || f.Open.ID != assignmentID {
+		// 重读时带的 open 那一行就是这一行时，它仍是 open，审核人是 f.Open.ReviewerID。
+		if f.Status != folder.ReviewPending || f.Open == nil || f.Open.ID != assignmentID {
 			return httpx.InvalidState("这一行分配已经不是待审核的了（可能刚被审完、改派或撤回），请刷新")
 		}
+		from := f.Open.ReviewerID
 		out = &ReassignOneResult{AssignmentID: assignmentID, FileID: fileID, FolderID: f.FolderID, ReviewerID: to.ID,
 			FromReviewerID: from}
 		if from == to.ID {
@@ -228,7 +220,7 @@ func (s *Service) ReassignOne(ctx context.Context, userID, projectID, assignment
 		if err := s.withPaths(ctx, tx, []*fileState{f}); err != nil {
 			return err
 		}
-		newID := newIDs(1)[0]
+		newID := db.NewID()
 		if err := s.reassign(ctx, tx, projectID, userID, []*fileState{f}, []uuid.UUID{newID}, to); err != nil {
 			return err
 		}
@@ -243,14 +235,14 @@ func (s *Service) ReassignOne(ctx context.Context, userID, projectID, assignment
 }
 
 // reassign 把这些文件 open 的那一行取消、给 to 新增一行 open，记 reassign_review。files 已锁、路径已填。
-func (s *Service) reassign(ctx context.Context, tx pgx.Tx, projectID, userID uuid.UUID, files []*fileState, newIDs []uuid.UUID,
+func (s *Service) reassign(ctx context.Context, tx pgx.Tx, projectID, userID uuid.UUID, files []*fileState, ids []uuid.UUID,
 	to *reviewerFacts) error {
 	old := make([]uuid.UUID, len(files))
 	rows := make([]newAssignment, len(files))
 	logs := make([]file.Log, len(files))
 	for i, f := range files {
 		old[i] = f.Open.ID
-		rows[i] = newAssignment{ID: newIDs[i], FileID: f.FileID, ReviewerID: to.ID, AssignedBy: userID}
+		rows[i] = newAssignment{ID: ids[i], FileID: f.FileID, ReviewerID: to.ID, AssignedBy: userID}
 		logs[i] = file.Log{ProjectID: projectID, FileID: f.FileID, Action: file.ActionReassignReview, OperatorID: userID,
 			Detail: withFile(f, map[string]any{"from": f.Open.ReviewerName, "from_id": f.Open.ReviewerID,
 				"to": to.DisplayName, "to_id": to.ID})}
@@ -359,21 +351,18 @@ func reassignCandidates(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, in 
 	if in.FolderID == nil {
 		return nil, xslices.Unique(in.FileIDs), nil
 	}
-	scope, err := getScopeFolder(ctx, tx, projectID, in.FolderID)
+	sc, err := scope(ctx, tx, projectID, in.FolderID)
 	if err != nil {
 		return nil, nil, err
 	}
-	if scope == nil {
-		return nil, nil, errFolderNotFound
-	}
-	candidates, err := subtreeOpenOf(ctx, tx, projectID, *in.FromReviewerID, scope, MaxFolderFiles+1)
+	candidates, err := subtreeOpenOf(ctx, tx, projectID, *in.FromReviewerID, sc, MaxFolderFiles+1)
 	if err != nil {
 		return nil, nil, err
 	}
 	if len(candidates) > MaxFolderFiles {
 		return nil, nil, httpx.Invalid("这个人在这个文件夹（含子文件夹）下的待审超过 %d 个，请选子文件夹分别改派", MaxFolderFiles)
 	}
-	return scope, candidates, nil
+	return sc, candidates, nil
 }
 
 // pickReassignable 是锁住后还能改派给 toID 的文件：待审核、有 open、还没分给 toID；按子树时（scope 不为 nil）还要是

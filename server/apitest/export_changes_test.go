@@ -2,6 +2,7 @@ package apitest
 
 import (
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -149,7 +150,7 @@ func TestExportFreezeAndChanges(t *testing.T) {
 				t.Errorf("reason_counts[%s] = %d，期望 %d（%v）", code, ch.ReasonCounts[code], n, ch.ReasonCounts)
 			}
 		}
-		if !slicesEqual(ch.ResubmitItemIDs, []uuid.UUID{a.v.ID, b.v.ID, c.v.ID, d.v.ID, ee.v.ID, f.v.ID}) {
+		if !slices.Equal(ch.ResubmitItemIDs, []uuid.UUID{a.v.ID, b.v.ID, c.v.ID, d.v.ID, ee.v.ID, f.v.ID}) {
 			t.Errorf("resubmit_item_ids：%v", ch.ResubmitItemIDs)
 		}
 		var reasons []string
@@ -197,7 +198,7 @@ func TestExportFreezeAndChanges(t *testing.T) {
 		pre := map[string]any{"resubmit_of": task.ID, "export_format": "images"}
 		p := Decode[precheckResult](e.mgr.Post(e.url("/export-tasks:precheck"), pre).Expect(http.StatusOK))
 		if p.ScopeType != "item" || p.ResubmitOf == nil || *p.ResubmitOf != task.ID || p.ItemCount != 6 || p.ReadyItemCount != 0 ||
-			!slicesEqual(p.ScopeIDs, ch.ResubmitItemIDs) {
+			!slices.Equal(p.ScopeIDs, ch.ResubmitItemIDs) {
 			t.Fatalf("补交的预检：%+v", p)
 		}
 		e.mgr.Post(e.url("/export-tasks"), pre).ExpectError(http.StatusConflict, "invalid_state")
@@ -206,7 +207,7 @@ func TestExportFreezeAndChanges(t *testing.T) {
 			e.cat.act(it.v.ID, "lock").Expect(http.StatusOK)
 		}
 		re = e.createTask(pre)
-		if re.ResubmitOf == nil || *re.ResubmitOf != task.ID || re.ScopeType != "item" || !slicesEqual(re.ScopeIDs, ch.ResubmitItemIDs) ||
+		if re.ResubmitOf == nil || *re.ResubmitOf != task.ID || re.ScopeType != "item" || !slices.Equal(re.ScopeIDs, ch.ResubmitItemIDs) ||
 			re.ItemCount != 6 || re.PageCount != 11 {
 			t.Fatalf("补交的任务：%+v", re)
 		}

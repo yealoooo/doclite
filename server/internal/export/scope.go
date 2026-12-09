@@ -10,6 +10,7 @@ import (
 	"doclite/server/internal/catalog"
 	"doclite/server/internal/export/bundle"
 	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/platform/xslices"
 )
 
 // 范围（requirements 5.11"范围"）：`category`（节点子树里未删除的条目，重叠算一次）或 `item`；scope_ids 1–5000 个，
@@ -65,8 +66,8 @@ func parseRequest(b *RequestBody) (*request, error) {
 		if len(b.ScopeIDs) == 0 {
 			return nil, httpx.Invalid("scope_ids 不能为空：至少选一个归类节点或条目")
 		}
-		if len(b.ScopeIDs) > MaxScopeIDs {
-			return nil, httpx.Invalid("scope_ids 一次最多 %d 个，这次有 %d 个", MaxScopeIDs, len(b.ScopeIDs))
+		if len(b.ScopeIDs) > maxScopeIDs {
+			return nil, httpx.Invalid("scope_ids 一次最多 %d 个，这次有 %d 个", maxScopeIDs, len(b.ScopeIDs))
 		}
 		if b.ScopeType == nil {
 			return nil, httpx.Invalid("缺少 scope_type（category 或 item）")
@@ -75,13 +76,7 @@ func parseRequest(b *RequestBody) (*request, error) {
 			return nil, httpx.Invalid("scope_type 只能是 category（归类节点）或 item（条目），收到的是 %q", *b.ScopeType)
 		}
 		r.ScopeType = *b.ScopeType
-		seen := make(map[uuid.UUID]bool, len(b.ScopeIDs))
-		for _, id := range b.ScopeIDs {
-			if !seen[id] {
-				seen[id] = true
-				r.ScopeIDs = append(r.ScopeIDs, id)
-			}
-		}
+		r.ScopeIDs = xslices.Unique(b.ScopeIDs)
 	}
 	if b.ExportFormat == nil || *b.ExportFormat == "" {
 		return nil, httpx.Invalid("缺少 export_format（pdf 或 images）")
@@ -180,7 +175,7 @@ func (s *Service) resubmitItems(ctx context.Context, tx pgx.Tx, projectID, sourc
 	if src == nil || src.ProjectID != projectID {
 		return nil, httpx.NotFound("要补交的导出任务")
 	}
-	if src.Status != StatusDone {
+	if src.Status != statusDone {
 		return nil, httpx.InvalidState(fmt.Sprintf("只能补交已完成的导出任务的变更，这个任务现在是“%s”", statusLabel(src.Status)))
 	}
 	ch, err := s.changesIn(ctx, tx, src)

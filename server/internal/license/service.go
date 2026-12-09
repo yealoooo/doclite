@@ -19,6 +19,7 @@ import (
 	"doclite/server/internal/auth"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/platform/tz"
 )
 
 // 规则（requirements 第 11 节，用户 2026-10-16）：
@@ -33,21 +34,21 @@ import (
 
 // 状态（GET /api/system/license 的 status）。
 const (
-	StatusDev      = "dev"      // 开发构建（没编进公钥），不检查
-	StatusMissing  = "missing"  // 还没导入
-	StatusValid    = "valid"    // 有效
-	StatusExpiring = "expiring" // 有效，30 天内到期
-	StatusExpired  = "expired"  // 已到期
-	StatusInvalid  = "invalid"  // 库里的许可证验不过（换了公钥、install_id 不符……），当作没导入
+	statusDev      = "dev"      // 开发构建（没编进公钥），不检查
+	statusMissing  = "missing"  // 还没导入
+	statusValid    = "valid"    // 有效
+	statusExpiring = "expiring" // 有效，30 天内到期
+	statusExpired  = "expired"  // 已到期
+	statusInvalid  = "invalid"  // 库里的许可证验不过（换了公钥、install_id 不符……），当作没导入
 )
 
-// ExpiringWithin：离到期不到这么久时提醒。
-const ExpiringWithin = 30 * 24 * time.Hour
+// expiringWithin：离到期不到这么久时提醒。
+const expiringWithin = 30 * 24 * time.Hour
 
 // 审计的 action（target_type = license，target_id = 许可证的 license_id）。
 const (
-	ActionImport  = "import"  // 第一次导入
-	ActionReplace = "replace" // 替换已有的
+	actionImport  = "import"  // 第一次导入
+	actionReplace = "replace" // 替换已有的
 )
 
 // Options 是许可证的配置。
@@ -130,17 +131,17 @@ func (s *Service) snapshot() (status string, p *Payload, now time.Time) {
 func statusOf(dev bool, p *Payload, invalid string, now time.Time) string {
 	switch {
 	case dev:
-		return StatusDev
+		return statusDev
 	case p == nil && invalid != "":
-		return StatusInvalid
+		return statusInvalid
 	case p == nil:
-		return StatusMissing
+		return statusMissing
 	case !now.Before(p.ExpiresAt):
-		return StatusExpired
-	case p.ExpiresAt.Sub(now) <= ExpiringWithin:
-		return StatusExpiring
+		return statusExpired
+	case p.ExpiresAt.Sub(now) <= expiringWithin:
+		return statusExpiring
 	}
-	return StatusValid
+	return statusValid
 }
 
 var (
@@ -154,11 +155,11 @@ var (
 func (s *Service) LoginLimit() (int, error) {
 	status, p, _ := s.snapshot()
 	switch status {
-	case StatusDev:
+	case statusDev:
 		return 0, nil
-	case StatusValid, StatusExpiring:
+	case statusValid, statusExpiring:
 		return int(p.MaxUsers), nil
-	case StatusExpired:
+	case statusExpired:
 		return 0, errExpired
 	}
 	return 0, errMissing
@@ -167,9 +168,9 @@ func (s *Service) LoginLimit() (int, error) {
 // RequestCheck 实现 auth.License：非 admin 已登录的请求。
 func (s *Service) RequestCheck() error {
 	switch status, _, _ := s.snapshot(); status {
-	case StatusExpired:
+	case statusExpired:
 		return errExpired
-	case StatusMissing, StatusInvalid:
+	case statusMissing, statusInvalid:
 		return errMissing
 	}
 	return nil
@@ -187,7 +188,7 @@ type Notice struct {
 func (s *Service) Notice() any {
 	status, p, now := s.snapshot()
 	switch status {
-	case StatusDev, StatusValid:
+	case statusDev, statusValid:
 		return nil
 	}
 	n := &Notice{Status: status}
@@ -256,15 +257,12 @@ func (s *Service) Get(ctx context.Context) (*View, error) {
 		at := s.importedAt
 		v.ImportedAt, v.ImportedBy = &at, s.importedBy
 	}
-	if status == StatusInvalid {
+	if status == statusInvalid {
 		reason := s.invalid
 		v.InvalidReason = &reason
 	}
 	return v, nil
 }
-
-// cst 是显示日期用的时区（UTC+8）。
-var cst = time.FixedZone("UTC+8", 8*3600)
 
 func invalidLicense(reason, msg string) *httpx.Error {
 	return httpx.NewError(http.StatusBadRequest, httpx.CodeInvalidLicense, msg).
@@ -272,10 +270,10 @@ func invalidLicense(reason, msg string) *httpx.Error {
 }
 
 // check 解析、验签、核对 install_id（不看是否过期）。
-func (s *Service) check(text, installID string) (*File, *httpx.Error) {
-	f, err := Decode(text)
+func (s *Service) check(text, installID string) (*licFile, *httpx.Error) {
+	f, err := decode(text)
 	if err != nil {
-		var fe *FormatError
+		var fe *formatError
 		if errors.As(err, &fe) {
 			return nil, invalidLicense("format", "不是有效的许可证文件（"+fe.Reason+"）")
 		}
@@ -284,7 +282,7 @@ func (s *Service) check(text, installID string) (*File, *httpx.Error) {
 	if f.Version != 1 {
 		return nil, invalidLicense("format", fmt.Sprintf("不支持这个版本的许可证文件（version %d）", f.Version))
 	}
-	if Verify(s.pub, f) != nil {
+	if verify(s.pub, f) != nil {
 		return nil, invalidLicense("signature", "许可证的签名校验没有通过：文件被改动过，或者不是为这个系统签发的")
 	}
 	if _, err := uuid.Parse(f.Payload.LicenseID); err != nil || f.Payload.MaxUsers == 0 {
@@ -320,7 +318,7 @@ func (s *Service) Import(ctx context.Context, operator *auth.Principal, text str
 	}
 	if !s.now().Before(f.Payload.ExpiresAt) {
 		return nil, httpx.NewError(http.StatusBadRequest, httpx.CodeLicenseFileExpired,
-			"这份许可证已于 "+f.Payload.ExpiresAt.In(cst).Format("2006-01-02 15:04")+" 到期，请导入新的许可证").
+			"这份许可证已于 "+f.Payload.ExpiresAt.In(tz.UTC8).Format("2006-01-02 15:04")+" 到期，请导入新的许可证").
 			WithDetails(map[string]any{"expires_at": f.Payload.ExpiresAt})
 	}
 	var importedAt time.Time
@@ -333,11 +331,11 @@ func (s *Service) Import(ctx context.Context, operator *auth.Principal, text str
 		if err != nil {
 			return err
 		}
-		var before *File
+		var before *licFile
 		if old != nil {
-			before, _ = Decode(old.Text)
+			before, _ = decode(old.Text)
 		}
-		if before != nil && bytes.Equal(Canonical(before.Payload), Canonical(f.Payload)) &&
+		if before != nil && bytes.Equal(canonical(before.Payload), canonical(f.Payload)) &&
 			bytes.Equal(before.Signature, f.Signature) {
 			changed = false
 			return nil
@@ -345,9 +343,9 @@ func (s *Service) Import(ctx context.Context, operator *auth.Principal, text str
 		if importedAt, err = saveLicense(ctx, tx, text+"\n", operator.UserID); err != nil {
 			return err
 		}
-		action, detail := ActionImport, map[string]any{"after": auditInfo(&f.Payload)}
+		action, detail := actionImport, map[string]any{"after": auditInfo(&f.Payload)}
 		if old != nil {
-			action = ActionReplace
+			action = actionReplace
 			if before != nil {
 				detail["before"] = auditInfo(&before.Payload)
 			}

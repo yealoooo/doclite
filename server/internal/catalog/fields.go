@@ -19,12 +19,12 @@ import (
 //   - 草稿只查格式：text ≤ max_length、不能有控制字符（换行、回车、制表符可以），date 是 YYYY / YYYY-MM /
 //     YYYY-MM-DD 的真实日期，enum 在选项里；值不是字符串的 400；
 //   - 旧值规则：提交的值和库里存的一样（规整之后）就不校验、原样保留；设置里没有的 key 只能清空或原样提交；
-//   - 必填（含题名）在锁定时查（[completionIssues]，2026-10-19 去掉"已完成"），现有的值也要合当前设置；
+//   - 必填（含题名）在锁定时查（[completionIssues]），现有的值也要合当前设置；
 //   - 校验不过 400 `invalid_input`，`details.fields [{key, message}]` 一次列全（题名、设置里的顺序、设置里没有的
 //     按 key 排在最后），message 是"著录内容不对："加前 3 条。
 
-// MaxTitleChars 是题名的最大字符数。
-const MaxTitleChars = 1000
+// maxTitleChars 是题名的最大字符数。
+const maxTitleChars = 1000
 
 // FieldIssue 是一个著录问题（`field_issues`、400 的 `details.fields`）。
 type FieldIssue struct {
@@ -51,8 +51,8 @@ func fieldsError(issues []FieldIssue) error {
 
 // checkTitle：最多 1000 个字符，不能有控制字符（含换行）。合格时返回空串。
 func checkTitle(v string) string {
-	if utf8.RuneCountInString(v) > MaxTitleChars {
-		return fmt.Sprintf("题名最长 %d 个字符", MaxTitleChars)
+	if utf8.RuneCountInString(v) > maxTitleChars {
+		return fmt.Sprintf("题名最长 %d 个字符", maxTitleChars)
 	}
 	if strings.IndexFunc(v, unicode.IsControl) >= 0 {
 		return "题名不能有控制字符（含换行）"

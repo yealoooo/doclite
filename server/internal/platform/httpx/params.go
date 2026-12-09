@@ -10,8 +10,8 @@ import (
 
 // 分页：page 从 1 开始；page_size 默认 20、最大 100（requirements 5.2）。
 const (
-	DefaultPageSize = 20
-	MaxPageSize     = 100
+	defaultPageSize = 20
+	maxPageSize     = 100
 )
 
 // MaxBatchIDs 是批量接口一次最多的 id 数（看图 batch、批量移动和删除文件、按选中的文件分配和改派、批量通过、
@@ -49,7 +49,7 @@ func NewPage[T any](items []T, total int, req PageRequest) Page[T] {
 // ParsePage 读查询参数 page、page_size。不是整数、page < 1、page_size 不在 1–100 之间时 400 `invalid_input`。
 func ParsePage(r *http.Request) (PageRequest, error) {
 	q := r.URL.Query()
-	p := PageRequest{Page: 1, PageSize: DefaultPageSize}
+	p := PageRequest{Page: 1, PageSize: defaultPageSize}
 	if v := strings.TrimSpace(q.Get("page")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 {
@@ -59,8 +59,8 @@ func ParsePage(r *http.Request) (PageRequest, error) {
 	}
 	if v := strings.TrimSpace(q.Get("page_size")); v != "" {
 		n, err := strconv.Atoi(v)
-		if err != nil || n < 1 || n > MaxPageSize {
-			return p, Invalid("page_size 要在 1 到 %d 之间", MaxPageSize)
+		if err != nil || n < 1 || n > maxPageSize {
+			return p, Invalid("page_size 要在 1 到 %d 之间", maxPageSize)
 		}
 		p.PageSize = n
 	}

@@ -10,6 +10,7 @@ import (
 
 	"doclite/server/internal/platform/httpx"
 	"doclite/server/internal/platform/s3"
+	"doclite/server/internal/platform/xslices"
 )
 
 // 给其他模块用：按存储配置连 S3、写快照前的检查、给快照生成图片地址。
@@ -52,13 +53,9 @@ func (s *Service) ImageURLs(ctx context.Context, refs []ObjectRef) ([]ImageURLs,
 	if len(refs) == 0 {
 		return out, nil
 	}
-	ids := make([]uuid.UUID, 0, 4)
-	seen := map[uuid.UUID]bool{}
-	for _, r := range refs {
-		if !seen[r.StorageProfileID] {
-			seen[r.StorageProfileID] = true
-			ids = append(ids, r.StorageProfileID)
-		}
+	ids := make([]uuid.UUID, len(refs))
+	for i, r := range refs {
+		ids[i] = r.StorageProfileID
 	}
 	rows, err := s.cachedRows(ctx)
 	if err != nil {
@@ -70,16 +67,16 @@ func (s *Service) ImageURLs(ctx context.Context, refs []ObjectRef) ([]ImageURLs,
 		err   *URLError
 	}
 	targets := map[uuid.UUID]*target{}
-	for _, id := range ids {
+	for _, id := range xslices.Unique(ids) {
 		r := rows[id]
 		t := &target{}
 		switch {
-		case r == nil || r.Status == StatusDisabled:
+		case r == nil || r.Status == statusDisabled:
 			t.err = &URLError{Code: CodeStorageUnavailable, Message: "文件所在的存储已停用，看不了图片"}
 		default:
 			secret, err := openSecret(s.mk, r.ID, r.SecretKeyEnc)
 			if err != nil {
-				t.err = &URLError{Code: CodeSecretUnreadable, Message: unreadableMessage(r, err)}
+				t.err = &URLError{Code: codeSecretUnreadable, Message: unreadableMessage(r, err)}
 			} else {
 				t.cfg, t.hours = s3Config(r, secret), r.URLExpireHours
 			}
@@ -95,7 +92,7 @@ func (s *Service) ImageURLs(ctx context.Context, refs []ObjectRef) ([]ImageURLs,
 		}
 		orig, err := s3.PresignGet(t.cfg, ref.StorageKey, t.hours, now)
 		if err != nil {
-			out[i].URLError = &URLError{Code: "presign_failed", Message: "生成图片地址失败：" + err.Error()}
+			out[i].URLError = &URLError{Code: codePresignFailed, Message: "生成图片地址失败：" + err.Error()}
 			continue
 		}
 		out[i].OriginalURL = &orig.URL
@@ -104,7 +101,7 @@ func (s *Service) ImageURLs(ctx context.Context, refs []ObjectRef) ([]ImageURLs,
 		if ref.CoverKey != nil && *ref.CoverKey != "" {
 			cover, err := s3.PresignGet(t.cfg, *ref.CoverKey, t.hours, now)
 			if err != nil {
-				out[i] = ImageURLs{URLError: &URLError{Code: "presign_failed", Message: "生成图片地址失败：" + err.Error()}}
+				out[i] = ImageURLs{URLError: &URLError{Code: codePresignFailed, Message: "生成图片地址失败：" + err.Error()}}
 				continue
 			}
 			out[i].CoverURL = &cover.URL
@@ -185,7 +182,7 @@ func (s *Service) Client(ctx context.Context, profileID uuid.UUID) (*s3.Client, 
 	if err != nil {
 		return nil, err
 	}
-	if r == nil || r.Status == StatusDisabled {
+	if r == nil || r.Status == statusDisabled {
 		return nil, httpx.Conflict(CodeStorageUnavailable, "文件所在的存储已停用")
 	}
 	return s.clientOf(r)
@@ -233,8 +230,8 @@ func (s *Service) LockForSnapshot(ctx context.Context, tx pgx.Tx, profileID uuid
 	if err != nil {
 		return err
 	}
-	if !found || status != StatusActive || !isDefault {
-		return httpx.Conflict(CodeStorageChanged, "上传期间默认存储变了，请重试").Tagged(ErrStorageChanged)
+	if !found || status != statusActive || !isDefault {
+		return httpx.Conflict(codeStorageChanged, "上传期间默认存储变了，请重试").Tagged(ErrStorageChanged)
 	}
 	return nil
 }
@@ -247,7 +244,7 @@ func (s *Service) LockForReuse(ctx context.Context, tx pgx.Tx, profileID uuid.UU
 	if err != nil {
 		return err
 	}
-	if !found || status == StatusDisabled {
+	if !found || status == statusDisabled {
 		return httpx.Conflict(CodeStorageUnavailable, "源文件所在的存储已停用，不能复制")
 	}
 	return nil
@@ -261,7 +258,7 @@ func (s *Service) PresignDownload(ctx context.Context, profileID uuid.UUID, key,
 	if err != nil {
 		return s3.Presigned{}, err
 	}
-	if r == nil || r.Status == StatusDisabled {
+	if r == nil || r.Status == statusDisabled {
 		return s3.Presigned{}, httpx.Conflict(CodeStorageUnavailable, "导出物所在的存储已停用，不能下载")
 	}
 	secret, err := openSecret(s.mk, r.ID, r.SecretKeyEnc)

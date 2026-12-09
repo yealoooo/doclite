@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -29,41 +30,43 @@ const (
 	maxSettingsBytes = 64 << 10
 	// DefaultTextMaxLength 是 text 著录项不设 max_length 时的上限。
 	DefaultTextMaxLength = 500
-	// MaxTextMaxLength 是 text 著录项 max_length 的上限。
-	MaxTextMaxLength     = 10000
+	// maxTextMaxLength 是 text 著录项 max_length 的上限。
+	maxTextMaxLength     = 10000
 	maxRetentionDays     = 365
 	defaultRetentionDays = 7
+	// rescanSameReviewer 是 review.rescan_reassign 目前唯一的取值：重扫后交给原来的审核员。
+	rescanSameReviewer = "same_reviewer"
 	// TitleKey 是题名（条目的固定列）在著录校验里的 key，著录项不能叫这个。
 	TitleKey = "title"
 )
 
 // 扫描参数建议（scan_hint）的取值：颜色沿用 file_snapshots.color_mode 的取值，DPI 是整数范围，格式是能上传的六种。
 var (
-	ScanColorModes = []string{"color", "gray", "bw"}
-	ScanFormats    = []string{"jpeg", "png", "tiff", "bmp", "gif", "webp"}
+	scanColorModes = []string{"color", "gray", "bw"}
+	scanFormats    = []string{"jpeg", "png", "tiff", "bmp", "gif", "webp"}
 )
 
 // 扫描参数建议的 DPI 范围。
 const (
-	MinScanDPI = 100
-	MaxScanDPI = 1200
+	minScanDPI = 100
+	maxScanDPI = 1200
 )
 
-// DefaultRejectReasons 是内置的驳回原因（存代码，界面译中文）。
-var DefaultRejectReasons = []string{"blur", "skew", "cut", "stain", "missing", "dup", "orient", "other"}
+// defaultRejectReasons 是内置的驳回原因（存代码，界面译中文）。
+var defaultRejectReasons = []string{"blur", "skew", "cut", "stain", "missing", "dup", "orient", "other"}
 
 // DateFormats 是 date 著录项的三种格式。
 var DateFormats = []string{"YYYY", "YYYY-MM", "YYYY-MM-DD"}
 
 // defaultSettings 是 settings 的默认值（每次新建一份，调用方可以改）。
 func defaultSettings() map[string]any {
-	reasons := make([]any, len(DefaultRejectReasons))
-	for i, r := range DefaultRejectReasons {
+	reasons := make([]any, len(defaultRejectReasons))
+	for i, r := range defaultRejectReasons {
 		reasons[i] = r
 	}
 	return map[string]any{
-		"review":      map[string]any{"reject_reasons": reasons, "rescan_reassign": "same_reviewer"},
-		"export":      map[string]any{"require_locked_item": true, "retention_days": json.Number("7")},
+		"review":      map[string]any{"reject_reasons": reasons, "rescan_reassign": rescanSameReviewer},
+		"export":      map[string]any{"require_locked_item": true, "retention_days": json.Number(strconv.Itoa(defaultRetentionDays))},
 		"archive_no":  map[string]any{"template": archiveno.DefaultTemplate},
 		"item_fields": []any{},
 		"catalog":     map[string]any{"lock_requires_approved": true},
@@ -84,8 +87,8 @@ func decodeJSON(raw []byte) (any, error) {
 	return v, nil
 }
 
-// EffectiveSettings 是库里存的 settings 补上默认值：对象逐层合并（库里有的键优先），其他类型整体取库里的。
-func EffectiveSettings(stored []byte) map[string]any {
+// effectiveSettings 是库里存的 settings 补上默认值：对象逐层合并（库里有的键优先），其他类型整体取库里的。
+func effectiveSettings(stored []byte) map[string]any {
 	merged := defaultSettings()
 	if v, err := decodeJSON(stored); err == nil {
 		if m, ok := v.(map[string]any); ok {
@@ -175,7 +178,7 @@ func validateReviewSettings(m map[string]any) error {
 			return err
 		}
 	}
-	if mode, ok := m["rescan_reassign"]; ok && mode != "same_reviewer" {
+	if mode, ok := m["rescan_reassign"]; ok && mode != rescanSameReviewer {
 		return settingsError(`review.rescan_reassign 目前只能是 "same_reviewer"`)
 	}
 	return nil
@@ -224,17 +227,17 @@ func validateScanHint(v any) error {
 		return err
 	}
 	if c := m["color_mode"]; c != nil {
-		if s, ok := c.(string); !ok || !slices.Contains(ScanColorModes, s) {
+		if s, ok := c.(string); !ok || !slices.Contains(scanColorModes, s) {
 			return settingsError("scan_hint.color_mode 只能是 color、gray 或 bw（彩色、灰度、黑白）")
 		}
 	}
 	if d := m["dpi"]; d != nil {
-		if n, ok := integer(d); !ok || n < MinScanDPI || n > MaxScanDPI {
-			return settingsError("scan_hint.dpi 必须是 %d 到 %d 的整数", MinScanDPI, MaxScanDPI)
+		if n, ok := integer(d); !ok || n < minScanDPI || n > maxScanDPI {
+			return settingsError("scan_hint.dpi 必须是 %d 到 %d 的整数", minScanDPI, maxScanDPI)
 		}
 	}
 	if f := m["format"]; f != nil {
-		if s, ok := f.(string); !ok || !slices.Contains(ScanFormats, s) {
+		if s, ok := f.(string); !ok || !slices.Contains(scanFormats, s) {
 			return settingsError("scan_hint.format 只能是 jpeg、png、tiff、bmp、gif 或 webp")
 		}
 	}
@@ -302,13 +305,13 @@ func validateItemField(item any, at string, keys map[string]bool) error {
 func fieldOptions(f map[string]any, at, typ string) ([]string, error) {
 	opts, ok := f["options"]
 	if !ok || opts == nil {
-		if typ == "enum" {
+		if typ == FieldEnum {
 			return nil, settingsError("%s 是 enum，要有 options", at)
 		}
 		return nil, nil
 	}
 	arr, isArr := opts.([]any)
-	if isArr && len(arr) == 0 && typ != "enum" {
+	if isArr && len(arr) == 0 && typ != FieldEnum {
 		return nil, nil // catalog-settings 给非 enum 的著录项返回 `options: []`，原样写回要能通过
 	}
 	options, err := stringArray(opts, at+".options")
@@ -329,12 +332,12 @@ func fieldMaxLength(f map[string]any, at, typ string) (int, error) {
 	if !ok || ml == nil {
 		return DefaultTextMaxLength, nil
 	}
-	if typ != "text" {
+	if typ != FieldText {
 		return 0, settingsError("%s.max_length 只有 text 类型能设", at)
 	}
 	n, isInt := integer(ml)
-	if !isInt || n < 1 || n > MaxTextMaxLength {
-		return 0, settingsError("%s.max_length 要是 1–%d 的整数", at, MaxTextMaxLength)
+	if !isInt || n < 1 || n > maxTextMaxLength {
+		return 0, settingsError("%s.max_length 要是 1–%d 的整数", at, maxTextMaxLength)
 	}
 	return int(n), nil
 }
@@ -345,15 +348,15 @@ func checkFieldDefault(v any, at, typ string, options []string, maxLength int) e
 	case nil:
 	case string:
 		switch typ {
-		case "text":
+		case FieldText:
 			if why := CheckTextValue(d, maxLength); why != "" {
 				return settingsError("%s.default %s", at, why)
 			}
-		case "date":
+		case FieldDate:
 			if !IsValidDateValue(d) {
 				return settingsError("%s.default 不是合法的日期（%s）", at, strings.Join(DateFormats, "、"))
 			}
-		case "enum":
+		case FieldEnum:
 			if !slices.Contains(options, d) {
 				return settingsError("%s.default 不在 options 里", at)
 			}

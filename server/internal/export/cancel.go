@@ -33,15 +33,15 @@ func (s *Service) Cancel(ctx context.Context, userID, id uuid.UUID) (*Task, erro
 			return errTaskNotFound
 		}
 		switch {
-		case taskStatus == StatusDone || taskStatus == StatusFailed || taskStatus == StatusCanceled:
+		case taskStatus == statusDone || taskStatus == statusFailed || taskStatus == statusCanceled:
 			return httpx.InvalidState(fmt.Sprintf("任务%s，不能取消", statusLabel(taskStatus)))
-		case jobStatus == StatusCanceled:
-			return httpx.InvalidState(fmt.Sprintf("任务%s，不能取消", statusLabel(StatusCanceled)))
-		case jobStatus == StatusQueued:
+		case jobStatus == statusCanceled:
+			return httpx.InvalidState(fmt.Sprintf("任务%s，不能取消", statusLabel(statusCanceled)))
+		case jobStatus == statusQueued:
 			if err := jobs.CancelQueued(ctx, tx, *jobID); err != nil {
 				return err
 			}
-		case jobStatus == StatusRunning:
+		case jobStatus == statusRunning:
 			interrupt = jobID
 		default:
 			return httpx.InvalidState(fmt.Sprintf("任务是“%s”而后台任务是“%s”，状态对不上，不能取消", statusLabel(taskStatus), statusLabel(jobStatus)))
@@ -51,7 +51,7 @@ func (s *Service) Cancel(ctx context.Context, userID, id uuid.UUID) (*Task, erro
 		}
 		if err := audit.Write(ctx, tx, audit.Entry{ProjectID: &pid, OperatorID: audit.Operator(userID),
 			TargetType: audit.TargetExportTask, TargetID: id, Action: "cancel",
-			Detail: map[string]any{"before": map[string]any{"status": taskStatus}, "after": map[string]any{"status": StatusCanceled}}}); err != nil {
+			Detail: map[string]any{"before": map[string]any{"status": taskStatus}, "after": map[string]any{"status": statusCanceled}}}); err != nil {
 			return err
 		}
 		out.Add(events.ExportChanged(pid, id))

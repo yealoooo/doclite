@@ -288,7 +288,7 @@ func (t *Template) Render(chain []Node, itemNo int) (archiveNo string, missing [
 	for _, s := range t.segments {
 		switch {
 		case s.typ != "":
-			code, ok := NearestCode(chain, s.typ)
+			code, ok := nearestCode(chain, s.typ)
 			if !ok {
 				missing = append(missing, s.typ)
 			}
@@ -305,8 +305,8 @@ func (t *Template) Render(chain []Node, itemNo int) (archiveNo string, missing [
 	return b.String(), nil
 }
 
-// NearestCode 是链上离条目最近（最靠后）的、类型为 typ 的节点的编码。
-func NearestCode(chain []Node, typ CategoryType) (string, bool) {
+// nearestCode 是链上离条目最近（最靠后）的、类型为 typ 的节点的编码。
+func nearestCode(chain []Node, typ CategoryType) (string, bool) {
 	for i := len(chain) - 1; i >= 0; i-- {
 		if chain[i].Type == typ {
 			return chain[i].Code, true

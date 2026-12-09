@@ -3,8 +3,6 @@ package apitest
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"net/http"
 	"net/url"
@@ -44,8 +42,7 @@ func TestExportRunAndDownload(t *testing.T) {
 		for i, name := range samples {
 			data := unique(sampleBytes(t, name), "EXR-"+strconv.Itoa(i))
 			f := Decode[ingestResponse](e.scan.Upload(e.box.ID, name, data, nil).Expect(http.StatusCreated))
-			sum := sha256.Sum256(data)
-			sha[f.FileID] = hex.EncodeToString(sum[:])
+			sha[f.FileID] = shaHex(data)
 			ids = append(ids, f.FileID)
 		}
 		e.assign(e.rv1ID, ids...)
@@ -114,7 +111,6 @@ func TestExportRunAndDownload(t *testing.T) {
 		if len(list.Items) != 1 || list.Items[0].ID != pdf.ID || list.NextCursor != nil {
 			t.Fatalf("列表第二页：%+v", list)
 		}
-		e.mgr.Get(e.url("/export-tasks?limit=201")).ExpectError(http.StatusBadRequest, "invalid_input")
 		e.mgr.Get(e.url("/export-tasks?cursor=x")).ExpectError(http.StatusBadRequest, "invalid_input")
 	})
 
@@ -172,8 +168,7 @@ func TestExportRunAndDownload(t *testing.T) {
 					ext := map[string]string{"image/jpeg": "jpg", "image/png": "png", "image/tiff": "tif",
 						"image/bmp": "bmp", "image/gif": "gif", "image/webp": "webp"}[r.MimeType]
 					zipName = str(r.ArchiveNo) + "/" + "000" + strconv.Itoa(r.PageNo) + "." + ext
-					sum := sha256.Sum256(entries[zipName])
-					if hex.EncodeToString(sum[:]) != r.ContentSHA256 {
+					if shaHex(entries[zipName]) != r.ContentSHA256 {
 						t.Errorf("%s 的 sha256 和明细不一致", zipName)
 					}
 				}

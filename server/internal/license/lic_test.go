@@ -53,16 +53,16 @@ func TestCanonicalGolden(t *testing.T) {
 		HardwareID: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 	}
 	want := `{"company":"Acme 测试公司","edition":"enterprise","expires_at":"2027-01-02T03:04:05Z","hardware_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","issued_at":"2026-01-02T03:04:05Z","license_id":"11111111-2222-3333-4444-555555555555","max_users":50}`
-	if got := string(Canonical(p)); got != want {
+	if got := string(canonical(p)); got != want {
 		t.Fatalf("整秒：\n%s\n%s", got, want)
 	}
 	p.IssuedAt, p.ExpiresAt = ts("2026-06-12T08:30:00.123456789Z"), ts("2026-07-12T08:30:00.123456Z")
 	want = `{"company":"Acme 测试公司","edition":"enterprise","expires_at":"2026-07-12T08:30:00.123456Z","hardware_id":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","issued_at":"2026-06-12T08:30:00.123456789Z","license_id":"11111111-2222-3333-4444-555555555555","max_users":50}`
-	if got := string(Canonical(p)); got != want {
+	if got := string(canonical(p)); got != want {
 		t.Fatalf("小数秒：\n%s\n%s", got, want)
 	}
 	// 时区不是 UTC 的也按 UTC 写；整毫秒写 3 位。
-	if got := FormatTime(ts("2026-06-12T16:30:00.5+08:00")); got != "2026-06-12T08:30:00.500Z" {
+	if got := formatTime(ts("2026-06-12T16:30:00.5+08:00")); got != "2026-06-12T08:30:00.500Z" {
 		t.Fatalf("毫秒：%s", got)
 	}
 }
@@ -72,7 +72,7 @@ func TestToolFixtures(t *testing.T) {
 	pk := fixtureKey(t)
 	names := []string{"cli-issue", "issue-now", "fixed-seconds", "fixed-millis", "fixed-nanos"}
 	for _, name := range names {
-		f, err := Decode(readFixture(t, name+".lic"))
+		f, err := decode(readFixture(t, name+".lic"))
 		if err != nil {
 			t.Fatalf("%s：%v", name, err)
 		}
@@ -81,11 +81,11 @@ func TestToolFixtures(t *testing.T) {
 		}
 		if name != "cli-issue" {
 			want := strings.TrimSuffix(readFixture(t, name+".canonical"), "\n")
-			if got := string(Canonical(f.Payload)); got != want {
+			if got := string(canonical(f.Payload)); got != want {
 				t.Fatalf("%s 规范 JSON 不同：\n%s\n%s", name, got, want)
 			}
 		}
-		if err := Verify(pk, f); err != nil {
+		if err := verify(pk, f); err != nil {
 			t.Fatalf("%s：%v", name, err)
 		}
 		// 篡改：席位、到期、公司、install_id 各改一处。
@@ -97,17 +97,17 @@ func TestToolFixtures(t *testing.T) {
 		} {
 			g := *f
 			tamper(&g.Payload)
-			if Verify(pk, &g) == nil {
+			if verify(pk, &g) == nil {
 				t.Fatalf("%s：篡改后仍然验签通过", name)
 			}
 		}
 		other, _, _ := ed25519.GenerateKey(rand.Reader)
-		if Verify(other, f) == nil {
+		if verify(other, f) == nil {
 			t.Fatalf("%s：换一把公钥仍然验签通过", name)
 		}
 	}
 	// 解码后的特殊字符原样还原（签名能验过已经说明了这一点，这里再看一眼）。
-	f, _ := Decode(readFixture(t, "issue-now.lic"))
+	f, _ := decode(readFixture(t, "issue-now.lic"))
 	for _, s := range []string{`"引号"`, `\反斜杠`, "<a&b>", "tab[\t]", "nl[\n]", "c01[\x01]", "del[\x7f]", "ls[ ]", "😀"} {
 		if !strings.Contains(f.Payload.Company, s) {
 			t.Fatalf("公司名里没有 %q：%q", s, f.Payload.Company)
@@ -132,26 +132,26 @@ func TestTamperedFile(t *testing.T) {
 	raw["payload"].(map[string]any)["max_users"] = 500
 	data, _ = json.Marshal(raw)
 	tampered := licHeader + "\n" + base64.StdEncoding.EncodeToString(data) + "\n" + licFooter + "\n"
-	f, err := Decode(tampered)
+	f, err := decode(tampered)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Payload.MaxUsers != 500 || Verify(fixtureKey(t), f) != ErrBadSignature {
+	if f.Payload.MaxUsers != 500 || verify(fixtureKey(t), f) != errBadSignature {
 		t.Fatalf("篡改的文件：%+v", f.Payload)
 	}
 }
 
-// TestSignRoundTrip：服务端给测试造许可证的 Sign → Decode → Verify 走得通（编码和工具同一格式）。
+// TestSignRoundTrip：服务端给测试造许可证的 Sign → decode → verify 走得通（编码和工具同一格式）。
 func TestSignRoundTrip(t *testing.T) {
 	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
 	p := Payload{LicenseID: "0198f5a0-0000-7000-8000-000000000009", Company: "<测试>& ", Edition: "trial", MaxUsers: 2,
 		IssuedAt: time.Now(), ExpiresAt: time.Now().Add(time.Hour), HardwareID: "sha256:" + strings.Repeat("ab", 32)}
 	text := Sign(priv, p)
-	f, err := Decode(text)
+	f, err := decode(text)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Verify(pub, f); err != nil {
+	if err := verify(pub, f); err != nil {
 		t.Fatal(err)
 	}
 	for _, line := range strings.Split(strings.TrimSpace(text), "\n") {
@@ -169,9 +169,9 @@ func TestDecodeErrors(t *testing.T) {
 		base64.StdEncoding.EncodeToString([]byte(`{"payload":{}}`)),
 		base64.StdEncoding.EncodeToString([]byte(`[1,2]`)),
 	} {
-		if _, err := Decode(text); err == nil {
+		if _, err := decode(text); err == nil {
 			t.Fatalf("应该失败：%q", text)
-		} else if _, ok := err.(*FormatError); !ok {
+		} else if _, ok := err.(*formatError); !ok {
 			t.Fatalf("错误类型：%T", err)
 		}
 	}

@@ -3,8 +3,6 @@ package export
 import (
 	"net/http"
 
-	"github.com/google/uuid"
-
 	"doclite/server/internal/auth"
 	"doclite/server/internal/platform/httpx"
 )
@@ -35,20 +33,12 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	r.Handle("POST /api/projects/{pid}/export-tasks", inProject, h.create)
 	r.Handle("GET /api/projects/{pid}/export-tasks", inProject, h.list)
 
-	inTask := g.InProject(menu, h.taskProject)
+	inTask := g.InProject(menu, auth.ByPath("id", h.svc.ProjectOfTask))
 	r.Handle("GET /api/export-tasks/{id}", inTask, h.get)
 	r.Handle("GET /api/export-tasks/{id}/files", inTask, h.files)
 	r.Handle("GET /api/export-tasks/{id}/changes", inTask, h.changes)
 	r.Handle("GET /api/export-tasks/{id}/download", inTask, h.download)
 	r.Handle("POST /api/export-tasks/{id}/cancel", inTask, h.cancel)
-}
-
-func (h *Handler) taskProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "id")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOfTask(r.Context(), id)
 }
 
 func (h *Handler) precheck(w http.ResponseWriter, r *http.Request) error {

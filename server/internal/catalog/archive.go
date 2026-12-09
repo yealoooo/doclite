@@ -25,7 +25,7 @@ import (
 //   - 不合格的跳过并给原因：archived（已归档为某件，带那一件）、has_subfolders、empty、too_many_pages、
 //     file_cataloged（里面有文件还在别的条目里——从修改中的文件夹移过来的，带那一件，要先重新归档那一件）；
 //   - 选中的文件夹当上级展开、而它自己直接放了文件时，loose_files 列出来（这些文件不归档，只是提示）；
-//   - 要建的件的页数合计 ≤ 50000（MaxArchivePages），超过 400（预览也是）；
+//   - 要建的件的页数合计 ≤ 50000（maxArchivePages），超过 400（预览也是）；
 //   - dry_run 只返回预览（将新建的件：来源文件夹、题名、页数、件号、按模板算的档号——预览不查撞号），不写库；
 //     不带时一个事务建全部件，一件都建不出 409 `invalid_state`（details 即预览）；
 //   - 题名默认 = 文件夹名，titles {folder_id: 题名} 可改（只查格式，必填在锁定时查）；没给的著录项用设置里的 default；
@@ -33,17 +33,17 @@ import (
 //     生成（撞号留空）。
 //
 // 加锁（requirements 3.6）：归类树锁（共享）→ 目标节点行（件号）→ 文件树锁（共享）→ 展开出来的文件夹行（id 升序，
-// 和文件目录的写操作锁同一行：封存检查和读文件清单互斥，见 seal.go）→ 锁后读文件夹的状态和文件清单 → 新条目的档号
+// 见 seal.go 的"加锁"）→ 锁后读文件夹的状态和文件清单 → 新条目的档号
 // 咨询锁（6005，一次按键排序全部拿到）→ 插入。新条目是新行，不等别人；拿着 6005 的事务（改件号、移动条目）不再等
 // 文件树锁和文件夹行，所以这里在文件夹行之后拿 6005 不会成环。
 //
 // 审计 archive_item / archive（每件一条：节点、件号、档号、题名、著录、来源文件夹和路径、页数）；每页一条 file_logs
 // link。事件（提交后）：files.changed（来源文件夹、挂上的文件）→ folders.changed（来源文件夹）→ catalog.changed。
 
-// MaxArchiveFolders 是一次归档的 folder_ids 和展开后的文件夹数的上限；MaxArchivePages 是一次要建的件的页数合计的上限。
+// maxArchiveFolders 是一次归档的 folder_ids 和展开后的文件夹数的上限；maxArchivePages 是一次要建的件的页数合计的上限。
 const (
-	MaxArchiveFolders = 500
-	MaxArchivePages   = 50000
+	maxArchiveFolders = 500
+	maxArchivePages   = 50000
 )
 
 // 跳过的原因。
@@ -82,7 +82,7 @@ type ArchiveSkip struct {
 	FolderID   uuid.UUID `json:"folder_id"`
 	FolderName string    `json:"folder_name"`
 	FolderPath string    `json:"folder_path"`
-	// Reason 是 archived、has_subfolders、empty、too_many_pages。
+	// Reason 是 archived、has_subfolders、empty、too_many_pages、file_cataloged。
 	Reason  string `json:"reason"`
 	Message string `json:"message"`
 	// PageCount、SubfolderCount 是文件夹里未删除的文件数、子文件夹数。
@@ -109,16 +109,13 @@ type ArchiveResult struct {
 	LooseFiles []LooseFiles      `json:"loose_files"`
 }
 
-// ArchiveFolders 把文件夹整个归档到节点 categoryID（dry_run 时只预览）。
-//
-// 加锁顺序：归类树锁（共享）→ 节点行 → 文件树锁（共享）→ 文件夹行（之后再读状态和文件清单，和往里放文件、拿文件互斥）；
-// 预览不锁节点行、文件树和文件夹行。
+// ArchiveFolders 把文件夹整个归档到节点 categoryID（dry_run 时只预览）。加锁见文件开头；预览不锁节点行、文件树和文件夹行。
 func (s *Service) ArchiveFolders(ctx context.Context, operatorID, projectID, categoryID uuid.UUID, in ArchiveInput) (*ArchiveResult, error) {
 	if len(in.FolderIDs) == 0 {
 		return nil, httpx.Invalid("至少要选一个文件夹")
 	}
-	if len(in.FolderIDs) > MaxArchiveFolders {
-		return nil, httpx.Invalid("一次最多选 %d 个文件夹，这次有 %d 个", MaxArchiveFolders, len(in.FolderIDs))
+	if len(in.FolderIDs) > maxArchiveFolders {
+		return nil, httpx.Invalid("一次最多选 %d 个文件夹，这次有 %d 个", maxArchiveFolders, len(in.FolderIDs))
 	}
 	selected := xslices.Unique(in.FolderIDs)
 	st, err := loadSettings(ctx, s.pool, projectID)
@@ -149,8 +146,8 @@ func (s *Service) ArchiveFolders(ctx context.Context, operatorID, projectID, cat
 		if out.LooseFiles, err = looseFiles(ctx, tx, parents); err != nil {
 			return err
 		}
-		if sorted.pages > MaxArchivePages {
-			return httpx.Invalid("这次要归档 %d 件、合计 %d 页，一次最多 %d 页，请分几次归档", len(sorted.cands), sorted.pages, MaxArchivePages)
+		if sorted.pages > maxArchivePages {
+			return httpx.Invalid("这次要归档 %d 件、合计 %d 页，一次最多 %d 页，请分几次归档", len(sorted.cands), sorted.pages, maxArchivePages)
 		}
 		extras, err := archiveFields(st, out.Items, in.Titles)
 		if err != nil {
@@ -168,8 +165,8 @@ func (s *Service) ArchiveFolders(ctx context.Context, operatorID, projectID, cat
 		if err != nil {
 			return err
 		}
-		if last := first + len(sorted.cands) - 1; last > MaxItemNo {
-			return httpx.InvalidState(fmt.Sprintf("这个节点里的件号已经用到 %d，不能再归档", MaxItemNo))
+		if last := first + len(sorted.cands) - 1; last > maxItemNo {
+			return httpx.InvalidState(fmt.Sprintf("这个节点里的件号已经用到 %d，不能再归档", maxItemNo))
 		}
 		ch, err := categoryChain(ctx, tx, projectID, cat.PathCode)
 		if err != nil {
@@ -198,26 +195,22 @@ func lockArchiveTarget(ctx context.Context, tx pgx.Tx, projectID, categoryID uui
 	if err := project.LockCatalogTree(ctx, tx, projectID, false); err != nil {
 		return nil, err
 	}
-	var cat *catRow
 	if dryRun {
-		var err error
-		if cat, err = getCategory(ctx, tx, projectID, categoryID); err != nil {
-			return nil, err
-		}
-	} else {
-		locked, err := lockCategories(ctx, tx, projectID, categoryID)
+		cat, err := getCategory(ctx, tx, projectID, categoryID) // 只读未删除的
 		if err != nil {
 			return nil, err
 		}
-		cat = locked[categoryID]
-	}
-	if cat == nil || cat.Deleted {
-		return nil, errCategoryNotFound
-	}
-	if !dryRun {
-		if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
-			return nil, err
+		if cat == nil {
+			return nil, errCategoryNotFound
 		}
+		return cat, nil
+	}
+	cat, err := lockLiveCategory(ctx, tx, projectID, categoryID, errCategoryNotFound)
+	if err != nil {
+		return nil, err
+	}
+	if err := project.LockFileTree(ctx, tx, projectID, false); err != nil {
+		return nil, err
 	}
 	return cat, nil
 }
@@ -369,8 +362,8 @@ func expandFolders(ctx context.Context, q db.Querier, projectID uuid.UUID, selec
 		}
 		add(n)
 	}
-	if len(out) > MaxArchiveFolders {
-		return nil, nil, httpx.Invalid("一次最多归档 %d 个文件夹，展开子文件夹后有 %d 个，请分几次归档", MaxArchiveFolders, len(out))
+	if len(out) > maxArchiveFolders {
+		return nil, nil, httpx.Invalid("一次最多归档 %d 个文件夹，展开子文件夹后有 %d 个，请分几次归档", maxArchiveFolders, len(out))
 	}
 	return out, parents, nil
 }
@@ -410,7 +403,7 @@ func skipReason(s *folderState) string {
 		return skipHasSubfolders
 	case s.Files == 0:
 		return skipEmpty
-	case s.Files > MaxItemPages:
+	case s.Files > maxItemPages:
 		return skipTooManyPages
 	}
 	return ""
@@ -425,7 +418,7 @@ func skipMessage(reason string, s *folderState) string {
 	case skipEmpty:
 		return "文件夹里没有文件"
 	case skipTooManyPages:
-		return fmt.Sprintf("文件夹里有 %d 个文件，一件最多 %d 页", s.Files, MaxItemPages)
+		return fmt.Sprintf("文件夹里有 %d 个文件，一件最多 %d 页", s.Files, maxItemPages)
 	}
 	return ""
 }
@@ -449,23 +442,20 @@ func filesElsewhere(ctx context.Context, q db.Querier, files map[uuid.UUID][]fol
 	if err != nil || len(where) == 0 {
 		return out, err
 	}
-	var cats []uuid.UUID
+	var found []*archivedAs
 	for folderID, fs := range files {
 		for _, f := range fs {
 			if p := where[f.FileID]; p != nil {
-				out[folderID] = &fileElsewhere{FileName: f.FileName, archivedAs: archivedAs{ItemID: p.ItemID, ItemNo: p.ItemNo,
+				e := &fileElsewhere{FileName: f.FileName, archivedAs: archivedAs{ItemID: p.ItemID, ItemNo: p.ItemNo,
 					ArchiveNo: p.ArchiveNo, Title: p.Title, CategoryID: p.CategoryID}}
-				cats = append(cats, p.CategoryID)
+				out[folderID] = e
+				found = append(found, &e.archivedAs)
 				break
 			}
 		}
 	}
-	names, err := CategoryNames(ctx, q, cats)
-	if err != nil {
+	if err := fillCategoryNames(ctx, q, found); err != nil {
 		return nil, err
-	}
-	for _, e := range out {
-		e.CategoryNames = names[e.CategoryID]
 	}
 	return out, nil
 }
@@ -496,10 +486,7 @@ func (s *Service) createArchived(ctx context.Context, tx pgx.Tx, ev *events.Pend
 	}
 	w := archiveWrites(projectID, operatorID, p, items, conflicts)
 	if err := insertItemPages(ctx, tx, projectID, operatorID, w.pItems, w.pFiles, w.pNos); err != nil {
-		if db.UniqueViolation(err, "archive_item_files_file_id_key") {
-			return httpx.Conflict("", "有文件刚被挂到了别的条目里，请刷新后再试")
-		}
-		return err
+		return pageInsertError(err)
 	}
 	if err := file.WriteLogs(ctx, tx, w.logs...); err != nil {
 		return err

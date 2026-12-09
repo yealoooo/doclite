@@ -94,7 +94,7 @@ func setupPerf(t *testing.T) *perfFixture {
 	rv1 := env.Login("perf_rv1", DefaultPassword)
 
 	// 归类树经接口建（路径编码、last_child_no 都对）：全宗 Z1 / 门类 WS / 年度 2025 / 保管期限 Y / 机构 BGS、RSC。
-	cat := &catalogEnv{Env: env, pid: p.ID, rootID: p.CategoryRootID, folder: p.RootFolderID, adminID: adminID, admin: admin}
+	cat := catalogEnvFor(env, p)
 	fonds := cat.mkCat(nil, "fonds", "Z1", "全宗")
 	wsCat := cat.mkCat(&fonds, "category", "WS", "文书")
 	year := cat.mkCat(&wsCat, "year", "2025", "2025 年")

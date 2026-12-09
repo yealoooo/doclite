@@ -27,12 +27,12 @@ func TestFieldOrder(t *testing.T) {
 			fo := newFieldOrder(lead)
 			var err error
 			for _, f := range tc.fields {
-				if _, err = fo.accept(f); err != nil {
+				if _, err = fo.Accept(f); err != nil {
 					break
 				}
 			}
 			if err == nil {
-				err = fo.complete()
+				err = completeUpload(fo)
 			}
 			switch {
 			case tc.err == "" && err != nil:

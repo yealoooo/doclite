@@ -20,7 +20,6 @@ import (
 	"github.com/google/uuid"
 
 	"doclite/server/internal/app"
-	"doclite/server/internal/config"
 	"doclite/server/internal/file"
 	"doclite/server/internal/platform/jobs"
 )
@@ -77,29 +76,9 @@ func newExportEnv(t *testing.T, code string, opts ...func(*exportOpts)) *exportE
 		e.proxy = newS3Proxy(t)
 		endpoint = e.proxy.URL
 	}
-	e.prefix = S3Prefix(t)
-	c := S3Env()
-	if err := env.App.EnsureInitialStorage(context.Background(), &config.InitialStorage{
-		Endpoint: endpoint, Bucket: c.Bucket, AccessKey: c.AccessKey, SecretKey: c.SecretKey, PathPrefix: e.prefix,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	e.profile = QueryValue[uuid.UUID](env, "SELECT id FROM storage_profiles WHERE is_default")
-
-	re := &reviewEnv{Env: env, admin: env.Admin(), p: env.CreateProject(code)}
-	re.mgrID = env.CreateUser("mgr", "manager")
-	re.rv1ID = env.CreateUser("rv1", "reviewer")
-	re.rv2ID = env.CreateUser("rv2", "reviewer")
-	re.scanID = env.CreateUser("scan1", "scanner")
-	env.GrantProject(re.p.ID, re.mgrID, re.rv1ID, re.rv2ID, re.scanID)
-	re.mgr = env.Login("mgr", DefaultPassword)
-	re.rv1 = env.Login("rv1", DefaultPassword)
-	re.rv2 = env.Login("rv2", DefaultPassword)
-	re.scan = env.Login("scan1", DefaultPassword)
-	re.box = mkdir(re.admin, re.p.RootFolderID, "盒 1")
-	e.reviewEnv = re
-	e.cat = &catalogEnv{Env: env, pid: re.p.ID, rootID: re.p.CategoryRootID, folder: re.p.RootFolderID,
-		adminID: env.UserID(AdminUsername), admin: re.admin}
+	e.profile, e.prefix = env.useS3At(endpoint)
+	e.reviewEnv = reviewEnvOn(t, env, code)
+	e.cat = catalogEnvFor(env, e.p)
 	_, _, _, _, e.org = e.cat.mkChain()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -148,8 +127,6 @@ func (e *exportEnv) lockedItem(cat uuid.UUID, title string, fileIDs ...uuid.UUID
 	e.cat.act(it.ID, "lock").Expect(http.StatusOK)
 	return e.cat.item(it.ID)
 }
-
-func (e *exportEnv) url(path string) string { return "/api/projects/" + e.p.ID.String() + path }
 
 // exportTask 是任务的响应。
 type exportTask struct {
@@ -270,21 +247,6 @@ type downloadInfo struct {
 	URLExpiresAt time.Time  `json:"url_expires_at"`
 }
 
-// fetch 用预签名地址下载（不带 Cookie），返回状态码、响应头和内容。
-func fetch(t *testing.T, u string) (int, http.Header, []byte) {
-	t.Helper()
-	res, err := testHTTP.Get(u)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(res.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res.StatusCode, res.Header, data
-}
-
 // zipEntries 解开 zip：名字 → 内容（按 zip 里的顺序另给名字列表）。
 func zipEntries(t *testing.T, data []byte) (map[string][]byte, []string) {
 	t.Helper()
@@ -385,14 +347,4 @@ func (p *s3Proxy) takeFailure() bool {
 			return true
 		}
 	}
-}
-
-// exportObjects 是测试前缀下 exports/ 里的对象。
-func (e *exportEnv) exportObjects() []string {
-	e.t.Helper()
-	keys, err := S3Client(e.t).List(context.Background(), e.prefix+"exports/", 1000)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	return keys
 }

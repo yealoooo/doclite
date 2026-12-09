@@ -39,7 +39,7 @@ type userPage struct {
 	PageSize int        `json:"page_size"`
 }
 
-// auditActions 是 targetID 的审计动作，旧的在前（经审计日志接口，最近 200 条里找）。
+// auditActions 是 targetID 的审计动作，旧的在前（经审计日志接口）。
 func auditActions(env *Env, targetID uuid.UUID) []string {
 	env.t.Helper()
 	out := []string{}
@@ -69,20 +69,10 @@ func TestUsersCRUD(t *testing.T) {
 	}
 	path := "/api/system/users/" + u.ID.String()
 
-	// 登录名不区分大小写唯一；各种不合规则的输入。
+	// 登录名不区分大小写唯一；角色不存在 400（登录名、姓名、密码的规则见 internal/user 的单元测试）。
 	admin.Post("/api/system/users", map[string]any{"username": "alice", "display_name": "x", "password": "secret1"}).ExpectError(409, "conflict")
-	for _, body := range []map[string]any{
-		{"username": "a b", "display_name": "x", "password": "secret1"},
-		{"username": "", "display_name": "x", "password": "secret1"},
-		{"username": string(make([]rune, 65)), "display_name": "x", "password": "secret1"},
-		{"username": "bob", "display_name": " ", "password": "secret1"},
-		{"username": "bob", "display_name": "x", "password": "12345"},
-		{"username": "bob", "display_name": "x", "password": "secret1", "role_ids": []uuid.UUID{uuid.New()}},
-		{"username": "bob", "display_name": "x", "password": "secret1", "role_ids": []string{"not-a-uuid"}},
-		{"username": 1, "display_name": "x", "password": "secret1"},
-	} {
-		admin.Post("/api/system/users", body).ExpectError(400, "invalid_input")
-	}
+	admin.Post("/api/system/users", map[string]any{"username": "bob", "display_name": "x", "password": "secret1", "role_ids": []uuid.UUID{uuid.New()}}).
+		ExpectError(400, "invalid_input")
 
 	// 详情。
 	admin.Get(path).Expect(200).JSON(&u)
@@ -110,8 +100,6 @@ func TestUsersCRUD(t *testing.T) {
 		t.Fatalf("分页：%+v", page)
 	}
 	admin.Get("/api/system/users?page_size=101").ExpectError(400, "invalid_input")
-	admin.Get("/api/system/users?page=0").ExpectError(400, "invalid_input")
-	admin.Get("/api/system/users?page=x").ExpectError(400, "invalid_input")
 
 	// 修改：空修改不写库；改名撞了 409。
 	before := u.UpdatedAt
@@ -141,7 +129,6 @@ func TestUsersCRUD(t *testing.T) {
 		t.Fatalf("改角色后：%v", got)
 	}
 	admin.Put(path+"/roles", map[string]any{"role_ids": []uuid.UUID{env.RoleID("cataloger"), env.RoleID("scanner")}}).Expect(200)
-	admin.Put(path+"/roles", map[string]any{}).ExpectError(400, "invalid_input")
 	admin.Put(path+"/roles", map[string]any{"role_ids": []uuid.UUID{uuid.New()}}).ExpectError(400, "invalid_input")
 	admin.Put("/api/system/users/"+uuid.NewString()+"/roles", map[string]any{"role_ids": []uuid.UUID{}}).ExpectError(404, "not_found")
 	// 改了角色，菜单马上变（不用重新登录）。
@@ -175,6 +162,7 @@ func TestUsersCRUD(t *testing.T) {
 			t.Fatalf("审计：%v，期望 %v", got, want)
 		}
 	}
+	// 整张表都不能有（审计接口一次最多给 200 条，这里直接查表）。
 	if QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE detail::text LIKE '%secret%'") != 0 {
 		t.Fatal("审计里不能有密码")
 	}

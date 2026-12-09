@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -37,9 +36,9 @@ import (
 
 // 存储状态。
 const (
-	StatusActive   = "active"
-	StatusReadonly = "readonly"
-	StatusDisabled = "disabled"
+	statusActive   = "active"
+	statusReadonly = "readonly"
+	statusDisabled = "disabled"
 )
 
 // ErrStorageChanged：存对象期间默认存储换了或改了状态（接口上是 409 storage_changed），重试即可。不经 HTTP 的调用方
@@ -52,12 +51,14 @@ var ErrSecretUnreadable = errors.New("存储的密钥解不开")
 
 // 错误码。
 const (
-	CodeStorageNotActive   = "storage_not_active"
-	CodeStorageIsDefault   = "storage_is_default"
-	CodeStorageInUse       = "storage_in_use"
+	codeStorageNotActive = "storage_not_active"
+	codeStorageIsDefault = "storage_is_default"
+	codeStorageInUse     = "storage_in_use"
+	// CodeStorageUnavailable：存储已停用、不存在（别的模块按它认）。
 	CodeStorageUnavailable = "storage_unavailable"
-	CodeStorageChanged     = "storage_changed"
-	CodeSecretUnreadable   = "secret_unreadable"
+	codeStorageChanged     = "storage_changed"
+	codeSecretUnreadable   = "secret_unreadable"
+	codePresignFailed      = "presign_failed"
 )
 
 var errNotFound = httpx.NotFound("存储配置")
@@ -172,78 +173,6 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Profile, error) {
 	return &p, nil
 }
 
-// ConnectionInput 是连接参数（新建、测试未保存的配置）。nil 表示没传，用默认值。
-type ConnectionInput struct {
-	Endpoint       string  `json:"endpoint"`
-	PublicEndpoint *string `json:"public_endpoint"`
-	Bucket         string  `json:"bucket"`
-	Region         *string `json:"region"`
-	PathPrefix     *string `json:"path_prefix"`
-	AccessKey      string  `json:"access_key"`
-	SecretKey      string  `json:"secret_key"`
-	ForcePathStyle *bool   `json:"force_path_style"`
-}
-
-// connection 是校验过的连接参数。
-type connection struct {
-	endpoint       string
-	publicEndpoint *string
-	bucket         string
-	region         string
-	pathPrefix     string
-	accessKey      string
-	secretKey      string
-	forcePathStyle bool
-}
-
-func (c connection) s3Config() s3.Config {
-	cfg := s3.Config{Endpoint: c.endpoint, Bucket: c.bucket, Region: c.region, AccessKey: c.accessKey,
-		SecretKey: c.secretKey, ForcePathStyle: c.forcePathStyle}
-	if c.publicEndpoint != nil {
-		cfg.PublicEndpoint = *c.publicEndpoint
-	}
-	return cfg
-}
-
-func validateConnection(in ConnectionInput) (connection, error) {
-	var c connection
-	var err error
-	if c.endpoint, err = normalizeEndpoint("endpoint", in.Endpoint); err != nil {
-		return c, err
-	}
-	if in.PublicEndpoint != nil {
-		if c.publicEndpoint, err = normalizePublicEndpoint(*in.PublicEndpoint); err != nil {
-			return c, err
-		}
-	}
-	if c.bucket, err = normalizeBucket(in.Bucket); err != nil {
-		return c, err
-	}
-	c.region = s3.DefaultRegion
-	if in.Region != nil {
-		if c.region, err = normalizeRegion(*in.Region); err != nil {
-			return c, err
-		}
-	}
-	c.pathPrefix = defaultPathPrefix
-	if in.PathPrefix != nil {
-		if c.pathPrefix, err = normalizePathPrefix(*in.PathPrefix); err != nil {
-			return c, err
-		}
-	}
-	if c.accessKey, err = normalizeAccessKey(in.AccessKey); err != nil {
-		return c, err
-	}
-	if c.secretKey, err = normalizeSecretKey(in.SecretKey); err != nil {
-		return c, err
-	}
-	c.forcePathStyle = true
-	if in.ForcePathStyle != nil {
-		c.forcePathStyle = *in.ForcePathStyle
-	}
-	return c, nil
-}
-
 // CreateInput 是新建的输入。
 type CreateInput struct {
 	ConnectionInput
@@ -274,9 +203,8 @@ func (s *Service) newRow(in CreateInput) (*row, error) {
 			return nil, httpx.Invalid("%s", err)
 		}
 	}
-	r := &row{ID: db.NewID(), ProfileName: name, StorageType: "s3", Endpoint: c.endpoint, PublicEndpoint: c.publicEndpoint,
-		Bucket: c.bucket, Region: c.region, PathPrefix: c.pathPrefix, AccessKey: c.accessKey,
-		ForcePathStyle: c.forcePathStyle, URLExpireHours: hours, Status: StatusActive, Remark: remark}
+	r := c.row()
+	r.ID, r.ProfileName, r.StorageType, r.URLExpireHours, r.Status, r.Remark = db.NewID(), name, "s3", hours, statusActive, remark
 	if r.SecretKeyEnc, err = sealSecret(s.mk, r.ID, c.secretKey); err != nil {
 		return nil, err
 	}
@@ -336,140 +264,6 @@ func deref(v any) any {
 	return v
 }
 
-// UpdateInput 是修改的输入：nil 表示不改。PublicEndpoint、Remark、PathPrefix 传空串表示清空；
-// SecretKey 传空串表示不改。
-type UpdateInput struct {
-	ProfileName    *string `json:"profile_name"`
-	Endpoint       *string `json:"endpoint"`
-	PublicEndpoint *string `json:"public_endpoint"`
-	Bucket         *string `json:"bucket"`
-	Region         *string `json:"region"`
-	PathPrefix     *string `json:"path_prefix"`
-	AccessKey      *string `json:"access_key"`
-	SecretKey      *string `json:"secret_key"`
-	ForcePathStyle *bool   `json:"force_path_style"`
-	URLExpireHours *int    `json:"url_expire_hours"`
-	Status         *string `json:"status"`
-	Remark         *string `json:"remark"`
-}
-
-// changes 是校验过的修改。
-type changes struct {
-	in             UpdateInput
-	profileName    string
-	endpoint       string
-	publicEndpoint *string
-	bucket         string
-	region         string
-	pathPrefix     string
-	accessKey      string
-	secretKey      string // 空表示不改
-	urlExpireHours int
-	status         string
-	remark         *string
-}
-
-func validateUpdate(in UpdateInput) (*changes, error) {
-	c := &changes{in: in}
-	var err error
-	if in.ProfileName != nil {
-		if c.profileName, err = normalizeProfileName(*in.ProfileName); err != nil {
-			return nil, err
-		}
-	}
-	if in.Endpoint != nil {
-		if c.endpoint, err = normalizeEndpoint("endpoint", *in.Endpoint); err != nil {
-			return nil, err
-		}
-	}
-	if in.PublicEndpoint != nil {
-		if c.publicEndpoint, err = normalizePublicEndpoint(*in.PublicEndpoint); err != nil {
-			return nil, err
-		}
-	}
-	if in.Bucket != nil {
-		if c.bucket, err = normalizeBucket(*in.Bucket); err != nil {
-			return nil, err
-		}
-	}
-	if in.Region != nil {
-		if c.region, err = normalizeRegion(*in.Region); err != nil {
-			return nil, err
-		}
-	}
-	if in.PathPrefix != nil {
-		if c.pathPrefix, err = normalizePathPrefix(*in.PathPrefix); err != nil {
-			return nil, err
-		}
-	}
-	if in.AccessKey != nil {
-		if c.accessKey, err = normalizeAccessKey(*in.AccessKey); err != nil {
-			return nil, err
-		}
-	}
-	if in.SecretKey != nil && *in.SecretKey != "" {
-		if c.secretKey, err = normalizeSecretKey(*in.SecretKey); err != nil {
-			return nil, err
-		}
-	}
-	if in.URLExpireHours != nil {
-		if c.urlExpireHours, err = checkURLExpireHours(*in.URLExpireHours); err != nil {
-			return nil, err
-		}
-	}
-	if in.Status != nil {
-		if c.status, err = checkStatus(*in.Status); err != nil {
-			return nil, err
-		}
-	}
-	if in.Remark != nil {
-		if c.remark, err = names.OptionalText(in.Remark, maxRemarkChars, "备注"); err != nil {
-			return nil, httpx.Invalid("%s", err)
-		}
-	}
-	return c, nil
-}
-
-// apply 把修改套到 before 的副本上（不含密钥）。
-func (c *changes) apply(before *row) *row {
-	r := *before
-	in := c.in
-	if in.ProfileName != nil {
-		r.ProfileName = c.profileName
-	}
-	if in.Endpoint != nil {
-		r.Endpoint = c.endpoint
-	}
-	if in.PublicEndpoint != nil {
-		r.PublicEndpoint = c.publicEndpoint
-	}
-	if in.Bucket != nil {
-		r.Bucket = c.bucket
-	}
-	if in.Region != nil {
-		r.Region = c.region
-	}
-	if in.PathPrefix != nil {
-		r.PathPrefix = c.pathPrefix
-	}
-	if in.AccessKey != nil {
-		r.AccessKey = c.accessKey
-	}
-	if in.ForcePathStyle != nil {
-		r.ForcePathStyle = *in.ForcePathStyle
-	}
-	if in.URLExpireHours != nil {
-		r.URLExpireHours = c.urlExpireHours
-	}
-	if in.Status != nil {
-		r.Status = c.status
-	}
-	if in.Remark != nil {
-		r.Remark = c.remark
-	}
-	return &r
-}
-
 // Update 修改存储配置（含状态）。已经有文件的存储也可以改地址、桶和密钥（例如存储换了 IP）；改 path_prefix
 // 只影响以后新写入的 key（快照里存的是完整的 key）。
 func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in UpdateInput) (*Profile, error) {
@@ -481,7 +275,7 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 	defer s.mu.Unlock()
 	defer s.forgetRows()
 	err = db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
-		before, err := lockRow(ctx, tx, id, c.status == StatusDisabled)
+		before, err := lockRow(ctx, tx, id, c.status == statusDisabled)
 		if err != nil {
 			return err
 		}
@@ -503,7 +297,7 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 			if err := s.checkStatusChange(ctx, tx, before, after.Status); err != nil {
 				return err
 			}
-			if after.Status != StatusActive {
+			if after.Status != statusActive {
 				if _, asTarget, err := migrationGuard(ctx, tx, id); err != nil {
 					return err
 				} else if asTarget {
@@ -532,16 +326,16 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 
 // checkStatusChange：默认存储只能是 active；里面还有文件的不能停用。
 func (s *Service) checkStatusChange(ctx context.Context, tx pgx.Tx, before *row, to string) error {
-	if before.IsDefault && to != StatusActive {
-		return httpx.Conflict(CodeStorageIsDefault, "默认存储不能改为只读或停用，请先把别的存储设为默认")
+	if before.IsDefault && to != statusActive {
+		return httpx.Conflict(codeStorageIsDefault, "默认存储不能改为只读或停用，请先把别的存储设为默认")
 	}
-	if to == StatusDisabled {
+	if to == statusDisabled {
 		u, err := usageOf(ctx, tx, before.ID)
 		if err != nil {
 			return err
 		}
 		if u.HasContents {
-			return httpx.Conflict(CodeStorageInUse, "还有文件存在这个存储里，不能停用；可以改为只读：不再写入新文件，已有文件照常读取")
+			return httpx.Conflict(codeStorageInUse, "还有文件存在这个存储里，不能停用；可以改为只读：不再写入新文件，已有文件照常读取")
 		}
 	}
 	return nil
@@ -561,7 +355,7 @@ func (s *Service) Delete(ctx context.Context, operatorID, id uuid.UUID) error {
 			return errNotFound
 		}
 		if r.IsDefault {
-			return httpx.Conflict(CodeStorageIsDefault, "默认存储不能删除，请先把别的存储设为默认")
+			return httpx.Conflict(codeStorageIsDefault, "默认存储不能删除，请先把别的存储设为默认")
 		}
 		if asSource, asTarget, err := migrationGuard(ctx, tx, id); err != nil {
 			return err
@@ -573,7 +367,7 @@ func (s *Service) Delete(ctx context.Context, operatorID, id uuid.UUID) error {
 			return err
 		}
 		if u.HasReferences {
-			return httpx.Conflict(CodeStorageInUse, "这个存储还被文件快照、导出任务或 OCR 结果引用，不能删除；不再使用可以改为只读或停用")
+			return httpx.Conflict(codeStorageInUse, "这个存储还被文件快照、导出任务或 OCR 结果引用，不能删除；不再使用可以改为只读或停用")
 		}
 		if err := deleteRow(ctx, tx, id); err != nil {
 			return err
@@ -596,8 +390,8 @@ func (s *Service) SetDefault(ctx context.Context, operatorID, id uuid.UUID) (*Pr
 		if r == nil {
 			return errNotFound
 		}
-		if r.Status != StatusActive {
-			return httpx.Conflict(CodeStorageNotActive, "只有启用状态的存储能设为默认")
+		if r.Status != statusActive {
+			return httpx.Conflict(codeStorageNotActive, "只有启用状态的存储能设为默认")
 		}
 		if r.IsDefault {
 			return nil
@@ -645,7 +439,7 @@ func (s *Service) TestNew(ctx context.Context, in ConnectionInput) (*s3.TestRepo
 	if err != nil {
 		return nil, err
 	}
-	rep := s3.TestConnection(ctx, c.s3Config(), c.pathPrefix)
+	rep := s3.TestConnection(ctx, s3Config(c.row(), c.secretKey), c.pathPrefix)
 	return &rep, nil
 }
 
@@ -676,6 +470,7 @@ func (s *Service) TestSaved(ctx context.Context, id uuid.UUID, in UpdateInput) (
 	return &rep, nil
 }
 
+// s3Config 是一行存储配置的连接参数（secret 是解开的 secret_key）。
 func s3Config(r *row, secret string) s3.Config {
 	cfg := s3.Config{Endpoint: r.Endpoint, Bucket: r.Bucket, Region: r.Region, AccessKey: r.AccessKey,
 		SecretKey: secret, ForcePathStyle: r.ForcePathStyle}
@@ -690,75 +485,7 @@ func unreadableMessage(r *row, err error) string {
 		r.ProfileName, err)
 }
 
-// EnsureInitial 首次启动时登记默认存储：库里一条存储配置都没有时，按 S3_* 登记一条 active 的默认存储
-// （名称 InitialProfileName，审计的操作人为空）。已经有存储配置时什么都不做；都没有又没配置 S3_* 时打警告。
-// 另外检查已保存的 secret_key 能不能用当前 MASTER_KEY 解开，解不开的打警告。
-func (s *Service) EnsureInitial(ctx context.Context, init *config.InitialStorage, log *slog.Logger) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	defer s.forgetRows()
-	n, err := countRows(ctx, s.pool)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		rows, err := listRows(ctx, s.pool)
-		if err != nil {
-			return err
-		}
-		for _, r := range rows {
-			if _, err := openSecret(s.mk, r.row.ID, r.row.SecretKeyEnc); err != nil {
-				log.Warn("存储配置的 secret_key 解不开", "profile", r.row.ProfileName, "reason", err.Error())
-			}
-		}
-		return nil
-	}
-	if init == nil {
-		log.Warn("还没有存储配置，也没有设置 S3_*：上传会失败，请到系统管理的存储配置里新建一条并设为默认")
-		return nil
-	}
-	in := CreateInput{
-		ConnectionInput: ConnectionInput{Endpoint: init.Endpoint, Bucket: init.Bucket, AccessKey: init.AccessKey,
-			SecretKey: init.SecretKey, ForcePathStyle: init.ForcePathStyle},
-		ProfileName:    InitialProfileName,
-		URLExpireHours: init.URLExpireHours,
-	}
-	if init.PublicEndpoint != "" {
-		in.PublicEndpoint = &init.PublicEndpoint
-	}
-	if init.Region != "" {
-		in.Region = &init.Region
-	}
-	if init.PathPrefix != "" {
-		in.PathPrefix = &init.PathPrefix
-	}
-	r, err := s.newRow(in)
-	if err != nil {
-		var he *httpx.Error
-		if errors.As(err, &he) {
-			return fmt.Errorf("S3_* 不对，没能登记默认存储：%s", he.Message)
-		}
-		return err
-	}
-	r.IsDefault = true
-	err = db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
-		if n, err := countRows(ctx, tx); err != nil || n > 0 {
-			return err
-		}
-		if err := insertRow(ctx, tx, r); err != nil {
-			return err
-		}
-		return audit.Write(ctx, tx, audit.Entry{TargetType: audit.TargetStorageProfile, TargetID: r.ID, Action: "create",
-			Detail: map[string]any{"source": "init_storage", "after": auditFields(r)}})
-	})
-	if err != nil {
-		return err
-	}
-	log.Info("已按 S3_* 登记默认存储", "profile", r.ProfileName, "endpoint", r.Endpoint, "bucket", r.Bucket)
-	return nil
-}
-
 // errSecretUnreadable 是 500 `secret_unreadable`（同时是 ErrSecretUnreadable）。
 func errSecretUnreadable(r *row, err error) error {
-	return httpx.NewError(http.StatusInternalServerError, CodeSecretUnreadable, unreadableMessage(r, err)).Tagged(ErrSecretUnreadable)
+	return httpx.NewError(http.StatusInternalServerError, codeSecretUnreadable, unreadableMessage(r, err)).Tagged(ErrSecretUnreadable)
 }

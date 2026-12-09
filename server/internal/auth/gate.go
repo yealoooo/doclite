@@ -11,8 +11,8 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// SessionCookie 是会话 Cookie 的名字。
-const SessionCookie = "doclite_session"
+// sessionCookie 是会话 Cookie 的名字。
+const sessionCookie = "doclite_session"
 
 // Gate 生成接口的访问控制中间件（硬性规则 10：每个接口声明自己需要的菜单码，中间件统一校验）：
 //
@@ -86,7 +86,7 @@ func (g *Gate) require(menus []string) httpx.Middleware {
 				httpx.WriteError(w, r, httpx.Forbidden())
 				return
 			}
-			next.ServeHTTP(w, r.WithContext(WithPrincipal(r.Context(), p)))
+			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
 		})
 	}
 }
@@ -99,14 +99,14 @@ func (g *Gate) authenticate(r *http.Request) (*Principal, error) {
 	return g.svc.Authenticate(r.Context(), SessionToken(r))
 }
 
-// WithPrincipal 把登录的用户放进 context（Gate 用；别的包的单元测试也拿它造"已登录"的请求）。
-func WithPrincipal(ctx context.Context, p *Principal) context.Context {
+// withPrincipal 把登录的用户放进 context（Gate 用；别的包的单元测试也拿它造"已登录"的请求）。
+func withPrincipal(ctx context.Context, p *Principal) context.Context {
 	return context.WithValue(ctx, principalKey{}, p)
 }
 
 // SessionToken 取请求 Cookie 里的会话令牌；没有时为空。
 func SessionToken(r *http.Request) string {
-	c, err := r.Cookie(SessionCookie)
+	c, err := r.Cookie(sessionCookie)
 	if err != nil {
 		return ""
 	}
@@ -116,7 +116,7 @@ func SessionToken(r *http.Request) string {
 // setSessionCookie 下发会话 Cookie：HttpOnly、SameSite=Lax、Path=/，Max-Age 等于会话有效期，Secure 按配置。
 func setSessionCookie(w http.ResponseWriter, token string, ttl time.Duration, secure bool) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookie,
+		Name:     sessionCookie,
 		Value:    token,
 		Path:     "/",
 		MaxAge:   int(ttl / time.Second),
@@ -129,7 +129,7 @@ func setSessionCookie(w http.ResponseWriter, token string, ttl time.Duration, se
 // clearSessionCookie 让浏览器删掉会话 Cookie（同名同属性、空值、Max-Age=0）。
 func clearSessionCookie(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
-		Name:     SessionCookie,
+		Name:     sessionCookie,
 		Value:    "",
 		Path:     "/",
 		MaxAge:   -1,

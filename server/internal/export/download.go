@@ -14,6 +14,8 @@ import (
 	"doclite/server/internal/file"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/platform/names"
+	"doclite/server/internal/platform/tz"
 )
 
 // 下载（requirements 5.11"下载和保留"，用户决定 Q5）：返回 JSON（不用 302：壳经代理会把 zip 转一遍），url 是按天取整、
@@ -27,9 +29,6 @@ import (
 
 // maxScopeLabelChars 是文件名里范围名最多几个字。
 const maxScopeLabelChars = 40
-
-// exportZone 是导出时间用的时区：UTC+8（和预签名按天取整一样，不看容器的 TZ）。
-var exportZone = time.FixedZone("UTC+8", 8*3600)
 
 // Download 是 `GET /api/export-tasks/{id}/download` 的响应。
 type Download struct {
@@ -49,13 +48,13 @@ func (s *Service) Download(ctx context.Context, userID, id uuid.UUID) (*Download
 	if t == nil {
 		return nil, errTaskNotFound
 	}
-	if t.Status != StatusDone {
+	if t.Status != statusDone {
 		return nil, httpx.InvalidState(fmt.Sprintf("任务%s，没有可以下载的导出物", statusLabel(t.Status)))
 	}
 	if t.Expired || t.OutputKey == nil || t.StorageProfileID == nil {
 		when := ""
 		if t.ExpiresAt != nil {
-			when = fmt.Sprintf("（%s 到期）", t.ExpiresAt.In(exportZone).Format("2006-01-02 15:04"))
+			when = fmt.Sprintf("（%s 到期）", t.ExpiresAt.In(tz.UTC8).Format("2006-01-02 15:04"))
 		}
 		return nil, httpx.InvalidState(fmt.Sprintf("导出物已过期删除%s，任务和明细还在，可以按原来的范围重新导出", when))
 	}
@@ -73,8 +72,8 @@ func (s *Service) Download(ctx context.Context, userID, id uuid.UUID) (*Download
 	if t.FinishedAt != nil {
 		finished = *t.FinishedAt
 	}
-	name := DownloadFileName(code, scopeLabel(t, firstArchiveNo), finished)
-	disp := ContentDisposition(asciiFileName(code, finished), name)
+	name := downloadFileName(code, scopeLabel(t, firstArchiveNo), finished)
+	disp := contentDisposition(asciiFileName(code, finished), name)
 	signed, err := s.storage.PresignDownload(ctx, *t.StorageProfileID, *t.OutputKey, disp)
 	if err != nil {
 		return nil, err
@@ -129,27 +128,20 @@ func scopeLabel(t *taskRow, firstArchiveNo string) string {
 
 // sanitizeNamePart：Windows 不允许的字符和控制字符换成 `_`，去掉首尾空白和结尾的点、空格，最多 40 个字。
 func sanitizeNamePart(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if unicode.IsControl(r) || strings.ContainsRune(`\/:*?"<>|`, r) {
-			r = '_'
-		}
-		b.WriteRune(r)
-	}
-	out := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
+	out := strings.TrimRight(strings.TrimSpace(names.ReplaceForbidden(s)), ". ")
 	if utf8.RuneCountInString(out) > maxScopeLabelChars {
 		out = string([]rune(out)[:maxScopeLabelChars])
 	}
 	return out
 }
 
-// DownloadFileName 是下载的文件名：`<项目编码>_<范围名>_<日期>.zip`（日期是 finished 那天，UTC+8，YYYYMMDD）。
-func DownloadFileName(projectCode, label string, finished time.Time) string {
+// downloadFileName 是下载的文件名：`<项目编码>_<范围名>_<日期>.zip`（日期是 finished 那天，UTC+8，YYYYMMDD）。
+func downloadFileName(projectCode, label string, finished time.Time) string {
 	label = sanitizeNamePart(label)
 	if label == "" {
 		label = "导出"
 	}
-	return fmt.Sprintf("%s_%s_%s.zip", sanitizeNamePart(projectCode), label, finished.In(exportZone).Format("20060102"))
+	return fmt.Sprintf("%s_%s_%s.zip", sanitizeNamePart(projectCode), label, finished.In(tz.UTC8).Format("20060102"))
 }
 
 // asciiFileName 是只认 ASCII 的客户端用的文件名：`<项目编码>_export_<日期>.zip`（非 ASCII 字符换成 `_`）。
@@ -160,12 +152,12 @@ func asciiFileName(projectCode string, finished time.Time) string {
 		}
 		return '_'
 	}, projectCode)
-	return fmt.Sprintf("%s_export_%s.zip", code, finished.In(exportZone).Format("20060102"))
+	return fmt.Sprintf("%s_export_%s.zip", code, finished.In(tz.UTC8).Format("20060102"))
 }
 
-// ContentDisposition 是响应头 Content-Disposition 的值：attachment，filename 是 ASCII 的兜底名，filename* 是按 RFC 5987
+// contentDisposition 是响应头 Content-Disposition 的值：attachment，filename 是 ASCII 的兜底名，filename* 是按 RFC 5987
 // 编码的 UTF-8 文件名。
-func ContentDisposition(asciiName, name string) string {
+func contentDisposition(asciiName, name string) string {
 	return fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, asciiName, rfc5987(name))
 }
 

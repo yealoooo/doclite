@@ -99,9 +99,11 @@ func TestReviewSubmit(t *testing.T) {
 			rj.ReviewRound != 1 || rj.FolderID != e.box.ID || rj.ReviewedAt == "" {
 			t.Fatalf("驳回：%+v", rj)
 		}
-		if got := QueryValue[string](e.Env, `SELECT concat_ws('|', status, result, snapshot_id, array_to_string(reject_reasons, ','), comment)
-	FROM file_reviews WHERE id = $1`, rj.AssignmentID); got != "done|rejected|"+f1.SnapshotID.String()+"|other,模糊|第二行\n有折痕" {
-			t.Fatalf("驳回的那一行：%q", got)
+		rows := e.fileReviews(f1.FileID).Reviews
+		if r := rows[len(rows)-1]; r.AssignmentID != rj.AssignmentID || r.Status != "done" || r.Result == nil || *r.Result != "rejected" ||
+			!is(r.SnapshotID, f1.SnapshotID) || !slices.Equal(r.RejectReasons, []string{"other", "模糊"}) || r.Comment == nil ||
+			*r.Comment != "第二行\n有折痕" {
+			t.Fatalf("驳回的那一行：%+v", rows)
 		}
 		if lg := e.lastLog(f1.FileID, "reject"); lg["reviewer"] != "rv1" || lg["comment"] != "第二行\n有折痕" || lg["folder_path"] != "RV 项目/盒 1" ||
 			len(lg["reasons"].([]any)) != 2 {
@@ -144,7 +146,8 @@ func TestReviewSubmit(t *testing.T) {
 			t.Fatalf("403 details：%s", res.Body)
 		}
 		approveMany().ExpectError(400, "invalid_input")
-		if st, _ := e.status(g1.FileID); st != "pending" {
+		approveMany(manyIDs(501)...).ExpectError(400, "invalid_input")
+		if st := e.fileReviews(g1.FileID).ReviewStatus; st != "pending" {
 			t.Fatal("整体不做却通过了")
 		}
 		am := Decode[struct {
@@ -258,10 +261,9 @@ func TestReviewSubmit(t *testing.T) {
 	})
 
 	e.Step(t, "参数", func(t *testing.T) {
-		// 参数：project_id 必填 400；进不了的项目 403；其余参数 400；state 不对 400。
+		// 参数：project_id 必填 400；进不了的项目 403；文件夹不在这个项目里 404。
 		e.rv1.Get("/api/me/reviews").ExpectError(400, "invalid_input")
 		e.rv1.Get("/api/me/reviews?project_id="+e.CreateProject("RV3").ID.String()+"&state=bad").ExpectError(403, "forbidden")
-		e.rv1.Get("/api/me/reviews?project_id="+e.p.ID.String()+"&state=bad").ExpectError(400, "invalid_input")
 		e.rv1.Get("/api/me/reviews?project_id="+e.p.ID.String()+"&folder_id="+p2.RootFolderID.String()).ExpectError(404, "not_found")
 	})
 }

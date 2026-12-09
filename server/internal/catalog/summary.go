@@ -13,7 +13,7 @@ import (
 	"doclite/server/internal/platform/pathcode"
 )
 
-// 项目看板（requirements 5.10；2026-10-19 用户决定简化：去掉矩阵，只要简单统计，审核按页，归档、锁定、导出按件）：
+// 项目看板（requirements 5.10；只要简单统计，审核按页，归档、锁定、导出按件，用户 2026-10-19）：
 // 一个文件夹整棵子树、直接放在里面的、每个子文件夹各自子树的计数。每次实时聚合，不建汇总表；只读，在一个只读快照里。
 //   - 按页（文件）：审核状态 folder_files.review_status（unassigned、pending、approved、rejected）；归档状态：未归档
 //     （没有挂接行）、已归档未锁定（条目 draft，含修改中）、已锁定（条目 locked），JSON 的键沿用 uncataloged、unlocked、
@@ -73,12 +73,12 @@ type ItemCounts struct {
 	ExportablePages int `json:"exportable_pages"`
 }
 
-func (c *ItemCounts) addBucket(b *summaryItemBucket) {
-	c.Total += b.Total
-	c.Locked += b.Locked
-	c.Modifying += b.Modifying
-	c.Exportable += b.Exportable
-	c.ExportablePages += b.ExportablePages
+func (c *ItemCounts) add(o ItemCounts) {
+	c.Total += o.Total
+	c.Locked += o.Locked
+	c.Modifying += o.Modifying
+	c.Exportable += o.Exportable
+	c.ExportablePages += o.ExportablePages
 }
 
 // SummaryCounts 是一组计数（一个文件夹整棵子树、直接放的文件或一个子文件夹的子树）。
@@ -162,7 +162,7 @@ func (s *Service) Summary(ctx context.Context, projectID uuid.UUID, folderID *uu
 func (s *Service) summary(ctx context.Context, projectID uuid.UUID, folderID *uuid.UUID, st *settings) (*Summary, error) {
 	var out *Summary
 	err := db.ReadTx(ctx, s.pool, func(tx pgx.Tx) error {
-		f, err := summaryFolder(ctx, tx, projectID, folderID)
+		f, err := file.GetLiveFolder(ctx, tx, projectID, folderID)
 		if err != nil {
 			return err
 		}
@@ -181,7 +181,7 @@ func (s *Service) summary(ctx context.Context, projectID uuid.UUID, folderID *uu
 		if err != nil {
 			return err
 		}
-		out = &Summary{FolderID: f.ID, FolderName: f.Name, ParentID: f.ParentID, RequireLockedItem: st.RequireLockedItem,
+		out = &Summary{FolderID: f.ID, FolderName: f.FolderName, ParentID: f.ParentID, RequireLockedItem: st.RequireLockedItem,
 			Children: make([]SummaryChild, len(children))}
 		byPath := make(map[string]*SummaryCounts, len(children))
 		for i, c := range children {
@@ -206,11 +206,11 @@ func (s *Service) summary(ctx context.Context, projectID uuid.UUID, folderID *uu
 		}
 		for i := range items {
 			b := &items[i]
-			out.Counts.Items.addBucket(b)
+			out.Counts.Items.add(b.ItemCounts)
 			if b.Bucket == f.PathCode {
-				out.DirectCounts.Items.addBucket(b)
+				out.DirectCounts.Items.add(b.ItemCounts)
 			} else if c := byPath[b.Bucket]; c != nil {
-				c.Items.addBucket(b)
+				c.Items.add(b.ItemCounts)
 			}
 		}
 		return nil
@@ -221,23 +221,14 @@ func (s *Service) summary(ctx context.Context, projectID uuid.UUID, folderID *uu
 	return out, nil
 }
 
-// summaryFolderRow 是看板的文件夹。
+// summaryFolderRow 是看板的一个子文件夹。
 type summaryFolderRow struct {
 	ID       uuid.UUID
 	ParentID *uuid.UUID
 	Name     string
 	PathCode string
-	// FolderCount 是未删除的直接子文件夹数（只有 summaryChildren 填）。
+	// FolderCount 是未删除的直接子文件夹数。
 	FolderCount int
-}
-
-// summaryFolder 读项目里未删除的文件夹（id 为 nil 时是根文件夹）；没有为 nil。
-func summaryFolder(ctx context.Context, q db.Querier, projectID uuid.UUID, id *uuid.UUID) (*summaryFolderRow, error) {
-	f, err := file.GetLiveFolder(ctx, q, projectID, id)
-	if f == nil || err != nil {
-		return nil, err
-	}
-	return &summaryFolderRow{ID: f.ID, ParentID: f.ParentID, Name: f.FolderName, PathCode: f.PathCode}, nil
 }
 
 // summaryChildren 是未删除的直接子文件夹和它们各自未删除的直接子文件夹数，按 sort_no、名称排（和 children 接口
@@ -298,12 +289,8 @@ GROUP BY 1, 2, 3`, projectID, path, pathcode.Upper(path))
 
 // summaryItemBucket 是一个分组（同 [summaryBucket]，按来源文件夹的编码）的件数。
 type summaryItemBucket struct {
-	Bucket          string
-	Total           int
-	Locked          int
-	Modifying       int
-	Exportable      int
-	ExportablePages int
+	Bucket string
+	ItemCounts
 }
 
 // summaryItemBuckets 按分组（来源文件夹编码的前 len(path)+6 个字符）数 path 子树里的未删除条目：来源文件夹在子树里、

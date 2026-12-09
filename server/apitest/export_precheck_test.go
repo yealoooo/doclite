@@ -2,6 +2,7 @@ package apitest
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -93,8 +94,7 @@ func TestExportPrecheck(t *testing.T) {
 	cc := c.mkItem(org.ID, map[string]any{"title": "C"})
 	d := c.mkItem(org.ID, map[string]any{"title": "D"})
 	c.unseal(d.ID).Expect(http.StatusOK)
-	c.admin.Delete("/api/folder-files/" + QueryValue[uuid.UUID](c.Env, `SELECT id FROM folder_files WHERE file_id = $1`,
-		d.Pages[0].FileID).String()).Expect(http.StatusNoContent)
+	c.admin.Delete("/api/folder-files/" + c.folderFileOf(d.Pages[0].FileID).String()).Expect(http.StatusNoContent)
 	fonds2 := c.mkCat(nil, "fonds", "Z2", "全宗二")
 	e := c.mkItem(fonds2.ID, map[string]any{"title": "E"})
 	if e.ArchiveNo != nil {
@@ -142,7 +142,7 @@ func TestExportPrecheck(t *testing.T) {
 		if got := strings.Join(p.reasonList(), " "); got != strings.Join(tc.reasons, " ") {
 			t.Errorf("%s：不就绪的条目\n  %s\n期望\n  %s", tc.name, got, strings.Join(tc.reasons, " "))
 		}
-		if tc.scopeIDs != nil && !slicesEqual(p.ScopeIDs, tc.scopeIDs) {
+		if tc.scopeIDs != nil && !slices.Equal(p.ScopeIDs, tc.scopeIDs) {
 			t.Errorf("%s：scope_ids %v", tc.name, p.ScopeIDs)
 		}
 		if !p.RequireLockedItem || p.MaxPageCount != 200000 || p.PageLimitExceeded || p.PageLimitMessage != nil || p.NotReadyTruncated {
@@ -193,48 +193,23 @@ func TestExportPrecheck(t *testing.T) {
 		t.Errorf("require_locked_item=false：%+v %v", p, p.reasonList())
 	}
 
-	// 参数 400。
+	// 参数 400（各条规则见 internal/export 的单元测试）。
 	pre := "/api/projects/" + c.pid.String() + "/export-tasks:precheck"
-	ids := []uuid.UUID{org.ID}
-	for _, body := range []map[string]any{
-		{"scope_type": "category", "scope_ids": ids, "resubmit_of": uuid.New(), "export_format": "pdf"},
-		{"export_format": "pdf"},
-		{"scope_type": "category", "scope_ids": []uuid.UUID{}, "export_format": "pdf"},
-		{"scope_ids": ids, "export_format": "pdf"},
-		{"scope_type": "folder", "scope_ids": ids, "export_format": "pdf"},
-		{"scope_type": "category", "scope_ids": ids},
-		{"scope_type": "category", "scope_ids": ids, "export_format": "pdf_ocr"},
-		{"scope_type": "category", "scope_ids": ids, "export_format": "zip"},
-		{"scope_type": "category", "resubmit_of": uuid.New(), "export_format": "pdf"},
-		{"scope_type": "item", "scope_ids": make([]uuid.UUID, 5001), "export_format": "pdf"},
-	} {
-		c.admin.Post(pre, body).ExpectError(http.StatusBadRequest, "invalid_input")
-	}
+	c.admin.Post(pre, map[string]any{"scope_type": "folder", "scope_ids": []uuid.UUID{org.ID}, "export_format": "pdf"}).
+		ExpectError(http.StatusBadRequest, "invalid_input")
 	// 范围里不存在、别的类型、已删除的 id：404，details.ids 按请求里的顺序。
 	ghost := uuid.New()
 	r = c.admin.Post(pre, map[string]any{"scope_type": "category", "scope_ids": []uuid.UUID{org.ID, ghost, a.ID}, "export_format": "pdf"}).
 		ExpectError(http.StatusNotFound, "not_found")
-	if got := errOf(r).Details.IDs; !slicesEqual(got, []uuid.UUID{ghost, a.ID}) {
+	if got := errOf(r).Details.IDs; !slices.Equal(got, []uuid.UUID{ghost, a.ID}) {
 		t.Errorf("details.ids：%v", got)
 	}
 	c.admin.Delete("/api/archive-items/" + d.ID.String()).Expect(http.StatusNoContent)
 	r = c.admin.Post(pre, map[string]any{"scope_type": "item", "scope_ids": []uuid.UUID{a.ID, d.ID}, "export_format": "pdf"}).
 		ExpectError(http.StatusNotFound, "not_found")
-	if got := errOf(r).Details.IDs; !slicesEqual(got, []uuid.UUID{d.ID}) {
+	if got := errOf(r).Details.IDs; !slices.Equal(got, []uuid.UUID{d.ID}) {
 		t.Errorf("已删除的条目 details.ids：%v", got)
 	}
 	// 补交的任务不存在：404。
 	c.admin.Post(pre, map[string]any{"resubmit_of": uuid.New(), "export_format": "pdf"}).ExpectError(http.StatusNotFound, "not_found")
-}
-
-func slicesEqual(a, b []uuid.UUID) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }

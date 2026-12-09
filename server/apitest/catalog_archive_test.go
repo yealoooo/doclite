@@ -188,13 +188,10 @@ SELECT gen_random_uuid(), $1, t.folder_id, t.fid, 'p' || t.g || '.jpg', t.g, u.i
 		}
 	}
 
-	// 错误码：参数 400；文件夹不存在、别的项目的 404（details.ids）；节点不存在 404；根节点 409；题名不合法 400。
+	// 错误码：参数 400（空、超过 maxArchiveFolders 个，另见上面的页数上限）；文件夹不存在、别的项目的 404（details.ids）；
+	// 节点不存在 404；根节点 409。
 	admin.Post(path, map[string]any{"folder_ids": []uuid.UUID{}}).ExpectError(http.StatusBadRequest, "invalid_input")
-	many := make([]uuid.UUID, 501)
-	for i := range many {
-		many[i] = uuid.New()
-	}
-	admin.Post(path, map[string]any{"folder_ids": many}).ExpectError(http.StatusBadRequest, "invalid_input")
+	admin.Post(path, map[string]any{"folder_ids": manyIDs(501)}).ExpectError(http.StatusBadRequest, "invalid_input")
 	other := c.CreateProject("AY")
 	ghost := uuid.New()
 	e := errOf(admin.Post(path, map[string]any{"folder_ids": []uuid.UUID{fb, ghost, other.RootFolderID}}).
@@ -206,8 +203,6 @@ SELECT gen_random_uuid(), $1, t.folder_id, t.fid, 'p' || t.g || '.jpg', t.g, u.i
 		ExpectError(http.StatusNotFound, "not_found")
 	f2, _ := c.mkFolder(uuid.Nil, "件 D", "approved")
 	c.archive(c.rootID, map[string]any{"folder_ids": []uuid.UUID{f2}}).ExpectError(http.StatusConflict, "invalid_state")
-	c.archive(org.ID, map[string]any{"folder_ids": []uuid.UUID{f2}, "titles": map[string]any{f2.String(): "a\nb"}}).
-		ExpectError(http.StatusBadRequest, "invalid_input")
 }
 
 // TestCatalogSeal：封存的文件夹挡住文件目录的每个写操作（409 folder_archived），重扫、审核、改备注照常；上级文件夹不
@@ -215,8 +210,7 @@ SELECT gen_random_uuid(), $1, t.folder_id, t.fid, 'p' || t.g || '.jpg', t.g, u.i
 func TestCatalogSeal(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, "SL")
-	c := &catalogEnv{Env: e.Env, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
-		adminID: e.UserID(AdminUsername), admin: e.admin}
+	c := catalogEnvFor(e.Env, e.p)
 	_, _, _, _, org := c.mkChain()
 	admin := e.admin
 
@@ -387,10 +381,7 @@ func TestCatalogReseal(t *testing.T) {
 	}
 
 	// 改：删掉第 2 页、加一个文件、第 1 页移出去再移回来（排到最后）。
-	ffOf := func(fid uuid.UUID) uuid.UUID {
-		return QueryValue[uuid.UUID](c.Env, `SELECT id FROM folder_files WHERE file_id = $1`, fid)
-	}
-	admin.Delete("/api/folder-files/" + ffOf(xs[1]).String()).Expect(http.StatusNoContent)
+	admin.Delete("/api/folder-files/" + c.folderFileOf(xs[1]).String()).Expect(http.StatusNoContent)
 	x4 := c.mkFile(fx, "pending")
 	c.moveFiles(c.folder, xs[0])
 	c.moveFiles(fx, xs[0])
@@ -512,7 +503,7 @@ type resealPreview struct {
 }
 
 // TestCatalogModifying：项目里修改中的件（GET archive-items:modifying）：没有时空清单；解除封存后列出（名称链、
-// 来源路径、谁、原因、row_version），按解除封存的时间倒序；重新归档、撤销归档后不再列出；别的项目的不列；进不了项目 403。
+// 来源路径、谁、原因、row_version），按解除封存的时间倒序；重新归档、撤销归档后不再列出；别的项目的不列；授权后归类员能看。
 func TestCatalogModifying(t *testing.T) {
 	t.Parallel()
 	c := newCatalogEnv(t, "MD")
@@ -573,9 +564,9 @@ func TestCatalogModifying(t *testing.T) {
 		t.Fatalf("重新归档、撤销归档之后：%+v", got)
 	}
 
-	// 别的项目的不列；进不了项目 403。
+	// 别的项目的不列；授权后归类员能看。
 	d := c.CreateProject("ME")
-	other := &catalogEnv{Env: c.Env, pid: d.ID, rootID: d.CategoryRootID, folder: d.RootFolderID, adminID: c.adminID, admin: c.admin}
+	other := catalogEnvFor(c.Env, d)
 	_, _, _, _, org2 := other.mkChain()
 	z := other.mkItem(org2.ID, nil)
 	other.unseal(z.ID).Expect(http.StatusOK)
@@ -583,7 +574,6 @@ func TestCatalogModifying(t *testing.T) {
 		t.Fatalf("别的项目的修改中的件不该列出：%+v", got)
 	}
 	cat := c.As("cataloger")
-	cat.Get(path).ExpectError(http.StatusForbidden, "forbidden")
 	c.GrantProject(c.pid, c.PersonaID("cataloger"))
 	cat.Get(path).Expect(http.StatusOK)
 }

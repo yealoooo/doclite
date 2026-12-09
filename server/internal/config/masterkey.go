@@ -7,8 +7,8 @@ import (
 	"fmt"
 )
 
-// MasterKeyHint 是生成主密钥的命令，写进错误提示。
-const MasterKeyHint = "openssl rand -base64 32"
+// masterKeyHint 是生成主密钥的命令，写进错误提示。
+const masterKeyHint = "openssl rand -base64 32"
 
 // MasterKey 是主密钥：32 字节随机数的标准 base64（44 个字符，末尾一个 `=`）。
 // 用来加解密存储配置的 secret_key。String() 只输出指纹，不会把密钥打进日志。
@@ -22,10 +22,10 @@ func ParseMasterKey(v string) (MasterKey, error) {
 	var mk MasterKey
 	raw, err := base64.StdEncoding.DecodeString(v)
 	if err != nil {
-		return mk, fmt.Errorf("MASTER_KEY 不是合法的 base64；用 `%s` 生成", MasterKeyHint)
+		return mk, fmt.Errorf("MASTER_KEY 不是合法的 base64；用 `%s` 生成", masterKeyHint)
 	}
 	if len(raw) != len(mk.key) {
-		return mk, fmt.Errorf("MASTER_KEY 解码后是 %d 字节，应为 32 字节；用 `%s` 生成", len(raw), MasterKeyHint)
+		return mk, fmt.Errorf("MASTER_KEY 解码后是 %d 字节，应为 32 字节；用 `%s` 生成", len(raw), masterKeyHint)
 	}
 	zero := true
 	for _, b := range raw {
@@ -35,7 +35,7 @@ func ParseMasterKey(v string) (MasterKey, error) {
 		}
 	}
 	if zero {
-		return mk, fmt.Errorf("MASTER_KEY 不能全是 0；用 `%s` 生成", MasterKeyHint)
+		return mk, fmt.Errorf("MASTER_KEY 不能全是 0；用 `%s` 生成", masterKeyHint)
 	}
 	copy(mk.key[:], raw)
 	return mk, nil

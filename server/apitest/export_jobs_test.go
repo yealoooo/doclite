@@ -74,7 +74,7 @@ func TestExportRecovery(t *testing.T) {
 	if st, _, _ := e.jobOf(t2.ID); st != "queued" {
 		t.Fatalf("job：%s", st)
 	}
-	for _, k := range e.exportObjects() {
+	for _, k := range listAll(t, S3Client(t), e.prefix+"exports/") {
 		if strings.Contains(k, t2.ID.String()) {
 			t.Errorf("退出时不应留下导出物：%s", k)
 		}

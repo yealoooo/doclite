@@ -36,28 +36,13 @@ func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 // Routes 注册路由。
 func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	scanOrFiles := g.AnyMenu(auth.MenuScan, auth.MenuFiles)
+	folder := auth.ByPath("id", h.svc.ProjectOfFolder)
 	// 上传：最外层是 UploadBody（出错时先读完请求体、空闲超时），鉴权和项目授权的错误也会先读完再返回。
-	r.Handle("POST /api/folders/{id}/files", g.InProject(scanOrFiles, h.folderProject).WrappedBy(h.svc.UploadBody()), h.upload)
-	r.Handle("POST /api/folders/{id}/files:check", g.InProject(scanOrFiles, h.folderProject), h.check)
+	r.Handle("POST /api/folders/{id}/files", g.InProject(scanOrFiles, folder).WrappedBy(h.svc.UploadBody()), h.upload)
+	r.Handle("POST /api/folders/{id}/files:check", g.InProject(scanOrFiles, folder), h.check)
 	r.Handle("POST /api/files/batch", g.Login(), h.batch)
 	r.Handle("GET /api/files/{fid}/snapshots", g.Login(), h.snapshots)
-	r.Handle("GET /api/files/{fid}/logs", g.InProject(g.AnyMenu(auth.MenuFiles), h.fileProject), h.logs)
-}
-
-func (h *Handler) folderProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "id")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOfFolder(r.Context(), id)
-}
-
-func (h *Handler) fileProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "fid")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOfFile(r.Context(), id)
+	r.Handle("GET /api/files/{fid}/logs", g.InProject(g.AnyMenu(auth.MenuFiles), auth.ByPath("fid", h.svc.ProjectOfFile)), h.logs)
 }
 
 func (h *Handler) upload(w http.ResponseWriter, r *http.Request) error {

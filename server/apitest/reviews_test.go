@@ -88,13 +88,12 @@ func TestReviewStateTable(t *testing.T) {
 			}
 			continue
 		}
-		st, round := e.status(f.FileID)
-		if st != c.want.status || round != c.want.round || who[e.openReviewer(f.FileID)] != c.want.reviewer {
-			t.Fatalf("#%d %s + %s：状态 %s 轮次 %d 审核人 %q，期望 %+v", i, c.state, c.action, st, round,
-				who[e.openReviewer(f.FileID)], c.want)
+		fr := e.fileReviews(f.FileID)
+		if fr.ReviewStatus != c.want.status || fr.ReviewRound != c.want.round || who[fr.openReviewer()] != c.want.reviewer {
+			t.Fatalf("#%d %s + %s：状态 %s 轮次 %d 审核人 %q，期望 %+v", i, c.state, c.action, fr.ReviewStatus, fr.ReviewRound,
+				who[fr.openReviewer()], c.want)
 		}
-		if n := QueryValue[int](e.Env, `SELECT count(*) FROM file_reviews WHERE file_id = $1 AND status = 'open'`, f.FileID); (n == 1) !=
-			(c.want.status == "pending") {
+		if n := len(fr.openReviewers()); (n == 1) != (c.want.status == "pending") {
 			t.Fatalf("#%d %s + %s：open 的行数 %d", i, c.state, c.action, n)
 		}
 	}

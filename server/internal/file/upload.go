@@ -102,7 +102,7 @@ func (s *Service) Stage(ctx context.Context, projectID, fileID uuid.UUID, versio
 	}
 	st := &Staged{fileID: fileID, versionNo: versionNo, target: target, upload: u,
 		keys: keysFor(target.PathPrefix, code, fileID, versionNo, u.Info.Format)}
-	cc := fmt.Sprintf("private, max-age=%d, immutable", int64(s3.PresignExpiry(target.URLExpireHours).Seconds()))
+	cc := s3.CacheControl(target.URLExpireHours)
 	var meta map[string]string
 	if u.FileName != "" {
 		meta = map[string]string{metaOriginalName: url.PathEscape(u.FileName)}
@@ -193,9 +193,6 @@ func (st *Staged) Snapshot(snapshotType string, createdBy uuid.UUID) *Snapshot {
 	return snap
 }
 
-// Response 是入库的响应里和快照有关的字段（文件名、位置由调用方填）。
-func (st *Staged) Response(snap *Snapshot) IngestResponse { return SnapshotResponse(snap) }
-
 // SnapshotResponse 是上传、重扫、修图、恢复的响应里和新快照有关的字段（文件名、位置由调用方填）。
 func SnapshotResponse(snap *Snapshot) IngestResponse {
 	return IngestResponse{FileID: snap.FileID, SnapshotID: snap.ID, VersionNo: snap.VersionNo, WidthPx: snap.WidthPx,
@@ -271,7 +268,7 @@ func (s *Service) Ingest(ctx context.Context, projectID, folderID, userID uuid.U
 			SnapshotID: snap.ID, VersionNo: snap.VersionNo, CreatedBy: userID}); err != nil {
 			return err
 		}
-		r := st.Response(snap)
+		r := SnapshotResponse(snap)
 		r.FolderFileID, r.FileName, r.Renamed, r.SortNo = ffID, slot.FileName, slot.Renamed, slot.SortNo
 		out = &r
 		created = true

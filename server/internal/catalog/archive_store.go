@@ -14,22 +14,20 @@ import (
 //
 // 跨模块的读（只读）：folders（文件夹名、路径、子文件夹数、文件数、是否已删除）、folder_files（文件夹里的文件和
 // 顺序）、file_snapshots（当前版本号）、users（解除封存的人的名字）。
-// 跨模块的锁（例外）：归档、重新归档读来源文件夹的文件清单之前锁住文件夹行（[lockFolderRows]，和文件目录的写操作锁的
-// 是同一行、同一种锁，见 seal.go）。
+// 跨模块的锁（例外）：归档、重新归档读来源文件夹的文件清单之前锁住文件夹行（[lockFolderRows]，为什么见 seal.go 的"加锁"）。
 
 // folderNode 是归档时读的一个文件夹。
 type folderNode struct {
 	ID        uuid.UUID
 	ParentID  *uuid.UUID
 	Name      string
-	PathCode  string
 	ProjectID uuid.UUID
 	Deleted   bool
 }
 
 // folderNodes 读这些文件夹（含已删除的，不在结果里的是不存在）。
 func folderNodes(ctx context.Context, q db.Querier, ids []uuid.UUID) (map[uuid.UUID]*folderNode, error) {
-	rows, err := q.Query(ctx, `SELECT id, parent_id, folder_name, path_code, project_id, deleted_at IS NOT NULL
+	rows, err := q.Query(ctx, `SELECT id, parent_id, folder_name, project_id, deleted_at IS NOT NULL
 FROM folders WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
@@ -38,7 +36,7 @@ FROM folders WHERE id = ANY($1)`, ids)
 	out := map[uuid.UUID]*folderNode{}
 	for rows.Next() {
 		var f folderNode
-		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.PathCode, &f.ProjectID, &f.Deleted); err != nil {
+		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.ProjectID, &f.Deleted); err != nil {
 			return nil, err
 		}
 		out[f.ID] = &f
@@ -48,7 +46,7 @@ FROM folders WHERE id = ANY($1)`, ids)
 
 // liveChildren 是这些文件夹未删除的直接子文件夹（父文件夹 → 子文件夹，按 sort_no、名称、id 排，和 children 接口一样）。
 func liveChildren(ctx context.Context, q db.Querier, parentIDs []uuid.UUID) (map[uuid.UUID][]*folderNode, error) {
-	rows, err := q.Query(ctx, `SELECT id, parent_id, folder_name, path_code, project_id, false FROM folders
+	rows, err := q.Query(ctx, `SELECT id, parent_id, folder_name, project_id, false FROM folders
 WHERE parent_id = ANY($1) AND deleted_at IS NULL ORDER BY parent_id, sort_no, folder_name, id`, parentIDs)
 	if err != nil {
 		return nil, err
@@ -57,7 +55,7 @@ WHERE parent_id = ANY($1) AND deleted_at IS NULL ORDER BY parent_id, sort_no, fo
 	out := map[uuid.UUID][]*folderNode{}
 	for rows.Next() {
 		var f folderNode
-		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.PathCode, &f.ProjectID, &f.Deleted); err != nil {
+		if err := rows.Scan(&f.ID, &f.ParentID, &f.Name, &f.ProjectID, &f.Deleted); err != nil {
 			return nil, err
 		}
 		out[*f.ParentID] = append(out[*f.ParentID], &f)
@@ -77,7 +75,6 @@ func lockFolderRows(ctx context.Context, q db.Querier, ids []uuid.UUID) error {
 
 // folderState 是一个文件夹现在能不能成为一件要看的：子文件夹数、文件数、是不是哪个未删除条目的来源。
 type folderState struct {
-	Deleted    bool
 	Subfolders int
 	Files      int
 	SourceOf   *archivedAs
@@ -94,9 +91,25 @@ type archivedAs struct {
 	CategoryNames []string `json:"category_names"`
 }
 
+// fillCategoryNames 给这些"已归档为某件"填上节点的名称链（[CategoryNames]）。
+func fillCategoryNames(ctx context.Context, q db.Querier, as []*archivedAs) error {
+	cats := make([]uuid.UUID, len(as))
+	for i, a := range as {
+		cats[i] = a.CategoryID
+	}
+	names, err := CategoryNames(ctx, q, cats)
+	if err != nil {
+		return err
+	}
+	for _, a := range as {
+		a.CategoryNames = names[a.CategoryID]
+	}
+	return nil
+}
+
 // folderStates 读这些文件夹现在的状态（锁住文件夹行之后读）。
 func folderStates(ctx context.Context, q db.Querier, ids []uuid.UUID) (map[uuid.UUID]*folderState, error) {
-	rows, err := q.Query(ctx, `SELECT f.id, f.deleted_at IS NOT NULL,
+	rows, err := q.Query(ctx, `SELECT f.id,
   (SELECT count(*) FROM folders g WHERE g.parent_id = f.id AND g.deleted_at IS NULL),
   (SELECT count(*) FROM folder_files x WHERE x.folder_id = f.id AND x.deleted_at IS NULL),
   a.id, a.item_no, a.archive_no, a.title, a.category_id
@@ -108,33 +121,27 @@ WHERE f.id = ANY($1)`, ids)
 	}
 	defer rows.Close()
 	out := map[uuid.UUID]*folderState{}
-	var cats []uuid.UUID
+	var sources []*archivedAs
 	for rows.Next() {
 		var id uuid.UUID
 		var s folderState
 		var itemID, catID *uuid.UUID
 		var itemNo *int
 		var archiveNo, title *string
-		if err := rows.Scan(&id, &s.Deleted, &s.Subfolders, &s.Files, &itemID, &itemNo, &archiveNo, &title, &catID); err != nil {
+		if err := rows.Scan(&id, &s.Subfolders, &s.Files, &itemID, &itemNo, &archiveNo, &title, &catID); err != nil {
 			return nil, err
 		}
 		if itemID != nil {
 			s.SourceOf = &archivedAs{ItemID: *itemID, ItemNo: *itemNo, ArchiveNo: archiveNo, Title: *title, CategoryID: *catID}
-			cats = append(cats, *catID)
+			sources = append(sources, s.SourceOf)
 		}
 		out[id] = &s
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	names, err := CategoryNames(ctx, q, cats)
-	if err != nil {
+	if err := fillCategoryNames(ctx, q, sources); err != nil {
 		return nil, err
-	}
-	for _, s := range out {
-		if s.SourceOf != nil {
-			s.SourceOf.CategoryNames = names[s.SourceOf.CategoryID]
-		}
 	}
 	return out, nil
 }
@@ -220,17 +227,6 @@ FROM unnest($4::uuid[], $5::int[], $6::text[], $7::text[], $8::jsonb[], $9::uuid
 	return err
 }
 
-// insertItemPages 一条语句挂上多个条目的页。
-func insertItemPages(ctx context.Context, q db.Querier, projectID, linkedBy uuid.UUID, itemIDs, fileIDs []uuid.UUID, pages []int32) error {
-	if len(fileIDs) == 0 {
-		return nil
-	}
-	_, err := q.Exec(ctx, `INSERT INTO archive_item_files (project_id, archive_item_id, file_id, page_no, linked_by)
-SELECT $1, t.item_id, t.file_id, t.page_no, $2 FROM unnest($3::uuid[], $4::uuid[], $5::int[]) AS t(item_id, file_id, page_no)`,
-		projectID, linkedBy, itemIDs, fileIDs, pages)
-	return err
-}
-
 // setSourceStatus 改条目的封存状态（row_version + 1）：解除封存时记下人、时间、原因，重新归档时清空。
 func setSourceStatus(ctx context.Context, q db.Querier, id uuid.UUID, status string, by uuid.UUID, reason *string) error {
 	if status == sourceModifying {
@@ -245,13 +241,8 @@ func setSourceStatus(ctx context.Context, q db.Querier, id uuid.UUID, status str
 
 // FolderArchive 是一个文件夹的归档信息（children 的子文件夹、`GET folders/{id}` 的 archive；没归档为 null）。
 type FolderArchive struct {
-	ItemID    uuid.UUID `json:"item_id"`
-	ItemNo    int       `json:"item_no"`
-	ArchiveNo *string   `json:"archive_no"`
-	Title     string    `json:"title"`
-	// CategoryID、CategoryNames 是条目所在的节点和它的名称链（从根节点的下一级起，条目直接在根节点下时为空数组）。
-	CategoryID    uuid.UUID `json:"category_id"`
-	CategoryNames []string  `json:"category_names"`
+	// archivedAs 的 CategoryID、CategoryNames 是条目所在的节点和它的名称链（从根节点的下一级起，条目直接在根节点下时为空数组）。
+	archivedAs
 	// Status 是条目的状态 draft / locked；Locked 即 status = locked。
 	Status string `json:"status"`
 	Locked bool   `json:"locked"`
@@ -278,7 +269,7 @@ WHERE a.source_folder_id = ANY($1) AND a.deleted_at IS NULL`, folderIDs)
 		return nil, err
 	}
 	defer rows.Close()
-	var cats []uuid.UUID
+	var all []*archivedAs
 	for rows.Next() {
 		var folderID uuid.UUID
 		var a FolderArchive
@@ -288,17 +279,13 @@ WHERE a.source_folder_id = ANY($1) AND a.deleted_at IS NULL`, folderIDs)
 		}
 		a.Locked = a.Status == statusLocked
 		out[folderID] = &a
-		cats = append(cats, a.CategoryID)
+		all = append(all, &a.archivedAs)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	names, err := CategoryNames(ctx, q, cats)
-	if err != nil {
+	if err := fillCategoryNames(ctx, q, all); err != nil {
 		return nil, err
-	}
-	for _, a := range out {
-		a.CategoryNames = names[a.CategoryID]
 	}
 	return out, nil
 }

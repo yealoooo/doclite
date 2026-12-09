@@ -11,6 +11,8 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	v4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+
+	"doclite/server/internal/platform/tz"
 )
 
 // 预签名（requirements 5.7，硬性规则 12）：
@@ -19,25 +21,28 @@ import (
 //     任何时刻拿到的 URL 至少还有 url_expire_hours 小时可用；
 //   - 用存储的 public_endpoint（为空时 endpoint）签，工作站直连 S3，图片不经过 server，密钥不下发。
 
-// MaxPresignExpiry 是预签名 URL 有效期的上限（S3 规定最多 7 天）。
-const MaxPresignExpiry = 7 * 24 * time.Hour
-
-// signZone 是按天取整用的时区：UTC+8（固定，不看容器的 TZ）。
-var signZone = time.FixedZone("UTC+8", 8*3600)
+// maxPresignExpiry 是预签名 URL 有效期的上限（S3 规定最多 7 天）。
+const maxPresignExpiry = 7 * 24 * time.Hour
 
 // SignTime 是 now 所在的 UTC+8 自然日的 0 点（预签名的签名时间），以 UTC 表示。
 func SignTime(now time.Time) time.Time {
-	t := now.In(signZone)
-	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, signZone).UTC()
+	t := now.In(tz.UTC8)
+	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, tz.UTC8).UTC()
 }
 
 // PresignExpiry 是预签名 URL 的有效期：url_expire_hours×3600 + 86400 秒，最多 7 天。
 func PresignExpiry(urlExpireHours int) time.Duration {
 	d := time.Duration(urlExpireHours)*time.Hour + 24*time.Hour
-	if d > MaxPresignExpiry {
-		d = MaxPresignExpiry
+	if d > maxPresignExpiry {
+		d = maxPresignExpiry
 	}
 	return d
+}
+
+// CacheControl 是存进对象的 Cache-Control：`private, max-age=<预签名有效期的秒数>, immutable`（按 key 生成的对象
+// 内容不变，浏览器在 URL 有效期内不用再问）。
+func CacheControl(urlExpireHours int) string {
+	return fmt.Sprintf("private, max-age=%d, immutable", int64(PresignExpiry(urlExpireHours).Seconds()))
 }
 
 // Presigned 是一个预签名 URL。

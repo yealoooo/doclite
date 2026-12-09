@@ -10,7 +10,7 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// 读时用的项目设置：按 [EffectiveSettings] 补默认值，再宽松地解析（类型不对的项按默认值；著录项里 key、label、type
+// 读时用的项目设置：按 [effectiveSettings] 补默认值，再宽松地解析（类型不对的项按默认值；著录项里 key、label、type
 // 不合格的、重复的、叫 title 的跳过）。写时的严格校验见 validateSettings。
 
 // 著录项的类型。
@@ -58,8 +58,8 @@ type Settings struct {
 
 // ParseSettings 解析库里存的 settings（nil 或不是对象时全按默认值）。
 func ParseSettings(stored []byte) *Settings {
-	eff := EffectiveSettings(stored)
-	s := &Settings{RescanReassign: "same_reviewer", LockRequiresApproved: true, RequireLockedItem: true,
+	eff := effectiveSettings(stored)
+	s := &Settings{RescanReassign: rescanSameReviewer, LockRequiresApproved: true, RequireLockedItem: true,
 		RetentionDays: defaultRetentionDays, ItemFields: []FieldDef{}}
 	if rv, ok := eff["review"].(map[string]any); ok {
 		list, _ := rv["reject_reasons"].([]any)
@@ -73,7 +73,7 @@ func ParseSettings(stored []byte) *Settings {
 		}
 	}
 	if len(s.RejectReasons) == 0 {
-		s.RejectReasons = slices.Clone(DefaultRejectReasons)
+		s.RejectReasons = slices.Clone(defaultRejectReasons)
 	}
 	an, _ := eff["archive_no"].(map[string]any)
 	s.ArchiveNoTemplate, s.ArchiveNoTemplateNotString = "", true
@@ -95,14 +95,14 @@ func ParseSettings(stored []byte) *Settings {
 	}
 	s.ItemFields = parseItemFields(eff["item_fields"])
 	if sh, ok := eff["scan_hint"].(map[string]any); ok {
-		if c, ok := sh["color_mode"].(string); ok && slices.Contains(ScanColorModes, c) {
+		if c, ok := sh["color_mode"].(string); ok && slices.Contains(scanColorModes, c) {
 			s.ScanHint.ColorMode = &c
 		}
-		if n, ok := integer(sh["dpi"]); ok && n >= MinScanDPI && n <= MaxScanDPI {
+		if n, ok := integer(sh["dpi"]); ok && n >= minScanDPI && n <= maxScanDPI {
 			d := int(n)
 			s.ScanHint.DPI = &d
 		}
-		if f, ok := sh["format"].(string); ok && slices.Contains(ScanFormats, f) {
+		if f, ok := sh["format"].(string); ok && slices.Contains(scanFormats, f) {
 			s.ScanHint.Format = &f
 		}
 	}
@@ -137,7 +137,7 @@ func parseItemFields(v any) []FieldDef {
 		}
 		if def.Type == FieldText {
 			ml := DefaultTextMaxLength
-			if n, ok := integer(f["max_length"]); ok && n >= 1 && n <= MaxTextMaxLength {
+			if n, ok := integer(f["max_length"]); ok && n >= 1 && n <= maxTextMaxLength {
 				ml = int(n)
 			}
 			def.MaxLength = &ml

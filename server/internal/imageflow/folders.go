@@ -9,6 +9,7 @@ import (
 	"doclite/server/internal/audit"
 	"doclite/server/internal/file"
 	"doclite/server/internal/platform/db"
+	"doclite/server/internal/platform/httpx"
 )
 
 // 文件夹自动处理的设置和结果（requirements 5.14"文件夹自动处理"）：
@@ -19,9 +20,9 @@ import (
 
 // 设置的三种方式（PUT folders/{id}/image-flow 的 mode）。
 const (
-	ModeFlow    = "flow"
-	ModeInherit = "inherit"
-	ModeNone    = "none"
+	modeFlow    = "flow"
+	modeInherit = "inherit"
+	modeNone    = "none"
 )
 
 // FolderFlows 是项目里有设置行的文件夹（GET projects/{pid}/folder-image-flows；项目授权已经查过）。
@@ -46,11 +47,11 @@ type FolderSetting struct {
 func settingOf(folderID uuid.UUID, has bool, flowID *uuid.UUID, name *string) FolderSetting {
 	switch {
 	case !has:
-		return FolderSetting{FolderID: folderID, Mode: ModeInherit}
+		return FolderSetting{FolderID: folderID, Mode: modeInherit}
 	case flowID == nil:
-		return FolderSetting{FolderID: folderID, Mode: ModeNone}
+		return FolderSetting{FolderID: folderID, Mode: modeNone}
 	}
-	return FolderSetting{FolderID: folderID, Mode: ModeFlow, FlowID: flowID, FlowName: name}
+	return FolderSetting{FolderID: folderID, Mode: modeFlow, FlowID: flowID, FlowName: name}
 }
 
 func (f FolderSetting) audit() map[string]any {
@@ -61,18 +62,26 @@ func (f FolderSetting) audit() map[string]any {
 	return m
 }
 
+// checkFolderMode 校验 mode：flow 时要有 flow_id；inherit、none 时去掉 flow_id。
+func checkFolderMode(in *SetFolderInput) error {
+	switch in.Mode {
+	case modeFlow:
+		if in.FlowID == nil {
+			return httpx.InvalidField("flow_id", "mode 是 flow 时要给 flow_id（用哪个流程）")
+		}
+	case modeInherit, modeNone:
+		in.FlowID = nil
+	default:
+		return httpx.InvalidField("mode", "mode 只能是 flow（按流程）、inherit（跟上级）、none（不自动处理）")
+	}
+	return nil
+}
+
 // SetFolder 改文件夹的自动处理设置（项目授权已经查过，文件夹在这个项目里、未删除）。mode 不对、flow 时缺 flow_id 400；流程不存在
 // 或已删除 400 `invalid_input`（details.field flow_id）。
 func (s *Service) SetFolder(ctx context.Context, operatorID, projectID, folderID uuid.UUID, in SetFolderInput) (*FolderSetting, error) {
-	switch in.Mode {
-	case ModeFlow:
-		if in.FlowID == nil {
-			return nil, fieldError("flow_id", "mode 是 flow 时要给 flow_id（用哪个流程）")
-		}
-	case ModeInherit, ModeNone:
-		in.FlowID = nil
-	default:
-		return nil, fieldError("mode", "mode 只能是 flow（按流程）、inherit（跟上级）、none（不自动处理）")
+	if err := checkFolderMode(&in); err != nil {
+		return nil, err
 	}
 	var out FolderSetting
 	err := db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
@@ -83,7 +92,7 @@ func (s *Service) SetFolder(ctx context.Context, operatorID, projectID, folderID
 				return err
 			}
 			if n == "" {
-				return fieldError("flow_id", "这个处理流程不存在或已删除，请刷新")
+				return httpx.InvalidField("flow_id", "这个处理流程不存在或已删除，请刷新")
 			}
 			name = &n
 		}
@@ -92,11 +101,11 @@ func (s *Service) SetFolder(ctx context.Context, operatorID, projectID, folderID
 			return err
 		}
 		before := settingOf(folderID, has, curID, curName)
-		out = settingOf(folderID, in.Mode != ModeInherit, in.FlowID, name)
+		out = settingOf(folderID, in.Mode != modeInherit, in.FlowID, name)
 		if before.Mode == out.Mode && (out.FlowID == nil || before.FlowID != nil && *before.FlowID == *out.FlowID) {
 			return nil // 没有变化
 		}
-		if in.Mode == ModeInherit {
+		if in.Mode == modeInherit {
 			err = deleteFolderFlow(ctx, tx, folderID)
 		} else {
 			err = upsertFolderFlow(ctx, tx, projectID, folderID, in.FlowID, operatorID)
@@ -154,22 +163,22 @@ func (s *Service) Runs(ctx context.Context, folderID uuid.UUID) (*FolderRuns, er
 		c := &out.Counts
 		for _, r := range runs {
 			switch r.Status {
-			case RunQueued:
+			case runQueued:
 				c.Queued++
-			case RunDone:
+			case runDone:
 				c.Done++
-			case RunUnchanged:
+			case runUnchanged:
 				c.Unchanged++
-			case RunSkipped:
+			case runSkipped:
 				c.Skipped++
-			case RunFailed:
+			case runFailed:
 				c.Failed++
 			}
-			hasMissing := len(r.Missing) > 0 && (r.Status == RunDone || r.Status == RunUnchanged)
+			hasMissing := len(r.Missing) > 0 && (r.Status == runDone || r.Status == runUnchanged)
 			if hasMissing {
 				c.Missing++
 			}
-			if hasMissing || r.Status == RunSkipped || r.Status == RunFailed {
+			if hasMissing || r.Status == runSkipped || r.Status == runFailed {
 				out.Items = append(out.Items, r)
 			}
 		}

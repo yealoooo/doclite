@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/platform/names"
 	"doclite/server/internal/platform/s3"
 )
 
@@ -177,8 +178,211 @@ func checkURLExpireHours(h int) (int, error) {
 
 func checkStatus(v string) (string, error) {
 	switch v {
-	case StatusActive, StatusReadonly, StatusDisabled:
+	case statusActive, statusReadonly, statusDisabled:
 		return v, nil
 	}
 	return "", httpx.Invalid("存储状态只能是 active、readonly 或 disabled")
+}
+
+// ConnectionInput 是连接参数（新建、测试未保存的配置）。nil 表示没传，用默认值。
+type ConnectionInput struct {
+	Endpoint       string  `json:"endpoint"`
+	PublicEndpoint *string `json:"public_endpoint"`
+	Bucket         string  `json:"bucket"`
+	Region         *string `json:"region"`
+	PathPrefix     *string `json:"path_prefix"`
+	AccessKey      string  `json:"access_key"`
+	SecretKey      string  `json:"secret_key"`
+	ForcePathStyle *bool   `json:"force_path_style"`
+}
+
+// connection 是校验过的连接参数。
+type connection struct {
+	endpoint       string
+	publicEndpoint *string
+	bucket         string
+	region         string
+	pathPrefix     string
+	accessKey      string
+	secretKey      string
+	forcePathStyle bool
+}
+
+// row 是连接参数对应的那几列（其他列是零值，secret_key 不在里面）。
+func (c connection) row() *row {
+	return &row{Endpoint: c.endpoint, PublicEndpoint: c.publicEndpoint, Bucket: c.bucket, Region: c.region,
+		PathPrefix: c.pathPrefix, AccessKey: c.accessKey, ForcePathStyle: c.forcePathStyle}
+}
+
+func validateConnection(in ConnectionInput) (connection, error) {
+	var c connection
+	var err error
+	if c.endpoint, err = normalizeEndpoint("endpoint", in.Endpoint); err != nil {
+		return c, err
+	}
+	if in.PublicEndpoint != nil {
+		if c.publicEndpoint, err = normalizePublicEndpoint(*in.PublicEndpoint); err != nil {
+			return c, err
+		}
+	}
+	if c.bucket, err = normalizeBucket(in.Bucket); err != nil {
+		return c, err
+	}
+	c.region = s3.DefaultRegion
+	if in.Region != nil {
+		if c.region, err = normalizeRegion(*in.Region); err != nil {
+			return c, err
+		}
+	}
+	c.pathPrefix = defaultPathPrefix
+	if in.PathPrefix != nil {
+		if c.pathPrefix, err = normalizePathPrefix(*in.PathPrefix); err != nil {
+			return c, err
+		}
+	}
+	if c.accessKey, err = normalizeAccessKey(in.AccessKey); err != nil {
+		return c, err
+	}
+	if c.secretKey, err = normalizeSecretKey(in.SecretKey); err != nil {
+		return c, err
+	}
+	c.forcePathStyle = true
+	if in.ForcePathStyle != nil {
+		c.forcePathStyle = *in.ForcePathStyle
+	}
+	return c, nil
+}
+
+// UpdateInput 是修改的输入：nil 表示不改。PublicEndpoint、Remark、PathPrefix 传空串表示清空；
+// SecretKey 传空串表示不改。
+type UpdateInput struct {
+	ProfileName    *string `json:"profile_name"`
+	Endpoint       *string `json:"endpoint"`
+	PublicEndpoint *string `json:"public_endpoint"`
+	Bucket         *string `json:"bucket"`
+	Region         *string `json:"region"`
+	PathPrefix     *string `json:"path_prefix"`
+	AccessKey      *string `json:"access_key"`
+	SecretKey      *string `json:"secret_key"`
+	ForcePathStyle *bool   `json:"force_path_style"`
+	URLExpireHours *int    `json:"url_expire_hours"`
+	Status         *string `json:"status"`
+	Remark         *string `json:"remark"`
+}
+
+// changes 是校验过的修改。
+type changes struct {
+	in             UpdateInput
+	profileName    string
+	endpoint       string
+	publicEndpoint *string
+	bucket         string
+	region         string
+	pathPrefix     string
+	accessKey      string
+	secretKey      string // 空表示不改
+	urlExpireHours int
+	status         string
+	remark         *string
+}
+
+func validateUpdate(in UpdateInput) (*changes, error) {
+	c := &changes{in: in}
+	var err error
+	if in.ProfileName != nil {
+		if c.profileName, err = normalizeProfileName(*in.ProfileName); err != nil {
+			return nil, err
+		}
+	}
+	if in.Endpoint != nil {
+		if c.endpoint, err = normalizeEndpoint("endpoint", *in.Endpoint); err != nil {
+			return nil, err
+		}
+	}
+	if in.PublicEndpoint != nil {
+		if c.publicEndpoint, err = normalizePublicEndpoint(*in.PublicEndpoint); err != nil {
+			return nil, err
+		}
+	}
+	if in.Bucket != nil {
+		if c.bucket, err = normalizeBucket(*in.Bucket); err != nil {
+			return nil, err
+		}
+	}
+	if in.Region != nil {
+		if c.region, err = normalizeRegion(*in.Region); err != nil {
+			return nil, err
+		}
+	}
+	if in.PathPrefix != nil {
+		if c.pathPrefix, err = normalizePathPrefix(*in.PathPrefix); err != nil {
+			return nil, err
+		}
+	}
+	if in.AccessKey != nil {
+		if c.accessKey, err = normalizeAccessKey(*in.AccessKey); err != nil {
+			return nil, err
+		}
+	}
+	if in.SecretKey != nil && *in.SecretKey != "" {
+		if c.secretKey, err = normalizeSecretKey(*in.SecretKey); err != nil {
+			return nil, err
+		}
+	}
+	if in.URLExpireHours != nil {
+		if c.urlExpireHours, err = checkURLExpireHours(*in.URLExpireHours); err != nil {
+			return nil, err
+		}
+	}
+	if in.Status != nil {
+		if c.status, err = checkStatus(*in.Status); err != nil {
+			return nil, err
+		}
+	}
+	if in.Remark != nil {
+		if c.remark, err = names.OptionalText(in.Remark, maxRemarkChars, "备注"); err != nil {
+			return nil, httpx.Invalid("%s", err)
+		}
+	}
+	return c, nil
+}
+
+// apply 把修改套到 before 的副本上（不含密钥）。
+func (c *changes) apply(before *row) *row {
+	r := *before
+	in := c.in
+	if in.ProfileName != nil {
+		r.ProfileName = c.profileName
+	}
+	if in.Endpoint != nil {
+		r.Endpoint = c.endpoint
+	}
+	if in.PublicEndpoint != nil {
+		r.PublicEndpoint = c.publicEndpoint
+	}
+	if in.Bucket != nil {
+		r.Bucket = c.bucket
+	}
+	if in.Region != nil {
+		r.Region = c.region
+	}
+	if in.PathPrefix != nil {
+		r.PathPrefix = c.pathPrefix
+	}
+	if in.AccessKey != nil {
+		r.AccessKey = c.accessKey
+	}
+	if in.ForcePathStyle != nil {
+		r.ForcePathStyle = *in.ForcePathStyle
+	}
+	if in.URLExpireHours != nil {
+		r.URLExpireHours = c.urlExpireHours
+	}
+	if in.Status != nil {
+		r.Status = c.status
+	}
+	if in.Remark != nil {
+		r.Remark = c.remark
+	}
+	return &r
 }

@@ -84,7 +84,7 @@ type scopeItem struct {
 	RowVersion    int
 	PageCount     int
 	Unapproved    int
-	Examples      []PageRef // 前 5 个不是 approved 的页
+	Examples      []PageRef // 前 maxExamplePages 个不是 approved 的页
 	CategoryNames []string
 	FileIDs       []uuid.UUID // 页（按页号）
 }
@@ -94,7 +94,7 @@ const livePages = `archive_item_files af
   JOIN folder_files ff ON ff.file_id = af.file_id AND ff.deleted_at IS NULL
   JOIN folders f ON f.id = ff.folder_id AND f.deleted_at IS NULL`
 
-// scopeItems 读这些条目（未删除、这个项目的）和它们的页数、不是通过的页数和前 5 页，按导出顺序（所在节点的
+// scopeItems 读这些条目（未删除、这个项目的）和它们的页数、不是通过的页数和前 maxExamplePages 页，按导出顺序（所在节点的
 // path_code、件号、id），带全部页的 file_id（冻结用）。页见 livePages。
 func scopeItems(ctx context.Context, q db.Querier, projectID uuid.UUID, ids []uuid.UUID) ([]*scopeItem, error) {
 	rows, err := q.Query(ctx, `WITH pages AS (
@@ -104,10 +104,10 @@ func scopeItems(ctx context.Context, q db.Querier, projectID uuid.UUID, ids []uu
 ), agg AS (
   SELECT item_id, count(*) AS page_count,
     count(*) FILTER (WHERE review_status <> 'approved') AS unapproved,
-    (array_agg(page_no ORDER BY page_no) FILTER (WHERE review_status <> 'approved'))[1:5] AS ex_page,
-    (array_agg(file_id ORDER BY page_no) FILTER (WHERE review_status <> 'approved'))[1:5] AS ex_file,
-    (array_agg(file_name ORDER BY page_no) FILTER (WHERE review_status <> 'approved'))[1:5] AS ex_name,
-    (array_agg(review_status ORDER BY page_no) FILTER (WHERE review_status <> 'approved'))[1:5] AS ex_status,
+    (array_agg(page_no ORDER BY page_no) FILTER (WHERE review_status <> 'approved'))[1:$3] AS ex_page,
+    (array_agg(file_id ORDER BY page_no) FILTER (WHERE review_status <> 'approved'))[1:$3] AS ex_file,
+    (array_agg(file_name ORDER BY page_no) FILTER (WHERE review_status <> 'approved'))[1:$3] AS ex_name,
+    (array_agg(review_status ORDER BY page_no) FILTER (WHERE review_status <> 'approved'))[1:$3] AS ex_status,
     array_agg(file_id ORDER BY page_no) AS file_ids
   FROM pages GROUP BY item_id
 )
@@ -117,7 +117,7 @@ FROM archive_items a
 JOIN archive_categories c ON c.id = a.category_id
 LEFT JOIN agg g ON g.item_id = a.id
 WHERE a.project_id = $1 AND a.id = ANY($2) AND a.deleted_at IS NULL
-ORDER BY c.path_code, a.item_no, a.id`, projectID, ids)
+ORDER BY c.path_code, a.item_no, a.id`, projectID, ids, maxExamplePages)
 	if err != nil {
 		return nil, err
 	}
@@ -501,8 +501,8 @@ WHERE af.archive_item_id = ANY($2)
 	return out, rows.Err()
 }
 
-// itemNow 是条目现在的样子（含已删除的）。
-type itemNow struct {
+// currentItem 是条目现在的样子（含已删除的）。
+type currentItem struct {
 	ID          uuid.UUID
 	Deleted     bool
 	ItemNo      int
@@ -512,16 +512,16 @@ type itemNow struct {
 	Status      string
 }
 
-func itemsNow(ctx context.Context, q db.Querier, ids []uuid.UUID) (map[uuid.UUID]*itemNow, error) {
+func currentItems(ctx context.Context, q db.Querier, ids []uuid.UUID) (map[uuid.UUID]*currentItem, error) {
 	rows, err := q.Query(ctx, `SELECT id, deleted_at IS NOT NULL, item_no, archive_no, title, extra_fields, status
 FROM archive_items WHERE id = ANY($1)`, ids)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := map[uuid.UUID]*itemNow{}
+	out := map[uuid.UUID]*currentItem{}
 	for rows.Next() {
-		var it itemNow
+		var it currentItem
 		if err := rows.Scan(&it.ID, &it.Deleted, &it.ItemNo, &it.ArchiveNo, &it.Title, &it.ExtraFields, &it.Status); err != nil {
 			return nil, err
 		}
@@ -605,8 +605,6 @@ WHERE x.export_task_id = $1`, taskID)
 // staleOutput 是要清理的导出物。
 type staleOutput struct {
 	TaskID    uuid.UUID
-	ProjectID uuid.UUID
-	Status    string
 	ProfileID uuid.UUID
 	Key       string
 	CreatedAt time.Time
@@ -615,7 +613,7 @@ type staleOutput struct {
 // staleOutputs 是一页要清理的导出物：done 而过期超过宽限期（expires_at + 存储的 url_expire_hours + 24 小时）的，
 // failed、canceled 而 job 不在 running 的；导出物在已停用的存储上的不选。按 (created_at, id) 分页。
 func staleOutputs(ctx context.Context, q db.Querier, afterAt *time.Time, afterID uuid.UUID, limit int) ([]staleOutput, error) {
-	rows, err := q.Query(ctx, `SELECT t.id, t.project_id, t.status, t.storage_profile_id, t.output_key, t.created_at
+	rows, err := q.Query(ctx, `SELECT t.id, t.storage_profile_id, t.output_key, t.created_at
 FROM export_tasks t
 JOIN storage_profiles sp ON sp.id = t.storage_profile_id AND sp.status <> 'disabled'
 LEFT JOIN background_jobs j ON j.id = t.job_id
@@ -632,7 +630,7 @@ LIMIT $3`, afterAt, afterID, limit)
 	var out []staleOutput
 	for rows.Next() {
 		var o staleOutput
-		if err := rows.Scan(&o.TaskID, &o.ProjectID, &o.Status, &o.ProfileID, &o.Key, &o.CreatedAt); err != nil {
+		if err := rows.Scan(&o.TaskID, &o.ProfileID, &o.Key, &o.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, o)

@@ -17,8 +17,8 @@ import (
 // 这里再解析档号模板（解析不了时记下原因，需要生成档号的操作 409 `invalid_state`，归类编码按
 // archiveno.FallbackSeparators 校验）。
 
-// MaxCategoryNameChars 是归类节点名称的最大字符数（去掉首尾空白后）。
-const MaxCategoryNameChars = 100
+// maxCategoryNameChars 是归类节点名称的最大字符数（去掉首尾空白后）。
+const maxCategoryNameChars = 100
 
 // settings 是解析好的归类设置。
 type settings struct {
@@ -83,7 +83,7 @@ func (s *settings) response() *SettingsResponse {
 		CategoryTypes:              []string{},
 		CategoryCodeMaxChars:       names.MaxCategoryCodeChars,
 		CategoryCodeForbiddenChars: names.CategoryCodeForbiddenChars(s.separators()),
-		CategoryNameMaxChars:       MaxCategoryNameChars,
+		CategoryNameMaxChars:       maxCategoryNameChars,
 		DateFormats:                project.DateFormats,
 	}
 	if s.tmpl != nil {

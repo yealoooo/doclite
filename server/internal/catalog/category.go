@@ -134,13 +134,9 @@ func (s *Service) CreateCategory(ctx context.Context, operatorID, projectID uuid
 			}
 			parentID = &root.ID
 		}
-		locked, err := lockCategories(ctx, tx, projectID, *parentID)
+		parent, err := lockLiveCategory(ctx, tx, projectID, *parentID, httpx.NotFound("上级归类节点"))
 		if err != nil {
 			return err
-		}
-		parent := locked[*parentID]
-		if parent == nil || parent.Deleted {
-			return httpx.NotFound("上级归类节点")
 		}
 		if dup, err := siblingWithCode(ctx, tx, parent.ID, in.CategoryCode, uuid.Nil); err != nil {
 			return err
@@ -193,14 +189,14 @@ type CategoryPatch struct {
 
 // categoryDiff 是修改后的值和变了哪些。
 type categoryDiff struct {
-	name, code, typ                    string
-	parentID                           uuid.UUID
-	nameChanged, codeChanged, typeChgd bool
-	move                               bool
+	name, code, typ                       string
+	parentID                              uuid.UUID
+	nameChanged, codeChanged, typeChanged bool
+	move                                  bool
 }
 
-func (d categoryDiff) any() bool       { return d.nameChanged || d.codeChanged || d.typeChgd || d.move }
-func (d categoryDiff) exclusive() bool { return d.codeChanged || d.typeChgd || d.move }
+func (d categoryDiff) any() bool       { return d.nameChanged || d.codeChanged || d.typeChanged || d.move }
+func (d categoryDiff) exclusive() bool { return d.codeChanged || d.typeChanged || d.move }
 
 // diffCategory 校验修改（400），算出变了哪些；根节点有变化 409 `invalid_state`。
 func diffCategory(cur *catRow, in CategoryPatch, st *settings) (categoryDiff, error) {
@@ -222,7 +218,7 @@ func diffCategory(cur *catRow, in CategoryPatch, st *settings) (categoryDiff, er
 		if err := checkCategoryType(*in.CategoryType); err != nil {
 			return d, err
 		}
-		d.typ, d.typeChgd = *in.CategoryType, true
+		d.typ, d.typeChanged = *in.CategoryType, true
 	}
 	if in.ParentID != nil && (cur.ParentID == nil || *in.ParentID != *cur.ParentID) {
 		d.parentID, d.move = *in.ParentID, true
@@ -242,7 +238,7 @@ func (d categoryDiff) changes() []string {
 	if d.codeChanged {
 		out = append(out, "category_code")
 	}
-	if d.typeChgd {
+	if d.typeChanged {
 		out = append(out, "category_type")
 	}
 	return out
@@ -484,20 +480,16 @@ func (s *Service) DeleteCategory(ctx context.Context, operatorID, projectID, id 
 		if err := project.LockCatalogTree(ctx, tx, projectID, true); err != nil {
 			return err
 		}
-		locked, err := lockCategories(ctx, tx, projectID, id)
+		node, err := lockLiveCategory(ctx, tx, projectID, id, errCategoryNotFound)
 		if err != nil {
 			return err
-		}
-		node := locked[id]
-		if node == nil || node.Deleted {
-			return errCategoryNotFound
 		}
 		n, ex, err := subtreeItems(ctx, tx, projectID, node.PathCode, "")
 		if err != nil {
 			return err
 		}
 		if n > 0 {
-			return httpx.Conflict("category_not_empty", fmt.Sprintf(
+			return httpx.Conflict(httpx.CodeCategoryNotEmpty, fmt.Sprintf(
 				"「%s」下面（含下级节点）还有 %d 个条目（例如「%s」第 %d 件「%s」），不能删除；先把这些条目删除或移走",
 				node.CategoryName, n, ex.CategoryName, ex.ItemNo, titleOrPlaceholder(ex.Title)))
 		}

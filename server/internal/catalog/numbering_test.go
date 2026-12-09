@@ -9,28 +9,31 @@ import (
 	"doclite/server/internal/platform/names"
 )
 
+// testID 是末字节为 n 的 id（按 n 排序）；strPtr 是 s 的指针。
+func testID(n byte) uuid.UUID { return uuid.UUID{15: n} }
+
+func strPtr(s string) *string { return &s }
+
 // TestAllocate：批量重算的分档先到先得——范围外的先占；① 有号不换 ② 有号要换 ③ 原来没号，档内按 id；结果确定。
 func TestAllocate(t *testing.T) {
-	id := func(n byte) uuid.UUID { return uuid.UUID{15: n} }
-	p := func(s string) *string { return &s }
-	outsider := id(99)
+	outsider := testID(99)
 	cands := []candidate{
-		{ID: id(1), Current: nil, Generated: "K"},     // ③：K 被 4 号（①）占着 → 空
-		{ID: id(2), Current: p("A"), Generated: "B"},  // ②：2 号、3 号都要 B，同一档按 id，2 号先拿到
-		{ID: id(3), Current: p("C"), Generated: "B"},  // ②：B 已被 2 号拿走 → 空（撞号）
-		{ID: id(4), Current: p("K"), Generated: "K"},  // ①：不换
-		{ID: id(5), Current: p("X"), Generated: "O"},  // ②：O 被范围外的占着 → 空
-		{ID: id(6), Current: nil, Generated: ""},      // 缺级 → 空，不算撞号
-		{ID: id(7), Current: p("Y"), Generated: "A"},  // ②：A 是 2 号原来的号，2 号换走了 → 拿到
-		{ID: id(8), Current: nil, Generated: "C"},     // ③：C 是 3 号原来的号，3 号留空了 → 拿到
-		{ID: id(0), Current: p("M"), Generated: "M2"}, // ②：id 最小，先拿
+		{ID: testID(1), Current: nil, Generated: "K"},          // ③：K 被 4 号（①）占着 → 空
+		{ID: testID(2), Current: strPtr("A"), Generated: "B"},  // ②：2 号、3 号都要 B，同一档按 id，2 号先拿到
+		{ID: testID(3), Current: strPtr("C"), Generated: "B"},  // ②：B 已被 2 号拿走 → 空（撞号）
+		{ID: testID(4), Current: strPtr("K"), Generated: "K"},  // ①：不换
+		{ID: testID(5), Current: strPtr("X"), Generated: "O"},  // ②：O 被范围外的占着 → 空
+		{ID: testID(6), Current: nil, Generated: ""},           // 缺级 → 空，不算撞号
+		{ID: testID(7), Current: strPtr("Y"), Generated: "A"},  // ②：A 是 2 号原来的号，2 号换走了 → 拿到
+		{ID: testID(8), Current: nil, Generated: "C"},          // ③：C 是 3 号原来的号，3 号留空了 → 拿到
+		{ID: testID(0), Current: strPtr("M"), Generated: "M2"}, // ②：id 最小，先拿
 	}
 	got := allocate(cands, map[string]uuid.UUID{"O": outsider})
 	want := map[byte]struct {
 		no     string
 		holder uuid.UUID
 	}{
-		0: {"M2", uuid.Nil}, 1: {"", id(4)}, 2: {"B", uuid.Nil}, 3: {"", id(2)}, 4: {"K", uuid.Nil},
+		0: {"M2", uuid.Nil}, 1: {"", testID(4)}, 2: {"B", uuid.Nil}, 3: {"", testID(2)}, 4: {"K", uuid.Nil},
 		5: {"", outsider}, 6: {"", uuid.Nil}, 7: {"A", uuid.Nil}, 8: {"C", uuid.Nil},
 	}
 	if len(got) != len(cands) {
@@ -71,26 +74,24 @@ func TestAllocate(t *testing.T) {
 
 // renumberChanges：只写档号变了的；互换、轮换时旧号是别人新号的先置空；撞号留空的都算（原来就空的也算）。
 func TestRenumberChanges(t *testing.T) {
-	id := func(n byte) uuid.UUID { return uuid.UUID{15: n} }
-	p := func(s string) *string { return &s }
 	result := []assignment{
-		{ID: id(1), Current: p("A"), New: p("B"), Generated: "B"}, // 和 2 号互换
-		{ID: id(2), Current: p("B"), New: p("A"), Generated: "A"},
-		{ID: id(3), Current: p("C"), New: p("C"), Generated: "C"},             // 不变
-		{ID: id(4), Current: p("D"), New: nil, Generated: "A", Holder: id(2)}, // 撞号，变成空
-		{ID: id(5), Current: nil, New: nil, Generated: "B", Holder: id(1)},    // 原来就空、还是撞号
-		{ID: id(6), Current: p("E"), New: p("F"), Generated: "F"},             // 换成没人用过的号
-		{ID: id(7), Current: nil, New: nil, Generated: ""},                    // 缺级，不算撞号
+		{ID: testID(1), Current: strPtr("A"), New: strPtr("B"), Generated: "B"}, // 和 2 号互换
+		{ID: testID(2), Current: strPtr("B"), New: strPtr("A"), Generated: "A"},
+		{ID: testID(3), Current: strPtr("C"), New: strPtr("C"), Generated: "C"},            // 不变
+		{ID: testID(4), Current: strPtr("D"), New: nil, Generated: "A", Holder: testID(2)}, // 撞号，变成空
+		{ID: testID(5), Current: nil, New: nil, Generated: "B", Holder: testID(1)},         // 原来就空、还是撞号
+		{ID: testID(6), Current: strPtr("E"), New: strPtr("F"), Generated: "F"},            // 换成没人用过的号
+		{ID: testID(7), Current: nil, New: nil, Generated: ""},                             // 缺级，不算撞号
 	}
 	changed, reused, conflicts := renumberChanges(result)
 	var changedIDs []uuid.UUID
 	for _, a := range changed {
 		changedIDs = append(changedIDs, a.ID)
 	}
-	if !slices.Equal(changedIDs, []uuid.UUID{id(1), id(2), id(4), id(6)}) {
+	if !slices.Equal(changedIDs, []uuid.UUID{testID(1), testID(2), testID(4), testID(6)}) {
 		t.Errorf("changed：%v", changedIDs)
 	}
-	if !slices.Equal(reused, []uuid.UUID{id(1), id(2)}) {
+	if !slices.Equal(reused, []uuid.UUID{testID(1), testID(2)}) {
 		t.Errorf("reused：%v", reused)
 	}
 	if conflicts != 2 {

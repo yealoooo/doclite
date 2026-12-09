@@ -22,8 +22,8 @@ import (
 
 // 每页条数。
 const (
-	DefaultLimit = 50
-	MaxLimit     = 200
+	defaultLimit = 50
+	maxLimit     = 200
 )
 
 // maxNameLen：target_type、action 筛选值的长度上限。
@@ -73,9 +73,9 @@ type LogList struct {
 	NextCursor *string `json:"next_cursor"`
 }
 
-// ParseFilter 读查询参数：from、to（RFC 3339）、operator_id、project_id（UUID）、target_type、action、cursor、limit
+// parseFilter 读查询参数：from、to（RFC 3339）、operator_id、project_id（UUID）、target_type、action、cursor、limit
 // （默认 50，1–200）。不合法 400 invalid_input。
-func ParseFilter(r *http.Request) (Filter, error) {
+func parseFilter(r *http.Request) (Filter, error) {
 	var f Filter
 	get := r.URL.Query().Get
 	parseTime := func(name string) (*time.Time, error) {
@@ -119,7 +119,7 @@ func ParseFilter(r *http.Request) (Filter, error) {
 		}
 		f.Cursor = n
 	}
-	f.Limit, err = httpx.QueryLimit(r, DefaultLimit, MaxLimit)
+	f.Limit, err = httpx.QueryLimit(r, defaultLimit, maxLimit)
 	return f, err
 }
 

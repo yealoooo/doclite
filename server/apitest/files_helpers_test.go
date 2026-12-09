@@ -138,22 +138,7 @@ func multipartBody(t *testing.T, parts ...part) ([]byte, string) {
 // PostRaw 发一个原样的请求体。
 func (c *Client) PostRaw(path, contentType string, body []byte) *Response {
 	c.t.Helper()
-	req, err := http.NewRequest("POST", c.base+path, bytes.NewReader(body))
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Content-Type", contentType)
-	res, err := c.hc.Do(req)
-	if err != nil {
-		c.t.Fatalf("POST %s：%v", path, err)
-	}
-	defer res.Body.Close()
-	data, err := io.ReadAll(res.Body)
-	if err != nil {
-		c.t.Fatal(err)
-	}
-	return &Response{t: c.t, method: "POST", path: path, Status: res.StatusCode, Header: res.Header, Body: data}
+	return c.send("POST", path, contentType, bytes.NewReader(body))
 }
 
 // UploadParts 按给的字段上传到文件夹。

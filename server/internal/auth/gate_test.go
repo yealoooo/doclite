@@ -43,7 +43,7 @@ func TestSessionCookieFlags(t *testing.T) {
 		rec := httptest.NewRecorder()
 		setSessionCookie(rec, "tok", 2*time.Hour, secure)
 		ck := rec.Result().Cookies()[0]
-		if ck.Name != SessionCookie || ck.Value != "tok" || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode ||
+		if ck.Name != sessionCookie || ck.Value != "tok" || !ck.HttpOnly || ck.SameSite != http.SameSiteLaxMode ||
 			ck.Path != "/" || ck.MaxAge != 7200 || ck.Secure != secure {
 			t.Errorf("secure=%v：%+v", secure, ck)
 		}

@@ -27,23 +27,22 @@ type itemRow struct {
 	CreatedBy    uuid.UUID
 	CreatedAt    time.Time
 	UpdatedBy    *uuid.UUID
-	UpdatedAt    time.Time
 	Deleted      bool
 	CategoryPath string
-	// SourceFolderID 是来源文件夹（未删除的条目一定有；迁移 0004 之前删掉的旧条目为 nil）。
+	// SourceFolderID 是来源文件夹（未删除的条目一定有，CHECK archive_items_source_required；已删除的可能为 nil）。
 	SourceFolderID *uuid.UUID
 	// SourceStatus 是 sealed（封存）或 modifying（修改中）。
 	SourceStatus string
 }
 
 const itemColumns = `i.id, i.project_id, i.category_id, i.item_no, i.archive_no, i.title, i.extra_fields, i.status,
-  i.row_version, i.created_by, i.created_at, i.updated_by, i.updated_at, i.deleted_at IS NOT NULL, c.path_code,
+  i.row_version, i.created_by, i.created_at, i.updated_by, i.deleted_at IS NOT NULL, c.path_code,
   i.source_folder_id, i.source_status`
 
 func scanItemRow(sc pgx.Row) (*itemRow, error) {
 	var r itemRow
 	if err := sc.Scan(&r.ID, &r.ProjectID, &r.CategoryID, &r.ItemNo, &r.ArchiveNo, &r.Title, &r.ExtraFields, &r.Status,
-		&r.RowVersion, &r.CreatedBy, &r.CreatedAt, &r.UpdatedBy, &r.UpdatedAt, &r.Deleted, &r.CategoryPath,
+		&r.RowVersion, &r.CreatedBy, &r.CreatedAt, &r.UpdatedBy, &r.Deleted, &r.CategoryPath,
 		&r.SourceFolderID, &r.SourceStatus); err != nil {
 		return nil, err
 	}
@@ -104,7 +103,7 @@ func itemProject(ctx context.Context, q db.Querier, id uuid.UUID) (uuid.UUID, er
 }
 
 // nextItemNo 是节点里的 max(件号) + 1，算上已删除的条目（不回收）。拆成未删除、已删除两段，各走一个部分索引
-// （0001 的 ix_archive_items_category、0003 的 ix_archive_items_category_deleted）。
+// （ix_archive_items_category、ix_archive_items_category_deleted）。
 func nextItemNo(ctx context.Context, q db.Querier, categoryID uuid.UUID) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `SELECT GREATEST(
@@ -198,7 +197,7 @@ type ItemSummary struct {
 	// NewVersionAfterLock：已锁定，而且有页的当前版本是锁定之后出的。
 	NewVersionAfterLock bool      `json:"new_version_after_lock"`
 	UpdatedAt           time.Time `json:"updated_at"`
-	// 来源文件夹（迁移 0004）：条目由它整个归档而来。SourceFolderPath 从项目根文件夹起用 `/` 连接；
+	// 来源文件夹：条目由它整个归档而来。SourceFolderPath 从项目根文件夹起用 `/` 连接；
 	// SourceFolderDeleted：文件夹已删除（只会发生在修改中，重新归档会 409，只能撤销归档）。
 	SourceFolderID      uuid.UUID `json:"source_folder_id"`
 	SourceFolderName    string    `json:"source_folder_name"`
@@ -304,7 +303,7 @@ WHERE i.id = $1 AND i.deleted_at IS NULL`, id), &r.ProjectID, &r.ExtraFields, &r
 		return nil, sum, err
 	}
 	r.ID, r.CategoryID, r.ItemNo, r.ArchiveNo, r.Title = sum.ID, sum.CategoryID, sum.ItemNo, sum.ArchiveNo, sum.Title
-	r.Status, r.RowVersion, r.UpdatedAt, r.SourceStatus = sum.Status, sum.RowVersion, sum.UpdatedAt, sum.SourceStatus
+	r.Status, r.RowVersion, r.SourceStatus = sum.Status, sum.RowVersion, sum.SourceStatus
 	src := sum.SourceFolderID
 	r.SourceFolderID = &src
 	if r.ExtraFields == nil {

@@ -127,14 +127,11 @@ func checkVersion(f *fileState, want int) error {
 // checkEditable 是修图收封面和原图之前的检查（不加锁，[Service.Edit] 里还会再查）：文件已删除 404、当前版本号不是
 // want 409 conflict。
 func (s *Service) checkEditable(ctx context.Context, projectID, fileID uuid.UUID, want int) error {
-	pre, err := rereadFiles(ctx, s.pool, projectID, []uuid.UUID{fileID})
+	f, err := rereadOne(ctx, s.pool, projectID, fileID)
 	if err != nil {
 		return err
 	}
-	if len(pre) == 0 {
-		return errFileNotFound
-	}
-	return checkVersion(pre[0], want)
+	return checkVersion(f, want)
 }
 
 // Edit 把收好的修图结果追加为文件的新版本（edit 快照；项目授权已经查过）。ctx 要已经脱离请求的取消。
@@ -163,10 +160,7 @@ func (s *Service) Edit(ctx context.Context, userID, projectID, fileID uuid.UUID,
 			if err := s.files.LockStorage(ctx, tx, st); err != nil {
 				return nil, err
 			}
-			base := f.SnapshotID
-			if f.BaseSnapshotID != nil {
-				base = *f.BaseSnapshotID
-			}
+			base := f.originalID()
 			snap := st.Snapshot(file.SnapshotEdit, userID)
 			snap.BaseSnapshotID, snap.ParentSnapshotID, snap.EditOps = &base, &f.SnapshotID, in.EditOps
 			return snap, file.InsertSnapshot(ctx, tx, snap)

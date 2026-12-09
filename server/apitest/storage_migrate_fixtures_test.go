@@ -138,7 +138,6 @@ func (e *exportEnv) waitMigrationDone(src uuid.UUID) migration {
 // uploadCovered 由扫描员上传一个内容唯一的 G4 TIFF（2480×3508）和合规的封面。
 func (e *exportEnv) uploadCovered(folderID uuid.UUID, name string) ingestResponse {
 	e.t.Helper()
-	e.counter++
 	data := unique(sampleBytes(e.t, "tiff-g4-1bit.tif"), e.p.ProjectCode+"-"+name+"-"+uuid.NewString())
 	return Decode[ingestResponse](e.scan.Upload(folderID, name, data, coverFor(e.t, 2480, 3508)).Expect(http.StatusCreated))
 }
@@ -228,15 +227,7 @@ func bucket2(t *testing.T) (string, *s3.Client, string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prefix := "apitest/" + time.Now().Format("20060102") + "/" + sanitizeName(t.Name()) + "-" + randomHex(4) + "/"
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		if _, err := deletePrefix(ctx, client, prefix); err != nil {
-			t.Logf("清理第二个桶的前缀 %s 失败：%v", prefix, err)
-		}
-	})
-	return name, client, prefix
+	return name, client, s3PrefixOn(t, client)
 }
 
 // objectSHA 读一个对象，返回 sha256（不存在时 nil）。
@@ -259,24 +250,8 @@ func objectSHA(t *testing.T, c *s3.Client, key string) []byte {
 	return h.Sum(nil)
 }
 
-// listAll 是 prefix 下全部对象（最多 1000 个）。
-func listAll(t *testing.T, c *s3.Client, prefix string) []string {
-	t.Helper()
-	keys, err := c.List(context.Background(), prefix, 1000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return keys
-}
-
 // tail3 是 key 的后三段（<项目编码>/<file_id>/v<n>.<ext>）。
 func tail3(key string) string {
 	parts := strings.Split(key, "/")
 	return strings.Join(parts[len(parts)-3:], "/")
-}
-
-// auditCount 数审计（经审计日志接口）。
-func (e *exportEnv) auditCount(targetType, action string) int {
-	e.t.Helper()
-	return len(e.audits(targetType, action))
 }

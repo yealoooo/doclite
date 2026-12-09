@@ -6,10 +6,12 @@ import (
 	"doclite/imaging/imagehdr"
 )
 
-// 状态的中文（目录.xlsx、清单.csv 里写中文）。
+// 状态的中文（目录.xlsx、清单.csv、预检的原因里写中文）。
 var (
-	itemStatusLabels = map[string]string{"draft": "未锁定", "locked": "已锁定"}
-	reviewLabels     = map[string]string{"unassigned": "待分配", "pending": "待审", "approved": "通过", "rejected": "驳回"}
+	// ItemStatusLabels 是条目状态的叫法。
+	ItemStatusLabels = map[string]string{"draft": "未锁定", "locked": "已锁定"}
+	// ReviewLabels 是审核状态的叫法（"第 3 页：待审"）。
+	ReviewLabels = map[string]string{"unassigned": "待分配", "pending": "待审", "approved": "通过", "rejected": "驳回"}
 )
 
 // maxXLSXColumns 是 xlsx 的列数上限。
@@ -40,7 +42,7 @@ func validateJob(job *Job) *Error {
 		if len(item.FieldValues) != len(job.FieldNames) {
 			return bad("著录项的值有 %d 个，列名有 %d 个", len(item.FieldValues), len(job.FieldNames))
 		}
-		if _, ok := itemStatusLabels[item.Status]; !ok {
+		if _, ok := ItemStatusLabels[item.Status]; !ok {
 			return bad("条目状态 %q 不认识", item.Status)
 		}
 		if len(item.Pages) == 0 {
@@ -59,7 +61,7 @@ func validateJob(job *Job) *Error {
 			if formatOfMIME(p.MIME) == "" {
 				return bad("mime %q 不认识", p.MIME)
 			}
-			if _, ok := reviewLabels[p.ReviewStatus]; !ok {
+			if _, ok := ReviewLabels[p.ReviewStatus]; !ok {
 				return bad("审核状态 %q 不认识", p.ReviewStatus)
 			}
 			if p.Size <= 0 {

@@ -52,7 +52,7 @@ func TestSips(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			src := newMemSource()
 			job := &Job{Format: FormatPDF, Items: []Item{testItem("A-1", src.add(1, c.file, nil, c.mime))}}
-			z, _, err := generate(t, job, src, Options{})
+			z, err := generate(t, job, src, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}

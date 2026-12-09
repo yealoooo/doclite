@@ -11,8 +11,8 @@ import (
 	"doclite/server/internal/platform/db"
 )
 
-// SubscriptionBuffer 是每个订阅最多积压的事件数；再多就丢掉积压的、换成一条 resync。
-const SubscriptionBuffer = 256
+// subscriptionBuffer 是每个订阅最多积压的事件数；再多就丢掉积压的、换成一条 resync。
+const subscriptionBuffer = 256
 
 // Bus 是进程内的事件总线：按项目分组的订阅者。零值不能用，用 [NewBus]。
 type Bus struct {
@@ -43,7 +43,7 @@ type Subscription struct {
 
 // Subscribe 订阅一个项目的事件。总线已关闭时返回的订阅不会收到事件（调用方应同时看 [Bus.Done]）。
 func (b *Bus) Subscribe(projectID uuid.UUID) *Subscription {
-	ch := make(chan Event, SubscriptionBuffer)
+	ch := make(chan Event, subscriptionBuffer)
 	s := &Subscription{bus: b, projectID: projectID, ch: ch, C: ch}
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -88,7 +88,7 @@ func (b *Bus) Publish(evs ...Event) {
 		return
 	}
 	for _, ev := range evs {
-		if ev.Type != TypeExportChanged {
+		if ev.Type != typeExportChanged {
 			b.versions[ev.ProjectID]++
 		}
 		for s := range b.subs[ev.ProjectID] {
@@ -122,7 +122,7 @@ func (s *Subscription) deliver(ev Event) {
 		}
 	}
 	s.resyncs++
-	s.ch <- Resync(s.projectID)
+	s.ch <- resync(s.projectID)
 }
 
 // Done 在总线关闭（server 退出）时关闭，SSE 连接据此结束，免得优雅退出一直等它们。

@@ -30,16 +30,21 @@ type envOptions struct {
 
 // testEnv 是一个图像接口的测试 server。
 type testEnv struct {
-	URL string
 	svc *Service
 	c   *Client
 }
 
-// newImagingEnv 起一个图像接口的测试 server：上传的临时目录是这个测试自己的（返回它，检查用完是否清空）；推理库解到测试自己的
-// 临时目录，版面模型是 layoutModel（空的：不配置推理库，各项都不可用）。opts 改别的配置。
-func newImagingEnv(t *testing.T, layoutModel string, opts ...func(*envOptions)) (*testEnv, string) {
+// newImagingEnv 起一个图像接口的测试 server：上传的临时目录是这个测试自己的，测试结束、server 关掉之后检查里面的临时文件都删了；
+// 推理库解到测试自己的临时目录，版面模型是 layoutModel（空的：不配置推理库，各项都不可用）。opts 改别的配置。
+func newImagingEnv(t *testing.T, layoutModel string, opts ...func(*envOptions)) *testEnv {
 	t.Helper()
 	tmp := t.TempDir()
+	// Cleanup 后注册的先执行：这一项在 srv.Close（等请求都结束）之后。
+	t.Cleanup(func() {
+		if left := uploadTmpFiles(t, tmp); len(left) != 0 {
+			t.Errorf("临时文件没删：%v", left)
+		}
+	})
 	o := envOptions{Upload: file.Options{TmpDir: tmp, MaxUploadBytes: config.DefaultMaxUploadBytes,
 		MaxImagePixels: config.DefaultMaxImagePixels}}
 	if layoutModel != "" {
@@ -56,7 +61,7 @@ func newImagingEnv(t *testing.T, layoutModel string, opts ...func(*envOptions)) 
 	NewHandler(svc, files).Routes(rt, auth.NewTestGate(auth.NewTestPrincipal(auth.MenuImage)))
 	srv := httptest.NewServer(rt)
 	t.Cleanup(srv.Close)
-	return &testEnv{URL: srv.URL, svc: svc, c: &Client{t: t, base: srv.URL, hc: srv.Client()}}, tmp
+	return &testEnv{svc: svc, c: &Client{t: t, base: srv.URL, hc: srv.Client()}}
 }
 
 // Client 是登录了的客户端（用户由测试的 Gate 给，不用 Cookie）。
@@ -133,13 +138,6 @@ func (r *Response) ExpectError(status int, code string) *Response {
 	return r
 }
 
-// Code 是错误体的 code（不是错误响应时为空）。
-func (r *Response) Code() string {
-	var body struct{ Code string }
-	_ = json.Unmarshal(r.Body, &body)
-	return body.Code
-}
-
 // Decode 把响应体解析成 T。
 func Decode[T any](r *Response) T {
 	r.t.Helper()
@@ -193,6 +191,29 @@ func sampleBytes(t *testing.T, name string) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+// tempImage 把 data 写进测试自己的临时目录，返回路径。
+func tempImage(t *testing.T, data []byte) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "img")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// layoutModel 是版面模型的路径（环境变量 LAYOUT_MODEL_PATH）：没设或文件不在就跳过这个测试。
+func layoutModel(t *testing.T) string {
+	t.Helper()
+	model := os.Getenv("LAYOUT_MODEL_PATH")
+	if model == "" {
+		t.Skip("没设 LAYOUT_MODEL_PATH（版面模型不在仓库里，见 server/models/README.md）")
+	}
+	if _, err := os.Stat(model); err != nil {
+		t.Skipf("没有版面模型文件：%v", err)
+	}
+	return model
 }
 
 // uploadTmpFiles 是上传临时目录里剩下的文件。

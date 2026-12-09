@@ -404,12 +404,12 @@ func (e *Executor) finish(job *Job, h Handler, cause, err error) {
 		e.log.Info("后台任务：退出时放回队列", "job_id", job.ID, "attempt", job.Attempt)
 		e.settle(ctx, job, h, outRequeue, "")
 	case Retryable(err) && job.Attempt < job.MaxAttempts:
-		delay := RetryDelay(e.opts.RetryBackoff, job.Attempt)
+		delay := retryDelay(e.opts.RetryBackoff, job.Attempt)
 		e.log.Warn("后台任务：失败，排队重试", "job_id", job.ID, "attempt", job.Attempt, "delay", delay, "error", err)
-		e.settle(ctx, job, h, outRetry, FailureMessage(job.Attempt, err.Error(), delay))
+		e.settle(ctx, job, h, outRetry, failureMessage(job.Attempt, err.Error(), delay))
 	default:
 		e.log.Warn("后台任务：失败", "job_id", job.ID, "attempt", job.Attempt, "error", err)
-		e.settle(ctx, job, h, outFailed, FailureMessage(job.Attempt, err.Error(), 0))
+		e.settle(ctx, job, h, outFailed, failureMessage(job.Attempt, err.Error(), 0))
 	}
 }
 
@@ -417,8 +417,10 @@ func (e *Executor) finish(job *Job, h Handler, cause, err error) {
 // 改成 canceled。失败时只记日志：job 留在 running，下次启动时放回队列。
 func (e *Executor) settle(ctx context.Context, job *Job, h Handler, out outcome, message string) {
 	err := db.InTx(ctx, e.pool, func(tx pgx.Tx) error {
-		owned, err := LockOwned(ctx, tx, job)
-		if err != nil || !owned {
+		if err := LockOwned(ctx, tx, job); err != nil {
+			if errors.Is(err, ErrLost) {
+				return nil // 不归这次执行了：什么都不改
+			}
 			return err
 		}
 		canceled, err := h.CancelRequested(ctx, tx, job)
@@ -440,7 +442,7 @@ func (e *Executor) settle(ctx context.Context, job *Job, h Handler, out outcome,
 WHERE id = $1`, job.ID)
 		case outRetry:
 			to = Queued
-			delay := RetryDelay(e.opts.RetryBackoff, job.Attempt)
+			delay := retryDelay(e.opts.RetryBackoff, job.Attempt)
 			_, err = tx.Exec(ctx, `UPDATE background_jobs SET status = 'queued', run_after = now() + make_interval(secs => $2),
   runner_id = NULL, heartbeat_at = NULL, progress_done = 0, error_message = $3
 WHERE id = $1`, job.ID, delay.Seconds(), message)
@@ -503,7 +505,7 @@ FOR NO KEY UPDATE`, id))
 			case j.Attempt >= j.MaxAttempts:
 				to = Failed
 				_, err = tx.Exec(ctx, `UPDATE background_jobs SET status = 'failed', finished_at = now(), runner_id = NULL, error_message = $2
-WHERE id = $1`, id, FailureMessage(j.Attempt, whyRestart, 0))
+WHERE id = $1`, id, failureMessage(j.Attempt, whyRestart, 0))
 			default:
 				to = Queued
 				_, err = tx.Exec(ctx, `UPDATE background_jobs SET status = 'queued', run_after = now(), runner_id = NULL,

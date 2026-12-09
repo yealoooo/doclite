@@ -38,25 +38,21 @@ func TestImagesBundle(t *testing.T) {
 	item3.Status, item3.FieldValues = "draft", []string{"", "=1+1"}
 	job := &Job{Format: FormatImages, FieldNames: []string{"年度", "件号"}, Items: []Item{item1, item2, item3}}
 
-	var progress []Progress
+	var progress []int
 	tmp := t.TempDir()
 	now := time.Date(2026, 10, 16, 9, 30, 0, 0, time.FixedZone("UTC+8", 8*3600))
 	var buf bytes.Buffer
-	sum, err := Generate(context.Background(), job, src, &buf, Options{TmpDir: tmp, Now: now},
-		func(p Progress) { progress = append(progress, p) })
+	err := Generate(context.Background(), job, src, &buf, Options{TmpDir: tmp, Now: now},
+		func(done int) { progress = append(progress, done) })
 	if err != nil {
 		t.Fatal(err)
 	}
 	assertEmptyDir(t, tmp)
 	z := buf.Bytes()
 
-	wantNames := []string{"A-2025-0001", "a-2025-0001 (2)", "CON_.1"}
-	if !slices.Equal(sum.Names, wantNames) || sum.Items != 3 || sum.Pages != 5 || sum.Size != int64(len(z)) {
-		t.Fatalf("Summary 不对：%+v", sum)
-	}
-	last := progress[len(progress)-1]
-	if last != (Progress{PagesDone: 5, PagesTotal: 5, ItemsDone: 3, ItemsTotal: 3, BytesWritten: int64(len(z))}) {
-		t.Fatalf("最后的进度不对：%+v", last)
+	// 每页、每件、最后各报一次。
+	if want := []int{1, 2, 3, 3, 4, 4, 5, 5, 5}; !slices.Equal(progress, want) {
+		t.Fatalf("进度是 %v，应该是 %v", progress, want)
 	}
 
 	// zip 的条目：顺序、不压缩、UTF-8 名、时间、内容原样。
@@ -198,12 +194,9 @@ func TestPDFBundle(t *testing.T) {
 	item1.Title = "关于（2025）年度的通知"
 	item2 := testItem("目录.xlsx", src.addSample(t, 1, "png-alpha.png"))
 	job := &Job{Format: FormatPDF, Items: []Item{item1, item2}}
-	z, sum, err := generate(t, job, src, Options{})
+	z, err := generate(t, job, src, Options{})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if !slices.Equal(sum.Names, []string{"A-2025-0001.pdf", "目录.xlsx.pdf"}) || sum.EmbeddedPages != 2 || sum.ConvertedPages != 1 {
-		t.Fatalf("Summary 不对：%+v", sum)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(z), int64(len(z)))
 	if err != nil {

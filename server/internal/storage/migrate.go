@@ -116,8 +116,7 @@ type MigrateOptions struct {
 	Workers int
 	// BatchSize 是每次从库里取几个对象（一页，默认 32）。
 	BatchSize int
-	// RetryBackoff 是一个对象读写存储暂时失败后，第一次重试前等多久（默认 1 秒），之后每次 × 4，一共重试 3 次（1、4、
-	// 16 秒）；还不行就停下这次执行，交给执行器按它的退避重试。
+	// RetryBackoff 是一个对象读写存储暂时失败后，第一次重试前等多久（默认 1 秒；之后的退避见 migrateRunner.object）。
 	RetryBackoff time.Duration
 }
 
@@ -237,7 +236,7 @@ type migrateCancel struct {
 	RequestedBy uuid.UUID `json:"requested_by"`
 }
 
-// migrateState 是断点（约每秒写一次）。
+// migrateState 是断点（什么时候写见文件开头第 5 点，怎么写见 migrateRunner.checkpoint）。
 type migrateState struct {
 	// Cursor：源存储里 storage_key 不大于它的对象都处理过了（迁走了，或者记进了失败清单）。
 	Cursor        string `json:"cursor"`
@@ -251,6 +250,12 @@ type migrateState struct {
 	FailuresTruncated bool               `json:"failures_truncated"`
 	// Remaining 是结束时源存储里还剩的快照数。
 	Remaining *int `json:"remaining,omitempty"`
+}
+
+// addMoved 记上断点之后迁走的 n 个快照（审计数到了 mark）。
+func (st *migrateState) addMoved(n int, mark int64) {
+	st.Migrated += n
+	st.AuditMark = mark
 }
 
 // ---------------------------------------------------------------------------
@@ -327,11 +332,11 @@ func (s *Service) lockMigrationEnds(ctx context.Context, tx pgx.Tx, sourceID, ta
 	if sameLocation(src, dst) {
 		return nil, nil, httpx.Invalid("目标存储和这个存储是同一个位置（地址、桶和统一前缀都相同），不用迁移")
 	}
-	if dst.Status != StatusActive {
-		return nil, nil, httpx.Conflict(CodeStorageNotActive, "目标存储要是可读写（启用）的")
+	if dst.Status != statusActive {
+		return nil, nil, httpx.Conflict(codeStorageNotActive, "目标存储要是可读写（启用）的")
 	}
 	if src.IsDefault {
-		return nil, nil, httpx.Conflict(CodeStorageIsDefault, "这是默认存储，新上传的文件还会写进来；请先把别的存储（比如目标存储）设为默认，再迁移")
+		return nil, nil, httpx.Conflict(codeStorageIsDefault, "这是默认存储，新上传的文件还会写进来；请先把别的存储（比如目标存储）设为默认，再迁移")
 	}
 	for _, r := range []*row{src, dst} {
 		if _, err := openSecret(s.mk, r.ID, r.SecretKeyEnc); err != nil {

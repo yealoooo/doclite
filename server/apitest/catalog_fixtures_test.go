@@ -106,8 +106,13 @@ type catalogEnv struct {
 func newCatalogEnv(t *testing.T, code string) *catalogEnv {
 	t.Helper()
 	env := NewEnv(t)
-	d := env.CreateProject(code)
-	return &catalogEnv{Env: env, pid: d.ID, rootID: d.CategoryRootID, folder: d.RootFolderID,
+	return catalogEnvFor(env, env.CreateProject(code))
+}
+
+// catalogEnvFor 是 env 里已有项目 p 的归类环境（以管理员身份操作）。
+func catalogEnvFor(env *Env, p projectDetail) *catalogEnv {
+	env.t.Helper()
+	return &catalogEnv{Env: env, pid: p.ID, rootID: p.CategoryRootID, folder: p.RootFolderID,
 		adminID: env.UserID(AdminUsername), admin: env.Admin()}
 }
 
@@ -231,7 +236,7 @@ func (c *catalogEnv) moveFiles(folder uuid.UUID, fileIDs ...uuid.UUID) {
 	c.t.Helper()
 	var ffIDs []uuid.UUID
 	for _, fid := range fileIDs {
-		ffIDs = append(ffIDs, QueryValue[uuid.UUID](c.Env, `SELECT id FROM folder_files WHERE file_id = $1`, fid))
+		ffIDs = append(ffIDs, c.folderFileOf(fid))
 	}
 	c.admin.Post("/api/folder-files:move", map[string]any{"ids": ffIDs, "folder_id": folder}).Expect(http.StatusOK)
 }
@@ -268,6 +273,12 @@ func (c *catalogEnv) act(id uuid.UUID, action string) *Response {
 func (c *catalogEnv) setSettings(settings map[string]any) {
 	c.t.Helper()
 	c.admin.Patch("/api/system/projects/"+c.pid.String(), map[string]any{"settings": settings}).Expect(http.StatusOK)
+}
+
+// folderFileOf 是文件在文件目录里的那一行（folder_files.id；造页是直接写库的，没有接口的响应可用）。
+func (e *Env) folderFileOf(fileID uuid.UUID) uuid.UUID {
+	e.t.Helper()
+	return QueryValue[uuid.UUID](e, `SELECT id FROM folder_files WHERE file_id = $1`, fileID)
 }
 
 // mkFileIn 造一个文件（files、folder_files 直接写库，没有快照、版本号按 0；上传要 S3，这里只要 file_id 和审核状态），

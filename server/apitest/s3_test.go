@@ -3,6 +3,7 @@ package apitest
 import (
 	"context"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -79,7 +80,12 @@ func S3Client(t *testing.T) *s3.Client {
 // path_prefix 的规则：每段只有字母、数字和 - _ .）。测试结束时删掉这个前缀下的全部对象。
 func S3Prefix(t *testing.T) string {
 	t.Helper()
-	client := S3Client(t)
+	return s3PrefixOn(t, S3Client(t))
+}
+
+// s3PrefixOn 同 [S3Prefix]，前缀在 client 的桶里（存储迁移的第二个桶）。
+func s3PrefixOn(t *testing.T, client *s3.Client) string {
+	t.Helper()
 	name := sanitizeName(t.Name())
 	if len(name) > 48 {
 		name = name[:48]
@@ -99,10 +105,16 @@ func S3Prefix(t *testing.T) string {
 // 测试的前缀。返回存储配置的 id 和前缀。库里已经有存储配置时测试失败。
 func (e *Env) UseS3() (uuid.UUID, string) {
 	e.t.Helper()
+	return e.useS3At(S3Env().Endpoint)
+}
+
+// useS3At 同 [Env.UseS3]，存储地址用 endpoint（导出测试用转发到 S3 的代理）。
+func (e *Env) useS3At(endpoint string) (uuid.UUID, string) {
+	e.t.Helper()
 	prefix := S3Prefix(e.t)
 	c := S3Env()
 	if err := e.App.EnsureInitialStorage(context.Background(), &config.InitialStorage{
-		Endpoint: c.Endpoint, Bucket: c.Bucket, AccessKey: c.AccessKey, SecretKey: c.SecretKey, PathPrefix: prefix,
+		Endpoint: endpoint, Bucket: c.Bucket, AccessKey: c.AccessKey, SecretKey: c.SecretKey, PathPrefix: prefix,
 	}); err != nil {
 		e.t.Fatal(err)
 	}
@@ -110,6 +122,7 @@ func (e *Env) UseS3() (uuid.UUID, string) {
 	if p := QueryValue[string](e, "SELECT path_prefix FROM storage_profiles WHERE id = $1", id); p != prefix {
 		e.t.Fatalf("库里已经有存储配置（默认存储的前缀 %s）", p)
 	}
+	e.s3Prefix = prefix
 	return id, prefix
 }
 
@@ -121,10 +134,10 @@ func PutObject(t *testing.T, key, contentType string, data []byte) {
 	}
 }
 
-// httpGet 直接 GET 一个地址（预签名 URL），不带 Cookie。
-func httpGet(t *testing.T, url string) (int, []byte) {
+// fetch 用预签名地址下载（不带 Cookie），返回状态码、响应头和内容。
+func fetch(t *testing.T, u string) (int, http.Header, []byte) {
 	t.Helper()
-	res, err := testHTTP.Get(url)
+	res, err := testHTTP.Get(u)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,5 +146,15 @@ func httpGet(t *testing.T, url string) (int, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return res.StatusCode, data
+	return res.StatusCode, res.Header, data
+}
+
+// listAll 是 c 里 prefix 下的全部对象（最多 1 万个）。
+func listAll(t *testing.T, c *s3.Client, prefix string) []string {
+	t.Helper()
+	keys, err := c.List(context.Background(), prefix, 10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return keys
 }

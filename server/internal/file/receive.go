@@ -38,7 +38,7 @@ import (
 
 // 上限。
 const (
-	MaxCoverBytes = 256 << 10
+	maxCoverBytes = 256 << 10
 	// maxTextBytes 是文本字段默认的上限（[TextField] 可以另给）。
 	maxTextBytes = 4 << 10
 	// drainSlack：出错时最多读掉 MAX_UPLOAD_BYTES 再加这么多（封面、文本、multipart 的头和分隔线）。
@@ -46,7 +46,7 @@ const (
 )
 
 // tailFields 是各种请求共同的最后几个字段（前面是各自必填的文本字段）。
-var tailFields = []string{"content_sha256", "cover", "file"}
+var tailFields = []FormField{{Name: "content_sha256"}, {Name: "cover"}, {Name: "file", Required: true}}
 
 // TextField 是请求最前面的一个必填文本字段（[Service.ReceiveForm]）：Max 是字节上限，0 是 4 KiB。
 type TextField struct {
@@ -186,7 +186,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(valu
 			return nil, BodyError(err)
 		}
 		name := part.FormName()
-		idx, err := fo.accept(name)
+		idx, err := fo.Accept(name)
 		if err != nil {
 			return nil, err
 		}
@@ -217,7 +217,7 @@ func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(valu
 		}
 		break
 	}
-	if err := fo.complete(); err != nil {
+	if err := completeUpload(fo); err != nil {
 		return nil, err
 	}
 	if err := s.checkReceived(u, texts.clientSHA); err != nil {
@@ -227,49 +227,85 @@ func (s *Service) ReceiveForm(r *http.Request, lead []TextField, check func(valu
 	return u, nil
 }
 
-// fieldOrder 检查 multipart 的字段顺序：lead 的必填文本字段（按顺序各一次）→ content_sha256、cover（可选）→ file（必填，
-// 最后一个）。
-type fieldOrder struct {
-	order []string
-	lead  int
-	hint  string
-	next  int // order 里下一个允许的位置
-}
-
-func newFieldOrder(lead []TextField) *fieldOrder {
-	order := make([]string, 0, len(lead)+len(tailFields))
+// newFieldOrder 是上传、重扫、修图请求的字段顺序：lead 的必填文本字段（按顺序各一次）→ content_sha256、cover（可选）
+// → file（必填，最后一个）。错误都是 400 invalid_input，不带 details。
+func newFieldOrder(lead []TextField) *FieldOrder {
+	fields := make([]FormField, 0, len(lead)+len(tailFields))
+	names := make([]string, 0, len(lead))
 	for _, f := range lead {
-		order = append(order, f.Name)
+		fields = append(fields, FormField{Name: f.Name, Required: true})
+		names = append(names, f.Name)
 	}
-	order = append(order, tailFields...)
-	return &fieldOrder{order: order, lead: len(lead),
-		hint: "字段应依次为 " + strings.Join(order[:len(lead)], "、") + "、content_sha256（可选）、cover（可选）、file，每个最多一次"}
+	fields = append(fields, tailFields...)
+	hint := "字段应依次为 " + strings.Join(names, "、") + "、content_sha256（可选）、cover（可选）、file，每个最多一次"
+	return NewFieldOrder(fields, hint, func(_, format string, args ...any) *httpx.Error {
+		return httpx.Invalid(format, args...)
+	})
 }
 
-// accept 收下一个字段 name，返回它在 order 里的位置；不认识、重复、顺序不对、跳过了必填的 lead 400。
-func (o *fieldOrder) accept(name string) (int, error) {
-	idx := slices.Index(o.order, name)
+// completeUpload：请求体读完时必填的字段都要收到了（缺的是原图时另说）。
+func completeUpload(o *FieldOrder) error {
+	if o.Missing() == "file" {
+		return httpx.Invalid("缺少原图（file 字段）：%s", o.hint)
+	}
+	return o.Complete()
+}
+
+// FormField 是 multipart 请求里的一个字段：Required 的不能跳过，请求读完时要收到。
+type FormField struct {
+	Name     string
+	Required bool
+}
+
+// FieldOrder 检查 multipart 的字段顺序：fields 按顺序各最多一次，必填的不能跳过。上传和图像接口（internal/imageapi）共用；
+// 错误由 invalid 生成（field 是出错的字段名），消息末尾带 hint。
+type FieldOrder struct {
+	fields  []FormField
+	hint    string
+	invalid func(field, format string, args ...any) *httpx.Error
+	next    int // fields 里下一个允许的位置
+}
+
+// NewFieldOrder 建 FieldOrder。
+func NewFieldOrder(fields []FormField, hint string, invalid func(field, format string, args ...any) *httpx.Error) *FieldOrder {
+	return &FieldOrder{fields: fields, hint: hint, invalid: invalid}
+}
+
+// Accept 收下一个字段 name，返回它在 fields 里的位置；不认识、重复、顺序不对、跳过了必填的字段 400。
+func (o *FieldOrder) Accept(name string) (int, error) {
+	idx := slices.IndexFunc(o.fields, func(f FormField) bool { return f.Name == name })
 	switch {
 	case idx < 0:
-		return 0, httpx.Invalid("不认识的字段 %q：%s", name, o.hint)
+		return 0, o.invalid(name, "不认识的字段 %q：%s", name, o.hint)
 	case idx < o.next:
-		return 0, httpx.Invalid("字段 %s 重复或顺序不对：%s", name, o.hint)
-	case idx > o.next && o.next < o.lead:
-		return 0, httpx.Invalid("缺少字段 %s：%s", o.order[o.next], o.hint)
+		return 0, o.invalid(name, "字段 %s 重复或顺序不对：%s", name, o.hint)
+	}
+	if m := o.firstRequired(idx); m != "" {
+		return 0, o.invalid(m, "缺少字段 %s：%s", m, o.hint)
 	}
 	o.next = idx + 1
 	return idx, nil
 }
 
-// complete：请求体读完时 lead 和 file 都要收到了。
-func (o *fieldOrder) complete() error {
-	switch {
-	case o.next < o.lead:
-		return httpx.Invalid("缺少字段 %s：%s", o.order[o.next], o.hint)
-	case o.next < len(o.order):
-		return httpx.Invalid("缺少原图（file 字段）：%s", o.hint)
+// Missing 是还没收到的第一个必填字段；都收到了是空的。
+func (o *FieldOrder) Missing() string { return o.firstRequired(len(o.fields)) }
+
+// Complete：请求体读完时必填的字段都要收到了，否则 400。
+func (o *FieldOrder) Complete() error {
+	if m := o.Missing(); m != "" {
+		return o.invalid(m, "缺少字段 %s：%s", m, o.hint)
 	}
 	return nil
+}
+
+// firstRequired 是 fields[next:to] 里第一个必填的字段名；没有是空的。
+func (o *FieldOrder) firstRequired(to int) string {
+	for _, f := range o.fields[o.next:to] {
+		if f.Required {
+			return f.Name
+		}
+	}
+	return ""
 }
 
 // formTexts 收原图之前的字段：file_name、content_sha256、cover 进 u 和 clientSHA，lead 里别的进 values。
@@ -282,12 +318,12 @@ type formTexts struct {
 func (t *formTexts) read(part io.Reader, name string, max int) error {
 	switch name {
 	case "cover":
-		data, err := io.ReadAll(io.LimitReader(part, MaxCoverBytes+1))
+		data, err := io.ReadAll(io.LimitReader(part, maxCoverBytes+1))
 		if err != nil {
 			return BodyError(err)
 		}
-		if len(data) > MaxCoverBytes {
-			return coverError("超过 %s", HumanBytes(MaxCoverBytes))
+		if len(data) > maxCoverBytes {
+			return coverError("超过 %s", HumanBytes(maxCoverBytes))
 		}
 		t.u.Cover = data
 		return nil
@@ -423,9 +459,8 @@ func imageError(err error) error {
 	switch {
 	case errors.Is(err, imagehdr.ErrUnsupported):
 		return httpx.NewError(http.StatusUnsupportedMediaType, httpx.CodeUnsupportedMedia, err.Error())
-	case errors.Is(err, imagehdr.ErrMultiPage):
-		return httpx.NewError(http.StatusBadRequest, CodeInvalidImage, err.Error())
-	case errors.Is(err, imagehdr.ErrInvalid), errors.Is(err, imagehdr.ErrTooLarge), errors.Is(err, imagehdr.ErrUnsupportedEncoding):
+	case errors.Is(err, imagehdr.ErrMultiPage), errors.Is(err, imagehdr.ErrInvalid), errors.Is(err, imagehdr.ErrTooLarge),
+		errors.Is(err, imagehdr.ErrUnsupportedEncoding):
 		return httpx.NewError(http.StatusBadRequest, CodeInvalidImage, err.Error())
 	}
 	return err

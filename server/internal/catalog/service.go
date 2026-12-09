@@ -78,8 +78,8 @@ func (s *Service) ProjectOfItem(ctx context.Context, id uuid.UUID) (uuid.UUID, e
 // normalizeCategoryName：去掉首尾空白后 1–100 个字符，不能有控制字符；同一层可以重名。
 func normalizeCategoryName(v string) (string, error) {
 	name := strings.TrimSpace(v)
-	if n := utf8.RuneCountInString(name); n == 0 || n > MaxCategoryNameChars {
-		return "", httpx.Invalid("归类节点的名称不能为空，最长 %d 个字符", MaxCategoryNameChars)
+	if n := utf8.RuneCountInString(name); n == 0 || n > maxCategoryNameChars {
+		return "", httpx.Invalid("归类节点的名称不能为空，最长 %d 个字符", maxCategoryNameChars)
 	}
 	if strings.IndexFunc(name, unicode.IsControl) >= 0 {
 		return "", httpx.Invalid("归类节点的名称不能有控制字符")

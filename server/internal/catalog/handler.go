@@ -57,7 +57,7 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	inProject := auth.PathProject("pid")
 	r.Handle("GET /api/projects/{pid}/catalog-settings", g.InProject(g.Login(), inProject), h.settings)
 	r.Handle("POST /api/projects/{pid}/catalog-placements", g.InProject(g.Login(), inProject), h.placements)
-	r.Handle("GET /api/files/{fid}/catalog", g.InProject(g.Login(), h.fileProject), h.fileCatalog)
+	r.Handle("GET /api/files/{fid}/catalog", g.InProject(g.Login(), auth.ByPath("fid", h.svc.ProjectOfFile)), h.fileCatalog)
 	r.Handle("GET /api/projects/{pid}/catalog-summary", g.InProject(g.AnyMenu(auth.MenuDashboard), inProject), h.summary)
 
 	cat := g.AnyMenu(auth.MenuCatalog)
@@ -66,16 +66,16 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	r.Handle("PATCH /api/projects/{pid}/archive-categories/{id}", g.InProject(cat, inProject), h.updateCategory)
 	r.Handle("DELETE /api/projects/{pid}/archive-categories/{id}", g.InProject(cat, inProject), h.deleteCategory)
 
-	inCategory := g.InProject(cat, h.categoryProject)
+	inCategory := g.InProject(cat, auth.ByPath("id", h.svc.ProjectOfCategory))
 	r.Handle("GET /api/archive-categories/{id}/items", inCategory, h.listItems)
 	r.Handle("POST /api/archive-categories/{id}/items:from-folders", inCategory, h.archiveFolders)
 
-	inItem := g.InProject(cat, h.itemProject)
+	inItem := g.InProject(cat, auth.ByPath("id", h.svc.ProjectOfItem))
 	r.Handle("GET /api/archive-items/{id}", inItem, h.getItem)
 	r.Handle("PATCH /api/archive-items/{id}", inItem, h.updateItem)
 	r.Handle("DELETE /api/archive-items/{id}", inItem, h.deleteItem)
-	r.Handle("POST /api/archive-items/{id}/lock", inItem, h.action(ActionLock))
-	r.Handle("POST /api/archive-items/{id}/unlock", inItem, h.action(ActionUnlock))
+	r.Handle("POST /api/archive-items/{id}/lock", inItem, h.action(actionLock))
+	r.Handle("POST /api/archive-items/{id}/unlock", inItem, h.action(actionUnlock))
 	r.Handle("POST /api/archive-items/{id}/unseal", inItem, h.unseal)
 	r.Handle("GET /api/archive-items/{id}/reseal-preview", inItem, h.resealPreview)
 	r.Handle("POST /api/archive-items/{id}/reseal", inItem, h.reseal)
@@ -83,30 +83,6 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	r.Handle("POST /api/projects/{pid}/archive-items:lock", g.InProject(cat, inProject), h.lockItems)
 	r.Handle("POST /api/projects/{pid}/archive-items:renumber", g.InProject(cat, inProject), h.renumber)
 	r.Handle("GET /api/projects/{pid}/archive-items:modifying", g.InProject(cat, inProject), h.modifying)
-}
-
-func (h *Handler) categoryProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "id")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOfCategory(r.Context(), id)
-}
-
-func (h *Handler) itemProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "id")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOfItem(r.Context(), id)
-}
-
-func (h *Handler) fileProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "fid")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOfFile(r.Context(), id)
 }
 
 func (h *Handler) settings(w http.ResponseWriter, r *http.Request) error {
@@ -187,7 +163,7 @@ func (h *Handler) listItems(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	limit, err := httpx.QueryLimit(r, DefaultItemLimit, MaxItemLimit)
+	limit, err := httpx.QueryLimit(r, defaultItemLimit, maxItemLimit)
 	if err != nil {
 		return err
 	}
@@ -234,31 +210,16 @@ func (h *Handler) getItem(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-type updateItemRequest struct {
-	RowVersion  *int           `json:"row_version"`
-	Title       *string        `json:"title"`
-	ExtraFields map[string]any `json:"extra_fields"`
-	CategoryID  *uuid.UUID     `json:"category_id"`
-	ItemNo      *int           `json:"item_no"`
-}
-
-var errMissingRowVersion = httpx.Invalid("缺少 row_version（用读到的条目里的 row_version）")
-
 func (h *Handler) updateItem(w http.ResponseWriter, r *http.Request) error {
 	id, err := httpx.PathUUID(r, "id")
 	if err != nil {
 		return err
 	}
-	var req updateItemRequest
-	if err := httpx.ReadJSON(r, &req); err != nil {
+	var in ItemPatch
+	if err := httpx.ReadJSON(r, &in); err != nil {
 		return err
 	}
-	if req.RowVersion == nil {
-		return errMissingRowVersion
-	}
-	out, err := h.svc.UpdateItem(r.Context(), auth.Current(r.Context()).UserID, id, ItemPatch{
-		RowVersion: *req.RowVersion, Title: req.Title, Fields: req.ExtraFields, CategoryID: req.CategoryID, ItemNo: req.ItemNo,
-	})
+	out, err := h.svc.UpdateItem(r.Context(), auth.Current(r.Context()).UserID, id, in)
 	if err != nil {
 		return err
 	}
@@ -275,7 +236,7 @@ func (h *Handler) deleteItem(w http.ResponseWriter, r *http.Request) error {
 	if v := strings.TrimSpace(r.URL.Query().Get("row_version")); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil {
-			return httpx.Invalid("row_version 要是正整数（用读到的条目里的 row_version）")
+			return errBadRowVersion
 		}
 		rv = &n
 	}

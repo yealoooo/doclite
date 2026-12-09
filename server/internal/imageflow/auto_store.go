@@ -73,7 +73,7 @@ type FolderFlow struct {
 	FlowName *string    `json:"flow_name"`
 }
 
-// listFolderFlows：项目里有设置行的未删除文件夹，按路径编码排。
+// listFolderFlows：项目里有设置行的未删除文件夹，按路径编码排（SELECT 的列和 FolderFlow 的字段一一按顺序对应）。
 func listFolderFlows(ctx context.Context, q db.Querier, projectID uuid.UUID) ([]FolderFlow, error) {
 	rows, err := q.Query(ctx, `SELECT fif.folder_id, fif.image_flow_id, fl.flow_name
 FROM folder_image_flows fif `+liveFolder+`
@@ -83,16 +83,7 @@ ORDER BY lf.path_code`, projectID)
 	if err != nil {
 		return nil, err
 	}
-	out := []FolderFlow{}
-	for rows.Next() {
-		var f FolderFlow
-		if err := rows.Scan(&f.FolderID, &f.FlowID, &f.FlowName); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[FolderFlow])
 }
 
 // lockFolderFlow 锁住文件夹的设置行，返回 (有没有行, image_flow_id, 流程名)。
@@ -176,11 +167,11 @@ ORDER BY lp.project_name, lp.id, lf.path_code`, flowID)
 
 // 处理记录的状态（image_flow_runs.status）。
 const (
-	RunQueued    = "queued"
-	RunDone      = "done"
-	RunUnchanged = "unchanged"
-	RunSkipped   = "skipped"
-	RunFailed    = "failed"
+	runQueued    = "queued"
+	runDone      = "done"
+	runUnchanged = "unchanged"
+	runSkipped   = "skipped"
+	runFailed    = "failed"
 )
 
 // Missing 是要人看的没做的一步（见 missingSteps）：type 是操作的种类，status 是 nothing（摆正、纠斜测不出）或 unavailable，
@@ -204,7 +195,8 @@ type RunItem struct {
 	Current bool `json:"current"`
 }
 
-// latestRuns：文件夹里直接放着的未删除的页各自最近的一条处理记录（没有记录的页不在里面），按页序。
+// latestRuns：文件夹里直接放着的未删除的页各自最近的一条处理记录（没有记录的页不在里面），按页序（SELECT 的列和 RunItem 的
+// 字段一一按顺序对应）。
 func latestRuns(ctx context.Context, q db.Querier, folderID uuid.UUID) ([]RunItem, error) {
 	rows, err := q.Query(ctx, `SELECT r.file_id, r.id, r.status, r.missing, r.reason, r.finished_at,
   CASE WHEN r.status = 'done' THEN r.result_snapshot_id ELSE r.source_snapshot_id END =
@@ -216,16 +208,7 @@ ORDER BY ff.sort_no, ff.id`, folderID)
 	if err != nil {
 		return nil, err
 	}
-	var out []RunItem
-	for rows.Next() {
-		var it RunItem
-		if err := rows.Scan(&it.FileID, &it.RunID, &it.Status, &it.Missing, &it.Reason, &it.FinishedAt, &it.Current); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		out = append(out, it)
-	}
-	return out, rows.Err()
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[RunItem])
 }
 
 // runState 是后台任务开始时读到的：处理记录、流程、页现在的情况、触发的那一版。
@@ -237,7 +220,6 @@ type runState struct {
 	FileID          uuid.UUID
 	FlowID          uuid.UUID
 	FlowName        string
-	SourceID        uuid.UUID
 	SourceVersionNo int
 	// Steps 是流程现在的步骤；FlowDeleted：流程已删除。
 	Steps       json.RawMessage
@@ -259,7 +241,7 @@ func loadRun(ctx context.Context, q db.Querier, id uuid.UUID) (*runState, error)
 	var gone *bool
 	var curFolder *uuid.UUID
 	var review *string
-	err := q.QueryRow(ctx, `SELECT r.id, r.status, r.project_id, r.folder_id, r.file_id, r.image_flow_id, r.flow_name, r.source_snapshot_id,
+	err := q.QueryRow(ctx, `SELECT r.id, r.status, r.project_id, r.folder_id, r.file_id, r.image_flow_id, r.flow_name,
   r.source_version_no, fl.steps, fl.deleted_at IS NOT NULL,
   ff.deleted_at IS NOT NULL OR fo.deleted_at IS NOT NULL OR p.deleted_at IS NOT NULL, ff.folder_id, ff.review_status,
   (SELECT max(x.version_no) FROM file_snapshots x WHERE x.file_id = r.file_id),
@@ -270,7 +252,7 @@ JOIN file_snapshots s ON s.id = r.source_snapshot_id
 LEFT JOIN folder_files ff ON ff.file_id = r.file_id
 LEFT JOIN folders fo ON fo.id = ff.folder_id
 LEFT JOIN projects p ON p.id = ff.project_id
-WHERE r.id = $1`, id).Scan(&r.ID, &r.Status, &r.ProjectID, &r.FolderID, &r.FileID, &r.FlowID, &r.FlowName, &r.SourceID,
+WHERE r.id = $1`, id).Scan(&r.ID, &r.Status, &r.ProjectID, &r.FolderID, &r.FileID, &r.FlowID, &r.FlowName,
 		&r.SourceVersionNo, &r.Steps, &r.FlowDeleted, &gone, &curFolder, &review, &r.CurVersionNo,
 		&r.StorageProfileID, &r.StorageKey, &r.CreatedBy)
 	if db.IsNoRows(err) {

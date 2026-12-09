@@ -12,17 +12,17 @@ import (
 
 // SSE 的默认间隔（requirements 第 7 节）。
 const (
-	DefaultKeepAlive = 15 * time.Second
-	DefaultRecheck   = 60 * time.Second
+	defaultKeepAlive = 15 * time.Second
+	defaultRecheck   = 60 * time.Second
 	// recheckTimeout：一次复核超过这么久没有结果就断开（客户端会重连）。
 	recheckTimeout = 10 * time.Second
 )
 
 // StreamOptions 是一条 SSE 连接的参数。
 type StreamOptions struct {
-	// KeepAlive 是保活注释的间隔，0 表示 DefaultKeepAlive。
+	// KeepAlive 是保活注释的间隔，0 表示 defaultKeepAlive。
 	KeepAlive time.Duration
-	// RecheckEvery 是复核会话和授权的间隔，0 表示 DefaultRecheck。
+	// RecheckEvery 是复核会话和授权的间隔，0 表示 defaultRecheck。
 	RecheckEvery time.Duration
 	// Recheck 复核会话和项目授权：返回错误时断开（会话失效、授权撤销、项目删除、查库出错）。必填。
 	Recheck func(ctx context.Context) error
@@ -38,10 +38,10 @@ type StreamOptions struct {
 // 断开期间的事件不补发，客户端重连后整体刷新。
 func Serve(w http.ResponseWriter, r *http.Request, bus *Bus, projectID uuid.UUID, opts StreamOptions) {
 	if opts.KeepAlive <= 0 {
-		opts.KeepAlive = DefaultKeepAlive
+		opts.KeepAlive = defaultKeepAlive
 	}
 	if opts.RecheckEvery <= 0 {
-		opts.RecheckEvery = DefaultRecheck
+		opts.RecheckEvery = defaultRecheck
 	}
 	log := opts.Log
 	if log == nil {

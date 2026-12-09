@@ -30,22 +30,20 @@ type catRow struct {
 	ProjectID    uuid.UUID
 	ParentID     *uuid.UUID
 	PathCode     string
-	LastChildNo  int
 	CategoryType string
 	CategoryCode string
 	CategoryName string
 	SortNo       int
-	CreatedAt    time.Time
 	Deleted      bool
 }
 
-const catColumns = `id, project_id, parent_id, path_code, last_child_no, category_type, category_code, category_name, sort_no,
-  created_at, deleted_at IS NOT NULL`
+const catColumns = `id, project_id, parent_id, path_code, category_type, category_code, category_name, sort_no,
+  deleted_at IS NOT NULL`
 
 func scanCat(sc pgx.Row) (*catRow, error) {
 	var c catRow
-	if err := sc.Scan(&c.ID, &c.ProjectID, &c.ParentID, &c.PathCode, &c.LastChildNo, &c.CategoryType, &c.CategoryCode, &c.CategoryName, &c.SortNo,
-		&c.CreatedAt, &c.Deleted); err != nil {
+	if err := sc.Scan(&c.ID, &c.ProjectID, &c.ParentID, &c.PathCode, &c.CategoryType, &c.CategoryCode, &c.CategoryName, &c.SortNo,
+		&c.Deleted); err != nil {
 		return nil, err
 	}
 	return &c, nil
@@ -96,6 +94,49 @@ WHERE id = ANY($1) AND project_id = $2 ORDER BY id FOR NO KEY UPDATE`, ids, proj
 			return nil, err
 		}
 		out[c.ID] = c
+	}
+	return out, rows.Err()
+}
+
+// lockLiveCategory 锁住项目里的节点行（同 [lockCategories]）；不存在、已删除时返回 notFound。
+func lockLiveCategory(ctx context.Context, q db.Querier, projectID, id uuid.UUID, notFound error) (*catRow, error) {
+	locked, err := lockCategories(ctx, q, projectID, id)
+	if err != nil {
+		return nil, err
+	}
+	c := locked[id]
+	if c == nil || c.Deleted {
+		return nil, notFound
+	}
+	return c, nil
+}
+
+// CategoryNames 是这些节点的名称链（从根节点的下一级起到节点自己；根节点为空数组）。祖先按编码精确查。
+func CategoryNames(ctx context.Context, q db.Querier, ids []uuid.UUID) (map[uuid.UUID][]string, error) {
+	out := make(map[uuid.UUID][]string, len(ids))
+	for _, id := range ids {
+		out[id] = []string{}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := q.Query(ctx, `SELECT c.id, array_agg(x.category_name ORDER BY x.path_code)
+FROM archive_categories c
+CROSS JOIN LATERAL generate_series(12, length(c.path_code), 6) AS g(n)
+JOIN archive_categories x ON x.project_id = c.project_id AND x.path_code = left(c.path_code, g.n)
+WHERE c.id = ANY($1)
+GROUP BY c.id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id uuid.UUID
+		var names []string
+		if err := rows.Scan(&id, &names); err != nil {
+			return nil, err
+		}
+		out[id] = names
 	}
 	return out, rows.Err()
 }

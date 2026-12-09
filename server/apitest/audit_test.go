@@ -39,7 +39,8 @@ func auditQuery(c *Client, q string) auditList {
 	return Decode[auditList](c.Get("/api/system/audit-logs?" + q).Expect(http.StatusOK))
 }
 
-// audits 经审计日志接口（管理员）取 target_type、action 的记录，新的在前、最多 200 条；空串表示不按这一项筛。
+// audits 经审计日志接口（管理员）取 target_type、action 的全部记录（新的在前；超过一页 200 条时测试失败）；空串表示
+// 不按这一项筛。
 func (e *Env) audits(targetType, action string) []auditLog {
 	e.t.Helper()
 	q := url.Values{"limit": {"200"}}
@@ -49,7 +50,12 @@ func (e *Env) audits(targetType, action string) []auditLog {
 	if action != "" {
 		q.Set("action", action)
 	}
-	return auditQuery(e.Admin(), q.Encode()).Items
+	page := auditQuery(e.Admin(), q.Encode())
+	if page.NextCursor != nil {
+		// 一页装不下时数个数、找"没有某条"都不可靠：这样的断言改成直接查表。
+		e.t.Fatalf("审计超过 200 条（%s）：断言要整张表的改成直接查 audit_logs", q.Encode())
+	}
+	return page.Items
 }
 
 // auditDetail 是 targetID 最近一条 action 审计的 detail（经审计日志接口）；没有时测试失败。

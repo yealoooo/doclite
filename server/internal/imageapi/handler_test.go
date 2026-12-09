@@ -31,7 +31,7 @@ func TestImagingError(t *testing.T) {
 		{"合成出错", &imageops.Error{Msg: "裁剪框超出了现在的图"}, 400, "invalid_input", "ops", ""},
 		{"参数不对", &imageedit.Error{Code: imageedit.CodeInvalidSettings, Msg: "裁剪框超出"}, 400, "invalid_input", "settings", ""},
 		{"模型用不了", &imageedit.Error{Code: imageedit.CodeModelUnavailable, Msg: "没有文字检测模型，不能做文字增强"}, 503,
-			CodeModelUnavailable, "", ""},
+			codeModelUnavailable, "", ""},
 		{"坏图", &imageedit.Error{Code: "corrupt", Msg: "数据截断"}, 400, "invalid_image", "", ""},
 		{"格式", &imageedit.Error{Code: "unsupported_format", Msg: "不是图片"}, 415, "unsupported_media_type", "", ""},
 	} {

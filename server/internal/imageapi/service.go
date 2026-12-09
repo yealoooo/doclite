@@ -3,7 +3,7 @@
 //
 // service：启动时在后台加载推理库（ONNX Runtime，解到 RUNTIME_DIR）、修图用的模型（imaging/docmodel：方向、文字检测
 // tiny，和客户端同一组）、版面模型（imaging/layout，找印章、照片；文件不在仓库里，路径是 LAYOUT_MODEL_PATH），建引擎的运行环境
-// （[Service.Env]：像素上限、内存预算来自配置，版面检测器是版面模型）；报每项能力能不能用（[Service.Capabilities]）；同时处理
+// （像素上限、内存预算来自配置，版面检测器是版面模型）；报每项能力能不能用（[Service.Capabilities]）；同时处理
 // 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy；处理流程的后台任务等着占，[Service.AcquireWait]）；检测（[Service.Detect]，印章、照片）；
 // 按操作列表生成（[Service.Process]）。加载不了只记日志，那一项不可用，server 照常启动。
 //
@@ -39,13 +39,13 @@ type Options struct {
 	LayoutModel string
 	// Concurrency 是同时处理几张（<= 0：CPU 核数的一半，至少 1）。
 	Concurrency int
-	// MemoryBytes 是内存预算（<= 0：DefaultMemoryBytes）。
+	// MemoryBytes 是内存预算（<= 0：defaultMemoryBytes）。
 	MemoryBytes int64
 	// MaxPixels 是原图像素总数的上限（MAX_IMAGE_PIXELS；<= 0 不限）。
 	MaxPixels int64
-	// ProcessTimeout 是处理一张图的时限（<= 0：DefaultProcessTimeout）。测试里改短。
+	// ProcessTimeout 是处理一张图的时限（<= 0：defaultProcessTimeout）。测试里改短。
 	ProcessTimeout time.Duration
-	// WriteIdle 是处理接口写响应时多久写不出去就断开（<= 0：DefaultWriteIdle；客户端连着不读，名额和内存预约一直占着）。
+	// WriteIdle 是处理接口写响应时多久写不出去就断开（<= 0：defaultWriteIdle；客户端连着不读，名额和内存预约一直占着）。
 	// 测试里改短。
 	WriteIdle time.Duration
 	// Layout 只给测试用（nil：版面模型）：装上它就不加载版面模型，印章、照片检测直接调它，能力查询报能用（model 照样写版面模型的
@@ -53,32 +53,32 @@ type Options struct {
 	Layout imageedit.LayoutDetector
 }
 
-// DefaultWriteIdle 是 [Options.WriteIdle] 的默认值（同上传的请求体空闲超时）。
-const DefaultWriteIdle = 60 * time.Second
+// defaultWriteIdle 是 [Options.WriteIdle] 的默认值（同上传的请求体空闲超时）。
+const defaultWriteIdle = 60 * time.Second
 
-// DefaultMemoryBytes 是默认的内存预算（同客户端的修图预算，客户端能修的图服务端也能处理）。
-const DefaultMemoryBytes = 1536 << 20
+// defaultMemoryBytes 是默认的内存预算（同客户端的修图预算，客户端能修的图服务端也能处理）。
+const defaultMemoryBytes = 1536 << 20
 
 // 能力的名字（[Capability.Name]）。
 const (
-	// CapSeals 是印章检测（版面模型；能力查询里的 detectors 用这个名字）。
-	CapSeals = "seals"
-	// CapPhotos 是照片检测（同一个版面模型）：背景白化、去噪点保住照片用，二值化在框里用误差扩散的点。
-	CapPhotos = "photos"
-	// CapEditModels 是修图用的模型（方向、文字检测）：自动摆正、纠斜、去黑边用它们更准，文字增强要它们。
-	CapEditModels = "edit_models"
+	// capSeals 是印章检测（版面模型；能力查询里的 detectors 用这个名字）。
+	capSeals = "seals"
+	// capPhotos 是照片检测（同一个版面模型）：背景白化、去噪点保住照片用，二值化在框里用误差扩散的点。
+	capPhotos = "photos"
+	// capEditModels 是修图用的模型（方向、文字检测）：自动摆正、纠斜、去黑边用它们更准，文字增强要它们。
+	capEditModels = "edit_models"
 )
 
 // 不可用的原因（给人看，不带路径）。
 const (
-	ReasonLoading      = "模型还在加载"
-	ReasonNoRuntimeDir = "没有配置推理库目录"
-	ReasonNoLayout     = "没有配置版面模型"
+	reasonLoading      = "模型还在加载"
+	reasonNoRuntimeDir = "没有配置推理库目录"
+	reasonNoLayout     = "没有配置版面模型"
 	// 版面模型加载不了的原因（按 layout.Error 的 Code，[layoutReason]）。
-	ReasonLayoutMissing   = "没有版面模型文件"
-	ReasonLayoutMismatch  = "版面模型文件不对（大小或校验值和记录的不一样）"
-	ReasonLayoutNoRuntime = "推理库不可用"
-	ReasonLayoutLoad      = "版面模型加载不了（详情见日志）"
+	reasonLayoutMissing   = "没有版面模型文件"
+	reasonLayoutMismatch  = "版面模型文件不对（大小或校验值和记录的不一样）"
+	reasonLayoutNoRuntime = "推理库不可用"
+	reasonLayoutLoad      = "版面模型加载不了（详情见日志）"
 )
 
 // layoutReason 是 layout.Open 的错误给人看的原因。
@@ -87,23 +87,23 @@ func layoutReason(err error) string {
 	if errors.As(err, &le) {
 		switch le.Code {
 		case layout.CodeMissing:
-			return ReasonLayoutMissing
+			return reasonLayoutMissing
 		case layout.CodeMismatch:
-			return ReasonLayoutMismatch
+			return reasonLayoutMismatch
 		case layout.CodeNoRuntime:
-			return ReasonLayoutNoRuntime
+			return reasonLayoutNoRuntime
 		}
 	}
-	return ReasonLayoutLoad
+	return reasonLayoutLoad
 }
 
 // editModelNames 是修图模型的名字（能力查询用）。
 const editModelNames = "PP-LCNet_x1_0_doc_ori + PP-OCRv6_tiny_det"
 
-// ErrBusy：同时处理的个数满了，或者内存预算现在预留不到（不等待；以后的接口回 503 busy，调用方稍后重试）。
+// ErrBusy：同时处理的个数满了，或者内存预算现在预留不到（不等待；接口回 503 busy，调用方稍后重试）。
 var ErrBusy = errors.New("服务器正忙，请稍后重试")
 
-// TooLargeError：要的内存超过整个预算，这张图处理不了（以后的接口回 413）。
+// TooLargeError：要的内存超过整个预算，这张图处理不了（接口回 413）。
 type TooLargeError struct {
 	Need, Limit int64
 }
@@ -112,14 +112,14 @@ func (e *TooLargeError) Error() string {
 	return fmt.Sprintf("这张图太大，处理约要 %d MB 内存，超过上限 %d MB", e.Need>>20, e.Limit>>20)
 }
 
-// Capability 是一项能力能不能用。
+// Capability 是一项能力能不能用（能力查询的 detectors 里一项就是它）。
 type Capability struct {
-	Name      string
-	Available bool
+	Name      string `json:"name"`
+	Available bool   `json:"available"`
 	// Reason 是不可用的原因（给人看，不带路径）。
-	Reason string
+	Reason string `json:"reason,omitempty"`
 	// Model 是用的模型（名字）。
-	Model string
+	Model string `json:"model,omitempty"`
 }
 
 // Service 是图像接口的 service。可以并发用。
@@ -149,13 +149,13 @@ func NewService(opts Options, log *slog.Logger) *Service {
 		opts.Concurrency = max(1, runtime.NumCPU()/2)
 	}
 	if opts.MemoryBytes <= 0 {
-		opts.MemoryBytes = DefaultMemoryBytes
+		opts.MemoryBytes = defaultMemoryBytes
 	}
 	if opts.WriteIdle <= 0 {
-		opts.WriteIdle = DefaultWriteIdle
+		opts.WriteIdle = defaultWriteIdle
 	}
 	if opts.ProcessTimeout <= 0 {
-		opts.ProcessTimeout = DefaultProcessTimeout
+		opts.ProcessTimeout = defaultProcessTimeout
 	}
 	s := &Service{
 		opts:   opts,
@@ -182,7 +182,7 @@ func (s *Service) load() {
 	defer close(s.loaded)
 	t := time.Now()
 	if s.opts.RuntimeDir == "" {
-		s.editReason, s.layoutReason = ReasonNoRuntimeDir, ReasonNoRuntimeDir
+		s.editReason, s.layoutReason = reasonNoRuntimeDir, reasonNoRuntimeDir
 		if s.opts.Layout != nil {
 			s.layoutReason = ""
 		}
@@ -198,12 +198,12 @@ func (s *Service) load() {
 	case s.opts.Layout != nil: // 测试装的检测器：不加载版面模型
 	case err != nil:
 		var ie *infer.Error
-		s.layoutReason = ReasonLayoutNoRuntime
+		s.layoutReason = reasonLayoutNoRuntime
 		if errors.As(err, &ie) {
 			s.layoutReason = ie.Reason
 		}
 	case s.opts.LayoutModel == "":
-		s.layoutReason = ReasonNoLayout
+		s.layoutReason = reasonNoLayout
 		s.log.Warn("图像接口：没有配置版面模型（LAYOUT_MODEL_PATH），印章、照片检测不可用")
 	default:
 		// 照片候选里数文字行用修图的文字检测模型（满是字的地图不算照片）；它用不了时只按像素判断（imaging/layout 的 photoclass.go）。
@@ -230,30 +230,26 @@ func (s *Service) wait(ctx context.Context) bool {
 	}
 }
 
-// Capabilities 是各项能力（[CapSeals]、[CapPhotos]、[CapEditModels]）能不能用：等后台加载结束（最多等到 ctx 结束，那时还没加载完
-// 的报 [ReasonLoading]）。印章、照片都用版面模型，能不能用一样。
+// Capabilities 是各项能力（[capSeals]、[capPhotos]、[capEditModels]）能不能用：等后台加载结束（最多等到 ctx 结束，那时还没加载完
+// 的报 [reasonLoading]）。印章、照片都用版面模型，能不能用一样。
 func (s *Service) Capabilities(ctx context.Context) []Capability {
-	caps := []Capability{{Name: CapSeals, Model: layout.ModelName}, {Name: CapPhotos, Model: layout.ModelName},
-		{Name: CapEditModels, Model: editModelNames}}
+	caps := []Capability{{Name: capSeals, Model: layout.ModelName}, {Name: capPhotos, Model: layout.ModelName},
+		{Name: capEditModels, Model: editModelNames}}
 	if !s.wait(ctx) {
 		for i := range caps {
-			caps[i].Reason = ReasonLoading
+			caps[i].Reason = reasonLoading
 		}
 		return caps
 	}
 	for i := range caps {
 		reason := s.layoutReason
-		if caps[i].Name == CapEditModels {
+		if caps[i].Name == capEditModels {
 			reason = s.editReason
 		}
 		caps[i].Available, caps[i].Reason = reason == "", reason
 	}
 	return caps
 }
-
-// Env 是引擎的运行环境：修图模型（没有推理库目录时没有，自动类只用规则法）、版面检测器（版面模型，找印章、照片；用不了时报不可用
-// 和原因，合成时印章增强记 unavailable、背景白化照常做）、内存预算、像素上限。用它之前先 [Service.Acquire]。
-func (s *Service) Env() *imageedit.Env { return s.env }
 
 // Acquire 不等待地占一个处理名额和 need 字节的内存预算（need 用引擎的估算，比如 imageedit.Source.GenerateMemory、PreviewMemory）：
 // 名额满了或预算现在不够是 [ErrBusy]，need 超过整个预算是 [*TooLargeError]。成功时用完调 [Lease.Release]；大图解码完、只剩小图
@@ -351,14 +347,14 @@ func (l *Lease) Release() {
 }
 
 // Detectors 是检测接口认得的检测（POST imaging/detect 的 what；能力查询的 detectors 也按这个顺序列）。
-var Detectors = []string{CapSeals, CapPhotos}
+var Detectors = []string{capSeals, capPhotos}
 
 // Detection 是 [Service.Detect] 的结果。
 type Detection struct {
 	// Width、Height 是传进来的这张图按文件里的方向转正后的尺寸（结果里的坐标都在这个坐标系里；传的是原图时就是参数 seals 的
 	// 坐标系，传缩小的预览时调用方自己按比例换回原图）。
 	Width, Height int
-	// Seals、Photos 是印章、照片检测的结果（问了 CapSeals、CapPhotos 才有）：框是这张图转正后的全尺寸像素、带分数，分数高的在前，
+	// Seals、Photos 是印章、照片检测的结果（问了 capSeals、capPhotos 才有）：框是这张图转正后的全尺寸像素、带分数，分数高的在前，
 	// 印章最多 imageedit.MaxSeals 个、照片最多 imageedit.MaxPhotos 个；版面模型用不了时 Status 是 imageedit.FindUnavailable、Reason
 	// 是原因。两样都问时版面模型只跑一次。
 	Seals, Photos *imageedit.FindResult
@@ -384,7 +380,7 @@ func (s *Service) Detect(ctx context.Context, path string, what []string) (*Dete
 	}
 	// 解码、缩小完了：只留预览图那么多的内存预约，名额留到检测完（版面模型一次跑一个，排队时不占着大图的预约）。
 	lease.Shrink(int64(len(pv.Img.Pix)))
-	want := raster.LayoutWant{Seals: slices.Contains(what, CapSeals), Photos: slices.Contains(what, CapPhotos)}
+	want := raster.LayoutWant{Seals: slices.Contains(what, capSeals), Photos: slices.Contains(what, capPhotos)}
 	r := pv.DetectLayout(want)
 	d := &Detection{Width: pv.Info.Width, Height: pv.Info.Height}
 	if want.Seals {
@@ -396,8 +392,8 @@ func (s *Service) Detect(ctx context.Context, path string, what []string) (*Dete
 	return d, nil
 }
 
-// DefaultProcessTimeout 是处理一张图（[Service.Process]）的默认时限（[Options.ProcessTimeout]），同客户端批量处理的 generateTimeout。
-const DefaultProcessTimeout = 3 * time.Minute
+// defaultProcessTimeout 是处理一张图（[Service.Process]）的默认时限（[Options.ProcessTimeout]），同客户端批量处理的 generateTimeout。
+const defaultProcessTimeout = 3 * time.Minute
 
 // ErrTimeout：处理超过时限没做完（[Options.ProcessTimeout]；接口回 503 busy，同"忙"：多半是服务器太忙）。
 var ErrTimeout = errors.New("处理超时")
@@ -489,8 +485,8 @@ type layoutDetector struct{ s *Service }
 
 var _ imageedit.LayoutDetector = layoutDetector{}
 
-// layoutWait 是版面检测最多等后台加载多久（启动后马上来的请求）。
-const layoutWait = 30 * time.Second
+// loadWait 是能力查询、版面检测最多等后台加载多久（启动后马上来的请求）。
+const loadWait = 30 * time.Second
 
 func (d layoutDetector) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
 	s := d.s
@@ -504,10 +500,10 @@ func (d layoutDetector) DetectLayout(img *raster.Raster, want raster.LayoutWant)
 		}
 		return out
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), layoutWait)
+	ctx, cancel := context.WithTimeout(context.Background(), loadWait)
 	defer cancel()
 	if !s.wait(ctx) {
-		return down(ReasonLoading)
+		return down(reasonLoading)
 	}
 	if s.opts.Layout != nil {
 		return s.opts.Layout.DetectLayout(img, want)

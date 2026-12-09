@@ -84,7 +84,7 @@ func TestReadJSON(t *testing.T) {
 		{"空", "application/json", "  ", 400},
 		{"不是 JSON", "application/json", "{", 400},
 		{"类型不对", "application/json", `{"a":"x"}`, 400},
-		{"太大", "application/json", strings.Repeat(" ", MaxJSONBody+1), 413},
+		{"太大", "application/json", strings.Repeat(" ", maxJSONBody+1), 413},
 	} {
 		r := httptest.NewRequest("POST", "/", strings.NewReader(c.body))
 		if c.contentType != "" {

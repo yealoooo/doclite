@@ -99,18 +99,15 @@ func (s *Service) addVersion(ctx context.Context, userID, projectID, fileID uuid
 
 // precheckVersion 是不加锁的预判（第 2 步）：文件不在 404，nv.check 不通过照它的错；返回要求的当前版本号。
 func (s *Service) precheckVersion(ctx context.Context, projectID, fileID uuid.UUID, nv newVersion) (int, error) {
-	pre, err := rereadFiles(ctx, s.pool, projectID, []uuid.UUID{fileID})
+	pre, err := rereadOne(ctx, s.pool, projectID, fileID)
 	if err != nil {
 		return 0, err
 	}
-	if len(pre) == 0 {
-		return 0, errFileNotFound
-	}
 	want := nv.expected
 	if want == 0 {
-		want = pre[0].VersionNo
+		want = pre.VersionNo
 	}
-	if err := nv.check(ctx, s.pool, pre[0], want); err != nil {
+	if err := nv.check(ctx, s.pool, pre, want); err != nil {
 		return 0, err
 	}
 	return want, nil
@@ -127,13 +124,9 @@ type versionWrite struct {
 // writeVersion 是第 4 步的短事务：锁文件、重读复查、插入快照、建处理任务、改审核状态、记日志、加事件；queued：建了处理任务。
 func (s *Service) writeVersion(ctx context.Context, tx pgx.Tx, ev *events.Pending, v *versionWrite) (*VersionResponse, bool, error) {
 	projectID, fileID, nv := v.projectID, v.fileID, v.nv
-	locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
+	f, err := s.lockFile(ctx, tx, projectID, fileID)
 	if err != nil {
 		return nil, false, err
-	}
-	f := locked.byID[fileID]
-	if f == nil {
-		return nil, false, errFileNotFound
 	}
 	if err := nv.check(ctx, tx, f, v.want); err != nil {
 		return nil, false, err

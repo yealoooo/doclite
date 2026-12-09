@@ -62,9 +62,28 @@ func TestImageFlows(t *testing.T) {
 	admin.Post("/api/image-flows", map[string]any{"flow_name": "黑白文字 ", "steps": json.RawMessage(`[{"type":"orient"}]`)}).
 		ExpectError(409, "conflict")
 
+	// 校验失败 400，details.field 指出字段（各条规则见 internal/imageflow 的单元测试）。
+	var e struct {
+		Details struct {
+			Field string `json:"field"`
+		} `json:"details"`
+	}
+	admin.Post("/api/image-flows", map[string]any{"flow_name": "c", "steps": json.RawMessage(`[{"type":"magic"}]`)}).
+		ExpectError(400, "invalid_input").JSON(&e)
+	if e.Details.Field != "steps" {
+		t.Fatalf("details.field = %q，期望 steps", e.Details.Field)
+	}
+	// 30 个字、能进流程的 15 种各一步（含会改变原貌的）都能存。
+	allOps := `[{"type":"rotate","by":270},{"type":"orient"},{"type":"deskew"},{"type":"dewarp"},{"type":"crop_auto","mode":"fill"},` +
+		`{"type":"holes"},{"type":"spine"},{"type":"despeckle","level":"large"},{"type":"whiten","level":"small"},{"type":"seal","level":"medium"},` +
+		`{"type":"text_enhance","level":"medium"},{"type":"sharpen","level":"medium"},{"type":"grayscale"},{"type":"binarize","threshold":128},` +
+		`{"type":"adjust","brightness":10,"contrast":-5}]`
+	var c imageFlow
+	admin.Post("/api/image-flows", map[string]any{"flow_name": strings.Repeat("流", 30), "steps": json.RawMessage(allOps)}).Expect(201).JSON(&c)
+
 	// 列表：预置的在前，其余按建的先后。
 	items = list()
-	if len(items) != 3 || items[0].ID != preset.ID || items[1].ID != a.ID || items[2].ID != b.ID || items[2].ShowButton {
+	if len(items) != 4 || items[0].ID != preset.ID || items[1].ID != a.ID || items[2].ID != b.ID || items[3].ID != c.ID || items[2].ShowButton {
 		t.Fatalf("列表：%+v", items)
 	}
 
@@ -99,7 +118,7 @@ func TestImageFlows(t *testing.T) {
 	admin.Delete(path).Expect(204)
 	admin.Delete(path).ExpectError(404, "not_found")
 	admin.Patch(path, map[string]any{"flow_name": "x", "expected_updated_at": b2.UpdatedAt}).ExpectError(404, "not_found")
-	if items = list(); len(items) != 2 || QueryValue[int](env, "SELECT count(*) FROM image_flows WHERE id = $1 AND deleted_at IS NOT NULL", b.ID) != 1 {
+	if items = list(); len(items) != 3 || QueryValue[int](env, "SELECT count(*) FROM image_flows WHERE id = $1 AND deleted_at IS NOT NULL", b.ID) != 1 {
 		t.Fatalf("删除后：%+v", items)
 	}
 	admin.Post("/api/image-flows", map[string]any{"flow_name": "黑白", "steps": json.RawMessage(`[{"type":"grayscale"}]`)}).Expect(201)
@@ -108,57 +127,14 @@ func TestImageFlows(t *testing.T) {
 	if got := auditActions(env, b.ID); strings.Join(got, ",") != "create,update,delete" {
 		t.Fatalf("审计：%v", got)
 	}
-	if n := QueryValue[int](env, "SELECT count(*) FROM audit_logs WHERE target_type = 'image_flow' AND project_id IS NULL"); n != 6 {
-		t.Fatalf("image_flow 的审计 %d 条，期望 6", n)
-	}
-}
-
-// TestImageFlowSteps：名字、步骤的校验（400 invalid_input，details.field）。
-func TestImageFlowSteps(t *testing.T) {
-	t.Parallel()
-	env := NewEnv(t)
-	admin := env.Admin()
-	bad := []struct {
-		name, flowName, steps, field string
-	}{
-		{"空名字", "  ", `[{"type":"orient"}]`, "flow_name"},
-		{"名字太长", strings.Repeat("流", 31), `[{"type":"orient"}]`, "flow_name"},
-		{"缺步骤", "a", ``, "steps"},
-		{"空步骤", "a", `[]`, "steps"},
-		{"不认识的操作", "a", `[{"type":"magic"}]`, "steps"},
-		{"21 步", "a", "[" + strings.TrimSuffix(strings.Repeat(`{"type":"orient"},`, 21), ",") + "]", "steps"},
-		{"同种两步", "a", `[{"type":"orient"},{"type":"deskew"},{"type":"orient"}]`, "steps"},
-		{"手画裁剪", "a", `[{"type":"crop","x":0,"y":0,"w":10,"h":10,"mode":"cut"}]`, "steps"},
-		{"擦除", "a", `[{"type":"erase","boxes":[{"x":0,"y":0,"w":10,"h":10}]}]`, "steps"},
-		{"手拖角度", "a", `[{"type":"deskew_by","angle":1.5}]`, "steps"},
-		{"照片框", "a", `[{"type":"photo_boxes","add":[{"x":0,"y":0,"w":10,"h":10}]}]`, "steps"},
-		{"章框", "a", `[{"type":"seal_boxes","remove":[{"x":0,"y":0,"w":10,"h":10}]}]`, "steps"},
-		{"框选去噪点", "a", `[{"type":"despeckle","level":"small","boxes":[{"x":0,"y":0,"w":10,"h":10}]}]`, "steps"},
-	}
-	for _, c := range bad {
-		body := map[string]any{"flow_name": c.flowName}
-		if c.steps != "" {
-			body["steps"] = json.RawMessage(c.steps)
-		}
-		res := admin.Post("/api/image-flows", body).ExpectError(400, "invalid_input")
-		var e struct {
-			Details struct {
-				Field string `json:"field"`
-			} `json:"details"`
-		}
-		res.JSON(&e)
-		if e.Details.Field != c.field {
-			t.Errorf("%s：details.field = %q，期望 %q", c.name, e.Details.Field, c.field)
+	logs := env.audits("image_flow", "")
+	for _, l := range logs {
+		if l.ProjectID != nil {
+			t.Fatalf("image_flow 的审计带了项目：%+v", l)
 		}
 	}
-	// 30 个字、能进流程的 15 种各一步（含会改变原貌的）都能存。
-	steps := `[{"type":"rotate","by":270},{"type":"orient"},{"type":"deskew"},{"type":"dewarp"},{"type":"crop_auto","mode":"fill"},` +
-		`{"type":"holes"},{"type":"spine"},{"type":"despeckle","level":"large"},{"type":"whiten","level":"small"},{"type":"seal","level":"medium"},` +
-		`{"type":"text_enhance","level":"medium"},{"type":"sharpen","level":"medium"},{"type":"grayscale"},{"type":"binarize","threshold":128},` +
-		`{"type":"adjust","brightness":10,"contrast":-5}]`
-	admin.Post("/api/image-flows", map[string]any{"flow_name": strings.Repeat("流", 30), "steps": json.RawMessage(steps)}).Expect(201)
-	if n := QueryValue[int](env, "SELECT count(*) FROM image_flows"); n != 2 {
-		t.Fatalf("流程 %d 个，期望 2（400 的都不该存）", n)
+	if len(logs) != 7 {
+		t.Fatalf("image_flow 的审计 %d 条，期望 7", len(logs))
 	}
 }
 

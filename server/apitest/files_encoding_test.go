@@ -69,7 +69,7 @@ func TestUploadRareEncodings(t *testing.T) {
 		"bmp-rgb24.bmp": {40, 56, 200, "color"}, "bmp-1bit.bmp": {40, 56, 300, "bw"}, "bmp-gray4.bmp": {40, 56, 150, "gray"},
 		"gif-single.gif": {40, 56, 0, "color"}, "webp-lossy.webp": {40, 56, 0, "color"}, "webp-lossless-alpha.webp": {40, 56, 0, "color"},
 	}
-	prefix := QueryValue[string](env, `SELECT path_prefix FROM storage_profiles WHERE is_default`)
+	prefix := env.s3Prefix
 	want := 1 // 上面的重扫用的那个
 	for _, e := range samples {
 		name := e.Name()

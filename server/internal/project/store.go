@@ -23,9 +23,6 @@ import (
 // rootPathCode 是根文件夹和归类根的 path_code（硬性规则 8）。
 const rootPathCode = "00001."
 
-// builtinRoleOrder 是内置角色在列表里的顺序（和 role 模块一致）。
-var builtinRoleOrder = []string{"admin", "manager", "scanner", "reviewer", "cataloger"}
-
 // MyProject 是 `GET /api/projects` 的一项。
 type MyProject struct {
 	ID          uuid.UUID `json:"id"`
@@ -171,12 +168,8 @@ func lockProject(ctx context.Context, q db.Querier, id uuid.UUID) (*projectRow, 
 
 // lockCategoryRoot 锁住项目的归类根（改名前，按加锁顺序在文件树锁之前）。
 func lockCategoryRoot(ctx context.Context, q db.Querier, projectID uuid.UUID) error {
-	var id uuid.UUID
-	err := q.QueryRow(ctx, `SELECT id FROM archive_categories WHERE project_id = $1 AND parent_id IS NULL FOR NO KEY UPDATE`,
-		projectID).Scan(&id)
-	if db.IsNoRows(err) {
-		return nil
-	}
+	_, err := q.Exec(ctx, `SELECT id FROM archive_categories WHERE project_id = $1 AND parent_id IS NULL FOR NO KEY UPDATE`,
+		projectID)
 	return err
 }
 
@@ -194,13 +187,16 @@ VALUES ($1, $2, NULL, $3, 'root', $4, $5)`, p.CategoryRootID, p.ID, rootPathCode
 	return err
 }
 
-// updateProject 写回名称、说明、状态、settings，updated_at 写成 max(now, 旧值 + 1µs)（严格递增），返回新的 updated_at。
-func updateProject(ctx context.Context, q db.Querier, p *projectRow) (time.Time, error) {
-	var at time.Time
-	err := q.QueryRow(ctx, `UPDATE projects SET project_name = $2, description = $3, status = $4, settings = $5,
+// updateProject 写回名称、说明、状态、settings，updated_at 写成 max(now, 旧值 + 1µs)（严格递增）。项目不在时返回
+// pgx.ErrNoRows。
+func updateProject(ctx context.Context, q db.Querier, p *projectRow) error {
+	tag, err := q.Exec(ctx, `UPDATE projects SET project_name = $2, description = $3, status = $4, settings = $5,
   updated_at = GREATEST(now(), updated_at + interval '1 microsecond')
-WHERE id = $1 RETURNING updated_at`, p.ID, p.ProjectName, p.Description, p.Status, json.RawMessage(p.Settings)).Scan(&at)
-	return at, err
+WHERE id = $1`, p.ID, p.ProjectName, p.Description, p.Status, json.RawMessage(p.Settings))
+	if err == nil && tag.RowsAffected() == 0 {
+		err = pgx.ErrNoRows
+	}
+	return err
 }
 
 // touchProject 只换版本（改授权时）。
@@ -252,46 +248,28 @@ type Access struct {
 	Roles []AccessRole `json:"roles"`
 }
 
-// roleOrder：内置角色按固定顺序在前，自建角色按创建时间（param 是 builtinRoleOrder 的参数位置，如 "$2"）。
-func roleOrder(param string) string {
-	return `ORDER BY array_position(` + param + `::text[], r.role_code) NULLS LAST, r.created_at, r.id`
-}
-
 func getAccess(ctx context.Context, q db.Querier, projectID uuid.UUID) (*Access, error) {
-	a := &Access{Users: []AccessUser{}, Roles: []AccessRole{}}
 	rows, err := q.Query(ctx, `SELECT u.id, u.username, u.display_name, u.status
 FROM project_members m JOIN users u ON u.id = m.user_id
 WHERE m.project_id = $1 ORDER BY lower(u.username), u.id`, projectID)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var u AccessUser
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Status); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		a.Users = append(a.Users, u)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	users, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AccessUser])
+	if err != nil {
 		return nil, err
 	}
 	rows, err = q.Query(ctx, `SELECT r.id, r.role_code, r.role_name
 FROM project_roles pr JOIN roles r ON r.id = pr.role_id
-WHERE pr.project_id = $1 `+roleOrder("$2"), projectID, builtinRoleOrder)
+WHERE pr.project_id = $1 `+auth.BuiltinRoleOrder("$2"), projectID, auth.BuiltinRoleCodes)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var r AccessRole
-		if err := rows.Scan(&r.ID, &r.RoleCode, &r.RoleName); err != nil {
-			return nil, err
-		}
-		a.Roles = append(a.Roles, r)
+	roles, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AccessRole])
+	if err != nil {
+		return nil, err
 	}
-	return a, rows.Err()
+	return &Access{Users: users, Roles: roles}, nil
 }
 
 // existingIDs 是 ids 里在表 table（users 或 roles）中存在的。
@@ -346,39 +324,28 @@ type Candidates struct {
 }
 
 func accessCandidates(ctx context.Context, q db.Querier) (*Candidates, error) {
-	c := &Candidates{Users: []CandidateUser{}, Roles: []AccessRole{}}
 	rows, err := q.Query(ctx, `SELECT u.id, u.username, u.display_name, u.status,
   ARRAY(SELECT ur.role_id FROM user_roles ur WHERE ur.user_id = u.id ORDER BY ur.role_id)
 FROM users u ORDER BY lower(u.username), u.id`)
 	if err != nil {
 		return nil, err
 	}
-	for rows.Next() {
-		var u CandidateUser
-		if err := rows.Scan(&u.ID, &u.Username, &u.DisplayName, &u.Status, &u.RoleIDs); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if u.RoleIDs == nil {
-			u.RoleIDs = []uuid.UUID{}
-		}
-		c.Users = append(c.Users, u)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	rows, err = q.Query(ctx, `SELECT r.id, r.role_code, r.role_name FROM roles r `+roleOrder("$1"), builtinRoleOrder)
+	users, err := pgx.CollectRows(rows, pgx.RowToStructByPos[CandidateUser])
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var r AccessRole
-		if err := rows.Scan(&r.ID, &r.RoleCode, &r.RoleName); err != nil {
-			return nil, err
+	for i := range users {
+		if users[i].RoleIDs == nil {
+			users[i].RoleIDs = []uuid.UUID{}
 		}
-		c.Roles = append(c.Roles, r)
 	}
-	return c, rows.Err()
+	rows, err = q.Query(ctx, `SELECT r.id, r.role_code, r.role_name FROM roles r `+auth.BuiltinRoleOrder("$1"), auth.BuiltinRoleCodes)
+	if err != nil {
+		return nil, err
+	}
+	roles, err := pgx.CollectRows(rows, pgx.RowToStructByPos[AccessRole])
+	if err != nil {
+		return nil, err
+	}
+	return &Candidates{Users: users, Roles: roles}, nil
 }

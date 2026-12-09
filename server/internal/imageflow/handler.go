@@ -5,8 +5,6 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/google/uuid"
-
 	"doclite/server/internal/auth"
 	"doclite/server/internal/platform/httpx"
 )
@@ -39,18 +37,10 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	r.Handle("DELETE /api/image-flows/{id}", manage, h.delete)
 
 	image := g.AnyMenu(auth.MenuImage)
+	folder := auth.ByPath("id", h.svc.files.ProjectOfFolder)
 	r.Handle("GET /api/projects/{pid}/folder-image-flows", g.InProject(image, auth.PathProject("pid")), h.folderFlows)
-	r.Handle("PUT /api/folders/{id}/image-flow", g.InProject(manage, h.folderProject), h.setFolder)
-	r.Handle("GET /api/folders/{id}/image-flow-runs", g.InProject(image, h.folderProject), h.runs)
-}
-
-// folderProject 是路径里的文件夹所在的项目（不存在或已删除 404）。
-func (h *Handler) folderProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "id")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.files.ProjectOfFolder(r.Context(), id)
+	r.Handle("PUT /api/folders/{id}/image-flow", g.InProject(manage, folder), h.setFolder)
+	r.Handle("GET /api/folders/{id}/image-flow-runs", g.InProject(image, folder), h.runs)
 }
 
 type folderFlowsResponse struct {
@@ -140,11 +130,11 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	if req.ExpectedUpdatedAt == nil {
-		return fieldError("expected_updated_at", "缺少 expected_updated_at（读到的 updated_at 原样传回）")
+		return httpx.InvalidField("expected_updated_at", "缺少 expected_updated_at（读到的 updated_at 原样传回）")
 	}
 	t, err := time.Parse(time.RFC3339Nano, *req.ExpectedUpdatedAt)
 	if err != nil {
-		return fieldError("expected_updated_at", "expected_updated_at 不是合法的时间（RFC 3339）")
+		return httpx.InvalidField("expected_updated_at", "expected_updated_at 不是合法的时间（RFC 3339）")
 	}
 	f, err := h.svc.Update(r.Context(), auth.Current(r.Context()).UserID, id, UpdateInput{
 		FlowName: req.FlowName, Steps: req.Steps, ShowButton: req.ShowButton, ExpectedUpdatedAt: t,

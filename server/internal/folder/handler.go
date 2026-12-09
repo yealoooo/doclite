@@ -39,34 +39,19 @@ func NewHandler(svc *Service) *Handler { return &Handler{svc: svc} }
 func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	read := g.AnyMenu(auth.MenuScan, auth.MenuFiles)
 	files := g.AnyMenu(auth.MenuFiles)
-	r.Handle("GET /api/folders/{id}", g.InProject(read, h.folderProject), h.get)
-	r.Handle("GET /api/folders/{id}/children", g.InProject(read, h.folderProject), h.children)
-	r.Handle("GET /api/folders/{id}/search", g.InProject(read, h.folderProject), h.search)
+	folder, folderFile := auth.ByPath("id", h.svc.ProjectOf), auth.ByPath("id", h.svc.ProjectOfFolderFile)
+	r.Handle("GET /api/folders/{id}", g.InProject(read, folder), h.get)
+	r.Handle("GET /api/folders/{id}/children", g.InProject(read, folder), h.children)
+	r.Handle("GET /api/folders/{id}/search", g.InProject(read, folder), h.search)
 	r.Handle("POST /api/folders", read, h.create)
-	r.Handle("PATCH /api/folders/{id}", g.InProject(files, h.folderProject), h.update)
-	r.Handle("DELETE /api/folders/{id}", g.InProject(files, h.folderProject), h.delete)
-	r.Handle("PUT /api/folders/{id}/order", g.InProject(files, h.folderProject), h.reorder)
-	r.Handle("PATCH /api/folder-files/{id}", g.InProject(files, h.folderFileProject), h.updateFolderFile)
-	r.Handle("POST /api/folder-files/{id}/copy", g.InProject(files, h.folderFileProject), h.copyFolderFile)
-	r.Handle("DELETE /api/folder-files/{id}", g.InProject(files, h.folderFileProject), h.deleteFolderFile)
+	r.Handle("PATCH /api/folders/{id}", g.InProject(files, folder), h.update)
+	r.Handle("DELETE /api/folders/{id}", g.InProject(files, folder), h.delete)
+	r.Handle("PUT /api/folders/{id}/order", g.InProject(files, folder), h.reorder)
+	r.Handle("PATCH /api/folder-files/{id}", g.InProject(files, folderFile), h.updateFolderFile)
+	r.Handle("POST /api/folder-files/{id}/copy", g.InProject(files, folderFile), h.copyFolderFile)
+	r.Handle("DELETE /api/folder-files/{id}", g.InProject(files, folderFile), h.deleteFolderFile)
 	r.Handle("POST /api/folder-files:move", files, h.moveFolderFiles)
 	r.Handle("POST /api/folder-files:delete", files, h.deleteFolderFiles)
-}
-
-func (h *Handler) folderProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "id")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOf(r.Context(), id)
-}
-
-func (h *Handler) folderFileProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "id")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOfFolderFile(r.Context(), id)
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) error {
@@ -100,7 +85,7 @@ func (h *Handler) search(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	limit, err := httpx.QueryLimit(r, DefaultSearchLimit, MaxSearchLimit)
+	limit, err := httpx.QueryLimit(r, defaultSearchLimit, maxSearchLimit)
 	if err != nil {
 		return err
 	}

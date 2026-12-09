@@ -57,7 +57,7 @@ func (h *Handler) process(w http.ResponseWriter, r *http.Request) error {
 		}
 		list, err := imageops.Parse(json.RawMessage(v))
 		if err != nil {
-			return fieldError("ops", "%s", err.Error())
+			return httpx.InvalidField("ops", "%s", err.Error())
 		}
 		ops = list
 		return nil
@@ -87,7 +87,7 @@ func parseSettings(v string, st *imageedit.Settings) error {
 	}
 	parsed, err := imageedit.ParseSettings(raw)
 	if err != nil {
-		return fieldError("settings", "%s", err.Error())
+		return httpx.InvalidField("settings", "%s", err.Error())
 	}
 	*st = parsed
 	return nil

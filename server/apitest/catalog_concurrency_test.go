@@ -94,8 +94,7 @@ func TestCatalogArchiveRace(t *testing.T) {
 func TestCatalogArchiveUploadRace(t *testing.T) {
 	t.Parallel()
 	e := newReviewEnv(t, "AU")
-	c := &catalogEnv{Env: e.Env, pid: e.p.ID, rootID: e.p.CategoryRootID, folder: e.p.RootFolderID,
-		adminID: e.UserID(AdminUsername), admin: e.admin}
+	c := catalogEnvFor(e.Env, e.p)
 	_, _, _, _, org := c.mkChain()
 	outcomes := map[int]int{}
 	for round := range 2 {

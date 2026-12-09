@@ -21,15 +21,8 @@ import (
 // （撞名自动改为"名字 (n).扩展名"）和 sort_no（文件夹里未删除文件的 max + 1）。调用方要已经拿了文件树锁，并在同一个事务里
 // 用 AddFile 插入。name 由调用方校验（上传校验，移动、复制的老名字不重校验）。
 func (s *Service) ClaimSlot(ctx context.Context, tx pgx.Tx, projectID, folderID uuid.UUID, name string) (file.Slot, error) {
-	locked, err := lockFolders(ctx, tx, folderID)
+	f, err := lockOpenFolder(ctx, tx, projectID, folderID, errFolderNotFound, "上传文件")
 	if err != nil {
-		return file.Slot{}, err
-	}
-	f := locked[folderID]
-	if f == nil || f.Deleted || f.ProjectID != projectID {
-		return file.Slot{}, errFolderNotFound
-	}
-	if err := catalog.SealedCheck(ctx, tx, "上传文件", f.ID); err != nil {
 		return file.Slot{}, err
 	}
 	return s.claimIn(ctx, tx, f, name)

@@ -14,9 +14,6 @@ import (
 // role 的 SQL：roles、role_menus。
 // 跨模块的只读查询：user_roles（角色的用户数、用户的角色和菜单，给防提权判断用）、menus（菜单排序）。
 
-// builtinOrder 是内置角色在列表里的顺序（requirements 第 4 节的表）。
-var builtinOrder = []string{"admin", "manager", "scanner", "reviewer", "cataloger"}
-
 // Role 是 `/api/system/roles` 的一个角色。
 type Role struct {
 	ID          uuid.UUID `json:"id"`
@@ -53,8 +50,7 @@ func scanRole(row pgx.Row) (*Role, error) {
 
 // listRoles：内置角色按固定顺序在前，自建角色按创建时间在后。
 func listRoles(ctx context.Context, q db.Querier) ([]Role, error) {
-	rows, err := q.Query(ctx, roleSelect+`
-ORDER BY array_position($1::text[], r.role_code) NULLS LAST, r.created_at, r.id`, builtinOrder)
+	rows, err := q.Query(ctx, roleSelect+"\n"+auth.BuiltinRoleOrder("$1"), auth.BuiltinRoleCodes)
 	if err != nil {
 		return nil, err
 	}

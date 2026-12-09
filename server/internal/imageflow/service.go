@@ -208,18 +208,14 @@ func duplicateName(name string) error {
 	return httpx.Conflict("", fmt.Sprintf("已经有叫“%s”的处理流程了，换个名字", name)).WithDetails(map[string]any{"field": "flow_name"})
 }
 
-func fieldError(field, format string, args ...any) error {
-	return httpx.Invalid(format, args...).WithDetails(map[string]any{"field": field})
-}
-
 // normalizeName：去首尾空白后 1～30 个字符（按码点算），不能有控制字符。
 func normalizeName(v string) (string, error) {
 	v = strings.TrimSpace(v)
 	if v == "" || utf8.RuneCountInString(v) > maxNameChars {
-		return "", fieldError("flow_name", "流程名字不能为空，最长 %d 个字符", maxNameChars)
+		return "", httpx.InvalidField("flow_name", "流程名字不能为空，最长 %d 个字符", maxNameChars)
 	}
 	if strings.IndexFunc(v, unicode.IsControl) >= 0 {
-		return "", fieldError("flow_name", "流程名字不能有换行、制表符之类的控制字符")
+		return "", httpx.InvalidField("flow_name", "流程名字不能有换行、制表符之类的控制字符")
 	}
 	return v, nil
 }
@@ -227,22 +223,22 @@ func normalizeName(v string) (string, error) {
 // validateSteps 校验步骤（requirements 5.14"能进流程的操作"），返回去掉首尾空白的原样。
 func validateSteps(raw json.RawMessage) (json.RawMessage, error) {
 	if raw == nil {
-		return nil, fieldError("steps", "缺少 steps（流程的步骤）")
+		return nil, httpx.InvalidField("steps", "缺少 steps（流程的步骤）")
 	}
 	ops, err := imageops.Parse(raw)
 	if err != nil {
-		return nil, fieldError("steps", "%s", err.Error())
+		return nil, httpx.InvalidField("steps", "%s", err.Error())
 	}
 	if len(ops) == 0 || len(ops) > maxSteps {
-		return nil, fieldError("steps", "一个流程要有 1～%d 步，现在是 %d 步", maxSteps, len(ops))
+		return nil, httpx.InvalidField("steps", "一个流程要有 1～%d 步，现在是 %d 步", maxSteps, len(ops))
 	}
 	seen := map[string]bool{}
 	for i, op := range ops {
 		if op.Manual() {
-			return nil, fieldError("steps", "第 %d 步（%s）要在图上画或手拖，只对那一页有意义，不能存进流程", i+1, op.Type)
+			return nil, httpx.InvalidField("steps", "第 %d 步（%s）要在图上画或手拖，只对那一页有意义，不能存进流程", i+1, op.Type)
 		}
 		if seen[op.Type] {
-			return nil, fieldError("steps", "第 %d 步（%s）重复了：同一种操作在一个流程里只能有一步", i+1, op.Type)
+			return nil, httpx.InvalidField("steps", "第 %d 步（%s）重复了：同一种操作在一个流程里只能有一步", i+1, op.Type)
 		}
 		seen[op.Type] = true
 	}

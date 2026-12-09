@@ -145,9 +145,6 @@ func New(cfg Config) (*Client, error) {
 	return &Client{cfg: cfg, api: api}, nil
 }
 
-// Config 是客户端的连接参数（规整过）。
-func (c *Client) Config() Config { return c.cfg }
-
 // PutOptions 是上传对象时的可选项。
 type PutOptions struct {
 	ContentType  string

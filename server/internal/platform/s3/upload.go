@@ -23,19 +23,19 @@ import (
 
 // 分片大小的范围（S3 的规定：除最后一片外每片至少 5 MiB，最多 10000 片）。
 const (
-	DefaultPartSize = 8 << 20
-	MaxPartSize     = 512 << 20
-	MaxParts        = 10000
+	defaultPartSize = 8 << 20
+	maxPartSize     = 512 << 20
+	maxParts        = 10000
 )
 
 // PartSizeFor 是预计 total 字节的对象该用的分片大小：默认 8 MiB，预计很大时放大到"total × 1.25 ÷ 9000"（留余量，
 // 不超过 10000 片），最多 512 MiB。
 func PartSizeFor(total int64) int64 {
-	size := int64(DefaultPartSize)
+	size := int64(defaultPartSize)
 	if need := total/9000*5/4 + 1; need > size {
 		size = need
 	}
-	return min(size, MaxPartSize)
+	return min(size, maxPartSize)
 }
 
 // Upload 是一次流式上传，用 [Client.NewUpload] 建。不能并发调用。
@@ -69,9 +69,9 @@ type partResult struct {
 // 除最后一片外每片至少 5 MiB：正式代码用 [PartSizeFor]，更小的只给测试用（SeaweedFS 不查）。
 func (c *Client) NewUpload(ctx context.Context, key string, partSize int64, opts PutOptions) *Upload {
 	if partSize <= 0 {
-		partSize = DefaultPartSize
+		partSize = defaultPartSize
 	}
-	partSize = min(partSize, MaxPartSize)
+	partSize = min(partSize, maxPartSize)
 	return &Upload{c: c, ctx: ctx, key: key, opts: opts, partSize: int(partSize)}
 }
 
@@ -137,8 +137,8 @@ func (u *Upload) sendPart() error {
 		}
 		u.uploadID = aws.ToString(out.UploadId)
 	}
-	if u.nextPart >= MaxParts {
-		return fmt.Errorf("s3 上传 %s：超过 %d 片（%d 字节）", u.key, MaxParts, u.size)
+	if u.nextPart >= maxParts {
+		return fmt.Errorf("s3 上传 %s：超过 %d 片（%d 字节）", u.key, maxParts, u.size)
 	}
 	u.nextPart++
 	data := u.buf

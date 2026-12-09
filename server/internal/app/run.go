@@ -26,8 +26,8 @@ import (
 
 const shutdownTimeout = 15 * time.Second
 
-// DefaultLayoutModelPath 是没设 LAYOUT_MODEL_PATH 时版面模型文件的位置（相对运行目录，开发时是 server/；server/models/README.md）。
-const DefaultLayoutModelPath = "models/" + layout.ModelName + ".onnx"
+// defaultLayoutModelPath 是没设 LAYOUT_MODEL_PATH 时版面模型文件的位置（相对运行目录，开发时是 server/；server/models/README.md）。
+const defaultLayoutModelPath = "models/" + layout.ModelName + ".onnx"
 
 // jobsStopTimeout：退出时最多等多久让执行中的导出停下、放回队列（docker stop 默认 10 秒后强制结束）。
 const jobsStopTimeout = 8 * time.Second
@@ -39,7 +39,7 @@ const jobsStopTimeout = 8 * time.Second
 func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	log.Info("doclite server 启动", "version", Version, "listen", cfg.ListenAddr,
 		"master_key_id", cfg.MasterKey.KeyID(), "session_ttl", cfg.SessionTTL.String())
-	layoutModel := cmp.Or(cfg.Imaging.LayoutModelPath, DefaultLayoutModelPath)
+	layoutModel := cmp.Or(cfg.Imaging.LayoutModelPath, defaultLayoutModelPath)
 	log.Info("图像接口的配置", "runtime_dir", cfg.Imaging.RuntimeDir, "layout_model", layoutModel,
 		"concurrency", cfg.Imaging.Concurrency, "memory_mb", cfg.Imaging.MemoryBytes>>20)
 

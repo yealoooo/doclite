@@ -90,7 +90,7 @@ func (s *Service) create(ctx context.Context, userID, projectID uuid.UUID, req *
 	after := map[string]any{
 		"scope_type": req.ScopeType, "scope_ids": req.ScopeIDs, "export_format": req.Format, "only_approved": req.OnlyApproved,
 		"only_ready": req.OnlyReady, "require_locked_item": sc.settings.RequireLockedItem, "item_count": len(readyItems),
-		"page_count": len(rows), "skipped_item_count": p.NotReadyCount, "job_id": jobID, "status": StatusQueued,
+		"page_count": len(rows), "skipped_item_count": p.NotReadyCount, "job_id": jobID, "status": statusQueued,
 	}
 	if req.ResubmitOf != nil {
 		after["resubmit_of"] = *req.ResubmitOf
@@ -137,7 +137,7 @@ func freezePages(ctx context.Context, tx pgx.Tx, sc *scoped) ([]*scopeItem, []ta
 // newPayload 是后台任务的 payload：条目当时的状态（档号、题名、著录、分类路径……）冻结在里面。
 func newPayload(taskID uuid.UUID, req *request, sc *scoped, readyItems []*scopeItem, pageCount int) *payload {
 	pl := &payload{
-		ExportTaskID: taskID, PayloadVersion: PayloadVersion, ResubmitOf: req.ResubmitOf, OnlyReady: req.OnlyReady,
+		ExportTaskID: taskID, PayloadVersion: payloadVersion, ResubmitOf: req.ResubmitOf, OnlyReady: req.OnlyReady,
 		RequireLockedItem: sc.settings.RequireLockedItem, ItemCount: len(readyItems), PageCount: pageCount,
 		SkippedItemCount: sc.precheck.NotReadyCount, ScopeCategories: sc.scope.scopeCategories, ItemFields: itemFields(sc.settings.ItemFields),
 		Items: make([]frozenItem, len(readyItems)),

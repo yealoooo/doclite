@@ -70,7 +70,7 @@ type Imaging struct {
 	// RuntimeDir 是推理库（ONNX Runtime）解到的目录（RUNTIME_DIR，默认 TMP_DIR/runtime；启动时只清 TMP_DIR 下的 uploads/、
 	// exports/、migrate/，不动它）。
 	RuntimeDir string
-	// LayoutModelPath 是版面模型文件（LAYOUT_MODEL_PATH）；没设时为空，由 app 换成默认位置（app.DefaultLayoutModelPath）。
+	// LayoutModelPath 是版面模型文件（LAYOUT_MODEL_PATH）；没设时为空，由 app 换成默认位置（server/models 下，见 app 的 defaultLayoutModelPath）。
 	// 不在或不对时印章检测不可用，照常启动。
 	LayoutModelPath string
 	// Concurrency 是同时处理几张图（IMAGING_CONCURRENCY，1–64，默认 CPU 核数的一半、至少 1），排不上的返回 503 busy。
@@ -111,11 +111,11 @@ func Load() (*Config, error) {
 	if err := loadDotEnv(".env"); err != nil {
 		return nil, err
 	}
-	return FromLookup(os.LookupEnv)
+	return fromLookup(os.LookupEnv)
 }
 
-// FromLookup 按给定的查找函数读配置（测试用）。
-func FromLookup(lookup func(string) (string, bool)) (*Config, error) {
+// fromLookup 按给定的查找函数读配置（测试用）。
+func fromLookup(lookup func(string) (string, bool)) (*Config, error) {
 	get := func(key string) string {
 		v, _ := lookup(key)
 		return strings.TrimSpace(v)
@@ -211,7 +211,7 @@ func masterKey(get func(string) string) (MasterKey, error) {
 	if mk == "" {
 		return MasterKey{}, fmt.Errorf("MASTER_KEY 未设置。它用来加密存储配置里的 secret_key：用 `%s` 生成一个，"+
 			"写进 server/.env 或环境变量（参考 server/.env.example）。设置后不要再改，换了之后已保存的 secret_key 就解不开了",
-			MasterKeyHint)
+			masterKeyHint)
 	}
 	return ParseMasterKey(mk)
 }

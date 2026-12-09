@@ -24,6 +24,7 @@ import (
 
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/platform/names"
 )
 
 const (
@@ -83,15 +84,15 @@ type ClientInfo struct {
 	UserAgent *string
 }
 
-// ParseClientInfo 读请求的客户端信息。X-Client-Type 不是 browser、desktop 时 400 `invalid_input`。
-func ParseClientInfo(r *http.Request) (ClientInfo, error) {
+// parseClientInfo 读请求的客户端信息。X-Client-Type 不是 browser、desktop 时 400 `invalid_input`。
+func parseClientInfo(r *http.Request) (ClientInfo, error) {
 	ci := ClientInfo{ClientType: "browser"}
 	if v := r.Header.Get("X-Client-Type"); v != "" {
 		switch t := strings.ToLower(strings.TrimSpace(v)); t {
 		case "browser", "desktop":
 			ci.ClientType = t
 		default:
-			return ci, httpx.Invalid("客户端类型只能是 browser 或 desktop，收到的是：%s", truncate(v, 32))
+			return ci, httpx.Invalid("客户端类型只能是 browser 或 desktop，收到的是：%s", names.Truncate(v, 32))
 		}
 	}
 	if ap, err := netip.ParseAddrPort(r.RemoteAddr); err == nil {
@@ -99,19 +100,10 @@ func ParseClientInfo(r *http.Request) (ClientInfo, error) {
 		ci.IP = &addr
 	}
 	if ua := r.UserAgent(); ua != "" {
-		ua = truncate(ua, maxUserAgentChars)
+		ua = names.Truncate(ua, maxUserAgentChars)
 		ci.UserAgent = &ua
 	}
 	return ci, nil
-}
-
-// truncate 截到前 n 个字符（超长时按 []rune 截，不合法的字节随之换成 U+FFFD）。
-func truncate(s string, n int) string {
-	r := []rune(s)
-	if len(r) > n {
-		return string(r[:n])
-	}
-	return s
 }
 
 // LoginResult 是登录成功的结果：令牌写进 Cookie，库里只有它的哈希。

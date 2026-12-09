@@ -32,8 +32,8 @@ import (
 
 // 默认值。
 const (
-	// DefaultIdleTimeout：上传的请求体这么久没收到数据按 400 invalid_input（requirements 5.6）。
-	DefaultIdleTimeout = 60 * time.Second
+	// defaultIdleTimeout：上传的请求体这么久没收到数据按 400 invalid_input（requirements 5.6）。
+	defaultIdleTimeout = 60 * time.Second
 )
 
 // Options 是上传的配置。
@@ -50,7 +50,7 @@ type Options struct {
 
 func (o Options) withDefaults() Options {
 	if o.IdleTimeout <= 0 {
-		o.IdleTimeout = DefaultIdleTimeout
+		o.IdleTimeout = defaultIdleTimeout
 	}
 	return o
 }

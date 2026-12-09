@@ -15,7 +15,7 @@ import (
 	"doclite/server/internal/project"
 )
 
-// 条目的页的写（requirements 5.9；2026-10-19 起页只来自来源文件夹，归类这边不能单独挂页、移页、排页序）：
+// 条目的页的写（requirements 5.9；页只来自来源文件夹，归类这边不能单独挂页、移页、排页序，用户 2026-10-19）：
 //   - 归档（archive.go）一次建很多件，批量写挂接；
 //   - 重新归档（seal.go）把页换成来源文件夹现在的文件（planReseal 算好、writePages 写），撤销归档（DeleteItem）一并
 //     移出全部页（removeAllPages）；
@@ -23,9 +23,8 @@ import (
 //     条目、档号、件号、题名、节点名称链、第几页、状态）。
 //
 // 加锁（requirements 3.6）：调用方先拿归类树锁（共享）和条目行。撤销归档在归类的锁和行之后再拿文件树锁
-// （共享）和移出的文件的 files 行（id 升序），锁后重读 folder_files。重新归档已经按"文件树锁 → 来源文件夹行"锁住了
-// 来源文件夹（封存检查和读文件清单互斥，见 seal.go），不再锁 files 行：files 行在 folders 行之前，锁了文件夹再锁
-// files 行会和"先锁 files 行再锁文件夹"的删除、移动成环；往这个文件夹里放、拿文件都要先锁文件夹行。
+// （共享）和移出的文件的 files 行（id 升序），锁后重读 folder_files。重新归档锁的是来源文件夹行、不锁 files 行（为什么
+// 见 seal.go 的"加锁"）。
 //
 // 日志：新挂上的每页一条 link、移出的每页一条 unlink（先 unlink 再 link），detail {item_id, item_no, archive_no, title,
 // page_no, file_name, folder_path, version_no, review_status}，撤销归档时另带 item_deleted: true；留下的页相对顺序变了
@@ -114,14 +113,24 @@ func (w *pageWrite) writeLinks(ctx context.Context, tx pgx.Tx) error {
 	if err := repage(ctx, tx, itemID, p.Repaged); err != nil {
 		return err
 	}
-	if err := insertPages(ctx, tx, w.ProjectID, itemID, w.OperatorID, p.Linked); err != nil {
-		if db.UniqueViolation(err, "archive_item_files_file_id_key") {
-			// 兜底：一个文件只能在一个条目里（正常走不到，挂接前都锁了 files 行）。
-			return httpx.Conflict("", "有文件刚被挂到了别的条目里，请刷新后再试")
-		}
-		return err
+	n := len(p.Linked)
+	items, files, pages := make([]uuid.UUID, n), make([]uuid.UUID, n), make([]int32, n)
+	for i, m := range p.Linked {
+		items[i], files[i], pages[i] = itemID, m.FileID, int32(m.To)
 	}
-	return nil
+	return pageInsertError(insertItemPages(ctx, tx, w.ProjectID, w.OperatorID, items, files, pages))
+}
+
+// errFileJustCataloged 是挂接撞了 archive_item_files 的 file_id 唯一约束（一个文件只能在一个条目里）。只是兜底：挂接前
+// 都已经锁住、查过了，正常走不到。
+var errFileJustCataloged = httpx.Conflict("", "有文件刚被挂到了别的条目里，请刷新后再试")
+
+// pageInsertError 把挂接时撞了 file_id 唯一约束的错误换成 errFileJustCataloged，其余原样返回（nil 还是 nil）。
+func pageInsertError(err error) error {
+	if db.UniqueViolation(err, "archive_item_files_file_id_key") {
+		return errFileJustCataloged
+	}
+	return err
 }
 
 // logs 是挂接的文件日志：先 unlink（按原页号）再 link（按新页号）；顺带把涉及的文件、文件夹记进 out。

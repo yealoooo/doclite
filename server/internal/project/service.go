@@ -41,8 +41,8 @@ const (
 	maxKeywordChars     = 64
 	maxAccessEntries    = 1000
 	// 项目状态。
-	StatusActive   = "active"
-	StatusArchived = "archived"
+	statusActive   = "active"
+	statusArchived = "archived"
 )
 
 var errNotFound = httpx.NotFound("项目")
@@ -103,7 +103,7 @@ type Detail struct {
 
 func detailOf(p *projectRow, a *Access) *Detail {
 	return &Detail{ID: p.ID, ProjectCode: p.ProjectCode, ProjectName: p.ProjectName, Description: p.Description,
-		Status: p.Status, Settings: EffectiveSettings(p.Settings), RootFolderID: p.RootFolderID, CategoryRootID: p.CategoryRootID,
+		Status: p.Status, Settings: effectiveSettings(p.Settings), RootFolderID: p.RootFolderID, CategoryRootID: p.CategoryRootID,
 		CreatedBy: p.CreatedBy, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt, Access: *a}
 }
 
@@ -201,7 +201,7 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 		}
 		after, b, a := c.apply(before)
 		if len(a) > 0 {
-			if _, err := updateProject(ctx, tx, &after); err != nil {
+			if err := updateProject(ctx, tx, &after); err != nil {
 				return err
 			}
 			if after.ProjectName != before.ProjectName {
@@ -458,7 +458,7 @@ func normalizeName(v string) (string, error) {
 }
 
 func checkStatus(v string) (string, error) {
-	if v != StatusActive && v != StatusArchived {
+	if v != statusActive && v != statusArchived {
 		return "", httpx.Invalid("项目状态只能是 active 或 archived")
 	}
 	return v, nil

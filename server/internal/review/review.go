@@ -12,6 +12,7 @@ import (
 	"doclite/server/internal/auth"
 	"doclite/server/internal/file"
 	"doclite/server/internal/folder"
+	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
 	"doclite/server/internal/platform/names"
@@ -114,13 +115,9 @@ func (s *Service) Review(ctx context.Context, userID, projectID, fileID uuid.UUI
 	}
 	var out *ReviewedFile
 	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
+		f, err := s.lockFile(ctx, tx, projectID, fileID)
 		if err != nil {
 			return err
-		}
-		f := locked.byID[fileID]
-		if f == nil {
-			return errFileNotFound
 		}
 		if f.Status != folder.ReviewPending {
 			return httpx.InvalidState("文件不是待审核的（可能已经审过、被撤回或改派），请刷新")
@@ -302,13 +299,9 @@ func (s *Service) Reopen(ctx context.Context, p *auth.Principal, projectID, file
 	canAny := p.HasMenu(auth.MenuReviewAssign)
 	var out *ReopenResult
 	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
-		locked, err := s.lockFiles(ctx, tx, projectID, []uuid.UUID{fileID})
+		f, err := s.lockFile(ctx, tx, projectID, fileID)
 		if err != nil {
 			return err
-		}
-		f := locked.byID[fileID]
-		if f == nil {
-			return errFileNotFound
 		}
 		if f.Status != folder.ReviewApproved {
 			return httpx.InvalidState("文件不是已通过的（可能刚被撤回），请刷新")
@@ -371,7 +364,7 @@ func (b *backTo) describe(d map[string]any) {
 //   - last 为空（找不到通过、驳回记录）：不分配，待分配；
 //   - 那人仍能审（启用、有 review 菜单、能进项目）：新增 open（assigned_by 沿用 last），待审核；
 //   - 否则不分配、待分配，记下 skipped。
-func (s *Service) reassignBack(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, f *fileState, last *resultRow) (*backTo, error) {
+func (s *Service) reassignBack(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, f *fileState, last *assignment) (*backTo, error) {
 	if f.Open != nil {
 		return &backTo{status: folder.ReviewPending, assignmentID: &f.Open.ID, reviewerID: &f.Open.ReviewerID,
 			reviewerName: &f.Open.ReviewerName}, nil
@@ -386,7 +379,7 @@ func (s *Service) reassignBack(ctx context.Context, tx pgx.Tx, projectID uuid.UU
 	if fa := facts[last.ReviewerID]; fa == nil || !fa.canReview() {
 		return &backTo{status: folder.ReviewUnassigned, skipped: &last.ReviewerName}, nil
 	}
-	id := newIDs(1)[0]
+	id := db.NewID()
 	if err := insertOpen(ctx, tx, projectID, []newAssignment{{ID: id, FileID: f.FileID, ReviewerID: last.ReviewerID,
 		AssignedBy: last.AssignedBy}}); err != nil {
 		return nil, err

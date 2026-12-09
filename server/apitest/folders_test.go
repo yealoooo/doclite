@@ -81,7 +81,7 @@ func TestFolderTree(t *testing.T) {
 	if got.PathCode != moved.PathCode+"00001." || got.Ancestors[1].ID != d.ID {
 		t.Fatalf("子树没有换前缀：%+v", got)
 	}
-	if QueryValue[string](env, `SELECT action FROM audit_logs WHERE target_id = $1 ORDER BY id DESC LIMIT 1`, b.ID) != "move" {
+	if got := auditActions(env, b.ID); got[len(got)-1] != "move" {
 		t.Fatal("移动没有审计")
 	}
 	// 移动的目标里有同名的 409。
@@ -98,7 +98,7 @@ func TestFolderTree(t *testing.T) {
 	env.Exec(`UPDATE folders SET last_child_no = 99999 WHERE id = $1`, d.ID)
 	admin.Post("/api/folders", map[string]any{"parent_id": d.ID, "folder_name": "满了"}).ExpectError(409, "tree_full")
 
-	// 项目授权：没授权 403，授权后可以；只有 scan 的能建不能改。
+	// 项目授权：没授权 403，授权后可以（POST /api/folders 的授权在 service 里查，不在路由上）；只有 scan 的能建不能改。
 	scanner := env.As("scanner")
 	scanner.Get("/api/folders/"+a.ID.String()).ExpectError(403, "forbidden")
 	scanner.Post("/api/folders", map[string]any{"parent_id": a.ID, "folder_name": "x"}).ExpectError(403, "forbidden")
@@ -200,7 +200,7 @@ func TestFolderFiles(t *testing.T) {
 
 	env.Step(t, "复制", func(t *testing.T) {
 		// 复制：新 file_id，v1 copy，复用源快照的 key，不复制字节；不给 folder_id 时复制到原文件夹、自动改名。
-		objects := len(s3Keys(t, env))
+		objects := len(listAll(t, S3Client(t), env.s3Prefix))
 		cp := Decode[struct {
 			FileID     uuid.UUID `json:"file_id"`
 			SnapshotID uuid.UUID `json:"snapshot_id"`
@@ -217,7 +217,7 @@ func TestFolderFiles(t *testing.T) {
 			"copy "+QueryValue[string](env, `SELECT storage_key FROM file_snapshots WHERE file_id = $1`, c.FileID)+" true" {
 			t.Fatal("复制的快照不对")
 		}
-		if len(s3Keys(t, env)) != objects {
+		if len(listAll(t, S3Client(t), env.s3Prefix)) != objects {
 			t.Fatal("复制写了新的对象")
 		}
 		admin.Post(ff(c.FolderFileID)+"/copy", map[string]any{"folder_id": y.ID}).Expect(201)
@@ -270,11 +270,7 @@ func TestFolderFiles(t *testing.T) {
 			mv.Items[2].FolderFileID != yb.FolderFileID || mv.Items[2].Moved {
 			t.Fatalf("批量移动：%+v", mv.Items)
 		}
-		many := make([]uuid.UUID, 501)
-		for i := range many {
-			many[i] = uuid.New()
-		}
-		admin.Post("/api/folder-files:move", map[string]any{"ids": many, "folder_id": z.ID}).ExpectError(400, "invalid_input")
+		admin.Post("/api/folder-files:move", map[string]any{"ids": manyIDs(501), "folder_id": z.ID}).ExpectError(400, "invalid_input")
 		admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{}, "folder_id": z.ID}).ExpectError(400, "invalid_input")
 		ghost := uuid.New()
 		res := admin.Post("/api/folder-files:move", map[string]any{"ids": []uuid.UUID{d1.FolderFileID, ghost}, "folder_id": z.ID}).
@@ -327,8 +323,7 @@ func TestFolderFiles(t *testing.T) {
 		if QueryValue[string](env, `SELECT status FROM file_reviews WHERE id = $1`, rev) != "cancelled" {
 			t.Fatal("没有取消分配")
 		}
-		if QueryValue[string](env, `SELECT detail->'before'->>'folder_path' FROM audit_logs WHERE target_id = $1 AND action = 'delete'`,
-			x.ID) != "FF 项目/盒 X" {
+		if env.auditDetail("delete", x.ID)["before"].(map[string]any)["folder_path"] != "FF 项目/盒 X" {
 			t.Fatal("删除的审计不对")
 		}
 	})
@@ -353,7 +348,13 @@ func TestFolderOrderSearch(t *testing.T) {
 		return admin.Put("/api/folders/"+x.ID.String()+"/order", map[string]any{"folder_file_ids": ids})
 	}
 	reorders := func() int {
-		return QueryValue[int](env, `SELECT count(*) FROM audit_logs WHERE target_id = $1 AND action = 'reorder'`, x.ID)
+		n := 0
+		for _, a := range auditActions(env, x.ID) {
+			if a == "reorder" {
+				n++
+			}
+		}
+		return n
 	}
 
 	// 调序：c 排到最前 → sort_no 1..n；审计只记挪动过的 c；发 files.changed。
@@ -381,7 +382,6 @@ WHERE folder_id = $1 AND deleted_at IS NULL`, x.ID) != "1,2,3" {
 	}
 	order(c.FolderFileID, a.FolderFileID).ExpectError(409, "conflict")
 	order(c.FolderFileID, a.FolderFileID, b.FolderFileID, s1.FolderFileID).ExpectError(409, "conflict")
-	order().ExpectError(400, "invalid_input")
 	order(c.FolderFileID, a.FolderFileID, a.FolderFileID).ExpectError(400, "invalid_input")
 	admin.Put("/api/folders/"+uuid.NewString()+"/order", map[string]any{"folder_file_ids": []uuid.UUID{a.FolderFileID}}).
 		ExpectError(404, "not_found")
@@ -423,18 +423,5 @@ WHERE folder_id = $1 AND deleted_at IS NULL`, x.ID) != "1,2,3" {
 	if names, _, tr := search(x.ID, "jpg", "2"); len(names) != 2 || !tr {
 		t.Fatalf("limit：%v %v", names, tr)
 	}
-	for _, q := range []string{"/search?q=", "/search?q=%20", "/search?q=a&limit=201", "/search?q=" + url.QueryEscape(strings.Repeat("字", 101))} {
-		admin.Get("/api/folders/"+x.ID.String()+q).ExpectError(400, "invalid_input")
-	}
-}
-
-// s3Keys 是这个测试的 S3 前缀下的对象。
-func s3Keys(t *testing.T, env *Env) []string {
-	t.Helper()
-	prefix := QueryValue[string](env, `SELECT path_prefix FROM storage_profiles WHERE is_default`)
-	keys, err := S3Client(t).List(t.Context(), prefix, 10000)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return keys
+	admin.Get("/api/folders/"+x.ID.String()+"/search?q=%20").ExpectError(400, "invalid_input")
 }

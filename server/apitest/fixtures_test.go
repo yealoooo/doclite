@@ -1,8 +1,6 @@
 package apitest
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"net/http"
 	"strings"
 
@@ -101,8 +99,16 @@ func personaCode(name string) string {
 		return '_'
 	}, strings.ToLower(name))
 	if len(code) > 32 {
-		sum := sha256.Sum256([]byte(name))
-		code = "p_" + hex.EncodeToString(sum[:])[:16]
+		code = "p_" + shaHex([]byte(name))[:16]
 	}
 	return code
+}
+
+// manyIDs 是 n 个随机 id（批量接口的个数上限用）。
+func manyIDs(n int) []uuid.UUID {
+	ids := make([]uuid.UUID, n)
+	for i := range ids {
+		ids[i] = uuid.New()
+	}
+	return ids
 }

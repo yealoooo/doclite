@@ -36,6 +36,11 @@ type folderRow struct {
 const folderColumns = `f.id, f.project_id, f.parent_id, f.folder_name, f.path_code, f.remark, f.created_at, f.updated_at,
   f.deleted_at IS NOT NULL`
 
+// liveIn：文件夹存在、未删除、在项目 projectID 里（f 可以是 nil）。
+func (f *folderRow) liveIn(projectID uuid.UUID) bool {
+	return f != nil && !f.Deleted && f.ProjectID == projectID
+}
+
 func scanFolder(sc pgx.Row) (*folderRow, error) {
 	var f folderRow
 	if err := sc.Scan(&f.ID, &f.ProjectID, &f.ParentID, &f.FolderName, &f.PathCode, &f.Remark, &f.CreatedAt, &f.UpdatedAt,
@@ -278,24 +283,10 @@ type deletedFile struct {
 	FileName string
 }
 
-// softDeleteFilesIn 软删除这些文件夹里未删除的文件。
+// softDeleteFilesIn 软删除这些文件夹里未删除的文件，返回删掉的。
 func softDeleteFilesIn(ctx context.Context, q db.Querier, folderIDs []uuid.UUID, by uuid.UUID) ([]deletedFile, error) {
-	return scanDeleted(q.Query(ctx, `UPDATE folder_files SET deleted_at = now(), deleted_by = $2
-WHERE folder_id = ANY($1) AND deleted_at IS NULL RETURNING file_id, folder_id, file_name`, folderIDs, by))
-}
-
-// softDeleteFolderFiles 软删除这些 folder_files（按 id）。
-func softDeleteFolderFiles(ctx context.Context, q db.Querier, ids []uuid.UUID, by uuid.UUID) ([]deletedFile, error) {
-	return scanDeleted(q.Query(ctx, `UPDATE folder_files SET deleted_at = now(), deleted_by = $2
-WHERE id = ANY($1) AND deleted_at IS NULL RETURNING file_id, folder_id, file_name`, ids, by))
-}
-
-func scanDeleted(rows interface {
-	Next() bool
-	Scan(...any) error
-	Close()
-	Err() error
-}, err error) ([]deletedFile, error) {
+	rows, err := q.Query(ctx, `UPDATE folder_files SET deleted_at = now(), deleted_by = $2
+WHERE folder_id = ANY($1) AND deleted_at IS NULL RETURNING file_id, folder_id, file_name`, folderIDs, by)
 	if err != nil {
 		return nil, err
 	}
@@ -309,6 +300,13 @@ func scanDeleted(rows interface {
 		out = append(out, d)
 	}
 	return out, rows.Err()
+}
+
+// softDeleteFolderFiles 软删除这些 folder_files（按 id）。
+func softDeleteFolderFiles(ctx context.Context, q db.Querier, ids []uuid.UUID, by uuid.UUID) error {
+	_, err := q.Exec(ctx, `UPDATE folder_files SET deleted_at = now(), deleted_by = $2
+WHERE id = ANY($1) AND deleted_at IS NULL`, ids, by)
+	return err
 }
 
 // folderFileRow 是 folder_files 的一行（界面上的"文件"）。
@@ -351,13 +349,22 @@ WHERE folder_id = $1 AND deleted_at IS NULL AND lower(file_name) = lower($2) AND
 	return ok, err
 }
 
+// liveFilesOf 是文件夹 $1 里未删除的文件（FROM 和 WHERE）。
+const liveFilesOf = `FROM folder_files WHERE folder_id = $1 AND deleted_at IS NULL`
+
+// firstFreeNameSQL 是 $2 里第一个在文件夹 $1 里没被占用的名字（不区分大小写，只看未删除的）。
+const firstFreeNameSQL = `SELECT c.name FROM unnest($2::text[]) WITH ORDINALITY AS c(name, i)
+WHERE NOT EXISTS (SELECT 1 FROM folder_files ff
+                  WHERE ff.folder_id = $1 AND ff.deleted_at IS NULL AND lower(ff.file_name) = lower(c.name))
+ORDER BY c.i LIMIT 1`
+
+// nextSortNoSQL 是文件夹 $1 里未删除文件的 max(sort_no) + 1。
+const nextSortNoSQL = `SELECT COALESCE(max(sort_no), 0) + 1 ` + liveFilesOf
+
 // firstFreeName 是 candidates 里第一个在文件夹里没被占用的名字（不区分大小写，只看未删除的）；都被占了为空串。
 func firstFreeName(ctx context.Context, q db.Querier, folderID uuid.UUID, candidates []string) (string, error) {
 	var name string
-	err := q.QueryRow(ctx, `SELECT c.name FROM unnest($2::text[]) WITH ORDINALITY AS c(name, i)
-WHERE NOT EXISTS (SELECT 1 FROM folder_files ff
-                  WHERE ff.folder_id = $1 AND ff.deleted_at IS NULL AND lower(ff.file_name) = lower(c.name))
-ORDER BY c.i LIMIT 1`, folderID, candidates).Scan(&name)
+	err := q.QueryRow(ctx, firstFreeNameSQL, folderID, candidates).Scan(&name)
 	if db.IsNoRows(err) {
 		return "", nil
 	}
@@ -367,8 +374,7 @@ ORDER BY c.i LIMIT 1`, folderID, candidates).Scan(&name)
 // nextSortNo 是文件夹里未删除文件的 max(sort_no) + 1。
 func nextSortNo(ctx context.Context, q db.Querier, folderID uuid.UUID) (int, error) {
 	var n int
-	err := q.QueryRow(ctx, `SELECT COALESCE(max(sort_no), 0) + 1 FROM folder_files WHERE folder_id = $1 AND deleted_at IS NULL`,
-		folderID).Scan(&n)
+	err := q.QueryRow(ctx, nextSortNoSQL, folderID).Scan(&n)
 	return n, err
 }
 
@@ -379,12 +385,8 @@ VALUES ($1, $2, $3, $4, $5, $6, $7)`
 // max(sort_no) + 1（见 nextSortNo）、文件夹的路径（见 file.FolderPaths）。
 func slotOf(ctx context.Context, q db.Querier, folderID uuid.UUID, candidates []string) (name string, sortNo int, path string, err error) {
 	var free *string
-	err = q.QueryRow(ctx, `SELECT (SELECT c.name FROM unnest($2::text[]) WITH ORDINALITY AS c(name, i)
-    WHERE NOT EXISTS (SELECT 1 FROM folder_files ff
-                      WHERE ff.folder_id = $1 AND ff.deleted_at IS NULL AND lower(ff.file_name) = lower(c.name))
-    ORDER BY c.i LIMIT 1),
-  (SELECT COALESCE(max(sort_no), 0) + 1 FROM folder_files WHERE folder_id = $1 AND deleted_at IS NULL),
-  `+file.FolderPathSQL("$1::uuid"), folderID, candidates).Scan(&free, &sortNo, &path)
+	err = q.QueryRow(ctx, `SELECT (`+firstFreeNameSQL+`), (`+nextSortNoSQL+`), `+file.FolderPathSQL("$1::uuid"),
+		folderID, candidates).Scan(&free, &sortNo, &path)
 	if free != nil {
 		name = *free
 	}
@@ -395,8 +397,8 @@ func slotOf(ctx context.Context, q db.Querier, folderID uuid.UUID, candidates []
 func folderNames(ctx context.Context, q db.Querier, folderID uuid.UUID) (map[string]bool, int, error) {
 	var list []string
 	var next int
-	err := q.QueryRow(ctx, `SELECT coalesce(array_agg(lower(file_name)), '{}'), coalesce(max(sort_no), 0) + 1
-FROM folder_files WHERE folder_id = $1 AND deleted_at IS NULL`, folderID).Scan(&list, &next)
+	err := q.QueryRow(ctx, `SELECT coalesce(array_agg(lower(file_name)), '{}'), coalesce(max(sort_no), 0) + 1 `+liveFilesOf,
+		folderID).Scan(&list, &next)
 	if err != nil {
 		return nil, 0, err
 	}

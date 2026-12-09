@@ -17,8 +17,8 @@ import (
 
 // 搜索的条数：默认 100，最多 200；关键字 1–100 字。
 const (
-	DefaultSearchLimit = 100
-	MaxSearchLimit     = 200
+	defaultSearchLimit = 100
+	maxSearchLimit     = 200
 	maxSearchChars     = 100
 )
 
@@ -51,7 +51,7 @@ func (s *Service) Search(ctx context.Context, projectID, id uuid.UUID, q string,
 		if err != nil {
 			return err
 		}
-		if f == nil || f.Deleted || f.ProjectID != projectID {
+		if !f.liveIn(projectID) {
 			return errFolderNotFound
 		}
 		out.Items, err = searchFiles(ctx, tx, projectID, f.PathCode, db.ContainsPattern(q), limit+1)

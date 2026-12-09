@@ -55,66 +55,24 @@ type summaryView struct {
 	Children          []summaryChild `json:"children"`
 }
 
-// sqlMatrix 用 SQL 直接数（和接口不同的写法：按 path_code 前缀 LIKE）：review_status → 归类状态 → 个数。
-// direct 为 true 时只数直接放在 folder 里的。
-func sqlMatrix(e *Env, pid, folder uuid.UUID, direct bool) map[string]map[string]int {
-	e.t.Helper()
-	rows, err := e.Pool.Query(e.t.Context(), `SELECT ff.review_status,
-  CASE WHEN af.file_id IS NULL THEN 'uncataloged' WHEN a.status = 'locked' THEN 'locked' ELSE 'unlocked' END, count(*)
-FROM folder_files ff
-JOIN folders f ON f.id = ff.folder_id
-JOIN folders top ON top.id = $2
-LEFT JOIN archive_item_files af ON af.file_id = ff.file_id
-LEFT JOIN archive_items a ON a.id = af.archive_item_id
-WHERE ff.project_id = $1 AND ff.deleted_at IS NULL AND f.deleted_at IS NULL
-  AND (CASE WHEN $3 THEN f.id = top.id ELSE f.path_code LIKE top.path_code || '%' END)
-GROUP BY 1, 2`, pid, folder, direct)
-	if err != nil {
-		e.t.Fatal(err)
-	}
-	defer rows.Close()
-	out := map[string]map[string]int{}
-	for rows.Next() {
-		var rs, cs string
-		var n int
-		if err := rows.Scan(&rs, &cs, &n); err != nil {
-			e.t.Fatal(err)
-		}
-		if out[rs] == nil {
-			out[rs] = map[string]int{}
-		}
-		out[rs][cs] = n
-	}
-	return out
-}
+// pageCounts 是一组计数的页数部分：按审核状态（待分配、待审、通过、驳回）、按归档状态（未归档、已归档未锁定、已锁定）。
+type pageCounts struct{ u, p, a, r, unc, unl, lk int }
 
-// checkCounts 核对一组计数的页数部分：按审核状态、按归档状态的合计和 SQL 直接数的一致。
-func checkCounts(t *testing.T, what string, got summaryCounts, want map[string]map[string]int) {
+// checkCounts 核对一组计数的页数部分（合计由各项相加）。
+func checkCounts(t *testing.T, what string, got summaryCounts, want pageCounts) {
 	t.Helper()
-	review := map[string]int{}
-	col := map[string]int{}
-	total := 0
-	for rs, row := range want {
-		for cs, n := range row {
-			review[rs] += n
-			col[cs] += n
-			total += n
-		}
+	total := want.u + want.p + want.a + want.r
+	r, c := got.Review, got.Catalog
+	if r != (reviewCounts{Unassigned: want.u, Pending: want.p, Approved: want.a, Rejected: want.r, Total: total}) || got.Total != total {
+		t.Errorf("%s：审核 %+v（共 %d），期望 %+v", what, r, got.Total, want)
 	}
-	r := got.Review
-	if r.Unassigned != review["unassigned"] || r.Pending != review["pending"] || r.Approved != review["approved"] ||
-		r.Rejected != review["rejected"] || r.Total != total || got.Total != total {
-		t.Errorf("%s：审核 %+v（共 %d），SQL 数出 %v", what, r, got.Total, review)
-	}
-	c := got.Catalog
-	if c.Uncataloged != col["uncataloged"] || c.Unlocked != col["unlocked"] || c.Locked != col["locked"] ||
-		c.Cataloged != col["unlocked"]+col["locked"] || c.Total != total {
-		t.Errorf("%s：归档 %+v，SQL 数出 %v", what, c, col)
+	if c.Uncataloged != want.unc || c.Unlocked != want.unl || c.Locked != want.lk || c.Cataloged != want.unl+want.lk || c.Total != total {
+		t.Errorf("%s：归档 %+v，期望 %+v", what, c, want)
 	}
 }
 
 // TestCatalogSummary：看板的页数（按审核状态、归档状态）、件数（已归档、已锁定、修改中、可导出）、子文件夹的归档信息、
-// 按文件夹逐层展开；页数和 SQL 直接数的一致，可导出和导出预检（勾"只导出审核通过的"）的就绪件数、页数一致。
+// 按文件夹逐层展开；页数和夹具的一致，可导出和导出预检（勾"只导出审核通过的"）的就绪件数、页数一致。
 func TestCatalogSummary(t *testing.T) {
 	t.Parallel()
 	c := newCatalogEnv(t, "DB")
@@ -155,15 +113,30 @@ func TestCatalogSummary(t *testing.T) {
 		}
 		return Decode[summaryView](admin.Get(path).Expect(200))
 	}
+	// 夹具的页数：子树的、直接放在文件夹里的（已删除的不算；A1、C、E 已归档未锁定，B、D 锁定）。
+	subtree := map[uuid.UUID]pageCounts{
+		c.folder: {u: 2, p: 3, a: 12, r: 2, unc: 7, unl: 7, lk: 5},
+		fa:       {u: 1, p: 3, a: 4, r: 1, unc: 5, unl: 4},
+		fa1:      {u: 1, p: 1, a: 2, unl: 4},
+		fa2:      {p: 1, a: 1, unc: 2},
+		fb:       {a: 3, lk: 3},
+		fc:       {a: 1, unl: 1},
+		fd:       {a: 1, r: 1, lk: 2},
+		fe:       {a: 2, unl: 2},
+	}
+	direct := map[uuid.UUID]pageCounts{
+		c.folder: {u: 1, a: 1, unc: 2},
+		fa:       {p: 1, a: 1, r: 1, unc: 3},
+	}
 	check := func(t *testing.T, s summaryView, requireLocked bool) {
 		t.Helper()
 		if s.RequireLockedItem != requireLocked {
 			t.Fatalf("require_locked_item：%v", s.RequireLockedItem)
 		}
-		checkCounts(t, s.FolderName+" 子树", s.Counts, sqlMatrix(c.Env, c.pid, s.FolderID, false))
-		checkCounts(t, s.FolderName+" 直接", s.DirectCounts, sqlMatrix(c.Env, c.pid, s.FolderID, true))
+		checkCounts(t, s.FolderName+" 子树", s.Counts, subtree[s.FolderID])
+		checkCounts(t, s.FolderName+" 直接", s.DirectCounts, direct[s.FolderID])
 		for _, ch := range s.Children {
-			checkCounts(t, ch.FolderName, ch.Counts, sqlMatrix(c.Env, c.pid, ch.FolderID, false))
+			checkCounts(t, ch.FolderName, ch.Counts, subtree[ch.FolderID])
 		}
 	}
 

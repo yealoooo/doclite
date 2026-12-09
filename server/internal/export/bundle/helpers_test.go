@@ -102,7 +102,7 @@ func testItem(archiveNo string, pages ...Page) Item {
 }
 
 // generate 生成导出物并检查临时目录已经清空。
-func generate(t *testing.T, job *Job, src PageSource, opts Options) ([]byte, Summary, error) {
+func generate(t *testing.T, job *Job, src PageSource, opts Options) ([]byte, error) {
 	t.Helper()
 	if opts.TmpDir == "" {
 		opts.TmpDir = t.TempDir()
@@ -111,9 +111,9 @@ func generate(t *testing.T, job *Job, src PageSource, opts Options) ([]byte, Sum
 		opts.Now = time.Date(2026, 10, 16, 9, 30, 0, 0, time.FixedZone("UTC+8", 8*3600))
 	}
 	var buf bytes.Buffer
-	sum, err := Generate(context.Background(), job, src, &buf, opts, nil)
+	err := Generate(context.Background(), job, src, &buf, opts, nil)
 	assertEmptyDir(t, opts.TmpDir)
-	return buf.Bytes(), sum, err
+	return buf.Bytes(), err
 }
 
 func assertEmptyDir(t *testing.T, dir string) {
@@ -131,7 +131,7 @@ func assertEmptyDir(t *testing.T, dir string) {
 func pdfOf(t *testing.T, opts Options, src *memSource, pages ...Page) *pdfDoc {
 	t.Helper()
 	job := &Job{Format: FormatPDF, Items: []Item{testItem("A-2025-0001", pages...)}}
-	z, _, err := generate(t, job, src, opts)
+	z, err := generate(t, job, src, opts)
 	if err != nil {
 		t.Fatal(err)
 	}

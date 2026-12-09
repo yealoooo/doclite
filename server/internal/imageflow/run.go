@@ -51,7 +51,7 @@ func (r *runner) Run(ctx context.Context, job *jobs.Job, _ *jobs.Run) error {
 		return fmt.Errorf("找不到处理记录 %s（内部错误）", runID)
 	}
 	if why := skipReason(st); why != "" {
-		return a.finish(ctx, job, st, RunSkipped, nil, why)
+		return a.finish(ctx, job, st, runSkipped, nil, why)
 	}
 	ops, err := imageops.Parse(st.Steps)
 	if err != nil {
@@ -87,7 +87,7 @@ func (r *runner) Run(ctx context.Context, job *jobs.Job, _ *jobs.Run) error {
 // 任务记完。
 func skipReason(st *runState) string {
 	switch {
-	case st.Status != RunQueued:
+	case st.Status != runQueued:
 		return whyDone
 	case st.Gone:
 		return whyGone
@@ -250,7 +250,7 @@ func sameSettings(x, y imageedit.Settings) bool {
 // 记完）。存的时候版本对不上、页刚删了、审核刚有结果的跳过；存储换了（storage_changed）、5xx、写库和 S3 出错的重试。
 func (a *Auto) save(ctx context.Context, job *jobs.Job, st *runState, res *result) error {
 	if res.upload == nil {
-		return a.finish(ctx, job, st, RunUnchanged, res.missing, "")
+		return a.finish(ctx, job, st, runUnchanged, res.missing, "")
 	}
 	operator := job.CreatedBy
 	if st.CreatedBy != nil {
@@ -270,7 +270,7 @@ func (a *Auto) save(ctx context.Context, job *jobs.Job, st *runState, res *resul
 			if err := jobs.MarkDone(ctx, tx, job); err != nil {
 				return err
 			}
-			return finishRun(ctx, tx, st.ID, RunDone, &snap.ID, res.missing, "")
+			return finishRun(ctx, tx, st.ID, runDone, &snap.ID, res.missing, "")
 		},
 	}, res.upload)
 	switch {
@@ -281,13 +281,13 @@ func (a *Auto) save(ctx context.Context, job *jobs.Job, st *runState, res *resul
 		if reviewed == folder.ReviewRejected {
 			why = whyRejected
 		}
-		return a.finish(ctx, job, st, RunSkipped, nil, why)
+		return a.finish(ctx, job, st, runSkipped, nil, why)
 	case errors.Is(err, jobs.ErrLost):
 		return err
 	case errors.Is(err, review.ErrFileGone):
-		return a.finish(ctx, job, st, RunSkipped, nil, whyGone)
+		return a.finish(ctx, job, st, runSkipped, nil, whyGone)
 	case errors.Is(err, review.ErrVersionChanged):
-		return a.finish(ctx, job, st, RunSkipped, nil, whyChanged)
+		return a.finish(ctx, job, st, runSkipped, nil, whyChanged)
 	case errors.Is(err, storage.ErrStorageChanged), errors.Is(err, storage.ErrSecretUnreadable):
 		// 默认存储变了、存储的密钥解不开（服务端配置问题，修好后能成）：重试。
 		return jobs.Retry(err)

@@ -192,48 +192,13 @@ WHERE af.archive_item_id = $1 AND af.file_id = t.file_id`, itemID, ids, pages)
 	return err
 }
 
-// insertPages 挂上新页。
-func insertPages(ctx context.Context, q db.Querier, projectID, itemID, linkedBy uuid.UUID, moves []pageMove) error {
-	if len(moves) == 0 {
+// insertItemPages 一条语句挂上页（itemIDs、fileIDs、pages 三列平行，可以是多个条目的）。
+func insertItemPages(ctx context.Context, q db.Querier, projectID, linkedBy uuid.UUID, itemIDs, fileIDs []uuid.UUID, pages []int32) error {
+	if len(fileIDs) == 0 {
 		return nil
 	}
-	ids := make([]uuid.UUID, len(moves))
-	pages := make([]int32, len(moves))
-	for i, m := range moves {
-		ids[i], pages[i] = m.FileID, int32(m.To)
-	}
 	_, err := q.Exec(ctx, `INSERT INTO archive_item_files (project_id, archive_item_id, file_id, page_no, linked_by)
-SELECT $1, $2, t.file_id, t.page_no, $3 FROM unnest($4::uuid[], $5::int[]) AS t(file_id, page_no)`,
-		projectID, itemID, linkedBy, ids, pages)
+SELECT $1, t.item_id, t.file_id, t.page_no, $2 FROM unnest($3::uuid[], $4::uuid[], $5::int[]) AS t(item_id, file_id, page_no)`,
+		projectID, linkedBy, itemIDs, fileIDs, pages)
 	return err
-}
-
-// CategoryNames 是这些节点的名称链（从根节点的下一级起到节点自己；根节点为空数组）。祖先按编码精确查。
-func CategoryNames(ctx context.Context, q db.Querier, ids []uuid.UUID) (map[uuid.UUID][]string, error) {
-	out := make(map[uuid.UUID][]string, len(ids))
-	for _, id := range ids {
-		out[id] = []string{}
-	}
-	if len(ids) == 0 {
-		return out, nil
-	}
-	rows, err := q.Query(ctx, `SELECT c.id, array_agg(x.category_name ORDER BY x.path_code)
-FROM archive_categories c
-CROSS JOIN LATERAL generate_series(12, length(c.path_code), 6) AS g(n)
-JOIN archive_categories x ON x.project_id = c.project_id AND x.path_code = left(c.path_code, g.n)
-WHERE c.id = ANY($1)
-GROUP BY c.id`, ids)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id uuid.UUID
-		var names []string
-		if err := rows.Scan(&id, &names); err != nil {
-			return nil, err
-		}
-		out[id] = names
-	}
-	return out, rows.Err()
 }

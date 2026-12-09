@@ -12,8 +12,8 @@ import (
 // 页序的纯函数（requirements 5.9）：重新归档把条目的页换成来源文件夹现在的文件，页号重排成 1..n；
 // 调序（reorder 审计、reseal-preview 的 moved）只算留下的页里相对顺序变了的。
 
-// MaxItemPages 是一个条目最多的页数（件文件夹最多 2000 个文件）。
-const MaxItemPages = 2000
+// maxItemPages 是一个条目最多的页数（件文件夹最多 2000 个文件）。
+const maxItemPages = 2000
 
 // curPage 是条目现在的一页。
 type curPage struct {

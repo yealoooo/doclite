@@ -60,18 +60,9 @@ func TestRolesCRUD(t *testing.T) {
 	}
 	path := "/api/system/roles/" + r.ID.String()
 	admin.Post("/api/system/roles", map[string]any{"role_code": "qc_lead", "role_name": "x"}).ExpectError(409, "conflict")
-	for _, body := range []map[string]any{
-		{"role_code": "QC", "role_name": "x"},
-		{"role_code": "2qc", "role_name": "x"},
-		{"role_code": "qc-lead", "role_name": "x"},
-		{"role_code": "a" + strings.Repeat("b", 32), "role_name": "x"},
-		{"role_code": "qc2", "role_name": " "},
-		{"role_code": "qc2", "role_name": "x", "menu_codes": []string{"system"}},
-		{"role_code": "qc2", "role_name": "x", "menu_codes": []string{"nope"}},
-		{"role_code": "qc2", "role_name": "x", "description": strings.Repeat("说", 501)},
-	} {
-		admin.Post("/api/system/roles", body).ExpectError(400, "invalid_input")
-	}
+	// 菜单不存在 400（编码、名称的规则见 internal/role 的单元测试）。
+	admin.Post("/api/system/roles", map[string]any{"role_code": "qc2", "role_name": "x", "menu_codes": []string{"nope"}}).
+		ExpectError(400, "invalid_input")
 
 	admin.Get("/api/system/roles").Expect(200).JSON(&roles)
 	if len(roles) != 6 || roles[5].RoleCode != "qc_lead" {
@@ -102,7 +93,6 @@ func TestRolesCRUD(t *testing.T) {
 	if strings.Join(r.MenuCodes, ",") != "files,scan" {
 		t.Fatalf("改菜单后：%v", r.MenuCodes)
 	}
-	admin.Put(path+"/menus", map[string]any{}).ExpectError(400, "invalid_input")
 	admin.Put(path+"/menus", map[string]any{"menu_codes": []string{"system"}}).ExpectError(400, "invalid_input")
 	admin.Put("/api/system/roles/"+env.RoleID("admin").String()+"/menus", map[string]any{"menu_codes": []string{"files"}}).ExpectError(409, "admin_menus_locked")
 

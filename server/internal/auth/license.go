@@ -19,8 +19,8 @@ import (
 //
 // 在线会话 = 没撤销、没到期、最近 30 分钟有活动（last_seen_at；打开的实时通道每次复核会话时也算活动）。
 
-// OnlineWindow：last_seen_at 在这么久之内的会话算在线。
-const OnlineWindow = 30 * time.Minute
+// onlineWindow：last_seen_at 在这么久之内的会话算在线。
+const onlineWindow = 30 * time.Minute
 
 // License 是许可证的限制（internal/license 实现）。没设置时不检查。
 type License interface {
@@ -80,7 +80,7 @@ func countOnlineSessions(ctx context.Context, q db.Querier) (int, error) {
 	var n int
 	err := q.QueryRow(ctx, `SELECT count(*) FROM user_sessions
 WHERE revoked_at IS NULL AND expires_at > now() AND last_seen_at > now() - make_interval(secs => $1)`,
-		OnlineWindow.Seconds()).Scan(&n)
+		onlineWindow.Seconds()).Scan(&n)
 	return n, err
 }
 

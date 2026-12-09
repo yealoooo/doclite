@@ -34,11 +34,11 @@ func TestDownloadFileName(t *testing.T) {
 		{items, "Z1-WS-0001", "WS_Z1-WS-0001等12件_20261016.zip"},
 		{resub, "", "WS_补交3件_20261016.zip"},
 	} {
-		if got := DownloadFileName("WS", scopeLabel(c.t, c.first), day); got != c.want {
+		if got := downloadFileName("WS", scopeLabel(c.t, c.first), day); got != c.want {
 			t.Errorf("文件名 %q，期望 %q", got, c.want)
 		}
 	}
-	cd := ContentDisposition(asciiFileName("WS-2025", day), "WS_文书 1_20261016.zip")
+	cd := contentDisposition(asciiFileName("WS-2025", day), "WS_文书 1_20261016.zip")
 	if cd != `attachment; filename="WS-2025_export_20261016.zip"; filename*=UTF-8''WS_%E6%96%87%E4%B9%A6%201_20261016.zip` {
 		t.Errorf("Content-Disposition：%s", cd)
 	}

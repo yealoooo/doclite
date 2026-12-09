@@ -38,9 +38,9 @@ var (
 	errSecretTampered  = errors.New("密文校验失败（被改过，或者不是这一行的密文）")
 )
 
-type errOtherKey struct{ found, current string }
+type otherKeyError struct{ found, current string }
 
-func (e errOtherKey) Error() string {
+func (e otherKeyError) Error() string {
 	return fmt.Sprintf("是用另一个 MASTER_KEY 加密的（加密时的主密钥指纹 %s，当前 MASTER_KEY 的指纹 %s）", e.found, e.current)
 }
 
@@ -89,7 +89,7 @@ func openSecret(mk config.MasterKey, profileID uuid.UUID, enc []byte) (string, e
 	}
 	header := enc[:headerBytes]
 	if cur := keyID(mk); string(header[1:]) != string(cur) {
-		return "", errOtherKey{found: hex.EncodeToString(header[1:]), current: hex.EncodeToString(cur)}
+		return "", otherKeyError{found: hex.EncodeToString(header[1:]), current: hex.EncodeToString(cur)}
 	}
 	aead, err := gcm(mk)
 	if err != nil {

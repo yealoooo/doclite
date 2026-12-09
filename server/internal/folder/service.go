@@ -16,8 +16,8 @@
 //     移出）；取消进行中的分配；每个文件记 delete；
 //   - 封存（requirements 5.5，2026-10-19）：是某个未删除条目的来源、且条目不在修改中的文件夹不能改结构：往里上传、
 //     复制进去、移入移出文件、删除里面的文件、给里面的文件改名、在里面建子文件夹（含把文件夹移进去）、它本身改名、移动、
-//     删除，一律 409 folder_archived（catalog.SealedCheck，在锁住文件夹行之后查，和归档读文件清单互斥）；改备注可以；
-//     上级文件夹不封存；批量操作碰到一个就整体不做；
+//     删除，一律 409 folder_archived（catalog.SealedCheck，在锁住文件夹行之后查，为什么见 catalog/seal.go 的"加锁"）；
+//     改备注可以；上级文件夹不封存；批量操作碰到一个就整体不做；
 //   - 加锁（requirements 3.6）：文件树锁（建、改名文件夹、文件的操作共享；移动文件夹、删子树排他）→ files 行（id 升序）
 //     → folders 行（id 升序）→ 存储配置行；
 //   - 文件夹的变更写审计（target_type folder），文件的操作写 file_logs；没有实际变化不写库、不审计、不发事件；
@@ -56,11 +56,8 @@ var (
 	errFolderNotFound = httpx.NotFound("文件夹")
 	errTargetNotFound = httpx.NotFound("目标文件夹")
 	errFileNotFound   = httpx.NotFound("文件")
+	errRootLocked     = httpx.Conflict(httpx.CodeRootFolderLocked, "根文件夹不能改名、移动或删除（名称跟着项目名称走），备注可以改")
 )
-
-func rootLocked() error {
-	return httpx.Conflict("root_folder_locked", "根文件夹不能改名、移动或删除（名称跟着项目名称走），备注可以改")
-}
 
 // Service 是文件目录的业务规则。
 type Service struct {
@@ -288,18 +285,24 @@ func lockCreateParent(ctx context.Context, tx pgx.Tx, pid, parentID uuid.UUID) (
 	if err := project.LockFileTree(ctx, tx, pid, false); err != nil {
 		return nil, err
 	}
-	locked, err := lockFolders(ctx, tx, parentID)
+	return lockOpenFolder(ctx, tx, pid, parentID, httpx.NotFound("上级文件夹"), "在里面新建文件夹")
+}
+
+// lockOpenFolder 锁住文件夹行（FOR NO KEY UPDATE），不在这个项目里或已删除时返回 notFound；锁住之后做封存检查
+// （what 是被挡住的操作）。调用方要已经拿了文件树锁。
+func lockOpenFolder(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, notFound error, what string) (*folderRow, error) {
+	locked, err := lockFolders(ctx, tx, id)
 	if err != nil {
 		return nil, err
 	}
-	parent := locked[parentID]
-	if parent == nil || parent.Deleted || parent.ProjectID != pid {
-		return nil, httpx.NotFound("上级文件夹")
+	f := locked[id]
+	if !f.liveIn(projectID) {
+		return nil, notFound
 	}
-	if err := catalog.SealedCheck(ctx, tx, "在里面新建文件夹", parent.ID); err != nil {
+	if err := catalog.SealedCheck(ctx, tx, what, f.ID); err != nil {
 		return nil, err
 	}
-	return parent, nil
+	return f, nil
 }
 
 // insertChild 在 parent 下分配编号、插入新文件夹（撞名 409）并写审计。
@@ -364,7 +367,7 @@ func (s *Service) Update(ctx context.Context, userID, projectID, id uuid.UUID, i
 		}
 		ch := planFolderUpdate(f, in, remark)
 		if f.ParentID == nil && (ch.rename || ch.move) {
-			return rootLocked()
+			return errRootLocked
 		}
 		var target *folderRow
 		if ch.move {
@@ -419,7 +422,7 @@ func lockForUpdate(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID, newP
 	if err != nil {
 		return nil, nil, err
 	}
-	if cur == nil || cur.Deleted || cur.ProjectID != projectID {
+	if !cur.liveIn(projectID) {
 		return nil, nil, errFolderNotFound
 	}
 	lockIDs := []uuid.UUID{id}
@@ -465,7 +468,7 @@ func planFolderUpdate(f *folderRow, in UpdateInput, remark *string) folderChange
 // 封存，移进去的文件夹也不能封存（409 folder_archived）；新的上级下不能有同名的（409）。target 不移动时为 nil。
 func checkFolderUpdate(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, f *folderRow, ch folderChange, target *folderRow) error {
 	if ch.move {
-		if target == nil || target.Deleted || target.ProjectID != projectID {
+		if !target.liveIn(projectID) {
 			return errTargetNotFound
 		}
 		if pathcode.InSubtree(target.PathCode, f.PathCode) {
@@ -549,28 +552,26 @@ func applyFolderUpdate(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, f *f
 	return before, after, nil
 }
 
-// MaxDeleteFiles 是删除文件夹时子树里最多的文件数（未删除的）：删子树要拿文件树排他锁，整个项目的上传、审核都要等它，
+// maxDeleteFiles 是删除文件夹时子树里最多的文件数（未删除的）：删子树要拿文件树排他锁，整个项目的上传、审核都要等它，
 // 所以一次删的不能太多，多了让用户先分批删子文件夹（和审核按文件夹分配的上限相同）。
-const MaxDeleteFiles = 10000
+const maxDeleteFiles = 10000
 
-func tooManyToDelete() error {
-	return httpx.Invalid("文件夹里（含子文件夹）的文件超过 %d 个，不能一次删除，请先分批删除它的子文件夹", MaxDeleteFiles)
-}
+var errTooManyToDelete = httpx.Invalid("文件夹里（含子文件夹）的文件超过 %d 个，不能一次删除，请先分批删除它的子文件夹", maxDeleteFiles)
 
-// Delete 软删除文件夹和整棵子树（项目 projectID 的授权已经查过）。子树里的文件超过 MaxDeleteFiles 个 400（拿排他锁之前
+// Delete 软删除文件夹和整棵子树（项目 projectID 的授权已经查过）。子树里的文件超过 maxDeleteFiles 个 400（拿排他锁之前
 // 先数一次，锁住之后再看一次）；文件夹本身封存 409 folder_archived；子树里有已归类的文件（修改中的条目的页除外）
 // 409 file_cataloged，什么都不改；否则子树里的文件夹和文件都打上 deleted_at，进行中的分配改成 cancelled，每个文件记一条 delete。
 func (s *Service) Delete(ctx context.Context, userID, projectID, id uuid.UUID) error {
 	// 不加锁先数：太多的不用去排排他锁的队。
 	if f, err := getFolder(ctx, s.pool, id); err != nil {
 		return err
-	} else if f != nil && !f.Deleted && f.ProjectID == projectID && f.ParentID != nil {
-		n, err := subtreeLiveFileCount(ctx, s.pool, projectID, f.PathCode, MaxDeleteFiles+1)
+	} else if f.liveIn(projectID) && f.ParentID != nil {
+		n, err := subtreeLiveFileCount(ctx, s.pool, projectID, f.PathCode, maxDeleteFiles+1)
 		if err != nil {
 			return err
 		}
-		if n > MaxDeleteFiles {
-			return tooManyToDelete()
+		if n > maxDeleteFiles {
+			return errTooManyToDelete
 		}
 	}
 	return s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
@@ -634,11 +635,11 @@ func lockForDelete(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID) (*fo
 	if err != nil {
 		return nil, err
 	}
-	if f == nil || f.Deleted || f.ProjectID != projectID {
+	if !f.liveIn(projectID) {
 		return nil, errFolderNotFound
 	}
 	if f.ParentID == nil {
-		return nil, rootLocked()
+		return nil, errRootLocked
 	}
 	if err := catalog.SealedCheck(ctx, tx, "删除", id); err != nil {
 		return nil, err
@@ -647,8 +648,8 @@ func lockForDelete(ctx context.Context, tx pgx.Tx, projectID, id uuid.UUID) (*fo
 	if err != nil {
 		return nil, err
 	}
-	if len(fileIDs) > MaxDeleteFiles {
-		return nil, tooManyToDelete()
+	if len(fileIDs) > maxDeleteFiles {
+		return nil, errTooManyToDelete
 	}
 	if err := file.LockFiles(ctx, tx, fileIDs); err != nil {
 		return nil, err

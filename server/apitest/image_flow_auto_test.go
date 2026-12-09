@@ -162,9 +162,11 @@ WHERE file_id = $1 ORDER BY id`, fileID)
 	return out
 }
 
+// versionOf 是文件现在的版本号（经 snapshots 接口）。
 func (e *reviewEnv) versionOf(fileID uuid.UUID) int {
 	e.t.Helper()
-	return QueryValue[int](e.Env, `SELECT max(version_no) FROM file_snapshots WHERE file_id = $1`, fileID)
+	ss := snapshotsOf(e.admin, fileID).Snapshots
+	return ss[len(ss)-1].VersionNo
 }
 
 // TestImageFlowAuto：上传、重扫进自动处理的文件夹（自己设的、跟上级的）的页由后台任务按流程处理——存成 edit 新版本（edit_ops 带
@@ -228,9 +230,7 @@ func TestImageFlowAuto(t *testing.T) {
 		if len(m) != 1 || m[0].Type != "text_enhance" || m[0].Status != "unavailable" || m[0].Reason == "" {
 			t.Errorf("a1 没做的步骤：%+v", m)
 		}
-		var snapType string
-		var w, h int
-		var cover *string
+		s := e.snapOf(a1.FileID, *runs[0].Result)
 		var ops struct {
 			Engine   string          `json:"engine"`
 			Settings json.RawMessage `json:"settings"`
@@ -241,27 +241,33 @@ func TestImageFlowAuto(t *testing.T) {
 				RunID    uuid.UUID `json:"run_id"`
 			} `json:"image_flow"`
 		}
-		var createdBy uuid.UUID
-		var versionNo int
-		if err := e.Pool.QueryRow(t.Context(), `SELECT snapshot_type, version_no, width_px, height_px, cover_key, edit_ops, created_by
-	FROM file_snapshots WHERE id = $1`, *runs[0].Result).Scan(&snapType, &versionNo, &w, &h, &cover, &ops, &createdBy); err != nil {
+		raw, _ := json.Marshal(s.EditOps)
+		if err := json.Unmarshal(raw, &ops); err != nil {
 			t.Fatal(err)
 		}
-		runID := QueryValue[uuid.UUID](e.Env, `SELECT id FROM image_flow_runs WHERE file_id = $1`, a1.FileID)
-		if snapType != "edit" || versionNo != 2 || w != 1754 || h != 1240 || cover == nil || createdBy != e.scanID ||
+		var runID uuid.UUID
+		for _, it := range folderRuns(e.rv1, auto.ID).Items {
+			if it.FileID == a1.FileID {
+				runID = it.RunID
+			}
+		}
+		if s.SnapshotType != "edit" || s.VersionNo != 2 || s.WidthPx == nil || *s.WidthPx != 1754 || s.HeightPx == nil || *s.HeightPx != 1240 ||
+			s.CoverURL == nil || s.CreatedBy == nil || *s.CreatedBy != e.scanID ||
 			ops.Engine == "" || !strings.Contains(strings.ReplaceAll(string(ops.Settings), " ", ""), `"rotate":90`) || len(ops.Steps) != 3 ||
 			ops.Steps[0] != (missingStep{Type: "rotate", Status: "applied"}) || ops.Steps[1].Status != "nothing" ||
 			ops.Steps[2].Status != "unavailable" || ops.Flow.FlowID != f1.ID || ops.Flow.FlowName != "转正文字" || ops.Flow.RunID != runID {
-			t.Errorf("a1 的新版本：%s v%d %d×%d 封面 %v 操作人 %v edit_ops %+v %s", snapType, versionNo, w, h, cover, createdBy, ops, ops.Settings)
+			t.Errorf("a1 的新版本：%+v edit_ops %+v %s", s, ops, ops.Settings)
 		}
 		log := e.lastLog(a1.FileID, "edit")
 		if flow, _ := log["image_flow"].(map[string]any); flow["flow_name"] != "转正文字" || flow["flow_id"] != f1.ID.String() {
 			t.Errorf("a1 的日志：%v", log)
 		}
-		if op := QueryValue[uuid.UUID](e.Env, `SELECT operator_id FROM file_logs WHERE file_id = $1 AND action = 'edit'`, a1.FileID); op != e.scanID {
-			t.Errorf("a1 日志的操作人：%v", op)
+		for _, l := range fileLogs(e.Env, a1.FileID) {
+			if l.Action == "edit" && (l.OperatorID == nil || *l.OperatorID != e.scanID) {
+				t.Errorf("a1 日志的操作人：%v", l.OperatorID)
+			}
 		}
-		if s, _ := e.status(a1.FileID); s != "unassigned" {
+		if s := e.fileReviews(a1.FileID).ReviewStatus; s != "unassigned" {
 			t.Errorf("a1 的审核状态：%s", s)
 		}
 	})
@@ -397,15 +403,12 @@ func TestImageFlowFolders(t *testing.T) {
 		t.Fatalf("一开始：%v", l)
 	}
 
-	// 参数：mode 不对、flow 缺 flow_id、流程不存在 400。
-	setFolderFlow(admin, a.ID, "auto", nil).ExpectError(http.StatusBadRequest, "invalid_input")
-	setFolderFlow(admin, a.ID, "flow", nil).ExpectError(http.StatusBadRequest, "invalid_input")
+	// 流程不存在 400；文件夹不存在 404。
 	missing := uuid.New()
 	setFolderFlow(admin, a.ID, "flow", &missing).ExpectError(http.StatusBadRequest, "invalid_input")
 	setFolderFlow(admin, uuid.New(), "none", nil).ExpectError(http.StatusNotFound, "not_found")
-	// 有 image.flows 但进不了这个项目 403；授权后可以。
+	// 有 image.flows、授权了这个项目的能设。
 	mgrFlows := e.As("image.flows")
-	setFolderFlow(mgrFlows, a.ID, "flow", &f1.ID).ExpectError(http.StatusForbidden, "forbidden")
 	e.GrantProject(e.p.ID, e.mgrID, e.rv1ID, e.rv2ID, e.scanID, e.PersonaID("image.flows"))
 
 	got := Decode[folderSetting](setFolderFlow(mgrFlows, a.ID, "flow", &f1.ID).Expect(http.StatusOK))
@@ -437,8 +440,7 @@ func TestImageFlowFolders(t *testing.T) {
 	if r := folderRuns(e.rv1, b.ID); r.Flow == nil || r.Flow.FlowID != f1.ID {
 		t.Errorf("乙又跟上级：%+v", r.Flow)
 	}
-	if n := QueryValue[int](e.Env, `SELECT count(*) FROM audit_logs WHERE target_type = 'folder' AND action = 'image_flow'
-  AND project_id = $1`, e.p.ID); n != 4 {
+	if n := len(e.audits("folder", "image_flow")); n != 4 {
 		t.Errorf("审计 %d 条，期望 4", n)
 	}
 

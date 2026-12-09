@@ -21,6 +21,7 @@ import (
 	"doclite/server/internal/platform/httpx"
 	"doclite/server/internal/platform/jobs"
 	"doclite/server/internal/platform/s3"
+	"doclite/server/internal/platform/tz"
 	"doclite/server/internal/project"
 	"doclite/server/internal/storage"
 )
@@ -41,7 +42,7 @@ import (
 //
 // 生成、上传期间不开事务、不拿锁。
 
-// Handler 是导出在执行器里的 Handler（app 里 Register(JobType, …)）。
+// JobHandler 是导出在执行器里的 Handler（app 里 Register(JobType, …)）。
 func (s *Service) JobHandler() jobs.Handler { return &runner{s: s} }
 
 type runner struct{ s *Service }
@@ -77,9 +78,9 @@ func (r *runner) Claimed(ctx context.Context, tx pgx.Tx, job *jobs.Job) error {
 		return err
 	}
 	switch status {
-	case StatusCanceled:
+	case statusCanceled:
 		return jobs.ErrCanceled
-	case StatusQueued, StatusRunning:
+	case statusQueued, statusRunning:
 		_, err = tx.Exec(ctx, `UPDATE export_tasks SET status = 'running' WHERE id = $1`, tid)
 		return err
 	}
@@ -219,9 +220,8 @@ func (s *Service) generateUpload(ctx context.Context, run *jobs.Run, bjob *bundl
 			_ = up.Abort()
 		}
 	}()
-	opts := bundle.Options{TmpDir: s.tmpDir, Now: s.now().In(exportZone)}
-	_, err := bundle.Generate(ctx, bjob, src, up, opts, func(p bundle.Progress) { run.Progress(p.PagesDone) })
-	if err != nil {
+	opts := bundle.Options{TmpDir: s.tmpDir, Now: s.now().In(tz.UTC8)}
+	if err := bundle.Generate(ctx, bjob, src, up, opts, run.Progress); err != nil {
 		_ = up.Abort()
 		if ctx.Err() != nil {
 			return 0, context.Cause(ctx)
@@ -304,8 +304,8 @@ func fieldText(v any) string {
 	return string(b)
 }
 
-// checkTmpSpace：临时盘够不够（PDF 要最大的一件原图之和 × 1.2，原图包要最大的一页 × 1.2，另加 64 MiB 和每页 1 KiB）。
-// 不够时第 1 次执行重试一次（可能正被别的导出、上传占着），之后不再重试。查不了剩余空间时不查。
+// checkTmpSpace：临时盘够不够（要多少、不够时怎么办见文件头第 2 点，另加每页 1 KiB；第 1 次重试是因为可能正被别的
+// 导出、上传占着）。查不了剩余空间时不查。
 func checkTmpSpace(dir string, j *bundle.Job, attempt int) error {
 	free, ok := freeSpace(dir)
 	if !ok {
@@ -349,7 +349,7 @@ func (s *Service) recordOutput(ctx context.Context, job *jobs.Job, taskID, profi
 		Scan(&status, &oldProfile, &oldKey); err != nil {
 		return retryDB(ctx, "读导出物的位置", err)
 	}
-	if status != StatusRunning {
+	if status != statusRunning {
 		return jobs.ErrCanceled
 	}
 	if oldKey != nil && oldProfile != nil && (*oldKey != key || *oldProfile != profileID) {
@@ -364,25 +364,21 @@ func (s *Service) recordOutput(ctx context.Context, job *jobs.Job, taskID, profi
 		}
 	}
 	err := db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
-		owned, err := jobs.LockOwned(ctx, tx, job)
-		if err != nil {
+		if err := jobs.LockOwned(ctx, tx, job); err != nil {
 			return err
-		}
-		if !owned {
-			return jobs.ErrLost
 		}
 		var cur *string
 		if err := tx.QueryRow(ctx, `SELECT status, output_key FROM export_tasks WHERE id = $1 FOR NO KEY UPDATE`, taskID).
 			Scan(&status, &cur); err != nil {
 			return err
 		}
-		if status != StatusRunning {
+		if status != statusRunning {
 			return jobs.ErrCanceled
 		}
 		if str(cur) != str(oldKey) {
 			return errors.New("任务上记着的导出物变了")
 		}
-		_, err = tx.Exec(ctx, `UPDATE export_tasks SET storage_profile_id = $2, output_key = $3, output_size = NULL
+		_, err := tx.Exec(ctx, `UPDATE export_tasks SET storage_profile_id = $2, output_key = $3, output_size = NULL
 WHERE id = $1 AND status = 'running'`, taskID, profileID, key)
 		return err
 	})
@@ -411,12 +407,8 @@ func (s *Service) complete(ctx context.Context, job *jobs.Job, t *taskRow, pl *p
 		if err := file.WriteLogs(ctx, tx, logs...); err != nil {
 			return err
 		}
-		owned, err := jobs.LockOwned(ctx, tx, job)
-		if err != nil {
+		if err := jobs.LockOwned(ctx, tx, job); err != nil {
 			return err
-		}
-		if !owned {
-			return jobs.ErrLost
 		}
 		var status string
 		var settings []byte
@@ -424,7 +416,7 @@ func (s *Service) complete(ctx context.Context, job *jobs.Job, t *taskRow, pl *p
 WHERE t.id = $1 FOR NO KEY UPDATE OF t`, t.ID).Scan(&status, &settings); err != nil {
 			return err
 		}
-		if status != StatusRunning {
+		if status != statusRunning {
 			return jobs.ErrCanceled
 		}
 		days := project.ParseSettings(settings).RetentionDays

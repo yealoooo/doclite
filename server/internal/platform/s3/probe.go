@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+
+	"doclite/server/internal/platform/names"
 )
 
 // 测试连接（requirements 5.4）。不写入任何对象，只读：
@@ -42,9 +44,9 @@ const (
 
 // public_endpoint 检查的结论。
 const (
-	PublicOK          = "ok"
-	PublicUnreachable = "unreachable"
-	PublicRejected    = "rejected"
+	publicOK          = "ok"
+	publicUnreachable = "unreachable"
+	publicRejected    = "rejected"
 )
 
 // probeDir 是测试连接列的目录（接在 path_prefix 后面），正常情况下不存在。
@@ -116,7 +118,7 @@ func TestConnection(ctx context.Context, cfg Config, pathPrefix string) TestRepo
 		}
 	}
 	if report.Detail != nil {
-		d := scrub(truncateRunes(*report.Detail, maxDetailChars), cfg.SecretKey)
+		d := scrub(names.Truncate(*report.Detail, maxDetailChars), cfg.SecretKey)
 		report.Detail = &d
 	}
 	return report
@@ -317,17 +319,17 @@ func checkPublicEndpoint(ctx context.Context, cfg Config, public, pathPrefix str
 	key := pathPrefix + probeDir + randomName() + ".txt"
 	p, err := presign(public, cfg, key, time.Now().UTC(), 5*time.Minute, PresignOptions{})
 	if err != nil {
-		out.Result, out.Message = PublicRejected, "public_endpoint "+public+" 不能用来签名："+err.Error()
+		out.Result, out.Message = publicRejected, "public_endpoint "+public+" 不能用来签名："+err.Error()
 		return out
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL, nil)
 	if err != nil {
-		out.Result, out.Message = PublicRejected, "public_endpoint "+public+" 不能用来签名："+err.Error()
+		out.Result, out.Message = publicRejected, "public_endpoint "+public+" 不能用来签名："+err.Error()
 		return out
 	}
 	res, err := doProbe(req)
 	if err != nil {
-		out.Result = PublicUnreachable
+		out.Result = publicUnreachable
 		out.Message = fmt.Sprintf("server 访问不到 public_endpoint %s（%s）。工作站和 server 不在同一个网络时这可能是正常的，"+
 			"请在工作站上确认能打开这个地址", public, rootCause(err))
 		return out
@@ -336,17 +338,17 @@ func checkPublicEndpoint(ctx context.Context, cfg Config, public, pathPrefix str
 	out.HTTPStatus = &status
 	switch {
 	case status == http.StatusNotFound && res.code == "NoSuchKey":
-		out.Result = PublicOK
+		out.Result = publicOK
 		out.Message = fmt.Sprintf("public_endpoint %s 可用：server 按它签名的 URL 通过了存储的校验（收到预期的 404 NoSuchKey）", public)
 	case res.code == "NoSuchBucket":
-		out.Result = PublicRejected
+		out.Result = publicRejected
 		out.Message = fmt.Sprintf("public_endpoint %s 上没有桶 %s：它可能不是同一个 S3 存储", public, cfg.Bucket)
 	case status == http.StatusForbidden && res.code == "SignatureDoesNotMatch":
-		out.Result = PublicRejected
+		out.Result = publicRejected
 		out.Message = fmt.Sprintf("public_endpoint %s 不认按它签名的 URL（签名校验失败）：前面可能有改写 Host 的代理，"+
 			"或者它不是同一个 S3 存储", public)
 	default:
-		out.Result = PublicRejected
+		out.Result = publicRejected
 		out.Message = fmt.Sprintf("public_endpoint %s 能连上，但返回的是 %s，不是预期的 404 NoSuchKey：它可能不是同一个 S3 存储",
 			public, summary(res))
 	}
@@ -357,14 +359,6 @@ func randomName() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-func truncateRunes(s string, n int) string {
-	r := []rune(s)
-	if len(r) > n {
-		return string(r[:n])
-	}
-	return s
 }
 
 // scrub 去掉摘要里可能出现的 secret_key（防御性的：摘要本来只有状态码和错误码）。

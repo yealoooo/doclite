@@ -2,8 +2,6 @@ package apitest
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -114,8 +112,7 @@ func TestExportMultipart(t *testing.T) {
 		data := unique(sampleBytes(t, name), "EXP2-"+strconv.Itoa(i))
 		name = strconv.Itoa(i) + "-" + name
 		f := Decode[ingestResponse](e.scan.Upload(e.box.ID, name, data, nil).Expect(http.StatusCreated))
-		sum := sha256.Sum256(data)
-		sha[f.FileID] = hex.EncodeToString(sum[:])
+		sha[f.FileID] = shaHex(data)
 		ids = append(ids, f.FileID)
 	}
 	e.assign(e.rv1ID, ids...)
@@ -150,8 +147,7 @@ func TestExportMultipart(t *testing.T) {
 	entries, _ := zipEntries(t, data)
 	for _, r := range e.files(t1.ID, 500) {
 		ext := map[string]string{"image/jpeg": "jpg", "image/tiff": "tif"}[r.MimeType]
-		sum := sha256.Sum256(entries[fmt.Sprintf("%s/%04d.%s", str(r.ArchiveNo), r.PageNo, ext)])
-		if hex.EncodeToString(sum[:]) != sha[r.FileID] {
+		if shaHex(entries[fmt.Sprintf("%s/%04d.%s", str(r.ArchiveNo), r.PageNo, ext)]) != sha[r.FileID] {
 			t.Errorf("第 %d 页的 sha256 不对", r.PageNo)
 		}
 	}
@@ -185,7 +181,7 @@ func TestExportMultipart(t *testing.T) {
 	if keys := pending(); len(keys) != 0 {
 		t.Errorf("取消后不应留下没完成的分片上传：%v", keys)
 	}
-	for _, k := range e.exportObjects() {
+	for _, k := range listAll(t, S3Client(t), e.prefix+"exports/") {
 		if strings.Contains(k, t2.ID.String()) {
 			t.Errorf("取消后不应留下导出物：%s", k)
 		}

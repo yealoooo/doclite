@@ -65,46 +65,31 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	scanOrFiles := g.AnyMenu(auth.MenuScan, auth.MenuFiles)
 	editors := g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview)
 	pid := auth.PathProject("pid")
+	fid := auth.ByPath("fid", h.svc.files.ProjectOfFile)
 
 	r.Handle("POST /api/projects/{pid}/review-assignments", g.InProject(assign, pid), h.assign)
-	r.Handle("POST /api/review-assignments/{id}/reassign", g.InProject(assign, h.assignmentProject), h.reassignOne)
+	r.Handle("POST /api/review-assignments/{id}/reassign", g.InProject(assign, auth.ByPath("id", h.svc.ProjectOfAssignment)), h.reassignOne)
 	r.Handle("POST /api/projects/{pid}/review-assignments:reassign", g.InProject(assign, pid), h.reassignMany)
 	r.Handle("GET /api/projects/{pid}/reviewers", g.InProject(assign, pid), h.reviewers)
 	r.Handle("GET /api/projects/{pid}/review-summary", g.InProject(assign, pid), h.summary)
 	r.Handle("GET /api/projects/{pid}/review-assignments", g.InProject(assign, pid), h.openAssignments)
 
 	r.Handle("GET /api/me/reviews", review, h.myReviews)
-	r.Handle("POST /api/files/{fid}/review", g.InProject(review, h.fileProject), h.review)
+	r.Handle("POST /api/files/{fid}/review", g.InProject(review, fid), h.review)
 	r.Handle("POST /api/projects/{pid}/reviews:approve", g.InProject(review, pid), h.approveMany)
 
-	r.Handle("POST /api/files/{fid}/reopen", g.InProject(either, h.fileProject), h.reopen)
-	r.Handle("GET /api/files/{fid}/reviews", g.InProject(either, h.fileProject), h.fileReviews)
+	r.Handle("POST /api/files/{fid}/reopen", g.InProject(either, fid), h.reopen)
+	r.Handle("GET /api/files/{fid}/reviews", g.InProject(either, fid), h.fileReviews)
 
 	// 重扫：最外层是 UploadBody（出错时先读完请求体、空闲超时），鉴权和项目授权的错误也会先读完再返回。
-	r.Handle("POST /api/files/{fid}/rescan", g.InProject(scanOrFiles, h.fileProject).WrappedBy(h.svc.files.UploadBody()), h.rescan)
+	r.Handle("POST /api/files/{fid}/rescan", g.InProject(scanOrFiles, fid).WrappedBy(h.svc.files.UploadBody()), h.rescan)
 	r.Handle("GET /api/projects/{pid}/rescans", g.InProject(scanOrFiles, pid), h.rescans)
 
 	// 修图：同重扫，最外层是 UploadBody。
-	r.Handle("POST /api/files/{fid}/edit", g.InProject(editors, h.fileProject).WrappedBy(h.svc.files.UploadBody()), h.edit)
-	r.Handle("POST /api/files/{fid}/restore", g.InProject(editors, h.fileProject), h.restore)
+	r.Handle("POST /api/files/{fid}/edit", g.InProject(editors, fid).WrappedBy(h.svc.files.UploadBody()), h.edit)
+	r.Handle("POST /api/files/{fid}/restore", g.InProject(editors, fid), h.restore)
 
 	r.Handle("GET /api/projects/{pid}/review-settings", g.InProject(g.Login(), pid), h.settings)
-}
-
-func (h *Handler) fileProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "fid")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.files.ProjectOfFile(r.Context(), id)
-}
-
-func (h *Handler) assignmentProject(r *http.Request) (uuid.UUID, error) {
-	id, err := httpx.PathUUID(r, "id")
-	if err != nil {
-		return uuid.Nil, err
-	}
-	return h.svc.ProjectOfAssignment(r.Context(), id)
 }
 
 func (h *Handler) assign(w http.ResponseWriter, r *http.Request) error {
@@ -184,7 +169,7 @@ func listParams(r *http.Request) (ListParams, error) {
 	if p.FolderID, err = httpx.QueryUUID(r, "folder_id"); err != nil {
 		return p, err
 	}
-	if p.Limit, err = httpx.QueryLimit(r, DefaultLimit, MaxLimit); err != nil {
+	if p.Limit, err = httpx.QueryLimit(r, defaultLimit, maxLimit); err != nil {
 		return p, err
 	}
 	p.After, err = parseCursor(query(r, "cursor"))

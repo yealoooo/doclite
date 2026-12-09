@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"doclite/server/internal/auth"
+	"doclite/server/internal/file"
 	"doclite/server/internal/platform/db"
 )
 
@@ -86,7 +87,7 @@ SELECT 1, p.folder_id, p.path_code, 0, 0, 0, 0, 0,
   r.assigned_at, r.status, r.result, r.reviewed_at,
   NOT EXISTS (SELECT 1 FROM file_reviews x WHERE x.file_id = p.file_id AND x.id > p.id)
 FROM page p JOIN folder_files ff ON ff.file_id = p.file_id JOIN file_reviews r ON r.id = p.id
-ORDER BY 1, 3, 13, 10`, unnamed, userID, in.ProjectID, lo, hi, in.State, in.LowDPI, LowDPI, cPath, cSort, cFile, in.Limit+1)
+ORDER BY 1, 3, 13, 10`, unnamed, userID, in.ProjectID, lo, hi, in.State, in.LowDPI, file.LowDPI, cPath, cSort, cFile, in.Limit+1)
 	if err != nil {
 		return nil, err
 	}

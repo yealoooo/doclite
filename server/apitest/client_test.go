@@ -95,13 +95,23 @@ func (c *Client) Do(method, path string, body any) *Response {
 			rd = bytes.NewReader(data)
 		}
 	}
+	contentType := ""
+	if body != nil {
+		contentType = "application/json"
+	}
+	return c.send(method, path, contentType, rd)
+}
+
+// send 发请求：contentType 为空时不带 Content-Type；另带上 c.Header。
+func (c *Client) send(method, path, contentType string, rd io.Reader) *Response {
+	c.t.Helper()
 	req, err := http.NewRequest(method, c.base+path, rd)
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	req.Header.Set("Accept", "application/json")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
 	}
 	for k, vs := range c.Header {
 		for _, v := range vs {

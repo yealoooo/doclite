@@ -10,7 +10,7 @@
 // base64 里是 JSON `{"payload": {…}, "signature": "<base64>", "version": 1}`（serde_json 的 pretty 格式；解析时不在乎
 // 格式）。payload 有 7 个字段：license_id、company、edition、max_users、issued_at、expires_at、hardware_id。
 //
-// **签名签的不是文件里的字节**，而是工具把 payload 重新序列化成的"规范 JSON"（[Canonical]）：字段按名字的字节序排、
+// **签名签的不是文件里的字节**，而是工具把 payload 重新序列化成的"规范 JSON"（[canonical]）：字段按名字的字节序排、
 // 没有空白，字符串按 serde_json 的规则转义，时间按 chrono 的规则写（UTC、`Z` 结尾、小数秒取 0/3/6/9 位里最短的）。
 // 工具验签时也是先解析再重新序列化，所以这里照做：解析 → 重新序列化 → 验签。
 package license
@@ -41,20 +41,20 @@ type Payload struct {
 	HardwareID string
 }
 
-// File 是解析出来的 .lic 文件。
-type File struct {
+// licFile 是解析出来的 .lic 文件。
+type licFile struct {
 	Payload   Payload
 	Signature []byte
 	Version   uint32
 }
 
-// FormatError 是 .lic 的格式不对（不是 base64、不是 JSON、缺字段、时间写法不对……）。
-type FormatError struct{ Reason string }
+// formatError 是 .lic 的格式不对（不是 base64、不是 JSON、缺字段、时间写法不对……）。
+type formatError struct{ Reason string }
 
-func (e *FormatError) Error() string { return "许可证文件格式不对：" + e.Reason }
+func (e *formatError) Error() string { return "许可证文件格式不对：" + e.Reason }
 
-// ErrBadSignature 是签名验不过（文件被改过，或者不是这把公钥对应的私钥签的）。
-var ErrBadSignature = errors.New("许可证签名校验没有通过")
+// errBadSignature 是签名验不过（文件被改过，或者不是这把公钥对应的私钥签的）。
+var errBadSignature = errors.New("许可证签名校验没有通过")
 
 const (
 	licHeader = "-----BEGIN DOCLITE LICENSE-----"
@@ -78,9 +78,9 @@ type rawPayload struct {
 	HardwareID *string `json:"hardware_id"`
 }
 
-// Decode 解析 .lic 文本（工具的 decode_license_file）：去掉空行和 `-----` 开头的行、拼起来 base64 解码、解析 JSON。
+// decode 解析 .lic 文本（工具的 decode_license_file）：去掉空行和 `-----` 开头的行、拼起来 base64 解码、解析 JSON。
 // 不验签。
-func Decode(text string) (*File, error) {
+func decode(text string) (*licFile, error) {
 	var b64 strings.Builder
 	for _, line := range strings.Split(text, "\n") {
 		line = strings.TrimSpace(line)
@@ -90,37 +90,37 @@ func Decode(text string) (*File, error) {
 		b64.WriteString(line)
 	}
 	if b64.Len() == 0 {
-		return nil, &FormatError{"内容是空的"}
+		return nil, &formatError{"内容是空的"}
 	}
 	data, err := base64.StdEncoding.DecodeString(b64.String())
 	if err != nil {
-		return nil, &FormatError{"不是 base64"}
+		return nil, &formatError{"不是 base64"}
 	}
 	var raw rawFile
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, &FormatError{"不是许可证的 JSON"}
+		return nil, &formatError{"不是许可证的 JSON"}
 	}
 	if raw.Payload == nil || raw.Signature == nil || raw.Version == nil {
-		return nil, &FormatError{"缺少 payload、signature 或 version"}
+		return nil, &formatError{"缺少 payload、signature 或 version"}
 	}
 	rp := raw.Payload
 	if rp.LicenseID == nil || rp.Company == nil || rp.Edition == nil || rp.MaxUsers == nil ||
 		rp.IssuedAt == nil || rp.ExpiresAt == nil || rp.HardwareID == nil {
-		return nil, &FormatError{"payload 缺字段"}
+		return nil, &formatError{"payload 缺字段"}
 	}
 	issued, err := parseTime(*rp.IssuedAt)
 	if err != nil {
-		return nil, &FormatError{"签发时间写法不对"}
+		return nil, &formatError{"签发时间写法不对"}
 	}
 	expires, err := parseTime(*rp.ExpiresAt)
 	if err != nil {
-		return nil, &FormatError{"到期时间写法不对"}
+		return nil, &formatError{"到期时间写法不对"}
 	}
 	sig, err := base64.StdEncoding.DecodeString(*raw.Signature)
 	if err != nil || len(sig) != ed25519.SignatureSize {
-		return nil, &FormatError{"签名不是 64 字节的 base64"}
+		return nil, &formatError{"签名不是 64 字节的 base64"}
 	}
-	return &File{
+	return &licFile{
 		Payload: Payload{
 			LicenseID: *rp.LicenseID, Company: *rp.Company, Edition: *rp.Edition, MaxUsers: *rp.MaxUsers,
 			IssuedAt: issued, ExpiresAt: expires, HardwareID: *rp.HardwareID,
@@ -130,10 +130,10 @@ func Decode(text string) (*File, error) {
 	}, nil
 }
 
-// Verify 用公钥验签（签的是 [Canonical]）。
-func Verify(pub ed25519.PublicKey, f *File) error {
-	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, Canonical(f.Payload), f.Signature) {
-		return ErrBadSignature
+// verify 用公钥验签（签的是 [canonical]）。
+func verify(pub ed25519.PublicKey, f *licFile) error {
+	if len(pub) != ed25519.PublicKeySize || !ed25519.Verify(pub, canonical(f.Payload), f.Signature) {
+		return errBadSignature
 	}
 	return nil
 }
@@ -152,19 +152,19 @@ func parseTime(s string) (time.Time, error) {
 	return t, nil
 }
 
-// Canonical 是签名的对象：payload 的规范 JSON（工具的 canonical_json：serde_json 把字段按名字排序后紧凑输出）。
-func Canonical(p Payload) []byte {
+// canonical 是签名的对象：payload 的规范 JSON（工具的 canonical_json：serde_json 把字段按名字排序后紧凑输出）。
+func canonical(p Payload) []byte {
 	var b bytes.Buffer
 	b.WriteString(`{"company":`)
 	writeJSONString(&b, p.Company)
 	b.WriteString(`,"edition":`)
 	writeJSONString(&b, p.Edition)
 	b.WriteString(`,"expires_at":`)
-	writeJSONString(&b, FormatTime(p.ExpiresAt))
+	writeJSONString(&b, formatTime(p.ExpiresAt))
 	b.WriteString(`,"hardware_id":`)
 	writeJSONString(&b, p.HardwareID)
 	b.WriteString(`,"issued_at":`)
-	writeJSONString(&b, FormatTime(p.IssuedAt))
+	writeJSONString(&b, formatTime(p.IssuedAt))
 	b.WriteString(`,"license_id":`)
 	writeJSONString(&b, p.LicenseID)
 	b.WriteString(`,"max_users":`)
@@ -173,9 +173,9 @@ func Canonical(p Payload) []byte {
 	return b.Bytes()
 }
 
-// FormatTime 按 chrono 序列化 DateTime<Utc> 的规则写时间（RFC 3339、SecondsFormat::AutoSi、`Z`）：
+// formatTime 按 chrono 序列化 DateTime<Utc> 的规则写时间（RFC 3339、SecondsFormat::AutoSi、`Z`）：
 // 没有小数秒时不写；纳秒是整毫秒写 3 位，整微秒写 6 位，否则 9 位。
-func FormatTime(t time.Time) string {
+func formatTime(t time.Time) string {
 	t = t.UTC()
 	s := t.Format("2006-01-02T15:04:05")
 	switch ns := t.Nanosecond(); {
@@ -226,9 +226,10 @@ func writeJSONString(b *bytes.Buffer, s string) {
 	b.WriteByte('"')
 }
 
-// Encode 把 payload 和签名写成 .lic 文本（工具的 encode_license_file：pretty JSON → base64 → 每行 76 个字符）。
+// Sign 签一个 payload，返回 .lic 文本（编码同工具的 encode_license_file：pretty JSON → base64 → 每行 76 个字符）。
 // 服务端不签发，只给测试造许可证用。
-func Encode(p Payload, sig []byte) string {
+func Sign(priv ed25519.PrivateKey, p Payload) string {
+	sig := ed25519.Sign(priv, canonical(p))
 	type payloadJSON struct {
 		LicenseID  string `json:"license_id"`
 		Company    string `json:"company"`
@@ -245,7 +246,7 @@ func Encode(p Payload, sig []byte) string {
 	}{
 		Payload: payloadJSON{
 			LicenseID: p.LicenseID, Company: p.Company, Edition: p.Edition, MaxUsers: p.MaxUsers,
-			IssuedAt: FormatTime(p.IssuedAt), ExpiresAt: FormatTime(p.ExpiresAt), HardwareID: p.HardwareID,
+			IssuedAt: formatTime(p.IssuedAt), ExpiresAt: formatTime(p.ExpiresAt), HardwareID: p.HardwareID,
 		},
 		Signature: base64.StdEncoding.EncodeToString(sig),
 		Version:   1,
@@ -262,9 +263,4 @@ func Encode(p Payload, sig []byte) string {
 	}
 	out.WriteString(licFooter + "\n")
 	return out.String()
-}
-
-// Sign 签一个 payload，返回 .lic 文本。服务端不签发，只给测试用。
-func Sign(priv ed25519.PrivateKey, p Payload) string {
-	return Encode(p, ed25519.Sign(priv, Canonical(p)))
 }

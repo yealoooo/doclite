@@ -28,28 +28,28 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// DefaultMaxConns 是连接串里没写 pool_max_conns 时连接池的连接数上限（pgx 自己的默认是 CPU 核数、至少 4 个，
+// defaultMaxConns 是连接串里没写 pool_max_conns 时连接池的连接数上限（pgx 自己的默认是 CPU 核数、至少 4 个，
 // 少核的服务器上几个导出、SSE 之外的请求就要排队）。连接用到时才建。
-const DefaultMaxConns = 20
+const defaultMaxConns = 20
 
-// LockTimeout 是每个连接的 lock_timeout（连接串里没写时）：等锁（行锁、咨询锁，比如删大文件夹拿着的文件树排他锁）
+// lockTimeout 是每个连接的 lock_timeout（连接串里没写时）：等锁（行锁、咨询锁，比如删大文件夹拿着的文件树排他锁）
 // 超过这么久就报错（SQLSTATE 55P03，接口返回 503 busy），不无限地等下去。不设 statement_timeout：导出要读很久。
-const LockTimeout = "30s"
+const lockTimeout = "30s"
 
 // Open 建连接池并确认能连上。连接串含密码，不要打到日志里。
 //
 // 每个连接的 timestamptz 都按 UTC 读出，接口返回的时间统一是 `…Z` 的形式。连接串里没写 pool_max_conns、lock_timeout
-// 时用 [DefaultMaxConns]、[LockTimeout]。
+// 时用 [defaultMaxConns]、[lockTimeout]。
 func Open(ctx context.Context, databaseURL string) (*pgxpool.Pool, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
 		return nil, fmt.Errorf("DATABASE_URL 格式不对：%w", err)
 	}
 	if !strings.Contains(databaseURL, "pool_max_conns") {
-		cfg.MaxConns = DefaultMaxConns
+		cfg.MaxConns = defaultMaxConns
 	}
 	if _, ok := cfg.ConnConfig.RuntimeParams["lock_timeout"]; !ok {
-		cfg.ConnConfig.RuntimeParams["lock_timeout"] = LockTimeout // 连接时带上，不多一次往返
+		cfg.ConnConfig.RuntimeParams["lock_timeout"] = lockTimeout // 连接时带上，不多一次往返
 	}
 	cfg.AfterConnect = func(_ context.Context, conn *pgx.Conn) error {
 		conn.TypeMap().RegisterType(&pgtype.Type{

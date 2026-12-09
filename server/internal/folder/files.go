@@ -22,7 +22,7 @@ import (
 // 文件的整理（id 是 folder_files 的 id）：改名、移动、复制、删除、批量移动、批量删除（requirements 5.5）。
 // 加锁：文件树共享锁 → files 行（id 升序）→ 锁住之后重读 folder_files → folders 行（id 升序）→（复制时）源存储配置行。
 // 锁住 folders 行之后做封存检查（catalog.SealedCheck：改名查所在的文件夹，移动查源和目标，复制查目标，删除查所在的
-// 文件夹），再查已归类。
+// 文件夹；为什么要先锁文件夹行见 catalog/seal.go 的"加锁"），再查已归类。
 // 只改 folder_files（硬性规则 3）；文件的操作写 file_logs（detail 存当时的名字和文件夹路径）；提交后发 files.changed。
 
 // FileUpdated 是 `PATCH /api/folder-files/{id}` 的响应。
@@ -155,7 +155,7 @@ func lockUpdateFolders(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, e *f
 	dest = src
 	if destID != nil {
 		dest = locked[*destID]
-		if dest == nil || dest.Deleted || dest.ProjectID != projectID {
+		if !dest.liveIn(projectID) {
 			return nil, nil, nil, errTargetNotFound
 		}
 		if err := catalog.SealedCheck(ctx, tx, "移入移出文件", src.ID, dest.ID); err != nil {
@@ -297,18 +297,7 @@ func lockCopyTarget(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, e *fold
 	if folderID != nil {
 		targetID = *folderID
 	}
-	locked, err := lockFolders(ctx, tx, targetID)
-	if err != nil {
-		return nil, err
-	}
-	dest := locked[targetID]
-	if dest == nil || dest.Deleted || dest.ProjectID != projectID {
-		return nil, errTargetNotFound
-	}
-	if err := catalog.SealedCheck(ctx, tx, "复制文件进去", dest.ID); err != nil {
-		return nil, err
-	}
-	return dest, nil
+	return lockOpenFolder(ctx, tx, projectID, targetID, errTargetNotFound, "复制文件进去")
 }
 
 // lockCopySource 锁住源快照所在的存储配置行（停用了 409）和内容锁，返回锁内重读的源快照。
@@ -357,7 +346,7 @@ func (s *Service) deleteFolderFiles(ctx context.Context, userID, projectID uuid.
 			if !bulk {
 				return errFileNotFound
 			}
-			return httpx.NotFoundIDs("有 "+strconv.Itoa(len(missing))+" 个文件不存在或已删除（可能刚被别人删除），请刷新后重试", missing)
+			return filesMissing(missing)
 		}
 		entries := ordered(ids, es)
 		fileIDs := make([]uuid.UUID, len(entries))
@@ -383,7 +372,7 @@ func (s *Service) deleteFolderFiles(ctx context.Context, userID, projectID uuid.
 		if err != nil {
 			return err
 		}
-		if _, err := softDeleteFolderFiles(ctx, tx, ids, userID); err != nil {
+		if err := softDeleteFolderFiles(ctx, tx, ids, userID); err != nil {
 			return err
 		}
 		if err := s.cancelAssignments(ctx, tx, fileIDs); err != nil {
@@ -458,7 +447,7 @@ func (s *Service) ResolveBulk(ctx context.Context, userID uuid.UUID, ids []uuid.
 		}
 	}
 	if missing := missingOf(ids, es); len(missing) > 0 {
-		return nil, httpx.NotFoundIDs("有 "+strconv.Itoa(len(missing))+" 个文件不存在或已删除（可能刚被别人删除），请刷新后重试", missing)
+		return nil, filesMissing(missing)
 	}
 	return &BulkScope{ProjectID: pid, IDs: ids}, nil
 }
@@ -499,7 +488,7 @@ func (s *Service) MoveFiles(ctx context.Context, userID uuid.UUID, scope *BulkSc
 			return err
 		}
 		if missing := missingOf(scope.IDs, es); len(missing) > 0 {
-			return httpx.NotFoundIDs("有 "+strconv.Itoa(len(missing))+" 个文件不存在或已删除（可能刚被别人删除），请刷新后重试", missing)
+			return filesMissing(missing)
 		}
 		entries := ordered(scope.IDs, es)
 		slices.SortStableFunc(entries, compareForMove)
@@ -558,7 +547,7 @@ func lockMoveFolders(ctx context.Context, tx pgx.Tx, projectID uuid.UUID, entrie
 		return nil, moveContext{}, err
 	}
 	dest := locked[folderID]
-	if dest == nil || dest.Deleted || dest.ProjectID != projectID {
+	if !dest.liveIn(projectID) {
 		return nil, moveContext{}, errTargetNotFound
 	}
 	var touched []uuid.UUID
@@ -609,6 +598,11 @@ func planMoves(mc moveContext, entries []*folderFileRow, locked map[uuid.UUID]*f
 		sortNo++
 	}
 	return p
+}
+
+// filesMissing 是批量里有文件不在时的 404（details.ids 是 missing）。
+func filesMissing(missing []uuid.UUID) error {
+	return httpx.NotFoundIDs("有 "+strconv.Itoa(len(missing))+" 个文件不存在或已删除（可能刚被别人删除），请刷新后重试", missing)
 }
 
 func missingOf(ids []uuid.UUID, es map[uuid.UUID]*folderFileRow) []uuid.UUID {

@@ -245,6 +245,8 @@ type Env struct {
 	mu       sync.Mutex
 	admin    *Client
 	personas map[string]*persona
+	// s3Prefix 是 UseS3 登记的默认存储的 path_prefix（没调 UseS3 时为空）。
+	s3Prefix string
 	// clients 是这个 Env 建的全部客户端：分步（Step）时它们报错用的 t 一起换成当前这一步的。
 	clientsMu sync.Mutex
 	clients   []*Client

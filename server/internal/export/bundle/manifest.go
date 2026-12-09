@@ -42,7 +42,7 @@ func (g *generator) writeManifest() error {
 				strconv.Itoa(p.VersionNo),
 				hex.EncodeToString(p.SHA256[:]),
 				defuseFormula(p.UploadName),
-				reviewLabels[p.ReviewStatus],
+				ReviewLabels[p.ReviewStatus],
 			}); err != nil {
 				return err
 			}
@@ -88,7 +88,7 @@ func (g *generator) writeCatalog() error {
 	if err != nil {
 		return err
 	}
-	_, err = io.CopyBuffer(fw, &tempReader{f}, g.buf)
+	_, err = io.CopyBuffer(fw, tempFile{f}, g.buf)
 	return err
 }
 
@@ -134,7 +134,7 @@ func (g *generator) buildCatalog() (string, error) {
 		item := &g.job.Items[i]
 		row = append(row[:0], strconv.Itoa(i+1), item.ArchiveNo, item.Title)
 		row = append(row, item.FieldValues...)
-		row = append(row, strconv.Itoa(len(item.Pages)), itemStatusLabels[item.Status], strings.Join(item.CategoryNames, " / "))
+		row = append(row, strconv.Itoa(len(item.Pages)), ItemStatusLabels[item.Status], strings.Join(item.CategoryNames, " / "))
 		cell, err := excelize.CoordinatesToCellName(1, i+2)
 		if err != nil {
 			return fail(err)
@@ -169,15 +169,4 @@ func cells(values []string, style int) []any {
 		out[i] = excelize.Cell{StyleID: style, Value: v}
 	}
 	return out
-}
-
-// tempReader 把临时文件的读取错误包成 KindTemp。
-type tempReader struct{ f *os.File }
-
-func (t *tempReader) Read(p []byte) (int, error) {
-	n, err := t.f.Read(p)
-	if err != nil && err != io.EOF {
-		return n, tempErr("读临时文件失败", err)
-	}
-	return n, err
 }
