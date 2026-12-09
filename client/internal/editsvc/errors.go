@@ -26,7 +26,7 @@ var errCanceled = bridge.Invalid("canceled", "已取消或超时")
 func editError(err error) error {
 	var be *bridge.Error
 	var ie *imageedit.Error
-	var oe *imagecache.OriginalError
+	var oe *imagecache.Error
 	switch {
 	case errors.As(err, &be):
 		return be
@@ -100,7 +100,7 @@ func versionsError(err error) error {
 
 // diffSourceError：取图的错误。取不到（存储连不上、地址过期、内容对不上）是 source_unavailable，太大是 too_large，其余同修图。
 func diffSourceError(err error) error {
-	var oe *imagecache.OriginalError
+	var oe *imagecache.Error
 	if errors.As(err, &oe) && (oe.Status == http.StatusBadGateway || oe.Status == http.StatusServiceUnavailable) {
 		return bridge.Invalid("source_unavailable", "这一版的图取不到："+oe.Message)
 	}

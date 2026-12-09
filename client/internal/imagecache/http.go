@@ -33,37 +33,37 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Content-Type-Options", "nosniff")
 	if r.Method != http.MethodGet {
-		writeError(w, &httpError{status: http.StatusMethodNotAllowed, code: "method_not_allowed", message: "只支持 GET"})
+		writeError(w, &Error{Status: http.StatusMethodNotAllowed, Code: "method_not_allowed", Message: "只支持 GET"})
 		return
 	}
-	req, ok := ParsePath(r.URL.Path)
+	req, ok := parsePath(r.URL.Path)
 	if !ok {
-		writeError(w, &httpError{status: http.StatusNotFound, code: "bad_path", message: "取图地址不对"})
+		writeError(w, &Error{Status: http.StatusNotFound, Code: "bad_path", Message: "取图地址不对"})
 		return
 	}
-	if req.Op == OpTest {
+	if req.Op == opTest {
 		writeBytes(w, "image/png", probePNG())
 		return
 	}
 	src, ok := s.lookup(req.FileID, req.SnapshotID)
 	if !ok {
 		s.c.rejected.Add(1)
-		writeError(w, &httpError{status: http.StatusNotFound, code: "not_found",
-			message: "这张图不在客户端的来源记录里（图片信息要先经 batch 或 snapshots 接口取得）"})
+		writeError(w, &Error{Status: http.StatusNotFound, Code: "not_found",
+			Message: "这张图不在客户端的来源记录里（图片信息要先经 batch 或 snapshots 接口取得）"})
 		return
 	}
 	if src.URL(req.Op) == "" {
-		writeError(w, &httpError{status: http.StatusNotFound, code: "no_url", message: "这张图没有下载地址"})
+		writeError(w, &Error{Status: http.StatusNotFound, Code: "no_url", Message: "这张图没有下载地址"})
 		return
 	}
 	switch req.Op {
-	case OpCover:
+	case opCover:
 		s.serveCover(w, r, src)
-	case OpOriginal:
+	case opOriginal:
 		s.serveOriginal(w, r, src)
-	case OpDZI:
+	case opDZI:
 		s.serveDZI(w, r, src)
-	case OpTile:
+	case opTile:
 		s.serveTile(w, r, src, req)
 	}
 }
@@ -76,8 +76,8 @@ func (s *Service) count(hit bool) {
 	}
 }
 
-func (s *Service) fail(w http.ResponseWriter, e *httpError) {
-	if e.status >= 500 {
+func (s *Service) fail(w http.ResponseWriter, e *Error) {
+	if e.Status >= 500 {
 		s.c.errors.Add(1)
 	}
 	writeError(w, e)
@@ -156,19 +156,19 @@ type Descriptor struct {
 	TileCount  int        `json:"tile_count"`
 	TilesBytes int64      `json:"tiles_bytes"`
 	Streamed   bool       `json:"streamed"`
-	ElapsedMs  int64      `json:"elapsed_ms"`
+	ElapsedMS  int64      `json:"elapsed_ms"`
 	Hit        bool       `json:"hit"`
 }
 
-// TileURLPrefix 是一张图的块地址前缀（以 / 结尾），块是 `<前缀><级>/<x>_<y>.<jpg|png>`。
-func TileURLPrefix(fileID, snapshotID string) string {
-	return Prefix + OpTile + "/" + fileID + "/" + snapshotID + "/"
+// tileURLPrefix 是一张图的块地址前缀（以 / 结尾），块是 `<前缀><级>/<x>_<y>.<jpg|png>`。
+func tileURLPrefix(fileID, snapshotID string) string {
+	return Prefix + opTile + "/" + fileID + "/" + snapshotID + "/"
 }
 
 func descriptor(src Source, m *tiles.Result, hit bool) Descriptor {
 	var d Descriptor
 	d.Image.Xmlns = "http://schemas.microsoft.com/deepzoom/2008"
-	d.Image.URL = TileURLPrefix(src.FileID, src.SnapshotID)
+	d.Image.URL = tileURLPrefix(src.FileID, src.SnapshotID)
 	d.Image.Format = m.Format
 	d.Image.Overlap = strconv.Itoa(tiles.Overlap)
 	d.Image.TileSize = strconv.Itoa(tiles.TileSize)
@@ -178,7 +178,7 @@ func descriptor(src Source, m *tiles.Result, hit bool) Descriptor {
 	d.TileSize, d.Overlap = tiles.TileSize, tiles.Overlap
 	d.Levels, d.MaxLevel = m.MaxLevel+1, m.MaxLevel
 	d.Format, d.Mode = m.Format, m.Mode
-	d.TileCount, d.TilesBytes, d.ElapsedMs = m.TileCount, m.Bytes, m.ElapsedMs
+	d.TileCount, d.TilesBytes, d.ElapsedMS = m.TileCount, m.Bytes, m.ElapsedMS
 	d.Hit = hit
 	return d
 }
@@ -197,7 +197,7 @@ func (s *Service) serveDZI(w http.ResponseWriter, r *http.Request, src Source) {
 	writeBytes(w, "application/json", data)
 }
 
-func (s *Service) serveTile(w http.ResponseWriter, r *http.Request, src Source, req Request) {
+func (s *Service) serveTile(w http.ResponseWriter, r *http.Request, src Source, req request) {
 	for attempt := 0; attempt < 2; attempt++ {
 		meta, dir, _, herr := s.tiler.ensure(r.Context(), src)
 		if herr != nil {
@@ -210,7 +210,7 @@ func (s *Service) serveTile(w http.ResponseWriter, r *http.Request, src Source, 
 		lw, lh := tiles.LevelSize(meta.Width, meta.Height, meta.MaxLevel, min(req.Level, meta.MaxLevel))
 		cols, rows := tiles.Grid(lw, lh)
 		if req.Level > meta.MaxLevel || req.X >= cols || req.Y >= rows || req.Ext != meta.Format {
-			writeError(w, &httpError{status: http.StatusNotFound, code: "out_of_range", message: "没有这一块"})
+			writeError(w, &Error{Status: http.StatusNotFound, Code: "out_of_range", Message: "没有这一块"})
 			return
 		}
 		ct := "image/jpeg"
@@ -222,7 +222,7 @@ func (s *Service) serveTile(w http.ResponseWriter, r *http.Request, src Source, 
 		}
 		// 块文件不见了（被淘汰、清空，或被别的程序删了）：删掉这一套，重切一次。
 		s.log.Warn("块文件不见了，重切", "snapshot_id", src.SnapshotID, "level", req.Level, "x", req.X, "y", req.Y)
-		s.store.remove(entryKey(src.SnapshotID, KindTiles))
+		s.store.remove(entryKey(src.SnapshotID, kindTiles))
 	}
 	s.fail(w, ioError(errors.New("块文件不见了")))
 }
@@ -241,12 +241,12 @@ func writeBytes(w http.ResponseWriter, contentType string, data []byte) {
 	_, _ = w.Write(data)
 }
 
-func writeError(w http.ResponseWriter, e *httpError) {
-	data, _ := json.Marshal(map[string]string{"code": e.code, "message": e.message})
+func writeError(w http.ResponseWriter, e *Error) {
+	data, _ := json.Marshal(map[string]string{"code": e.Code, "message": e.Message})
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Doclite-Error", e.code)
+	w.Header().Set("X-Doclite-Error", e.Code)
 	w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-	w.WriteHeader(e.status)
+	w.WriteHeader(e.Status)
 	_, _ = w.Write(data)
 }
 

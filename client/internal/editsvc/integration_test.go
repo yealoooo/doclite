@@ -133,7 +133,7 @@ func TestIntegrationImageOps(t *testing.T) {
 		}
 		deadline := time.Now().Add(3 * time.Minute)
 		for {
-			cur, err := s.batch.Status(req.ProjectID, true)
+			cur, err := s.batch.Status(req.ProjectID, true, false)
 			if err != nil || cur == nil || cur.BatchID != st.BatchID {
 				t.Fatalf("查这一批的状态：%+v %v", cur, err)
 			}
@@ -331,7 +331,7 @@ func TestIntegrationImageOps(t *testing.T) {
 		}
 		deadline := time.Now().Add(time.Minute)
 		for {
-			st, _ = s.batch.Status(bridge.ParseID(proj.ID), true)
+			st, _ = s.batch.Status(bridge.ParseID(proj.ID), true, false)
 			if st.State == editbatch.StateUndone || time.Now().After(deadline) {
 				break
 			}

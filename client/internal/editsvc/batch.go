@@ -48,7 +48,7 @@ func (s *Service) StartBatch(r BatchStartRequest) (*editbatch.Status, error) {
 	if err != nil {
 		return nil, opsError(err)
 	}
-	in := editbatch.OpsStart{ProjectID: r.ProjectID, Label: r.Label, Ops: ops, Current: r.Current,
+	in := editbatch.StartRequest{ProjectID: r.ProjectID, Label: r.Label, Ops: ops, Current: r.Current,
 		Dest: editbatch.DestInput{Type: r.Dest.Type, FolderID: r.Dest.FolderID}}
 	if r.Dest.Type == editbatch.DestLocal {
 		if in.Dest.Path = s.ops.dir(r.Dest.DirToken); in.Dest.Path == "" {
@@ -69,5 +69,5 @@ func (s *Service) StartBatch(r BatchStartRequest) (*editbatch.Status, error) {
 			in.Sources = append(in.Sources, editbatch.Source{FileID: src.FileID, Name: src.Name})
 		}
 	}
-	return s.batch.StartOps(in)
+	return s.batch.Start(in)
 }

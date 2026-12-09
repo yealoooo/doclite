@@ -19,10 +19,6 @@ import (
 )
 
 const (
-	// LoginPath、LogoutPath：登录成功、退出登录要特别处理（托盘状态、清空罐）。
-	LoginPath  = serverapi.LoginPath
-	LogoutPath = serverapi.LogoutPath
-
 	// 普通请求的总时限。
 	fetchTimeout = 2 * time.Minute
 	// 普通请求响应体的上限（都是 JSON；批量接口一次最多 500 项）。
@@ -136,7 +132,7 @@ func (p *Proxy) afterResponse(server string, req *Request, resp *http.Response) 
 	if resp != nil {
 		p.jar.Apply(server, resp.Header.Values("Set-Cookie"), time.Now())
 	}
-	if req.Method == http.MethodPost && req.Path == LogoutPath && p.jar.Server() == server {
+	if req.Method == http.MethodPost && req.Path == serverapi.LogoutPath && p.jar.Server() == server {
 		p.jar.Reset(server)
 	}
 }

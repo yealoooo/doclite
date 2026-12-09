@@ -1,6 +1,7 @@
 package imagecache
 
 import (
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -9,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 )
 
 const (
@@ -20,21 +21,21 @@ const (
 )
 
 func TestParsePath(t *testing.T) {
-	ok := map[string]Request{
-		"/shell/img/cover/" + fid + "/" + sid:    {Op: OpCover, FileID: fid, SnapshotID: sid},
-		"/shell/img/original/" + fid + "/" + sid: {Op: OpOriginal, FileID: fid, SnapshotID: sid},
-		"/shell/img/dzi/" + fid + "/" + sid:      {Op: OpDZI, FileID: fid, SnapshotID: sid},
-		"/shell/img/tile/" + fid + "/" + sid + "/12/3_10.jpg": {Op: OpTile, FileID: fid, SnapshotID: sid,
+	ok := map[string]request{
+		"/shell/img/cover/" + fid + "/" + sid:    {Op: opCover, FileID: fid, SnapshotID: sid},
+		"/shell/img/original/" + fid + "/" + sid: {Op: opOriginal, FileID: fid, SnapshotID: sid},
+		"/shell/img/dzi/" + fid + "/" + sid:      {Op: opDZI, FileID: fid, SnapshotID: sid},
+		"/shell/img/tile/" + fid + "/" + sid + "/12/3_10.jpg": {Op: opTile, FileID: fid, SnapshotID: sid,
 			Level: 12, X: 3, Y: 10, Ext: "jpg"},
-		"/shell/img/tile/" + fid + "/" + sid + "/0/0_0.png": {Op: OpTile, FileID: fid, SnapshotID: sid, Ext: "png"},
-		"/shell/img/test/probe.png":                         {Op: OpTest},
+		"/shell/img/tile/" + fid + "/" + sid + "/0/0_0.png": {Op: opTile, FileID: fid, SnapshotID: sid, Ext: "png"},
+		"/shell/img/test/probe.png":                         {Op: opTest},
 		// 大写的 id 转成小写。
-		"/shell/img/cover/0190A5B2-0000-7000-8000-00000000000A/" + sid: {Op: OpCover, FileID: fid, SnapshotID: sid},
+		"/shell/img/cover/0190A5B2-0000-7000-8000-00000000000A/" + sid: {Op: opCover, FileID: fid, SnapshotID: sid},
 	}
 	for p, want := range ok {
-		got, valid := ParsePath(p)
+		got, valid := parsePath(p)
 		if !valid || got != want {
-			t.Errorf("ParsePath(%q) = %+v, %v，应为 %+v", p, got, valid, want)
+			t.Errorf("parsePath(%q) = %+v, %v，应为 %+v", p, got, valid, want)
 		}
 	}
 	bad := []string{
@@ -57,8 +58,8 @@ func TestParsePath(t *testing.T) {
 		"/img/cover/" + fid + "/" + sid,
 	}
 	for _, p := range bad {
-		if r, valid := ParsePath(p); valid {
-			t.Errorf("ParsePath(%q) 应该不认，得到 %+v", p, r)
+		if r, valid := parsePath(p); valid {
+			t.Errorf("parsePath(%q) 应该不认，得到 %+v", p, r)
 		}
 	}
 }
@@ -78,7 +79,7 @@ func item(fileID, snapID, cover string) string {
 }
 
 func TestSources(t *testing.T) {
-	var s Sources
+	var s sourceTable
 	const server = "http://srv"
 	s.Observe(server, "POST", batchPath, 200, batchBody(item(fid, sid, "http://s3/c1")))
 	src, ok := s.Lookup(server, fid, sid)
@@ -110,17 +111,17 @@ func TestSources(t *testing.T) {
 		t.Errorf("snapshots 没记对：%+v %v", src, ok)
 	}
 	// 登录失败不清空，登录成功清空。
-	s.Observe(server, "POST", proxy.LoginPath, 401, nil)
+	s.Observe(server, "POST", serverapi.LoginPath, 401, nil)
 	if len(s.m) != 2 {
 		t.Errorf("登录失败不该清空，还剩 %d", len(s.m))
 	}
-	s.Observe(server, "POST", proxy.LoginPath, 200, nil)
+	s.Observe(server, "POST", serverapi.LoginPath, 200, nil)
 	if len(s.m) != 0 {
 		t.Error("登录成功应清空")
 	}
 	// 退出登录清空。
 	s.Observe(server, "POST", batchPath, 200, batchBody(item(fid, sid, "http://c")))
-	s.Observe(server, "POST", proxy.LogoutPath, 204, nil)
+	s.Observe(server, "POST", serverapi.LogoutPath, 204, nil)
 	if len(s.m) != 0 {
 		t.Error("退出登录应清空")
 	}
@@ -132,11 +133,11 @@ func TestSources(t *testing.T) {
 }
 
 func TestSourcesLimit(t *testing.T) {
-	var s Sources
+	var s sourceTable
 	var body []string
 	ids := make([]string, maxSources+1)
 	for i := range ids {
-		ids[i] = "0190a5b2-0000-7000-8000-" + hex12(i)
+		ids[i] = fmt.Sprintf("0190a5b2-0000-7000-8000-%012x", i)
 		body = append(body, item(fid, ids[i], "http://c"))
 	}
 	s.Observe("", "POST", batchPath, 200, batchBody(body...))
@@ -149,16 +150,6 @@ func TestSourcesLimit(t *testing.T) {
 	if _, ok := s.Lookup("", fid, ids[maxSources]); !ok {
 		t.Error("最新的那条不该丢")
 	}
-}
-
-func hex12(i int) string {
-	const digits = "0123456789abcdef"
-	b := []byte("000000000000")
-	for j := len(b) - 1; i > 0; j-- {
-		b[j] = digits[i%16]
-		i /= 16
-	}
-	return string(b)
 }
 
 // 存入超出上限时按最近访问淘汰到 90%，刚存的不删；按项目清空；清空之后拿到的 token 才能存。
@@ -176,7 +167,7 @@ func TestStoreLRU(t *testing.T) {
 		if err := os.WriteFile(src, make([]byte, size), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		e := &entry{FileID: fid, SnapshotID: snap, ProjectID: project, Kind: KindCover, Size: int64(size)}
+		e := &entry{FileID: fid, SnapshotID: snap, ProjectID: project, Kind: kindCover, Size: int64(size)}
 		if ok, err := st.put(e, src, st.token(project)); !ok || err != nil {
 			t.Fatalf("存 %s：%v %v", snap, ok, err)
 		}
@@ -185,14 +176,14 @@ func TestStoreLRU(t *testing.T) {
 	put("s2", pidA, 300)
 	put("s3", pidB, 200)
 	// 访问时间：s1 最旧、s2 次之；再访问一次 s1，它就成了最新的。
-	st.entries[entryKey("s1", KindCover)].Access = 1
-	st.entries[entryKey("s2", KindCover)].Access = 10
-	st.entries[entryKey("s3", KindCover)].Access = 50
-	if _, _, ok := st.lookup(entryKey("s1", KindCover)); !ok {
+	st.entries[entryKey("s1", kindCover)].Access = 1
+	st.entries[entryKey("s2", kindCover)].Access = 10
+	st.entries[entryKey("s3", kindCover)].Access = 50
+	if _, _, ok := st.lookup(entryKey("s1", kindCover)); !ok {
 		t.Fatal("s1 不在")
 	}
 	put("s4", pidB, 300) // 1200 > 1000 → 删到 900 以下：先删 s2（最旧）→ 900
-	if st.has(entryKey("s2", KindCover)) || !st.has(entryKey("s1", KindCover)) || !st.has(entryKey("s4", KindCover)) {
+	if st.has(entryKey("s2", kindCover)) || !st.has(entryKey("s1", kindCover)) || !st.has(entryKey("s4", kindCover)) {
 		t.Errorf("淘汰不对：%v", st.entries)
 	}
 	if st.total != 900 {
@@ -212,7 +203,7 @@ func TestStoreLRU(t *testing.T) {
 	st.clear(pidA)
 	src := filepath.Join(st.tmpDir(), "s6")
 	_ = os.WriteFile(src, []byte("x"), 0o600)
-	if ok, _ := st.put(&entry{FileID: fid, SnapshotID: "s6", ProjectID: pidA, Kind: KindCover, Size: 1}, src, tokA); ok {
+	if ok, _ := st.put(&entry{FileID: fid, SnapshotID: "s6", ProjectID: pidA, Kind: kindCover, Size: 1}, src, tokA); ok {
 		t.Error("清空之后，清空前的 token 还能存")
 	}
 	// 索引写盘、重新打开后还在。
@@ -222,7 +213,7 @@ func TestStoreLRU(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !st2.has(entryKey("s7", KindCover)) || st2.total != 100 {
+	if !st2.has(entryKey("s7", kindCover)) || st2.total != 100 {
 		t.Errorf("重新打开后：%v 占用 %d", st2.entries, st2.total)
 	}
 	// 启动之前就有、又不在索引里的文件删掉（索引里的、启动以后新存的不碰）。

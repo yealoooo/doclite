@@ -10,6 +10,7 @@ import (
 	"doclite/client/internal/editsvc"
 	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 	"doclite/imaging/docmodel"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
@@ -33,12 +34,12 @@ func newEditRuntime(dataDir string, sess *proxy.Proxy, memory *membudget.Budget,
 // observeSession 把会话代理看到的登录、退出交给修图服务：登录、退出之后重新问服务端能不能找印章、照片；退出登录、换了用户
 // （登录成功而用户和上次的不一样）时清掉本机图片、输出文件夹，丢掉不存盘的批（换服务器地址在 applyServer 里）。
 func observeSession(svc *editsvc.Service, req *proxy.Request, status int, body []byte) {
-	if req.Method != http.MethodPost || (req.Path != proxy.LogoutPath && req.Path != proxy.LoginPath) {
+	if req.Method != http.MethodPost || (req.Path != serverapi.LogoutPath && req.Path != serverapi.LoginPath) {
 		return
 	}
 	svc.SessionChanged()
 	switch {
-	case req.Path == proxy.LogoutPath:
+	case req.Path == serverapi.LogoutPath:
 		svc.LoggedOut()
 	case status >= 200 && status < 300:
 		var me struct {

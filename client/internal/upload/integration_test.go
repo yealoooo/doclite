@@ -100,7 +100,7 @@ func TestIntegrationUpload(t *testing.T) {
 	// 本机文件：根目录一张（方向 6），"盒 001" 四张（自然顺序 IMG_1、IMG_2、IMG_3、IMG_10；IMG_3 是 JPEG 压缩的
 	// TIFF），"盒 002" 两张内容相同（b 判为重复）。
 	dir := t.TempDir()
-	tag := "m6-2-it " + stamp
+	tag := "upload-it " + stamp
 	files := []struct{ rel, name, sample string }{
 		{"", "封面.jpg", "jpeg-exif6.jpg"},
 		{"扫描/盒 001", "IMG_10.png", "png-alpha.png"},
@@ -127,19 +127,19 @@ func TestIntegrationUpload(t *testing.T) {
 	}
 	defer store.Close()
 	rec := &recorder{progress: map[int64]int64{}}
-	e := upload.NewQueue(store, serverapi.New(p), membudget.New(1<<30), log, rec)
-	added, skipped, err := e.Enqueue(context.Background(), local, target.ID)
+	q := upload.NewQueue(store, serverapi.New(p), membudget.New(1<<30), log, rec)
+	added, skipped, err := q.Enqueue(context.Background(), local, target.ID)
 	if err != nil || len(added) != len(files) || len(skipped) != 0 {
 		t.Fatalf("加入队列：%v %v %v", added, skipped, err)
 	}
-	e.Start()
-	defer e.Stop(5 * time.Second)
+	q.Start()
+	defer q.Stop(5 * time.Second)
 
 	waitDone := func(n int) upload.Stats {
 		t.Helper()
 		deadline := time.Now().Add(2 * time.Minute)
 		for {
-			st := e.Status(context.Background())
+			st := q.Status(context.Background())
 			if st.Stats.Done+st.Stats.Duplicate+st.Stats.Failed >= n && st.Stats.Uploading == 0 {
 				return st.Stats
 			}
@@ -151,14 +151,14 @@ func TestIntegrationUpload(t *testing.T) {
 	}
 	stats := waitDone(len(files))
 	if stats.Done != 6 || stats.Duplicate != 1 || stats.Failed != 0 {
-		items, _ := e.Recent(context.Background(), 100, nil)
+		items, _ := q.Recent(context.Background(), 100, nil)
 		for _, it := range items {
 			t.Logf("%s/%s %s %v %v", it.RelDir, it.FileName, it.Status, deref(it.ErrorCode), deref(it.ErrorMessage))
 		}
 		t.Fatalf("结果不对：%+v", stats)
 	}
 
-	items, _ := e.Recent(context.Background(), 100, nil)
+	items, _ := q.Recent(context.Background(), 100, nil)
 	byName := map[string]*upload.Item{}
 	for _, it := range items {
 		byName[it.FileName] = it
@@ -234,32 +234,32 @@ func TestIntegrationUpload(t *testing.T) {
 	}
 
 	// 没变化的不重传。
-	_, skipped, _ = e.Enqueue(context.Background(), local, target.ID)
+	_, skipped, _ = q.Enqueue(context.Background(), local, target.ID)
 	if len(skipped) != len(local) {
 		t.Errorf("没变化的应该都跳过：%v", skipped)
 	}
 
 	// 会话失效（退出登录）：队列暂停；重新登录后自动继续。
-	ittest.Fetch(t, p, http.MethodPost, proxy.LogoutPath, nil, nil)
+	ittest.Fetch(t, p, http.MethodPost, serverapi.LogoutPath, nil, nil)
 	extra := filepath.Join(dir, "扫描", "盒 001", "IMG_11.jpg")
 	os.WriteFile(extra, tagged(t, "jpeg-progressive.jpg", tag), 0o644)
 	st, _ := os.Stat(extra)
-	if _, _, err := e.Enqueue(context.Background(), []upload.LocalFile{{Path: extra, RelDir: "扫描/盒 001", Size: st.Size(),
+	if _, _, err := q.Enqueue(context.Background(), []upload.LocalFile{{Path: extra, RelDir: "扫描/盒 001", Size: st.Size(),
 		MtimeNS: st.ModTime().UnixNano()}}, target.ID); err != nil {
 		t.Fatal(err)
 	}
 	deadline := time.Now().Add(10 * time.Second)
-	for e.Status(context.Background()).Paused == nil {
+	for q.Status(context.Background()).Paused == nil {
 		if time.Now().After(deadline) {
 			t.Fatal("没有会话时队列应该暂停")
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if ps := e.Status(context.Background()).Paused; ps.Reason != upload.PauseAuth || rec.auth == 0 {
+	if ps := q.Status(context.Background()).Paused; ps.Reason != upload.PauseAuth || rec.auth == 0 {
 		t.Fatalf("暂停的原因应该是 auth_required：%+v（事件 %d 次）", ps, rec.auth)
 	}
 	ittest.Login(t, p)
-	e.LoginSucceeded()
+	q.LoginSucceeded()
 	stats = waitDone(len(files) + 1)
 	if stats.Done != 7 {
 		t.Fatalf("重新登录后应该接着传完：%+v", stats)

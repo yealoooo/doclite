@@ -90,7 +90,7 @@ CREATE TABLE IF NOT EXISTS hotfolder (
 );
 `
 
-// dbtx 是库或者一个事务（[Store.InTx]）。
+// dbtx 是库或者一个事务（[Store.inTx]）。
 type dbtx interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -100,7 +100,7 @@ type dbtx interface {
 // Store 是打开的队列库。
 type Store struct {
 	db   *sql.DB
-	q    dbtx // db，或者 InTx 里的事务
+	q    dbtx // db，或者 inTx 里的事务
 	lock *os.File
 }
 
@@ -155,8 +155,8 @@ func (s *Store) migrate() error {
 	return nil
 }
 
-// InTx 在一个事务里做 fn（tx 的方法都在这个事务里；库只有一个连接，fn 里不能再用 s）。fn 出错时回滚。
-func (s *Store) InTx(ctx context.Context, fn func(tx *Store) error) error {
+// inTx 在一个事务里做 fn（tx 的方法都在这个事务里；库只有一个连接，fn 里不能再用 s）。fn 出错时回滚。
+func (s *Store) inTx(ctx context.Context, fn func(tx *Store) error) error {
 	t, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -233,8 +233,8 @@ func queryItems(ctx context.Context, db dbtx, query string, args ...any) ([]*Ite
 	return out, rows.Err()
 }
 
-// FindByPath 按服务器和本地路径找一项；没有时返回 nil, nil。
-func (s *Store) FindByPath(ctx context.Context, server, localPath string) (*Item, error) {
+// findByPath 按服务器和本地路径找一项；没有时返回 nil, nil。
+func (s *Store) findByPath(ctx context.Context, server, localPath string) (*Item, error) {
 	it, err := scanItem(s.q.QueryRowContext(ctx, `SELECT `+itemCols+` FROM upload_items WHERE server_url = ? AND path_key = ?`,
 		server, PathKey(localPath)))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -258,8 +258,8 @@ func warningsJSON(w []string) string {
 	return string(b)
 }
 
-// Insert 新加一项（ID、CreatedAt、UpdatedAt 由这里填）。
-func (s *Store) Insert(ctx context.Context, it *Item) error {
+// insert 新加一项（ID、CreatedAt、UpdatedAt 由这里填）。
+func (s *Store) insert(ctx context.Context, it *Item) error {
 	now := nowMS()
 	it.CreatedAt, it.UpdatedAt = now, now
 	if it.Warnings == nil {
@@ -280,8 +280,8 @@ func (s *Store) Insert(ctx context.Context, it *Item) error {
 	return err
 }
 
-// Update 写回一项的全部可变字段（UpdatedAt 由这里填）。
-func (s *Store) Update(ctx context.Context, it *Item) error {
+// update 写回一项的全部可变字段（UpdatedAt 由这里填）。
+func (s *Store) update(ctx context.Context, it *Item) error {
 	it.UpdatedAt = max(nowMS(), it.UpdatedAt+1)
 	if it.Warnings == nil {
 		it.Warnings = []string{}
@@ -313,11 +313,7 @@ func (s *Store) Heads(ctx context.Context, server string, sources []string) ([]*
 	if len(sources) == 0 {
 		return nil, nil
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?, ", len(sources)), ", ")
-	args := []any{}
-	for _, src := range sources {
-		args = append(args, src)
-	}
+	ph, args := inList(sources)
 	args = append(args, server)
 	return queryItems(ctx, s.q, `SELECT `+itemCols+` FROM upload_items WHERE id IN (
 		SELECT (SELECT u.id FROM upload_items u
@@ -329,8 +325,8 @@ func (s *Store) Heads(ctx context.Context, server string, sources []string) ([]*
 	) ORDER BY id`, args...)
 }
 
-// WaitingOf 取某个来源等待写完的项。
-func (s *Store) WaitingOf(ctx context.Context, server, source string) ([]*Item, error) {
+// waitingOf 取某个来源等待写完的项。
+func (s *Store) waitingOf(ctx context.Context, server, source string) ([]*Item, error) {
 	return queryItems(ctx, s.q, `SELECT `+itemCols+` FROM upload_items
 		WHERE server_url = ? AND status = 'waiting' AND source = ? ORDER BY id`, server, source)
 }
@@ -380,12 +376,8 @@ const maxKeptRows = 2000
 // "上传中""失败"的项（页面上它们不受行数限制）。
 func (s *Store) Recent(ctx context.Context, server string, limit int, statuses []Status) ([]*Item, error) {
 	if len(statuses) > 0 {
-		ph := strings.TrimSuffix(strings.Repeat("?, ", len(statuses)), ", ")
-		args := []any{server}
-		for _, st := range statuses {
-			args = append(args, string(st))
-		}
-		args = append(args, limit)
+		ph, in := inList(statuses)
+		args := append(append([]any{server}, in...), limit)
 		return queryItems(ctx, s.q, `SELECT `+itemCols+` FROM upload_items WHERE server_url = ? AND status IN (`+ph+`)
 			ORDER BY id DESC LIMIT ?`, args...)
 	}
@@ -401,25 +393,19 @@ func (s *Store) Failed(ctx context.Context, server string, ids []int64) ([]*Item
 	if len(ids) == 0 {
 		return queryItems(ctx, s.q, `SELECT `+itemCols+` FROM upload_items WHERE server_url = ? AND status = 'failed' ORDER BY id`, server)
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?, ", len(ids)), ", ")
-	args := []any{server}
-	for _, id := range ids {
-		args = append(args, id)
-	}
+	ph, in := inList(ids)
+	args := append([]any{server}, in...)
 	return queryItems(ctx, s.q, `SELECT `+itemCols+` FROM upload_items WHERE server_url = ? AND status = 'failed'
 		AND id IN (`+ph+`) ORDER BY id`, args...)
 }
 
-// Expedite 把等"连不上服务器"类错误重试的项提前到现在（server 恢复后不用等满退避时间），一个事务。返回改了的项。
-func (s *Store) Expedite(ctx context.Context, server string, codes []string) ([]*Item, error) {
-	ph := strings.TrimSuffix(strings.Repeat("?, ", len(codes)), ", ")
+// expedite 把等"连不上服务器"类错误重试的项提前到现在（server 恢复后不用等满退避时间），一个事务。返回改了的项。
+func (s *Store) expedite(ctx context.Context, server string, codes []string) ([]*Item, error) {
+	ph, in := inList(codes)
 	now := nowMS()
-	args := []any{server, now}
-	for _, c := range codes {
-		args = append(args, c)
-	}
+	args := append([]any{server, now}, in...)
 	var items []*Item
-	err := s.InTx(ctx, func(tx *Store) error {
+	err := s.inTx(ctx, func(tx *Store) error {
 		var err error
 		items, err = queryItems(ctx, tx.q, `SELECT `+itemCols+` FROM upload_items WHERE server_url = ? AND status = 'queued'
 			AND next_attempt_at > ? AND error_code IN (`+ph+`)`, args...)
@@ -428,7 +414,7 @@ func (s *Store) Expedite(ctx context.Context, server string, codes []string) ([]
 		}
 		for _, it := range items {
 			it.NextAttemptAt = int64Ptr(now)
-			if err := tx.Update(ctx, it); err != nil {
+			if err := tx.update(ctx, it); err != nil {
 				return err
 			}
 		}
@@ -465,15 +451,15 @@ type fileSig struct {
 	size, mtime int64
 }
 
-// Purged 是 [Store.PurgeFinished] 删掉的一项。
+// Purged 是 [Store.purgeFinished] 删掉的一项。
 type Purged struct {
 	Source  string
 	PathKey string
 }
 
-// PurgeFinished 删掉 finishedBefore（Unix 毫秒）之前就已入库、内容重复，而且本地文件已经不在了的项（库只增不减）。
+// purgeFinished 删掉 finishedBefore（Unix 毫秒）之前就已入库、内容重复，而且本地文件已经不在了的项（库只增不减）。
 // 本地文件还在的留着：热文件夹、上传按钮靠这一行判断"没变不重传"。
-func (s *Store) PurgeFinished(ctx context.Context, finishedBefore int64) ([]Purged, error) {
+func (s *Store) purgeFinished(ctx context.Context, finishedBefore int64) ([]Purged, error) {
 	rows, err := s.q.QueryContext(ctx, `SELECT id, source, local_path FROM upload_items
 		WHERE status IN ('done', 'duplicate') AND finished_at < ?`, finishedBefore)
 	if err != nil {
@@ -510,7 +496,7 @@ func (s *Store) PurgeFinished(ctx context.Context, finishedBefore int64) ([]Purg
 	}
 	// 读完到删之间这一行可能被重新加入了队列（文件又出现了）：只删仍然是结束状态的。
 	var deleted []Purged
-	err = s.InTx(ctx, func(tx *Store) error {
+	err = s.inTx(ctx, func(tx *Store) error {
 		for i, id := range ids {
 			res, err := tx.q.ExecContext(ctx, `DELETE FROM upload_items WHERE id = ? AND status IN ('done', 'duplicate')`, id)
 			if err != nil {
@@ -528,8 +514,8 @@ func (s *Store) PurgeFinished(ctx context.Context, finishedBefore int64) ([]Purg
 	return deleted, nil
 }
 
-// FolderOf 查子路径映射到的 folder_id；没有时返回空串。
-func (s *Store) FolderOf(ctx context.Context, server, target, relKey string) (string, error) {
+// folderOf 查子路径映射到的 folder_id；没有时返回空串。
+func (s *Store) folderOf(ctx context.Context, server, target, relKey string) (string, error) {
 	var id string
 	err := s.q.QueryRowContext(ctx, `SELECT folder_id FROM folder_map WHERE server_url = ? AND target_folder_id = ? AND rel_key = ?`,
 		server, target, relKey).Scan(&id)
@@ -539,16 +525,16 @@ func (s *Store) FolderOf(ctx context.Context, server, target, relKey string) (st
 	return id, err
 }
 
-// SetFolder 记下子路径映射到的 folder_id。
-func (s *Store) SetFolder(ctx context.Context, server, target, relKey, folderID string) error {
+// setFolder 记下子路径映射到的 folder_id。
+func (s *Store) setFolder(ctx context.Context, server, target, relKey, folderID string) error {
 	_, err := s.q.ExecContext(ctx, `INSERT INTO folder_map (server_url, target_folder_id, rel_key, folder_id) VALUES (?, ?, ?, ?)
 		ON CONFLICT (server_url, target_folder_id, rel_key) DO UPDATE SET folder_id = excluded.folder_id`,
 		server, target, relKey, folderID)
 	return err
 }
 
-// ForgetFolders 忘掉 relKey 这条路径上各层的映射（server 上被删了，下次按名字重建）。
-func (s *Store) ForgetFolders(ctx context.Context, server, target, relKey string) error {
+// forgetFolders 忘掉 relKey 这条路径上各层的映射（server 上被删了，下次按名字重建）。
+func (s *Store) forgetFolders(ctx context.Context, server, target, relKey string) error {
 	parts := strings.Split(relKey, "/")
 	for i := range parts {
 		if _, err := s.q.ExecContext(ctx, `DELETE FROM folder_map WHERE server_url = ? AND target_folder_id = ? AND rel_key = ?`,
@@ -571,13 +557,13 @@ func (s *Store) HotConfig(ctx context.Context) (*HotConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.ScanIntervalSecs = PollIntervalSecs
+	c.ScanIntervalSecs = pollIntervalSecs
 	c.AutoStart = autoStart != 0
 	return &c, nil
 }
 
-// SetHotConfig 保存热文件夹的配置（scan_interval_secs 一列是旧的，照写固定值）。
-func (s *Store) SetHotConfig(ctx context.Context, c HotConfig) error {
+// setHotConfig 保存热文件夹的配置（scan_interval_secs 一列是旧的，照写固定值）。
+func (s *Store) setHotConfig(ctx context.Context, c HotConfig) error {
 	autoStart := 0
 	if c.AutoStart {
 		autoStart = 1
@@ -586,6 +572,15 @@ func (s *Store) SetHotConfig(ctx context.Context, c HotConfig) error {
 		VALUES (1, ?, ?, ?, ?, ?) ON CONFLICT (id) DO UPDATE SET watch_dir = excluded.watch_dir,
 		target_folder_id = excluded.target_folder_id, server_url = excluded.server_url,
 		scan_interval_secs = excluded.scan_interval_secs, running = excluded.running`,
-		c.WatchDir, c.TargetFolderID, c.ServerURL, PollIntervalSecs, autoStart)
+		c.WatchDir, c.TargetFolderID, c.ServerURL, pollIntervalSecs, autoStart)
 	return err
+}
+
+// inList 是 `IN (…)` 的占位符（"?, ?, ?"）和对应的参数。
+func inList[T any](vals []T) (string, []any) {
+	args := make([]any, len(vals))
+	for i, v := range vals {
+		args[i] = v
+	}
+	return strings.TrimSuffix(strings.Repeat("?, ", len(vals)), ", "), args
 }

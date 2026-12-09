@@ -24,9 +24,9 @@ func TestBatchRecoverOwnEdit(t *testing.T) {
 	f.files[late].commitThenConflict = true
 	f.files[fail].editFail = 1
 	dir := t.TempDir()
-	e := newExecutor(t, f, dir, nil, nil)
+	e := newExecutor(t, f, dir, nil)
 	defer e.Shutdown()
-	st, err := e.StartOps(inplace(t, "补回", `[{"type":"deskew"}]`, lost, late, plain, fail))
+	st, err := e.Start(inplace(t, "补回", `[{"type":"deskew"}]`, lost, late, plain, fail))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,16 +69,16 @@ func TestBatchSourceRecordLost(t *testing.T) {
 	f.add(noURL, page(3, 1))
 	f.add(moved, page(3, 2))
 	f.files[noURL].noOriginalURL = true
-	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	e := newExecutor(t, f, t.TempDir(), nil)
 	defer e.Shutdown()
-	if _, err := e.StartOps(inplace(t, "原图", `[{"type":"deskew"}]`, noURL)); err != nil {
+	if _, err := e.Start(inplace(t, "原图", `[{"type":"deskew"}]`, noURL)); err != nil {
 		t.Fatal(err)
 	}
 	if p := pageOf(wait(t, e), noURL); p.State != PageSkipped || *p.Reason != ReasonSourceUnavailable {
 		t.Fatalf("原图没有地址应 source_unavailable：%+v", p)
 	}
 	f.files[moved].onSnapshots = func() { f.current.Store("http://127.0.0.1:1") } // 取 snapshots 时换了服务器地址
-	if _, err := e.StartOps(inplace(t, "换服务器", `[{"type":"deskew"}]`, moved)); err != nil {
+	if _, err := e.Start(inplace(t, "换服务器", `[{"type":"deskew"}]`, moved)); err != nil {
 		t.Fatal(err)
 	}
 	got := wait(t, e)
@@ -93,9 +93,9 @@ func TestBatchUndoRecheckFails(t *testing.T) {
 	f := newFakeServer(t)
 	id := fileID(1)
 	f.add(id, page(3, 1))
-	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	e := newExecutor(t, f, t.TempDir(), nil)
 	defer e.Shutdown()
-	st, err := e.StartOps(inplace(t, "撤销", `[{"type":"deskew"}]`, id))
+	st, err := e.Start(inplace(t, "撤销", `[{"type":"deskew"}]`, id))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,22 +129,22 @@ func TestBatchSaveFails(t *testing.T) {
 	id := fileID(1)
 	f.add(id, page(3, 1))
 	dir := t.TempDir()
-	e := newExecutor(t, f, dir, nil, nil)
+	e := newExecutor(t, f, dir, nil)
 	defer e.Shutdown()
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	defer os.Chmod(dir, 0o700)
-	_, err := e.StartOps(inplace(t, "写不了", `[{"type":"deskew"}]`, id))
+	_, err := e.Start(inplace(t, "写不了", `[{"type":"deskew"}]`, id))
 	var pe *bridge.Error
 	if !errors.As(err, &pe) || pe.Kind != bridge.KindInternal {
 		t.Fatalf("记录写不了应 internal：%v", err)
 	}
-	if st, _ := e.Status(bridge.ParseID(projectID), false); st != nil {
+	if st, _ := e.Status(bridge.ParseID(projectID), false, false); st != nil {
 		t.Fatalf("没开始的一批不该留下：%+v", st)
 	}
 	_ = os.Chmod(dir, 0o700)
-	st, err := e.StartOps(inplace(t, "写得了", `[{"type":"deskew"}]`, id))
+	st, err := e.Start(inplace(t, "写得了", `[{"type":"deskew"}]`, id))
 	if err != nil {
 		t.Fatal(err)
 	}

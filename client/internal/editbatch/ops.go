@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,8 +30,8 @@ type Source struct {
 	Name      string
 }
 
-// OpsStart 是 imageops_batch_start 的参数（本机图片、输出文件夹已经由壳换成路径）。
-type OpsStart struct {
+// StartRequest 是 imageops_batch_start 的参数（本机图片、输出文件夹已经由壳换成路径）。
+type StartRequest struct {
 	// ProjectID 是当前项目；去向是 local 时可以为空。
 	ProjectID bridge.ID
 	Label     string
@@ -49,8 +50,8 @@ type DestInput struct {
 	Path string
 }
 
-// StartOps 开始一批（imageops_batch_start）：核对参数、在后台按顺序处理，立即返回。同一时间只跑一批。
-func (e *Executor) StartOps(in OpsStart) (*Status, error) {
+// Start 开始一批（imageops_batch_start）：核对参数、在后台按顺序处理，立即返回。同一时间只跑一批。
+func (e *Executor) Start(in StartRequest) (*Status, error) {
 	if !in.ProjectID.Valid() && !(in.ProjectID.Empty() && in.Dest.Type == DestLocal) {
 		return nil, bridge.InvalidRequest("projectId 不是项目 id")
 	}
@@ -58,8 +59,8 @@ func (e *Executor) StartOps(in OpsStart) (*Status, error) {
 	if n := utf8.RuneCountInString(strings.TrimSpace(in.Label)); n < 1 || n > 200 {
 		return nil, bridge.InvalidRequest("label 要有 1–200 个字")
 	}
-	if len(in.Sources) < 1 || len(in.Sources) > MaxPages {
-		return nil, bridge.InvalidRequest("一批要有 1–2000 页")
+	if len(in.Sources) < 1 || len(in.Sources) > maxPages {
+		return nil, bridge.InvalidRequest(fmt.Sprintf("一批要有 1–%d 页", maxPages))
 	}
 	if len(in.Ops) > imageops.MaxOps {
 		return nil, bridge.Invalid(imageops.CodeInvalidOps, "操作太多")
@@ -100,7 +101,7 @@ func checkDest(in DestInput) (Dest, error) {
 		return Dest{Type: DestFolder, FolderID: in.FolderID.String()}, nil
 	case DestLocal:
 		if in.Path == "" {
-			return Dest{}, bridge.Invalid(CodeNotFound, "没有选输出文件夹")
+			return Dest{}, bridge.Invalid(codeNotFound, "没有选输出文件夹")
 		}
 		return Dest{Type: DestLocal, Path: in.Path}, nil
 	}
@@ -118,15 +119,15 @@ func sourcePages(sources []Source, dest Dest) ([]*Page, error) {
 		switch {
 		case src.LocalID != "":
 			if dest.Type == DestInplace {
-				return nil, bridge.Invalid(CodeInvalidDest, "本机图片不能保存到原位置")
+				return nil, bridge.Invalid(codeInvalidDest, "本机图片不能保存到原位置")
 			}
 			if src.LocalPath == "" {
-				return nil, bridge.Invalid(CodeNotFound, "没有这张本机图片（要重新选）")
+				return nil, bridge.Invalid(codeNotFound, "没有这张本机图片（要重新选）")
 			}
 			key, p.LocalID, p.localPath = "local/"+src.LocalID, str(src.LocalID), src.LocalPath
 		default:
 			if dest.Type == DestLocal {
-				return nil, bridge.Invalid(CodeInvalidDest, "项目里的页不能写到本机文件夹")
+				return nil, bridge.Invalid(codeInvalidDest, "项目里的页不能写到本机文件夹")
 			}
 			if !src.FileID.Valid() {
 				return nil, bridge.InvalidRequest("sources 里有不是文件 id 的")
@@ -155,7 +156,7 @@ func (e *Executor) deliverFolder(j pageJob, p *imageedit.Product, cover []byte) 
 	if j.uploadTurn != nil && !j.uploadTurn() {
 		return outcome{requeue: true}
 	}
-	name := OutputName(j.name, p.Output.Format.Ext())
+	name := outputName(j.name, p.Output.Format.Ext())
 	sum := sha256.Sum256(p.Data)
 	sha := hex.EncodeToString(sum[:])
 	st := p.Settings
@@ -197,11 +198,9 @@ func (e *Executor) destFailed(err error) outcome {
 	return e.requestFailed(err)
 }
 
-// deliverLocal 把生成的图写进本机的输出文件夹：文件名是原文件名换成输出格式的扩展名，已有同名的写成"名字 (1).ext"……，
-// 不覆盖任何已有文件。先写临时文件，再用排他创建（O_EXCL）占一个名字——已经有了就换下一个，和别的页、别的程序同时写也不会
-// 撞——占到后把临时文件改名到它上面。出错时临时文件、占的名字都删掉。
+// deliverLocal 把生成的图写进本机的输出文件夹（[writeLocal]）：文件名是原文件名换成输出格式的扩展名。
 func (e *Executor) deliverLocal(j pageJob, p *imageedit.Product) outcome {
-	path, err := writeLocal(j.dest.Path, OutputName(j.name, p.Output.Format.Ext()), p.Data)
+	path, err := writeLocal(j.dest.Path, outputName(j.name, p.Output.Format.Ext()), p.Data)
 	if err != nil {
 		e.cfg.Log.Warn("批量修图：写本机文件失败", "dir", j.dest.Path, "err", err)
 		return failed("io", "写不了选的本机文件夹（文件夹不在了、没有权限或磁盘满了）")
@@ -213,6 +212,9 @@ func (e *Executor) deliverLocal(j pageJob, p *imageedit.Product) outcome {
 // localTmpPattern 是写本机时临时文件的名字。
 const localTmpPattern = ".doclite-*.tmp"
 
+// writeLocal 把 data 写成 dir 里的 name，已有同名的写成"名字 (1).ext"……，不覆盖任何已有文件。先写临时文件，再用排他创建
+// （O_EXCL）占一个名字——已经有了就换下一个，和别的页、别的程序同时写也不会撞——占到后把临时文件改名到它上面。出错时临时
+// 文件、占的名字都删掉。返回写成的路径。
 func writeLocal(dir, name string, data []byte) (string, error) {
 	tmp, err := os.CreateTemp(dir, localTmpPattern)
 	if err != nil {
@@ -231,7 +233,7 @@ func writeLocal(dir, name string, data []byte) (string, error) {
 	}
 	// 占名字：排他创建成功的那个就是我们的；已经有了（文件、文件夹都算）换下一个，别的错误停下。
 	var claimErr error
-	name = FreeName(name, func(n string) bool {
+	name = freeName(name, func(n string) bool {
 		f, err := os.OpenFile(filepath.Join(dir, n), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 		if err == nil {
 			_ = f.Close()

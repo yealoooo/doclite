@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -24,12 +25,12 @@ import (
 )
 
 const (
-	// Workers：一批里同时处理（或撤销）几页。
-	Workers = 2
-	// MaxBatches：记录最多留最近几批。
-	MaxBatches = 20
-	// MaxPages：一批最多几页。
-	MaxPages = 2000
+	// workers：一批里同时处理（或撤销）几页。
+	workers = 2
+	// maxBatches：记录最多留最近几批。
+	maxBatches = 20
+	// maxPages：一批最多几页。
+	maxPages = 2000
 	// saveEvery：页的变化最多这么久写一次盘。
 	saveEvery = 500 * time.Millisecond
 	// shutdownWait：退出时等正在处理的页做完的时间。
@@ -38,10 +39,10 @@ const (
 
 // 命令的错误码（BRIDGE.md）。
 const (
-	CodeBusy         = "busy"
-	CodeNotFound     = "not_found"
-	CodeInvalidState = "invalid_state"
-	CodeInvalidDest  = "invalid_dest" // 来源和去向对不上
+	codeBusy         = "busy"
+	codeNotFound     = "not_found"
+	codeInvalidState = "invalid_state"
+	codeInvalidDest  = "invalid_dest" // 来源和去向对不上
 )
 
 // Config 是执行器的依赖。
@@ -200,11 +201,11 @@ func (e *Executor) saveLocked(b *Batch) error {
 	return nil
 }
 
-// pruneLocked 只留最近 MaxBatches 批（正在跑的那一批不删）。先淘汰不存盘的（去向是 folder、local：已经做完的优先，再是停着的），
+// pruneLocked 只留最近 maxBatches 批（正在跑的那一批不删）。先淘汰不存盘的（去向是 folder、local：已经做完的优先，再是停着的），
 // 都没有了才删最早的存盘记录——不因为不存盘的批把 inplace 批的记录（撤销要用）挤掉。
 func (e *Executor) pruneLocked() {
 	running := func(b *Batch) bool { return e.run != nil && e.run.b == b }
-	for len(e.batches) > MaxBatches {
+	for len(e.batches) > maxBatches {
 		i := slices.IndexFunc(e.batches, func(b *Batch) bool { return b.volatile() && b.State == StateFinished && !running(b) })
 		if i < 0 {
 			i = slices.IndexFunc(e.batches, func(b *Batch) bool { return b.volatile() && !running(b) })
@@ -244,7 +245,7 @@ func (e *Executor) findLocked(id string) (*Batch, error) {
 	if server == "" {
 		return nil, bridge.NotConfigured()
 	}
-	return nil, bridge.Invalid(CodeNotFound, "本机没有这一批的记录（批次记录只在跑这一批的电脑上，最多留最近 20 批）")
+	return nil, bridge.Invalid(codeNotFound, fmt.Sprintf("本机没有这一批的记录（批次记录只在跑这一批的电脑上，最多留最近 %d 批）", maxBatches))
 }
 
 // startBatch 记下一批、开始在后台处理（b 的 id、服务器、状态、开始时间由它填）。before（可为 nil）在确定要开始（没有别的批
@@ -260,7 +261,7 @@ func (e *Executor) startBatch(b *Batch, before func()) (*Status, error) {
 		return nil, bridge.Internal("客户端正在退出")
 	}
 	if e.run != nil {
-		return nil, bridge.Invalid(CodeBusy, "已经有一批在处理或撤销，等它做完或暂停后再开始新的")
+		return nil, bridge.Invalid(codeBusy, "已经有一批在处理或撤销，等它做完或暂停后再开始新的")
 	}
 	id, err := uuid.NewV7()
 	if err != nil {
@@ -285,13 +286,8 @@ func (e *Executor) startBatch(b *Batch, before func()) (*Status, error) {
 }
 
 // Status 是这个服务器上 projectID 这个项目最近开始的一批（没有为 nil）。projectID 为空时是不属于项目的批（本机图片
-// 写到本机、开始时没给项目的）。
-func (e *Executor) Status(projectID bridge.ID, pages bool) (*Status, error) {
-	return e.StatusOf(projectID, pages, false)
-}
-
-// StatusOf 同 [Executor.Status]；inplaceOnly 时只找去向是原位置的（界面的"最近一次批量"和撤销）。
-func (e *Executor) StatusOf(projectID bridge.ID, pages, inplaceOnly bool) (*Status, error) {
+// 写到本机、开始时没给项目的）。pages 时带每一页；inplaceOnly 时只找去向是原位置的（界面的"最近一次批量"和撤销）。
+func (e *Executor) Status(projectID bridge.ID, pages, inplaceOnly bool) (*Status, error) {
 	if !projectID.Valid() && !projectID.Empty() {
 		return nil, bridge.InvalidRequest("projectId 不是项目 id")
 	}
@@ -358,16 +354,16 @@ func (e *Executor) Resume(id string, retryFailed bool) (*Status, error) {
 	}
 	switch b.State {
 	case StateUndoing, StateUndoPaused, StateUndone:
-		return nil, bridge.Invalid(CodeInvalidState, "这一批已经在撤销或撤销过了，不能再继续处理")
+		return nil, bridge.Invalid(codeInvalidState, "这一批已经在撤销或撤销过了，不能再继续处理")
 	}
 	if b.legacy() {
-		return nil, bridge.Invalid(CodeInvalidState, "这一批是旧版本的客户端开始的，这个版本不能接着处理（可以撤销，再重新开一批）")
+		return nil, bridge.Invalid(codeInvalidState, "这一批是旧版本的客户端开始的，这个版本不能接着处理（可以撤销，再重新开一批）")
 	}
 	switch b.State {
 	case StateFinished:
 		// 做完的只能重做失败的页。
 		if !retryFailed || b.counts().Failed == 0 {
-			return nil, bridge.Invalid(CodeInvalidState, "这一批已经做完了，没有失败的页要重做")
+			return nil, bridge.Invalid(codeInvalidState, "这一批已经做完了，没有失败的页要重做")
 		}
 	}
 	if e.closed {
@@ -375,7 +371,7 @@ func (e *Executor) Resume(id string, retryFailed bool) (*Status, error) {
 	}
 	r := e.run
 	if r != nil && r.b != b {
-		return nil, bridge.Invalid(CodeBusy, "已经有另一批在处理或撤销")
+		return nil, bridge.Invalid(codeBusy, "已经有另一批在处理或撤销")
 	}
 	if retryFailed {
 		for _, p := range b.Pages {
@@ -409,15 +405,15 @@ func (e *Executor) Undo(id string) (*Status, error) {
 	r := e.run
 	switch {
 	case b.volatile():
-		return nil, bridge.Invalid(CodeInvalidState, "存成新文件、写到本机的批次不能撤销")
+		return nil, bridge.Invalid(codeInvalidState, "存成新文件、写到本机的批次不能撤销")
 	case b.State == StateRunning || b.State == StateUndoing:
-		return nil, bridge.Invalid(CodeInvalidState, "这一批还在处理或撤销，先暂停")
+		return nil, bridge.Invalid(codeInvalidState, "这一批还在处理或撤销，先暂停")
 	case r != nil && r.b == b && !r.undo:
-		return nil, bridge.Invalid(CodeInvalidState, "这一批还有页在处理，等它们做完再撤销")
+		return nil, bridge.Invalid(codeInvalidState, "这一批还有页在处理，等它们做完再撤销")
 	case b.State == StateUndone && b.counts().UndoFailed == 0:
-		return nil, bridge.Invalid(CodeInvalidState, "这一批已经撤销了")
+		return nil, bridge.Invalid(codeInvalidState, "这一批已经撤销了")
 	case r != nil && r.b != b:
-		return nil, bridge.Invalid(CodeBusy, "已经有另一批在处理或撤销")
+		return nil, bridge.Invalid(codeBusy, "已经有另一批在处理或撤销")
 	case e.closed:
 		return nil, bridge.Internal("客户端正在退出")
 	}
@@ -500,7 +496,7 @@ func (e *Executor) Shutdown() {
 	e.events.close()
 }
 
-// startRunLocked 开始处理（或撤销）一批：在后台协程里按顺序派页，同时最多 Workers 页。
+// startRunLocked 开始处理（或撤销）一批：在后台协程里按顺序派页，同时最多 workers 页。
 func (e *Executor) startRunLocked(b *Batch, undo bool) {
 	r := &run{b: b, undo: undo, busy: map[*Page]bool{}, done: make(chan struct{})}
 	e.run = r
@@ -527,7 +523,7 @@ func (e *Executor) loop(r *run) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	for {
-		if !r.stop && r.inflight < Workers {
+		if !r.stop && r.inflight < workers {
 			if p := r.next(); p != nil {
 				r.busy[p] = true
 				r.inflight++
@@ -603,14 +599,7 @@ func (e *Executor) jobLocked(r *run, p *Page) pageJob {
 		}
 		e.mu.Unlock()
 	}
-	if p.Before != nil {
-		v := *p.Before
-		job.before = &v
-	}
-	if p.After != nil {
-		v := *p.After
-		job.after = &v
-	}
+	job.before, job.after = clonePtr(p.Before), clonePtr(p.After)
 	return job
 }
 
@@ -665,7 +654,7 @@ func (e *Executor) recordLocked(r *run, p *Page, out outcome) {
 }
 
 // uploadTurn（去向是 folder）：等轮到 p 上传——这一批里排在它前面的页都有了结果（传完、跳过、失败）才轮到它，新文件在
-// 文件夹里的先后就和来源一致（生成、编码照样同时做 Workers 页，只有预检和上传一页一页来）。前面有正在处理的页就等它；
+// 文件夹里的先后就和来源一致（生成、编码照样同时做 workers 页，只有预检和上传一页一页来）。前面有正在处理的页就等它；
 // 前面有回到 pending 却还没派出去的页（它那一步遇到暂停，或者刚点了"重试失败的"）时返回 false：p 也回到 pending，让前面的
 // 先做，之后重新生成。已经传完的页不动，所以重试的页排在它们后面。
 func (e *Executor) uploadTurn(r *run, p *Page) bool {

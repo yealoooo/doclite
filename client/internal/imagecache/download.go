@@ -16,7 +16,7 @@ import (
 	"doclite/client/internal/serverapi"
 )
 
-// 下载的上限（上一版 design §4.5 的细则）。
+// 下载的上限。
 const (
 	// maxDownloads：不同的图最多同时下载几张。
 	maxDownloads = 16
@@ -31,25 +31,26 @@ const (
 	maxOriginalBytes = 512 << 20
 )
 
-// httpError 是取图失败：状态码、错误码（页面读 X-Doclite-Error，或分块描述的 JSON 里的 code）、说明。
-type httpError struct {
-	status  int
-	code    string
-	message string
+// Error 是取图、取原图、切块失败：Status 是 HTTP 状态码（422 too_large；502 upstream、integrity；503 unavailable；
+// 500 io……），Code 是错误码（页面读 X-Doclite-Error，或分块描述的 JSON 里的 code），Message 是给人看的说明。
+type Error struct {
+	Status  int
+	Code    string
+	Message string
 }
 
-func (e *httpError) Error() string { return fmt.Sprintf("%d %s: %s", e.status, e.code, e.message) }
+func (e *Error) Error() string { return fmt.Sprintf("%d %s: %s", e.Status, e.Code, e.Message) }
 
-func upstream(format string, args ...any) *httpError {
-	return &httpError{status: http.StatusBadGateway, code: "upstream", message: fmt.Sprintf(format, args...)}
+func upstream(format string, args ...any) *Error {
+	return &Error{Status: http.StatusBadGateway, Code: "upstream", Message: fmt.Sprintf(format, args...)}
 }
 
-func integrity(format string, args ...any) *httpError {
-	return &httpError{status: http.StatusBadGateway, code: "integrity", message: fmt.Sprintf(format, args...)}
+func integrity(format string, args ...any) *Error {
+	return &Error{Status: http.StatusBadGateway, Code: "integrity", Message: fmt.Sprintf(format, args...)}
 }
 
-func ioError(err error) *httpError {
-	return &httpError{status: http.StatusInternalServerError, code: "io", message: "本机读写出错：" + err.Error()}
+func ioError(err error) *Error {
+	return &Error{Status: http.StatusInternalServerError, Code: "io", Message: "本机读写出错：" + err.Error()}
 }
 
 // newDownloadClient：存储在内网，不走系统代理（和会话代理一样）；原样拿字节（大小、sha256 要和快照记录一致），跟随跳转。
@@ -61,7 +62,7 @@ func newDownloadClient() *http.Client {
 // flight 是一次下载（同一张图的并发请求共用）。done 关闭后 err、data、path、temp 不再变。
 type flight struct {
 	done chan struct{}
-	err  *httpError
+	err  *Error
 	// data：封面的字节。
 	data []byte
 	// path：原图的文件；temp 表示它是临时文件（没存进缓存），最后一个使用者用完后删掉。
@@ -112,7 +113,7 @@ func (s *Service) runDownload(key, kind string, src Source, f *flight) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("下载图片时出错", "key", key, "panic", r)
-			f.err = &httpError{status: http.StatusInternalServerError, code: "internal", message: fmt.Sprint(r)}
+			f.err = &Error{Status: http.StatusInternalServerError, Code: "internal", Message: fmt.Sprint(r)}
 		}
 		s.mu.Lock()
 		delete(s.flights, key)
@@ -133,7 +134,7 @@ func (s *Service) runDownload(key, kind string, src Source, f *flight) {
 	}
 	started := time.Now()
 	var n int64
-	if kind == KindCover {
+	if kind == kindCover {
 		f.data, f.err = s.downloadCover(src.CoverURL)
 		n = int64(len(f.data))
 		if f.err == nil {
@@ -166,10 +167,10 @@ func (b *idleBody) Read(p []byte) (int, error) {
 }
 
 // open 发起 GET（预签名 URL，不带 Cookie 和壳的请求头），只接受 200。返回的 cleanup 必须调用。
-func (s *Service) open(url string, total time.Duration) (io.Reader, *http.Response, func(), *httpError) {
+func (s *Service) open(url string, total time.Duration) (io.Reader, *http.Response, func(), *Error) {
 	ctx, cancel := context.WithTimeout(context.Background(), total)
 	idle := time.AfterFunc(idleTimeout, cancel)
-	fail := func(e *httpError) (io.Reader, *http.Response, func(), *httpError) {
+	fail := func(e *Error) (io.Reader, *http.Response, func(), *Error) {
 		idle.Stop()
 		cancel()
 		return nil, nil, nil, e
@@ -201,7 +202,7 @@ func (s *Service) open(url string, total time.Duration) (io.Reader, *http.Respon
 	return &idleBody{r: resp.Body, t: idle}, resp, cleanup, nil
 }
 
-func readFailed(err error) *httpError {
+func readFailed(err error) *Error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return upstream("下载超时（%d 秒收不到数据，或超过总时限）", int(idleTimeout/time.Second))
 	}
@@ -210,7 +211,7 @@ func readFailed(err error) *httpError {
 
 // downloadCover 下载封面并校验：存储说是 JPEG，不超过 4 MB、和 Content-Length 一致，内容以 FF D8 FF 开头、
 // FF D9 结尾（之后最多 4 KiB 的 0）。防止代理或配错的地址返回 200 的网页被当成封面存下来。
-func (s *Service) downloadCover(url string) ([]byte, *httpError) {
+func (s *Service) downloadCover(url string) ([]byte, *Error) {
 	body, resp, cleanup, herr := s.open(url, coverTimeout)
 	if herr != nil {
 		return nil, herr
@@ -268,7 +269,7 @@ func (s *Service) storeCover(src Source, data []byte, tok token) {
 		s.log.Warn("写封面的临时文件失败", "err", errors.Join(werr, cerr))
 		return
 	}
-	e := &entry{FileID: src.FileID, SnapshotID: src.SnapshotID, ProjectID: src.ProjectID, Kind: KindCover,
+	e := &entry{FileID: src.FileID, SnapshotID: src.SnapshotID, ProjectID: src.ProjectID, Kind: kindCover,
 		Size: int64(len(data))}
 	stored, err := s.store.put(e, name, tok)
 	if !stored {
@@ -281,10 +282,10 @@ func (s *Service) storeCover(src Source, data []byte, tok token) {
 
 // downloadOriginal 下载原图（边写临时文件边算 sha256），核对大小和 sha256，能存进缓存就存。
 // 返回文件路径和它是不是临时文件（没存进缓存）。
-func (s *Service) downloadOriginal(src Source, tok token) (string, bool, int64, *httpError) {
+func (s *Service) downloadOriginal(src Source, tok token) (string, bool, int64, *Error) {
 	if src.FileSize <= 0 || src.FileSize > maxOriginalBytes {
-		return "", false, 0, &httpError{status: http.StatusUnprocessableEntity, code: "too_large",
-			message: fmt.Sprintf("原图 %d MB，超过客户端的上限 %d MB", src.FileSize>>20, maxOriginalBytes>>20)}
+		return "", false, 0, &Error{Status: http.StatusUnprocessableEntity, Code: "too_large",
+			Message: fmt.Sprintf("原图 %d MB，超过客户端的上限 %d MB", src.FileSize>>20, maxOriginalBytes>>20)}
 	}
 	body, resp, cleanup, herr := s.open(src.OriginalURL, originalTimeout)
 	if herr != nil {
@@ -302,7 +303,7 @@ func (s *Service) downloadOriginal(src Source, tok token) (string, bool, int64, 
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(body, src.FileSize+1))
 	cerr := tmp.Close()
-	failed := func(e *httpError) (string, bool, int64, *httpError) {
+	failed := func(e *Error) (string, bool, int64, *Error) {
 		_ = os.Remove(name)
 		return "", false, 0, e
 	}
@@ -323,7 +324,7 @@ func (s *Service) downloadOriginal(src Source, tok token) (string, bool, int64, 
 		return failed(integrity("原图的 sha256 和记录的不一致"))
 	}
 	if s.store != nil && n <= s.store.currentLimit()/2 {
-		e := &entry{FileID: src.FileID, SnapshotID: src.SnapshotID, ProjectID: src.ProjectID, Kind: KindOriginal,
+		e := &entry{FileID: src.FileID, SnapshotID: src.SnapshotID, ProjectID: src.ProjectID, Kind: kindOriginal,
 			Ext: extOf(src.MimeType), Size: n}
 		stored, err := s.store.put(e, name, tok)
 		if stored {
@@ -355,19 +356,18 @@ func extOf(mime string) string {
 	return "bin"
 }
 
-// contentTypeOf 是原图响应的 Content-Type：只认上传收的六种，其他一律 application/octet-stream。
+// contentTypeOf 是原图响应的 Content-Type：只认上传收的六种（[extOf] 认得的），其他一律 application/octet-stream。
 func contentTypeOf(mime string) string {
-	switch mime {
-	case "image/jpeg", "image/png", "image/tiff", "image/bmp", "image/gif", "image/webp":
-		return mime
+	if extOf(mime) == "bin" {
+		return "application/octet-stream"
 	}
-	return "application/octet-stream"
+	return mime
 }
 
 // cover 取封面：缓存里有就读出来（命中），没有就下载（同一张的并发请求共用一次）。
-func (s *Service) cover(ctx context.Context, src Source) ([]byte, bool, *httpError) {
+func (s *Service) cover(ctx context.Context, src Source) ([]byte, bool, *Error) {
 	if s.store != nil {
-		key := entryKey(src.SnapshotID, KindCover)
+		key := entryKey(src.SnapshotID, kindCover)
 		if _, p, ok := s.store.lookup(key); ok {
 			data, err := os.ReadFile(p)
 			if err == nil {
@@ -377,7 +377,7 @@ func (s *Service) cover(ctx context.Context, src Source) ([]byte, bool, *httpErr
 			s.store.remove(key)
 		}
 	}
-	f := s.join(KindCover, src)
+	f := s.join(kindCover, src)
 	defer s.release(f)
 	if !wait(ctx, f) {
 		return nil, false, nil
@@ -387,9 +387,9 @@ func (s *Service) cover(ctx context.Context, src Source) ([]byte, bool, *httpErr
 
 // original 取原图文件：缓存里有就给缓存的路径（命中），没有就下载。用完调 release（临时文件在最后一个使用者
 // 用完后删掉）。ctx 先取消时返回空路径、没有错误。
-func (s *Service) original(ctx context.Context, src Source) (path string, release func(), hit bool, herr *httpError) {
+func (s *Service) original(ctx context.Context, src Source) (path string, release func(), hit bool, herr *Error) {
 	if s.store != nil {
-		key := entryKey(src.SnapshotID, KindOriginal)
+		key := entryKey(src.SnapshotID, kindOriginal)
 		if _, p, ok := s.store.lookup(key); ok {
 			if _, err := os.Stat(p); err == nil {
 				return p, func() {}, true, nil
@@ -397,7 +397,7 @@ func (s *Service) original(ctx context.Context, src Source) (path string, releas
 			s.store.remove(key)
 		}
 	}
-	f := s.join(KindOriginal, src)
+	f := s.join(kindOriginal, src)
 	if !wait(ctx, f) {
 		s.release(f)
 		return "", nil, false, nil

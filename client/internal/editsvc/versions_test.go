@@ -190,7 +190,7 @@ func TestVersionCompare(t *testing.T) {
 	if d, err = s.Diff(ctx, pair(v2, v2)); err != nil || len(d.Regions) != 0 {
 		t.Fatalf("同一版：%+v %v", d, err)
 	}
-	s.EndSession() // 退出登录：清掉
+	s.LoggedOut() // 退出登录：清掉
 	if d, err = s.Diff(ctx, pair(v1, v2)); err != nil || d.Cached {
 		t.Fatalf("退出登录后不应 cached：%+v %v", d, err)
 	}

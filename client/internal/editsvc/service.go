@@ -69,7 +69,7 @@ func New(cfg Config) *Service {
 	s := &Service{log: cfg.Log, api: cfg.API, images: cfg.Images, memory: cfg.Memory, env: cfg.Env, models: cfg.Models,
 		layout: cfg.Layout, emit: cfg.Emit,
 		edit: &editState{flights: map[string]*editFlight{}},
-		ops: &opsState{detect: detectcache.NewCache(detectSources), local: map[string]*localImage{},
+		ops: &opsState{detect: detectcache.New(detectSources), local: map[string]*localImage{},
 			dirs: map[string]string{}},
 	}
 	if s.emit == nil {
@@ -108,10 +108,7 @@ func (s *Service) ServerChanged(server string) {
 	s.ops.clearLocal()
 	s.ops.forgetCurrent("")
 	s.ops.diffs.clear()
-	s.ops.detect.Forget()
-	if s.layout != nil {
-		s.layout.Forget()
-	}
+	s.SessionChanged()
 }
 
 // SessionChanged：登录、退出了（不论结果）。之后重新问服务端能不能找印章、照片，记着的测不了的结果作废。
@@ -122,10 +119,10 @@ func (s *Service) SessionChanged() {
 	s.ops.detect.Forget()
 }
 
-// LoggedOut：退出登录，见 [Service.EndSession]。
-func (s *Service) LoggedOut() { s.EndSession() }
+// LoggedOut：退出登录，见 [Service.endSession]。
+func (s *Service) LoggedOut() { s.endSession() }
 
-// LoggedIn：登录成功，userID 是登录的用户。换了用户（和上次登录成功的不一样）时同 [Service.EndSession]；同一个用户会话过期后
+// LoggedIn：登录成功，userID 是登录的用户。换了用户（和上次登录成功的不一样）时同 [Service.endSession]；同一个用户会话过期后
 // 重新登录不算：暂停着的批可以继续。
 func (s *Service) LoggedIn(userID string) {
 	o := s.ops
@@ -134,12 +131,12 @@ func (s *Service) LoggedIn(userID string) {
 	o.userID = userID
 	o.mu.Unlock()
 	if changed {
-		s.EndSession()
+		s.endSession()
 	}
 }
 
-// EndSession：退出登录、换了用户。这一组本机图片、选过的输出文件夹、读到的当前版本、算过的版本差异都清掉，不存盘的批取消并丢弃。
-func (s *Service) EndSession() {
+// endSession：退出登录、换了用户。这一组本机图片、选过的输出文件夹、读到的当前版本、算过的版本差异都清掉，不存盘的批取消并丢弃。
+func (s *Service) endSession() {
 	o := s.ops
 	o.clearLocal()
 	o.forgetCurrent("")

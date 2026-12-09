@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -30,13 +31,13 @@ type Events interface {
 	HotfolderChanged(st HotStatus)
 }
 
-// MaxGroups：最多同时上传几个子文件夹（requirements 第 6 节：≤ 2 个子文件夹并行，同一子文件夹串行）。
-const MaxGroups = 2
+// maxGroups：最多同时上传几个子文件夹（requirements 第 6 节：≤ 2 个子文件夹并行，同一子文件夹串行）。
+const maxGroups = 2
 
 // stateDebounce：统计变化后合并这么久再发 upload:state。
 const stateDebounce = 250 * time.Millisecond
 
-// Queue 是上传队列的调度：同一组（服务器 + 目标文件夹 + 子路径）按文件名自然顺序串行，最多 MaxGroups 组同时传，
+// Queue 是上传队列的调度：同一组（服务器 + 目标文件夹 + 子路径）按文件名自然顺序串行，最多 maxGroups 组同时传，
 // 组之间先发现的先传；401、426 时整个队列暂停（只在内存里，重新登录、upload_resume、重启壳后继续）。
 type Queue struct {
 	store *Store
@@ -82,18 +83,18 @@ func NewQueue(store *Store, api *serverapi.Client, mem *membudget.Budget, log *s
 }
 
 // Start 开始调度。
-func (e *Queue) Start() {
-	e.mu.Lock()
-	if e.started {
-		e.mu.Unlock()
+func (q *Queue) Start() {
+	q.mu.Lock()
+	if q.started {
+		q.mu.Unlock()
 		return
 	}
-	e.started = true
-	e.mu.Unlock()
-	e.wg.Add(2)
-	go e.loop()
-	go e.purgeLoop()
-	e.markDirty()
+	q.started = true
+	q.mu.Unlock()
+	q.wg.Add(2)
+	go q.loop()
+	go q.purgeLoop()
+	q.markDirty()
 }
 
 // purgeAfter：已入库、内容重复的项结束这么久以后，本地文件也不在了，就从库里删掉（库只增不减）。
@@ -104,14 +105,14 @@ const (
 )
 
 // purgeLoop 启动时清理一次，之后每 purgeEvery 一次。
-func (e *Queue) purgeLoop() {
-	defer e.wg.Done()
+func (q *Queue) purgeLoop() {
+	defer q.wg.Done()
 	t := time.NewTicker(purgeEvery)
 	defer t.Stop()
 	for {
-		e.purge()
+		q.purge()
 		select {
-		case <-e.ctx.Done():
+		case <-q.ctx.Done():
 			return
 		case <-t.C:
 		}
@@ -119,11 +120,11 @@ func (e *Queue) purgeLoop() {
 }
 
 // purge 删掉早就结束、本地文件已经不在了的项。
-func (e *Queue) purge() {
-	purged, err := e.store.PurgeFinished(e.ctx, nowMS()-purgeAfter.Milliseconds())
+func (q *Queue) purge() {
+	purged, err := q.store.purgeFinished(q.ctx, nowMS()-purgeAfter.Milliseconds())
 	if err != nil {
-		if e.ctx.Err() == nil {
-			e.log.Warn("上传队列：清理早已结束的项失败", "err", err)
+		if q.ctx.Err() == nil {
+			q.log.Warn("上传队列：清理早已结束的项失败", "err", err)
 		}
 		return
 	}
@@ -131,62 +132,62 @@ func (e *Queue) purge() {
 		return
 	}
 	for _, p := range purged {
-		e.forgetKnown(p.Source, p.PathKey)
+		q.forgetKnown(p.Source, p.PathKey)
 	}
-	e.log.Info("上传队列：清理了早已结束、本地文件也不在了的项", "count", len(purged))
-	e.markDirty()
+	q.log.Info("上传队列：清理了早已结束、本地文件也不在了的项", "count", len(purged))
+	q.markDirty()
 }
 
 // setKnown 记下热文件夹运行时的已入队文件（停下时传 nil）。
-func (e *Queue) setKnown(k *knownPaths) {
-	e.mu.Lock()
-	e.known = k
-	e.mu.Unlock()
+func (q *Queue) setKnown(k *knownPaths) {
+	q.mu.Lock()
+	q.known = k
+	q.mu.Unlock()
 }
 
 // forgetKnown：热文件夹的一行被删掉了，下次扫描时这个文件（如果又出现）重新入队。
-func (e *Queue) forgetKnown(source, pathKey string) {
+func (q *Queue) forgetKnown(source, pathKey string) {
 	if source != SourceHotfolder {
 		return
 	}
-	e.mu.Lock()
-	k := e.known
-	e.mu.Unlock()
+	q.mu.Lock()
+	k := q.known
+	q.mu.Unlock()
 	if k != nil {
 		k.forget(pathKey)
 	}
 }
 
 // Stop 停止调度，最多等 timeout 让正在传的停下来（没传完的下次启动时从头再来：库里"上传中"回到"排队"）。
-func (e *Queue) Stop(timeout time.Duration) {
-	e.cancel()
+func (q *Queue) Stop(timeout time.Duration) {
+	q.cancel()
 	done := make(chan struct{})
-	go func() { e.wg.Wait(); close(done) }()
+	go func() { q.wg.Wait(); close(done) }()
 	select {
 	case <-done:
 	case <-time.After(timeout):
-		e.log.Warn("上传队列没能在时限内停下")
+		q.log.Warn("上传队列没能在时限内停下")
 	}
 }
 
 // Wake 让调度器马上看一次有没有可以开始的项。
-func (e *Queue) Wake() {
+func (q *Queue) Wake() {
 	select {
-	case e.wake <- struct{}{}:
+	case q.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (e *Queue) loop() {
-	defer e.wg.Done()
+func (q *Queue) loop() {
+	defer q.wg.Done()
 	t := time.NewTicker(time.Second)
 	defer t.Stop()
 	for {
-		e.schedule()
+		q.schedule()
 		select {
-		case <-e.ctx.Done():
+		case <-q.ctx.Done():
 			return
-		case <-e.wake:
+		case <-q.wake:
 		case <-t.C:
 		}
 	}
@@ -196,33 +197,33 @@ func groupKey(it *Item) string {
 	return it.ServerURL + "\x00" + it.TargetFolderID + "\x00" + RelKey(it.RelDir)
 }
 
-func (e *Queue) activeSourcesLocked() []string {
+func (q *Queue) activeSourcesLocked() []string {
 	var out []string
 	for _, src := range []string{SourceHotfolder, SourceManual} {
-		if !e.inactive[src] {
+		if !q.inactive[src] {
 			out = append(out, src)
 		}
 	}
 	return out
 }
 
-// schedule 取各组的队首，能开始的（排队、到了重试时间、这一组没在传）开始传，直到占满 MaxGroups。
-func (e *Queue) schedule() {
-	e.mu.Lock()
-	if e.paused != nil || len(e.running) >= MaxGroups || e.ctx.Err() != nil {
-		e.mu.Unlock()
+// schedule 取各组的队首，能开始的（排队、到了重试时间、这一组没在传）开始传，直到占满 maxGroups。
+func (q *Queue) schedule() {
+	q.mu.Lock()
+	if q.paused != nil || len(q.running) >= maxGroups || q.ctx.Err() != nil {
+		q.mu.Unlock()
 		return
 	}
-	sources := e.activeSourcesLocked()
-	e.mu.Unlock()
-	server := e.api.Server()
+	sources := q.activeSourcesLocked()
+	q.mu.Unlock()
+	server := q.api.Server()
 	if server == "" {
 		return
 	}
-	heads, err := e.store.Heads(e.ctx, server, sources)
+	heads, err := q.store.Heads(q.ctx, server, sources)
 	if err != nil {
-		if e.ctx.Err() == nil {
-			e.log.Error("上传队列：取队首失败", "err", err)
+		if q.ctx.Err() == nil {
+			q.log.Error("上传队列：取队首失败", "err", err)
 		}
 		return
 	}
@@ -233,186 +234,186 @@ func (e *Queue) schedule() {
 		}
 		if h.NextAttemptAt != nil && *h.NextAttemptAt > now {
 			// 系统时间往回调过：下次重试时间比"现在 + 5 分钟"还晚的按 5 分钟算。
-			if limit := now + MaxRetryDelay.Milliseconds(); *h.NextAttemptAt > limit {
+			if limit := now + maxRetryDelay.Milliseconds(); *h.NextAttemptAt > limit {
 				h.NextAttemptAt = int64Ptr(limit)
-				e.save(h)
+				q.save(h)
 			}
 			continue
 		}
 		key := groupKey(h)
-		e.mu.Lock()
-		if e.paused != nil || len(e.running) >= MaxGroups {
-			e.mu.Unlock()
+		q.mu.Lock()
+		if q.paused != nil || len(q.running) >= maxGroups {
+			q.mu.Unlock()
 			return
 		}
-		if _, busy := e.running[key]; busy {
-			e.mu.Unlock()
+		if _, busy := q.running[key]; busy {
+			q.mu.Unlock()
 			continue
 		}
-		if !e.api.HasSession() {
-			e.mu.Unlock()
+		if !q.api.HasSession() {
+			q.mu.Unlock()
 			// 没有会话 Cookie（没登录、退出了、到期了）：不发请求，直接按 401 暂停。
-			e.pause(PauseAuth, "登录已失效，上传已暂停。重新登录后自动继续", nil)
+			q.pause(PauseAuth, "登录已失效，上传已暂停。重新登录后自动继续", nil)
 			return
 		}
-		e.running[key] = h.ID
-		e.mu.Unlock()
-		e.wg.Add(1)
-		go e.work(key, h)
+		q.running[key] = h.ID
+		q.mu.Unlock()
+		q.wg.Add(1)
+		go q.work(key, h)
 	}
 }
 
-func (e *Queue) work(key string, it *Item) {
+func (q *Queue) work(key string, it *Item) {
 	defer func() {
-		e.mu.Lock()
-		delete(e.running, key)
-		e.mu.Unlock()
-		e.wg.Done()
-		e.markDirty()
-		e.Wake()
+		q.mu.Lock()
+		delete(q.running, key)
+		q.mu.Unlock()
+		q.wg.Done()
+		q.markDirty()
+		q.Wake()
 	}()
-	e.process(it)
+	q.process(it)
 }
 
 // pause 暂停整个队列（401 会话失效、426 版本太低）。已经暂停时不重复发事件。
-func (e *Queue) pause(reason, message string, details json.RawMessage) {
-	e.mu.Lock()
-	if e.paused != nil && e.paused.Reason == reason {
-		e.mu.Unlock()
+func (q *Queue) pause(reason, message string, details json.RawMessage) {
+	q.mu.Lock()
+	if q.paused != nil && q.paused.Reason == reason {
+		q.mu.Unlock()
 		return
 	}
-	e.paused = &Pause{Reason: reason, Message: message, Details: details, Since: nowMS()}
-	e.mu.Unlock()
-	e.log.Warn("上传队列暂停", "reason", reason)
+	q.paused = &Pause{Reason: reason, Message: message, Details: details, Since: nowMS()}
+	q.mu.Unlock()
+	q.log.Warn("上传队列暂停", "reason", reason)
 	if reason == PauseAuth {
-		e.ev.AuthRequired()
+		q.ev.AuthRequired()
 	} else {
-		e.ev.UpgradeRequired(details)
+		q.ev.UpgradeRequired(details)
 	}
-	e.markDirty()
+	q.markDirty()
 }
 
 // Resume 清除暂停（upload_resume）。
-func (e *Queue) Resume(ctx context.Context) QueueStatus {
-	e.mu.Lock()
-	was := e.paused
-	e.paused = nil
-	e.mu.Unlock()
+func (q *Queue) Resume(ctx context.Context) QueueStatus {
+	q.mu.Lock()
+	was := q.paused
+	q.paused = nil
+	q.mu.Unlock()
 	if was != nil {
-		e.log.Info("上传队列继续", "was", was.Reason)
-		e.Wake()
+		q.log.Info("上传队列继续", "was", was.Reason)
+		q.Wake()
 	}
-	st := e.Status(ctx)
-	e.ev.StateChanged(st)
+	st := q.Status(ctx)
+	q.ev.StateChanged(st)
 	return st
 }
 
 // LoginSucceeded：页面登录成功了（会话代理看到 POST /api/auth/login 成功），401 引起的暂停自动继续。
-func (e *Queue) LoginSucceeded() {
-	e.mu.Lock()
-	resumed := e.paused != nil && e.paused.Reason == PauseAuth
+func (q *Queue) LoginSucceeded() {
+	q.mu.Lock()
+	resumed := q.paused != nil && q.paused.Reason == PauseAuth
 	if resumed {
-		e.paused = nil
+		q.paused = nil
 	}
-	e.mu.Unlock()
+	q.mu.Unlock()
 	if resumed {
-		e.log.Info("重新登录了，上传队列继续")
-		e.markDirty()
-		e.Wake()
+		q.log.Info("重新登录了，上传队列继续")
+		q.markDirty()
+		q.Wake()
 	}
 }
 
-// SetSourceActive 打开或暂停一个来源（热文件夹开始、暂停）。
-func (e *Queue) SetSourceActive(source string, active bool) {
-	e.mu.Lock()
-	e.inactive[source] = !active
-	e.mu.Unlock()
-	e.markDirty()
-	e.Wake()
+// setSourceActive 打开或暂停一个来源（热文件夹开始、暂停）。
+func (q *Queue) setSourceActive(source string, active bool) {
+	q.mu.Lock()
+	q.inactive[source] = !active
+	q.mu.Unlock()
+	q.markDirty()
+	q.Wake()
 }
 
 // Status 算出整体状态（查一次统计）。
-func (e *Queue) Status(ctx context.Context) QueueStatus {
-	server := e.api.Server()
+func (q *Queue) Status(ctx context.Context) QueueStatus {
+	server := q.api.Server()
 	var stats Stats
 	if server != "" {
 		var err error
-		if stats, err = e.store.Stats(ctx, server); err != nil {
-			e.log.Error("上传队列：统计失败", "err", err)
+		if stats, err = q.store.Stats(ctx, server); err != nil {
+			q.log.Error("上传队列：统计失败", "err", err)
 		}
 	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	st := QueueStatus{Stats: stats, Running: len(e.running), PausedSources: []string{}}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	st := QueueStatus{Stats: stats, Running: len(q.running), PausedSources: []string{}}
 	if server != "" {
 		st.ServerURL = strPtr(server)
 	}
-	if e.paused != nil {
-		p := *e.paused
+	if q.paused != nil {
+		p := *q.paused
 		st.Paused = &p
 	}
 	for _, src := range []string{SourceHotfolder, SourceManual} {
-		if e.inactive[src] {
+		if q.inactive[src] {
 			st.PausedSources = append(st.PausedSources, src)
 		}
 	}
-	e.last = st
+	q.last = st
 	return st
 }
 
 // LastStatus 是最近一次算出的整体状态（不查库，托盘用）。
-func (e *Queue) LastStatus() QueueStatus {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.last
+func (q *Queue) LastStatus() QueueStatus {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.last
 }
 
 // markDirty：统计可能变了，合并 250 毫秒内的变化再发一次 upload:state。
-func (e *Queue) markDirty() {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.stateTimer != nil {
+func (q *Queue) markDirty() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.stateTimer != nil {
 		return
 	}
-	e.stateTimer = time.AfterFunc(stateDebounce, func() {
-		e.mu.Lock()
-		e.stateTimer = nil
-		e.mu.Unlock()
-		if e.ctx.Err() != nil {
+	q.stateTimer = time.AfterFunc(stateDebounce, func() {
+		q.mu.Lock()
+		q.stateTimer = nil
+		q.mu.Unlock()
+		if q.ctx.Err() != nil {
 			return
 		}
-		e.ev.StateChanged(e.Status(e.ctx))
+		q.ev.StateChanged(q.Status(q.ctx))
 	})
 }
 
 // save 写回一项并发 upload:item。写库失败只记日志（下次调度、扫描会再处理）。
-func (e *Queue) save(it *Item) {
-	if err := e.store.Update(context.Background(), it); err != nil {
-		e.log.Error("上传队列：写回失败", "id", it.ID, "err", err)
+func (q *Queue) save(it *Item) {
+	if err := q.store.update(context.Background(), it); err != nil {
+		q.log.Error("上传队列：写回失败", "id", it.ID, "err", err)
 		return
 	}
-	e.ev.ItemChanged(it)
-	e.markDirty()
+	q.ev.ItemChanged(it)
+	q.markDirty()
 }
 
-func (e *Queue) remove(it *Item) {
-	if err := e.store.Delete(context.Background(), it.ID); err != nil {
-		e.log.Error("上传队列：删除失败", "id", it.ID, "err", err)
+func (q *Queue) remove(it *Item) {
+	if err := q.store.Delete(context.Background(), it.ID); err != nil {
+		q.log.Error("上传队列：删除失败", "id", it.ID, "err", err)
 		return
 	}
-	e.forgetKnown(it.Source, PathKey(it.LocalPath))
-	e.ev.ItemRemoved(it.ID)
-	e.markDirty()
+	q.forgetKnown(it.Source, PathKey(it.LocalPath))
+	q.ev.ItemRemoved(it.ID)
+	q.markDirty()
 }
 
 // Recent 是 upload_recent：当前服务器最近发现的项。
-func (e *Queue) Recent(ctx context.Context, limit int, statuses []Status) ([]*Item, error) {
-	server := e.api.Server()
+func (q *Queue) Recent(ctx context.Context, limit int, statuses []Status) ([]*Item, error) {
+	server := q.api.Server()
 	if server == "" {
 		return []*Item{}, nil
 	}
 	limit = min(max(limit, 1), 1000)
-	items, err := e.store.Recent(ctx, server, limit, statuses)
+	items, err := q.store.Recent(ctx, server, limit, statuses)
 	if items == nil {
 		items = []*Item{}
 	}
@@ -421,13 +422,13 @@ func (e *Queue) Recent(ctx context.Context, limit int, statuses []Status) ([]*It
 
 // RetryFailed 让失败的项重新开始（ids 为空时是全部）：热文件夹的回到"等待写入完成"重新判定，上传按钮的回到排队。
 // 返回重试的个数。
-func (e *Queue) RetryFailed(ctx context.Context, ids []int64) (int, error) {
-	server := e.api.Server()
+func (q *Queue) RetryFailed(ctx context.Context, ids []int64) (int, error) {
+	server := q.api.Server()
 	if server == "" {
 		return 0, nil
 	}
 	var items []*Item
-	err := e.store.InTx(ctx, func(tx *Store) error {
+	err := q.store.inTx(ctx, func(tx *Store) error {
 		var err error
 		if items, err = tx.Failed(ctx, server, ids); err != nil {
 			return err
@@ -438,7 +439,7 @@ func (e *Queue) RetryFailed(ctx context.Context, ids []int64) (int, error) {
 				status = StatusWaiting
 			}
 			resetResult(it, status)
-			if err := tx.Update(ctx, it); err != nil {
+			if err := tx.update(ctx, it); err != nil {
 				return err
 			}
 		}
@@ -448,11 +449,11 @@ func (e *Queue) RetryFailed(ctx context.Context, ids []int64) (int, error) {
 		return 0, err
 	}
 	for _, it := range items {
-		e.ev.ItemChanged(it)
+		q.ev.ItemChanged(it)
 	}
 	if len(items) > 0 {
-		e.markDirty()
-		e.Wake()
+		q.markDirty()
+		q.Wake()
 	}
 	return len(items), nil
 }
@@ -500,14 +501,14 @@ func upsert(ctx context.Context, tx *Store, server, source string, f LocalFile, 
 	if source == SourceHotfolder {
 		status = StatusWaiting
 	}
-	old, err := tx.FindByPath(ctx, server, f.Path)
+	old, err := tx.findByPath(ctx, server, f.Path)
 	if err != nil {
 		return nil, "", err
 	}
 	if old == nil {
-		it := &Item{Source: source, ServerURL: server, LocalPath: f.Path, FileName: baseName(f.Path), RelDir: f.RelDir,
+		it := &Item{Source: source, ServerURL: server, LocalPath: f.Path, FileName: filepath.Base(f.Path), RelDir: f.RelDir,
 			TargetFolderID: target, Size: f.Size, MtimeNS: f.MtimeNS, Status: status, Warnings: []string{}}
-		return it, "", tx.Insert(ctx, it)
+		return it, "", tx.insert(ctx, it)
 	}
 	unchanged := old.Size == f.Size && old.MtimeNS == f.MtimeNS
 	switch {
@@ -522,15 +523,15 @@ func upsert(ctx context.Context, tx *Store, server, source string, f LocalFile, 
 		return nil, "已经上传过（文件没有改动）", nil
 	}
 	// 变了（新内容），或者上传按钮重新选了失败的文件：按这次的目标从头再来。
-	old.Source, old.FileName, old.RelDir, old.TargetFolderID = source, baseName(f.Path), f.RelDir, target
+	old.Source, old.FileName, old.RelDir, old.TargetFolderID = source, filepath.Base(f.Path), f.RelDir, target
 	old.Size, old.MtimeNS = f.Size, f.MtimeNS
 	resetResult(old, status)
-	return old, "", tx.Update(ctx, old)
+	return old, "", tx.update(ctx, old)
 }
 
 // enqueue 把一批本机文件放进队列（一个事务；出错时整批不加），之后逐项发 upload:item（页面的列表靠它更新）。
-func (e *Queue) enqueue(ctx context.Context, server, source string, files []LocalFile, target string) (added []*Item, skipped []Skipped, err error) {
-	err = e.store.InTx(ctx, func(tx *Store) error {
+func (q *Queue) enqueue(ctx context.Context, server, source string, files []LocalFile, target string) (added []*Item, skipped []Skipped, err error) {
+	err = q.store.inTx(ctx, func(tx *Store) error {
 		for _, f := range files {
 			it, reason, err := upsert(ctx, tx, server, source, f, target)
 			if err != nil {
@@ -548,18 +549,18 @@ func (e *Queue) enqueue(ctx context.Context, server, source string, files []Loca
 		return nil, nil, err
 	}
 	for _, it := range added {
-		e.ev.ItemChanged(it)
+		q.ev.ItemChanged(it)
 	}
 	if len(added) > 0 {
-		e.markDirty()
-		e.Wake()
+		q.markDirty()
+		q.Wake()
 	}
 	return added, skipped, nil
 }
 
 // Enqueue 把上传按钮选的文件加入队列（直接排队），传到 target（选文件夹时 RelDir 是相对路径，逐层建子文件夹）。
-func (e *Queue) Enqueue(ctx context.Context, files []LocalFile, target string) (added []int64, skipped []Skipped, err error) {
-	items, skipped, err := e.enqueue(ctx, e.api.Server(), SourceManual, files, target)
+func (q *Queue) Enqueue(ctx context.Context, files []LocalFile, target string) (added []int64, skipped []Skipped, err error) {
+	items, skipped, err := q.enqueue(ctx, q.api.Server(), SourceManual, files, target)
 	if err != nil {
 		return nil, nil, err
 	}

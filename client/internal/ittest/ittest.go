@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 )
 
 // Server 是 DOCLITE_IT_SERVER；没设时跳过这个测试。
@@ -55,7 +56,7 @@ func Login(t *testing.T, p *proxy.Proxy) {
 	if user == "" {
 		user, pass = "demo_scanner", "demo123456"
 	}
-	if st := Fetch(t, p, http.MethodPost, proxy.LoginPath, map[string]string{"username": user, "password": pass}, nil); st != 200 {
+	if st := Fetch(t, p, http.MethodPost, serverapi.LoginPath, map[string]string{"username": user, "password": pass}, nil); st != 200 {
 		t.Fatalf("登录失败：HTTP %d", st)
 	}
 }

@@ -3,7 +3,7 @@
 // imaging/imageops。
 //
 // 找印章（BRIDGE.md"找印章"）、找照片也在这里按原图缓存：要连服务端，同一张原图（同一个转角）只测一次；测不了的
-// 只记 [UnavailableTTL]（服务器卡住时拖滑块、改档、撤销不用每次都等），登录、退出、换服务器时作废（[Cache.Forget]）；
+// 只记 [unavailableTTL]（服务器卡住时拖滑块、改档、撤销不用每次都等），登录、退出、换服务器时作废（[Cache.Forget]）；
 // 问服务端时不占着这个来源的锁，同时要同一样的等同一次的结果。本机图片不连服务端（[Cache.SetLocal]）。合成时找书脊阴影
 // 按"来源 + 生成到书脊阴影之前的参数"记。
 package detectcache
@@ -19,10 +19,10 @@ import (
 	"doclite/imaging/raster"
 )
 
-// UnavailableTTL：找印章、照片测不了的结果按来源记这么久，期间同一页再要直接给它，不再问服务端。30 秒：一次编辑里接着拖滑块、
+// unavailableTTL：找印章、照片测不了的结果按来源记这么久，期间同一页再要直接给它，不再问服务端。30 秒：一次编辑里接着拖滑块、
 // 换档、撤销都在这里面（每次都问的话，服务器卡住、模型出错时每次都要等到超时、重新上传）；过了再问，服务器好了就好了（印章增强
 // 测不了时用户隔一会儿再点一次就是重新问）。
-const UnavailableTTL = 30 * time.Second
+const unavailableTTL = 30 * time.Second
 
 // Cache 留着最近若干个来源的自动检测结果，按"来源 + 测之前的几何参数"记（BRIDGE.md：同一个来源、同样的前几个操作，自动测
 // 的结果要稳定；界面每次都发完整的 ops，拖滑块时前面的自动项不重测）。结果很小（角度、框、网格），不留图。可以并发用。
@@ -63,8 +63,8 @@ type layoutEntry struct {
 	gen   uint64
 }
 
-// NewCache 建一个最多留 max 个来源的缓存。
-func NewCache(max int) *Cache {
+// New 建一个最多留 max 个来源的缓存。
+func New(max int) *Cache {
 	return &Cache{max: max, sources: map[string]*sourceCache{}, now: time.Now}
 }
 
@@ -101,11 +101,17 @@ func (c *Cache) fresh(e layoutEntry) bool {
 func (c *Cache) unavailableEntry(r imageedit.FindResult) layoutEntry {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return layoutEntry{res: r, until: c.now().Add(UnavailableTTL), gen: c.gen}
+	return layoutEntry{res: r, until: c.now().Add(unavailableTTL), gen: c.gen}
 }
 
-// Detector 给 d 包一层：测过的（同一个 key、同样的几何参数）直接用上次的结果。key 是来源（项目里的页是文件和原图快照，
-// 本机图片是它的编号；本机图片用 [Cache.LocalDetector]）；c 为 nil 时就是 d。
+// PageKey、LocalKey 是来源的键：项目里的页是文件和原图快照，本机图片是它的编号。单页预览、保存、批量用同一个键，
+// 才共用测过的结果。
+func PageKey(fileID, base string) string { return fileID + "/" + base }
+
+func LocalKey(localID string) string { return "local/" + localID }
+
+// Detector 给 d 包一层：测过的（同一个 key、同样的几何参数）直接用上次的结果。key 是来源（[PageKey]；本机图片用
+// [Cache.LocalDetector]）；c 为 nil 时就是 d。
 func (c *Cache) Detector(key string, d imageedit.AutoDetector) imageedit.AutoDetector {
 	return c.detector(key, d, false)
 }
@@ -133,7 +139,7 @@ func (c *Cache) detector(key string, d imageedit.AutoDetector, local bool) image
 		delete(c.sources, c.order[0])
 		c.order = c.order[1:]
 	}
-	cd := &cachedDetector{c: c, sc: sc, d: d}
+	cd := &cachedDetector{cache: c, sc: sc, d: d}
 	if local {
 		cd.local = c.local
 	}
@@ -141,9 +147,9 @@ func (c *Cache) detector(key string, d imageedit.AutoDetector, local bool) image
 }
 
 type cachedDetector struct {
-	c  *Cache
-	sc *sourceCache
-	d  imageedit.AutoDetector
+	cache *Cache
+	sc    *sourceCache
+	d     imageedit.AutoDetector
 	// local 不为空时找印章、照片不问 d，直接测不了、原因是它（本机图片）。
 	local localReasons
 }
@@ -220,7 +226,7 @@ func (c *cachedDetector) DetectHoles(deg int, angle float64, dw *imageedit.Dewar
 }
 
 // DetectLayout 找印章、照片：按来源（原图）+ 送去的图的转角各自记。测成了的（有、没有）一直留着；测不了的留
-// [UnavailableTTL]（[Cache.Forget] 时作废）；没有检测器的不记。没记着的几样一次问 d（一个请求），问的时候不占着这个来源的锁
+// [unavailableTTL]（[Cache.Forget] 时作废）；没有检测器的不记。没记着的几样一次问 d（一个请求），问的时候不占着这个来源的锁
 // （别的检测照常做），同时要同一样的等这一次的结果。转角在键里：版面模型要正的图，同一张原图按不同的转角送过去结果可能略有不同
 // （BRIDGE.md"找印章"的实现说明）。本机图片（local）不问检测器。
 func (c *cachedDetector) DetectLayout(deg int, want raster.LayoutWant) imageedit.LayoutResult {
@@ -246,8 +252,8 @@ func (c *cachedDetector) DetectLayout(deg int, want raster.LayoutWant) imageedit
 	if mine != nil {
 		c.askLayout(deg, parts, mine)
 	}
-	if c.c.onWait != nil && slices.ContainsFunc(parts, func(p *layoutPart) bool { return p.wait != nil }) {
-		c.c.onWait()
+	if c.cache.onWait != nil && slices.ContainsFunc(parts, func(p *layoutPart) bool { return p.wait != nil }) {
+		c.cache.onWait()
 	}
 	for _, p := range parts {
 		if p.wait != nil {
@@ -278,7 +284,7 @@ func (c *cachedDetector) claimLayoutLocked(parts []*layoutPart) *layoutFlight {
 		if !p.want {
 			continue
 		}
-		if v, ok := sc.vals[p.key]; ok && c.c.fresh(v.(layoutEntry)) {
+		if v, ok := sc.vals[p.key]; ok && c.cache.fresh(v.(layoutEntry)) {
 			*p.res = cloneFind(v.(layoutEntry).res)
 		} else if f := sc.flights[p.key]; f != nil {
 			p.wait = f
@@ -311,7 +317,7 @@ func (c *cachedDetector) askLayout(deg int, parts []*layoutPart, mine *layoutFli
 		case imageedit.FindDetected:
 			sc.vals[p.key] = layoutEntry{res: cloneFind(got)}
 		case imageedit.FindUnavailable:
-			sc.vals[p.key] = c.c.unavailableEntry(cloneFind(got))
+			sc.vals[p.key] = c.cache.unavailableEntry(cloneFind(got))
 		}
 	}
 	sc.mu.Unlock()

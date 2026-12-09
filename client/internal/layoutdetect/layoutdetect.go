@@ -6,7 +6,7 @@
 //   - 装在进程级的引擎环境里（internal/editenv 的 NewEnvWithLayout）。引擎环境是启动时建的，服务器地址和会话会变：每次调用时
 //     取会话代理当前的服务器和 Cookie 罐（请求头同页面，响应的 Set-Cookie 照样记）。
 //   - 送的图是交给它的预览缩小图，编码成 JPEG 质量 90（同一张图字节一样，比 PNG 小几倍）；服务端返回的框是这张图的像素。
-//   - 检测器接口没有 ctx：一次最多 [Timeout]。
+//   - 检测器接口没有 ctx：一次最多 [detectTimeout]。
 //   - 每次找之前先看最近一次能力查询的结果（[Remote.Status]，同一个服务器、[capsTTL] 以内；登录、退出、换服务器时 [Remote.Forget]）：
 //     服务端说不能、旧服务端（404）时直接测不了，不传图。能力里没列着照片（还不能找照片的旧服务端）或照片用不了时不问照片——旧服务端
 //     不认识 photos，问了整个请求 400，印章也找不了。
@@ -36,13 +36,13 @@ import (
 )
 
 const (
-	// Timeout 是找一次的总时限（连上、问能力、传图、排队、找）：服务端一页约 0.6～2 秒，版面模型一次跑一个、同时处理的满了直接
+	// detectTimeout 是找一次的总时限（连上、问能力、传图、排队、找）：服务端一页约 0.6～2 秒，版面模型一次跑一个、同时处理的满了直接
 	// 503，排几页也在 10 秒以内；从 30 秒改成 15 秒：背景白化的预览也要等它，服务器卡住时别让人等太久。
-	Timeout = 15 * time.Second
+	detectTimeout = 15 * time.Second
 	// dialTimeout：连上服务器最多等多久（内网）。
 	dialTimeout = 5 * time.Second
-	// JPEGQuality 是送去的图的 JPEG 质量。
-	JPEGQuality = 90
+	// jpegQuality 是送去的图的 JPEG 质量。
+	jpegQuality = 90
 	// capsTTL：能力查询的结果留多久（只留确定的回答：能、不能、旧服务端）。
 	capsTTL = 5 * time.Minute
 	// failTTL：连不上、超时之后，同一个服务器这么久里不再发请求、直接测不了（同一个原因）。30 秒：一次编辑里接着拖滑块、换档、
@@ -76,18 +76,17 @@ const (
 // 换成"照片"，不给人看（背景白化、二值化照常做），只写日志。
 var (
 	ReasonNoServer  = whyNoServer.of("印章")
-	ReasonNoLogin   = whyNoLogin.of("印章")
-	ReasonOldServer = whyOldServer.of("印章")
-	ReasonForbidden = whyForbidden.of("印章")
-	ReasonBusy      = whyBusy.of("印章")
-	ReasonTimeout   = whyTimeout.of("印章")
+	reasonNoLogin   = whyNoLogin.of("印章")
+	reasonOldServer = whyOldServer.of("印章")
+	reasonBusy      = whyBusy.of("印章")
+	reasonTimeout   = whyTimeout.of("印章")
 )
 
 // 只属于一样的原因。
 const (
-	ReasonNoFeature = "服务器没有找印章的功能"
-	// ReasonNoPhotos：能力里没有照片（还不能找照片的旧服务端）。
-	ReasonNoPhotos = "服务器没有找照片的功能"
+	reasonNoFeature = "服务器没有找印章的功能"
+	// reasonNoPhotos：能力里没有照片（还不能找照片的旧服务端）。
+	reasonNoPhotos = "服务器没有找照片的功能"
 	// ReasonLocal、ReasonLocalPhotos：本机图片不连服务端找印章、照片（不问检测器，internal/detectcache 直接给）。
 	ReasonLocal       = "本机图片不连服务器找印章"
 	ReasonLocalPhotos = "本机图片不连服务器找照片"
@@ -126,12 +125,12 @@ type availability struct {
 	reason string
 }
 
-// transport 是检测请求的传输：内网，连上最多等 dialTimeout；不另设等响应头的时限（总时限是 [Timeout]）。
+// transport 是检测请求的传输：内网，连上最多等 dialTimeout；不另设等响应头的时限（总时限是 [detectTimeout]）。
 var transport = serverapi.TransportOptions{DialTimeout: dialTimeout, MaxIdleConnsPerHost: 4}
 
 // New 建检测器：sess 是和页面共用的会话（internal/proxy）。
 func New(sess serverapi.Session, log *slog.Logger) *Remote {
-	return &Remote{api: serverapi.NewWithTransport(sess, transport), log: log, timeout: Timeout}
+	return &Remote{api: serverapi.NewWithTransport(sess, transport), log: log, timeout: detectTimeout}
 }
 
 // Forget 丢掉记下的能力和连不上的记录（登录、退出、换服务器时：下一次找之前重新问）。
@@ -214,7 +213,7 @@ func (d *Remote) queryCaps(ctx context.Context) (*capsEntry, why) {
 	switch status {
 	case http.StatusOK:
 	case http.StatusNotFound:
-		c.seals, c.photos = availability{reason: ReasonOldServer}, availability{reason: whyOldServer.of("照片")}
+		c.seals, c.photos = availability{reason: reasonOldServer}, availability{reason: whyOldServer.of("照片")}
 		d.rememberCaps(c)
 		return &c, ""
 	default:
@@ -230,7 +229,7 @@ func (d *Remote) queryCaps(ctx context.Context) (*capsEntry, why) {
 	if err := json.Unmarshal(body, &caps); err != nil {
 		return nil, whyBadCaps
 	}
-	c.seals, c.photos = availability{reason: ReasonNoFeature}, availability{reason: ReasonNoPhotos}
+	c.seals, c.photos = availability{reason: reasonNoFeature}, availability{reason: reasonNoPhotos}
 	for _, k := range caps.Detectors {
 		a := availability{ok: k.Available}
 		switch k.Name {
@@ -363,7 +362,7 @@ func (d *Remote) replyWhy(server string, status int, data []byte) why {
 	case http.StatusOK:
 		return ""
 	case http.StatusNotFound:
-		d.rememberCaps(capsEntry{server: server, seals: availability{reason: ReasonOldServer},
+		d.rememberCaps(capsEntry{server: server, seals: availability{reason: reasonOldServer},
 			photos: availability{reason: whyOldServer.of("照片")}})
 		return whyOldServer
 	case http.StatusServiceUnavailable:
@@ -501,7 +500,7 @@ func apiMessage(body []byte) string {
 // encodeRequest 组检测请求：multipart 依次 what（seals、photos，逗号隔开）、image（img 编成 JPEG，文件名 seals.jpg）。
 func encodeRequest(img *raster.Raster, what string) ([]byte, string, error) {
 	var pic bytes.Buffer
-	if err := jpeg.Encode(&pic, img.Image(), &jpeg.Options{Quality: JPEGQuality}); err != nil {
+	if err := jpeg.Encode(&pic, img.Image(), &jpeg.Options{Quality: jpegQuality}); err != nil {
 		return nil, "", err
 	}
 	var buf bytes.Buffer

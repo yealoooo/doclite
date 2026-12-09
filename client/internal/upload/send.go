@@ -33,16 +33,13 @@ func sendFile(ctx context.Context, api *serverapi.Client, u fileUpload) (*server
 	}
 	f, err := os.Open(u.File)
 	if err != nil {
-		return nil, &localError{code: ErrCodeFileUnreadable, err: err}
+		return nil, &localError{err: err}
 	}
 	defer f.Close()
 
 	out, err := api.PostMultipart(ctx, serverapi.Multipart{Expect: u.Expect, Path: u.Path, Content: f, Assemble: body.Reader,
 		Length: body.Length, ContentType: body.ContentType, Progress: u.Progress})
 	if err != nil {
-		if errors.Is(err, serverapi.ErrFileChanged) {
-			return nil, serverapi.ErrFileChanged
-		}
 		return nil, err
 	}
 	return serverapi.ParseIngested(out)
@@ -64,10 +61,7 @@ func sendDroppingCover(ctx context.Context, api *serverapi.Client, u fileUpload,
 }
 
 // localError 是本机文件的问题（读不了、不见了、变了）。
-type localError struct {
-	code string
-	err  error
-}
+type localError struct{ err error }
 
 func (e *localError) Error() string { return e.err.Error() }
 func (e *localError) Unwrap() error { return e.err }

@@ -24,13 +24,18 @@ type Body struct {
 // NewBody 准备请求体。sha256 是原图 sha256 的 64 位小写 hex；cover 为 nil 表示不带封面；fileSize 是原图的字节数
 // （发送时正好读这么多）。
 func NewBody(fileName, sha256 string, cover []byte, fileSize int64) (*Body, error) {
+	return newBody([][2]string{{"file_name", fileName}, {"content_sha256", sha256}}, cover, fileName, fileSize)
+}
+
+// newBody 准备请求体：fields 按序各一个文本字段，再是 cover（为 nil 时不带）、file（文件名 fileName，fileSize 个字节）。
+// 上传、重扫（[NewBody]）和修图的保存（[Client.Edit]）共用。
+func newBody(fields [][2]string, cover []byte, fileName string, fileSize int64) (*Body, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
-	if err := w.WriteField("file_name", fileName); err != nil {
-		return nil, err
-	}
-	if err := w.WriteField("content_sha256", sha256); err != nil {
-		return nil, err
+	for _, f := range fields {
+		if err := w.WriteField(f[0], f[1]); err != nil {
+			return nil, err
+		}
 	}
 	if cover != nil {
 		part, err := w.CreatePart(fileHeader("cover", "cover.jpg", "image/jpeg"))

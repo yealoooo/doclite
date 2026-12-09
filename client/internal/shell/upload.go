@@ -9,7 +9,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -88,7 +87,7 @@ func (s *Shell) observeUploads(req *proxy.Request, status int, _ []byte) {
 	if u == nil || u.queue == nil {
 		return
 	}
-	if req.Path == proxy.LoginPath && req.Method == http.MethodPost && status >= 200 && status < 300 {
+	if loginSucceeded(req, status) {
 		u.queue.LoginSucceeded()
 	}
 }
@@ -104,13 +103,10 @@ func (u *uploadState) open() (*upload.Queue, error) {
 // shellError 把 internal/upload 的错误换成给页面的 {kind, message}。
 func shellError(err error) error {
 	var ue *upload.UserError
-	var he *upload.HotError
 	var be *bridge.Error
 	switch {
 	case errors.As(err, &ue):
 		return bridge.InvalidRequest(ue.Msg)
-	case errors.As(err, &he):
-		return bridge.InvalidRequest(he.Msg)
 	case errors.As(err, &be):
 		return be
 	}
@@ -228,8 +224,11 @@ type PickResult struct {
 	Skipped   []upload.Skipped `json:"skipped"`
 }
 
-// imageFilter 是系统对话框的文件类型。
-const imageFilter = "*.jpg;*.jpeg;*.tif;*.tiff;*.png;*.bmp;*.gif;*.webp"
+// 系统对话框的文件类型。
+const (
+	imageFilterName = "图片（JPEG、PNG、TIFF、BMP、GIF、WebP）"
+	imageFilter     = "*.jpg;*.jpeg;*.tif;*.tiff;*.png;*.bmp;*.gif;*.webp"
+)
 
 // openDialog 建一个系统的打开对话框；主窗口看得见时挂在主窗口上。
 func (s *Shell) openDialog() *application.OpenFileDialogStruct {
@@ -240,19 +239,27 @@ func (s *Shell) openDialog() *application.OpenFileDialogStruct {
 	return d
 }
 
-// pickForUpload 用系统对话框选文件（可多选）或一个文件夹。取消时返回空。
-func (s *Shell) pickForUpload(mode string) ([]string, error) {
+// pickImagesOrFolder 用系统对话框选图片（mode 为 files，可多选）或一个文件夹（folder）。取消时返回空。
+func (s *Shell) pickImagesOrFolder(mode, filesTitle, folderTitle string) ([]string, error) {
 	d := s.openDialog().CanCreateDirectories(false).ShowHiddenFiles(false).ResolvesAliases(true)
 	if mode == "folder" {
-		dir, err := d.SetTitle("选择要上传的文件夹").CanChooseDirectories(true).CanChooseFiles(false).PromptForSingleSelection()
+		dir, err := d.SetTitle(folderTitle).CanChooseDirectories(true).CanChooseFiles(false).PromptForSingleSelection()
 		if err != nil || dir == "" {
 			return nil, err
 		}
 		return []string{dir}, nil
 	}
-	return d.SetTitle("选择要上传的图片").CanChooseFiles(true).CanChooseDirectories(false).
-		AddFilter("图片（JPEG、PNG、TIFF、BMP、GIF、WebP）", imageFilter).PromptForMultipleSelection()
+	return d.SetTitle(filesTitle).CanChooseFiles(true).CanChooseDirectories(false).
+		AddFilter(imageFilterName, imageFilter).PromptForMultipleSelection()
 }
+
+// pickForUpload 是上传按钮的系统对话框（pickImagesOrFolder）。
+func (s *Shell) pickForUpload(mode string) ([]string, error) {
+	return s.pickImagesOrFolder(mode, "选择要上传的图片", "选择要上传的文件夹")
+}
+
+// unsupportedType 是不支持的扩展名跳过时的原因。
+const unsupportedType = "不支持的文件类型（只收 jpg、jpeg、tif、tiff、png、bmp、gif、webp）"
 
 // collectFiles：选的文件（传到所选文件夹本身）。不支持的扩展名、读不了的放进 skipped。
 func collectFiles(paths []string) ([]upload.LocalFile, []upload.Skipped) {
@@ -260,7 +267,7 @@ func collectFiles(paths []string) ([]upload.LocalFile, []upload.Skipped) {
 	skipped := []upload.Skipped{}
 	for _, p := range paths {
 		if !upload.SupportedImage(p) {
-			skipped = append(skipped, upload.Skipped{Path: p, Reason: "不支持的文件类型（只收 jpg、jpeg、tif、tiff、png、bmp、gif、webp）"})
+			skipped = append(skipped, upload.Skipped{Path: p, Reason: unsupportedType})
 			continue
 		}
 		st, err := os.Stat(p)
@@ -280,7 +287,7 @@ func collectFolder(root string) ([]upload.LocalFile, []upload.Skipped) {
 	skipped := []upload.Skipped{}
 	bad := upload.WalkImages(root, filepath.Base(filepath.Clean(root)), 1, nil, func(f upload.LocalFile) {
 		if !upload.SupportedImage(f.Path) {
-			skipped = append(skipped, upload.Skipped{Path: f.Path, Reason: "不支持的文件类型（只收 jpg、jpeg、tif、tiff、png、bmp、gif、webp）"})
+			skipped = append(skipped, upload.Skipped{Path: f.Path, Reason: unsupportedType})
 			return
 		}
 		files = append(files, f)

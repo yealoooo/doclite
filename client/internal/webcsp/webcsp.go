@@ -9,11 +9,14 @@ package webcsp
 //     都在同源下；
 //   - 样式允许内联（'unsafe-inline'）：Vue 的样式绑定、OpenSeadragon 和组件库都会写内联样式，脚本的限制才是关键；
 //   - 图片：同源、data:（内联的图标）、blob:（OpenSeadragon 把取到的块转成 blob 再画）。
-const Policy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-	"img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; " +
-	"object-src 'none'; base-uri 'self'; frame-src 'none'"
+const Policy = policyHead + "connect-src 'self'; " + policyTail
 
 // DevPolicy 只给开发构建接 vite 开发服务器时用：另外放行 vite 热更新的 WebSocket（连本机的 vite）。
-const DevPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-	"img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws://localhost:* ws://127.0.0.1:*; " +
-	"worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'"
+const DevPolicy = policyHead + "connect-src 'self' ws://localhost:* ws://127.0.0.1:*; " + policyTail
+
+// 两份策略除 connect-src 以外相同。
+const (
+	policyHead = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+		"img-src 'self' data: blob:; font-src 'self' data:; "
+	policyTail = "worker-src 'self' blob:; object-src 'none'; base-uri 'self'; frame-src 'none'"
+)

@@ -2,12 +2,12 @@
 // "图像处理的操作"）：
 //
 //   - 一批是一组页（≤ 2000；项目里的页或本机图片）和一个操作列表（imaging/imageops），去向是原位置、文件夹或本机文件夹
-//     （[Executor.StartOps]）。同一时间只跑一批（处理或撤销），一批里同时最多处理 [Workers] 页；每页：取当前版本（壳自己带
+//     （[Executor.Start]）。同一时间只跑一批（处理或撤销），一批里同时最多处理 [workers] 页；每页：取当前版本（壳自己带
 //     会话发 GET snapshots，同时记进图片的来源记录）→ 按操作列表合成参数、在缩小图上自动测（imageops.Compose）→ 从原图全尺寸
 //     生成、编码、封面 → 按去向交出去（原位置是 POST edit，带 batch_id 和开始时读到的版本号）。
 //   - 内存和修图窗口的保存、封面、切块共用一个预算（[Config.Env] 的，Generate 里排队等），一页单独就超预算才算
 //     too_large。修图窗口的保存不受批量影响。
-//   - 批次记录存客户端数据目录（[Config.Dir]，一批一个 JSON 文件，写临时文件再改名），最多留最近 [MaxBatches] 批。
+//   - 批次记录存客户端数据目录（[Config.Dir]，一批一个 JSON 文件，写临时文件再改名），最多留最近 [maxBatches] 批。
 //     启动时 running → paused（closed）、处理中的页 → pending、undoing → undo_paused。
 //   - 401 → 暂停（auth_required）；换服务器地址 → 暂停（server_changed）；退出时暂停（closed）、把记录写好。
 //   - 撤销：done 的页 POST restore（恢复到这一页处理前的版本，expected_version_no 是这一批生成的版本号）。
@@ -18,8 +18,6 @@
 package editbatch
 
 import (
-	"encoding/json"
-
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imageops"
 )
@@ -144,7 +142,7 @@ type Batch struct {
 	ProjectID string `json:"project_id"`
 	ServerURL string `json:"server_url"`
 	Label     string `json:"label"`
-	// Dest 是去向（早期的记录没有，读出来当 inplace）。OpList 是操作列表（[Executor.StartOps] 开的批总有，可以是空的；
+	// Dest 是去向（早期的记录没有，读出来当 inplace）。OpList 是操作列表（[Executor.Start] 开的批总有，可以是空的；
 	// 为 nil 的是旧版本客户端用 imageedit_batch_start 开的批，记录里是另一套参数 ops，读出来不认：只能撤销，见 [Batch.legacy]）。
 	// Current 是带【手动】的操作生效的那一页在 Pages 里的下标（没有为 nil）。
 	Dest         Dest          `json:"dest"`
@@ -235,8 +233,8 @@ func (b *Batch) counts() Counts {
 func (b *Batch) status(pages bool) Status {
 	st := Status{BatchID: b.BatchID, ProjectID: b.ProjectID, ServerURL: b.ServerURL, Label: b.Label,
 		Dest: b.Dest, OpList: b.OpList,
-		State: b.State, PausedReason: copyStr(b.PausedReason), Counts: b.counts(), CreatedAt: b.CreatedAt,
-		FinishedAt: copyInt(b.FinishedAt), UndoneAt: copyInt(b.UndoneAt)}
+		State: b.State, PausedReason: clonePtr(b.PausedReason), Counts: b.counts(), CreatedAt: b.CreatedAt,
+		FinishedAt: clonePtr(b.FinishedAt), UndoneAt: clonePtr(b.UndoneAt)}
 	if pages {
 		st.Pages = make([]Page, len(b.Pages))
 		for i, p := range b.Pages {
@@ -249,39 +247,19 @@ func (b *Batch) status(pages bool) Status {
 // clone 复制一页（发事件、给页面时用，之后工作协程还会改原来的）。
 func (p *Page) clone() Page {
 	c := *p
-	if p.Before != nil {
-		v := *p.Before
-		c.Before = &v
-	}
-	if p.After != nil {
-		v := *p.After
-		c.After = &v
-	}
+	c.Before, c.After, c.Error = clonePtr(p.Before), clonePtr(p.After), clonePtr(p.Error)
 	if p.Settings != nil {
-		raw, _ := json.Marshal(p.Settings)
-		var st imageedit.Settings
-		_ = json.Unmarshal(raw, &st)
+		st := p.Settings.Clone()
 		c.Settings = &st
 	}
-	c.Reason, c.Undo = copyStr(p.Reason), copyStr(p.Undo)
+	c.Reason, c.Undo = clonePtr(p.Reason), clonePtr(p.Undo)
 	c.Attempted, c.attemptedSaved, c.localPath = false, false, ""
-	c.LocalID, c.Name = copyStr(p.LocalID), copyStr(p.Name)
-	if p.Error != nil {
-		e := *p.Error
-		c.Error = &e
-	}
+	c.LocalID, c.Name = clonePtr(p.LocalID), clonePtr(p.Name)
 	return c
 }
 
-func copyStr(p *string) *string {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
-}
-
-func copyInt(p *int64) *int64 {
+// clonePtr 复制 p 指向的值（nil 还是 nil）。
+func clonePtr[T any](p *T) *T {
 	if p == nil {
 		return nil
 	}

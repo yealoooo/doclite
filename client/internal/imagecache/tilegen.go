@@ -54,7 +54,7 @@ type tileFlight struct {
 	done chan struct{}
 	meta *tiles.Result
 	dir  string
-	err  *httpError
+	err  *Error
 
 	// ctx 在放弃时取消（停下等原图下载、等名额）。
 	ctx    context.Context
@@ -65,24 +65,24 @@ type tileFlight struct {
 }
 
 // errTileAbandoned：等结果的请求都走了，没开始切就放弃了（没人看这个结果）。
-var errTileAbandoned = &httpError{status: http.StatusServiceUnavailable, code: "abandoned", message: "没有请求在等，放弃切块"}
+var errTileAbandoned = &Error{Status: http.StatusServiceUnavailable, Code: "abandoned", Message: "没有请求在等，放弃切块"}
 
 func newTiler(s *Service) *tiler {
 	return &tiler{s: s, slots: make(chan struct{}, tileSlots), flights: map[string]*tileFlight{},
 		failed: map[string]*tiles.Error{}}
 }
 
-func unavailable(msg string) *httpError {
-	return &httpError{status: http.StatusServiceUnavailable, code: "unavailable", message: msg}
+func unavailable(msg string) *Error {
+	return &Error{Status: http.StatusServiceUnavailable, Code: "unavailable", Message: msg}
 }
 
-func unprocessable(e *tiles.Error) *httpError {
-	return &httpError{status: http.StatusUnprocessableEntity, code: string(e.Code), message: e.Message}
+func unprocessable(e *tiles.Error) *Error {
+	return &Error{Status: http.StatusUnprocessableEntity, Code: string(e.Code), Message: e.Message}
 }
 
 // ensure 拿到切好的分块和它的目录：已经切好就直接给（hit），没有就切（或等正在切的那一次）。
 // ctx 先取消时返回值都是零值。
-func (t *tiler) ensure(ctx context.Context, src Source) (*tiles.Result, string, bool, *httpError) {
+func (t *tiler) ensure(ctx context.Context, src Source) (*tiles.Result, string, bool, *Error) {
 	st := t.s.store
 	if st == nil {
 		return nil, "", false, unavailable("本机图片缓存不可用，切不了块")
@@ -93,7 +93,7 @@ func (t *tiler) ensure(ctx context.Context, src Source) (*tiles.Result, string, 
 		return nil, "", false, unprocessable(e)
 	}
 	t.mu.Unlock()
-	if e, dir, ok := st.lookup(entryKey(src.SnapshotID, KindTiles)); ok && e.Tiles != nil {
+	if e, dir, ok := st.lookup(entryKey(src.SnapshotID, kindTiles)); ok && e.Tiles != nil {
 		return e.Tiles, dir, true, nil
 	}
 	t.mu.Lock()
@@ -128,7 +128,7 @@ func (t *tiler) state(sid string) (status string, failed *tiles.Error) {
 	if e := t.failed[sid]; e != nil {
 		return "failed", e
 	}
-	if t.s.store != nil && t.s.store.has(entryKey(sid, KindTiles)) {
+	if t.s.store != nil && t.s.store.has(entryKey(sid, kindTiles)) {
 		return "ready", nil
 	}
 	if f := t.flights[sid]; f != nil && !f.abandoned {
@@ -190,7 +190,7 @@ func (t *tiler) run(src Source, f *tileFlight) {
 	defer func() {
 		if r := recover(); r != nil {
 			t.s.log.Error("切块时出错", "snapshot_id", src.SnapshotID, "panic", r)
-			f.meta, f.err = nil, &httpError{status: http.StatusInternalServerError, code: "internal", message: "切块时出错"}
+			f.meta, f.err = nil, &Error{Status: http.StatusInternalServerError, Code: "internal", Message: "切块时出错"}
 		}
 		f.cancel()
 		t.mu.Lock()
@@ -208,7 +208,7 @@ func (t *tiler) run(src Source, f *tileFlight) {
 	}
 }
 
-func (t *tiler) remember(sid string, e *tiles.Error) *httpError {
+func (t *tiler) remember(sid string, e *tiles.Error) *Error {
 	t.mu.Lock()
 	t.failed[sid] = e
 	t.mu.Unlock()
@@ -216,13 +216,13 @@ func (t *tiler) remember(sid string, e *tiles.Error) *httpError {
 	return unprocessable(e)
 }
 
-func (t *tiler) generate(src Source, f *tileFlight) (*tiles.Result, string, *httpError) {
+func (t *tiler) generate(src Source, f *tileFlight) (*tiles.Result, string, *Error) {
 	st := t.s.store
 	tok := st.token(src.ProjectID)
 	path, release, _, herr := t.s.original(f.ctx, src)
 	if herr != nil {
-		if herr.status == http.StatusUnprocessableEntity {
-			return nil, "", t.remember(src.SnapshotID, &tiles.Error{Code: imgdecode.Kind(herr.code), Message: herr.message})
+		if herr.Status == http.StatusUnprocessableEntity {
+			return nil, "", t.remember(src.SnapshotID, &tiles.Error{Code: imgdecode.Kind(herr.Code), Message: herr.Message})
 		}
 		return nil, "", herr
 	}
@@ -266,7 +266,7 @@ func (t *tiler) generate(src Source, f *tileFlight) (*tiles.Result, string, *htt
 		_ = os.RemoveAll(out)
 		return nil, "", t.tileError(src.SnapshotID, err)
 	}
-	e := &entry{FileID: src.FileID, SnapshotID: src.SnapshotID, ProjectID: src.ProjectID, Kind: KindTiles,
+	e := &entry{FileID: src.FileID, SnapshotID: src.SnapshotID, ProjectID: src.ProjectID, Kind: kindTiles,
 		Size: res.Bytes, Tiles: res}
 	stored, err := st.put(e, out, tok)
 	if !stored {
@@ -282,13 +282,13 @@ func (t *tiler) generate(src Source, f *tileFlight) (*tiles.Result, string, *htt
 	return res, st.path(e), nil
 }
 
-func (t *tiler) tileError(sid string, err error) *httpError {
+func (t *tiler) tileError(sid string, err error) *Error {
 	var te *tiles.Error
 	if errors.As(err, &te) {
 		if te.Permanent() {
 			return t.remember(sid, te)
 		}
-		return &httpError{status: http.StatusInternalServerError, code: string(te.Code), message: te.Message}
+		return &Error{Status: http.StatusInternalServerError, Code: string(te.Code), Message: te.Message}
 	}
 	return ioError(err)
 }
@@ -321,13 +321,8 @@ func mb(n int64) string { return strconv.FormatInt(n>>20, 10) + " MB" }
 
 // PrepareTiles 提前给一张图切块（prepare_tiles，马上返回）。不在来源记录里（或没有原图地址）时返回 false。
 func (s *Service) PrepareTiles(fileID, snapshotID string) (PrepareResult, bool) {
-	fid, ok1 := normUUID(fileID)
-	sid, ok2 := normUUID(snapshotID)
-	if !ok1 || !ok2 {
-		return PrepareResult{}, false
-	}
-	src, ok := s.lookup(fid, sid)
-	if !ok || src.OriginalURL == "" {
+	src, ok := s.originalSource(fileID, snapshotID)
+	if !ok {
 		return PrepareResult{}, false
 	}
 	return s.tiler.prepare(src), true

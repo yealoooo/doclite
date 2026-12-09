@@ -35,7 +35,7 @@ type Source struct {
 
 // URL 是某种图的下载地址（cover、original；分块用原图的）。
 func (s Source) URL(op string) string {
-	if op == OpCover {
+	if op == opCover {
 		return s.CoverURL
 	}
 	return s.OriginalURL
@@ -46,8 +46,8 @@ type sourceRec struct {
 	seq uint64
 }
 
-// Sources 是来源记录。零值可用。
-type Sources struct {
+// sourceTable 是来源记录。零值可用。
+type sourceTable struct {
 	mu     sync.Mutex
 	server string
 	seq    uint64
@@ -69,7 +69,7 @@ type imageFields struct {
 
 // Observe 看会话代理的一个响应（server 是当时配置的服务器）：登录成功、退出登录时清空；batch、snapshots 的 200
 // 响应记下里面的快照。
-func (s *Sources) Observe(server, method, path string, status int, body []byte) {
+func (s *sourceTable) Observe(server, method, path string, status int, body []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncServer(server)
@@ -128,7 +128,7 @@ func IsSourceRequest(method, path string) bool {
 }
 
 // Lookup 取一个快照的记录（要求 file_id 也对得上）。server 和记录所属的不同时（换了服务器）先清空。
-func (s *Sources) Lookup(server, fileID, snapshotID string) (Source, bool) {
+func (s *sourceTable) Lookup(server, fileID, snapshotID string) (Source, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.syncServer(server)
@@ -139,18 +139,18 @@ func (s *Sources) Lookup(server, fileID, snapshotID string) (Source, bool) {
 	return r.Source, true
 }
 
-func (s *Sources) syncServer(server string) {
+func (s *sourceTable) syncServer(server string) {
 	if server != s.server {
 		s.server = server
 		s.clearLocked()
 	}
 }
 
-func (s *Sources) clearLocked() {
+func (s *sourceTable) clearLocked() {
 	s.m = nil
 }
 
-func (s *Sources) putLocked(fileID, projectID string, f imageFields) {
+func (s *sourceTable) putLocked(fileID, projectID string, f imageFields) {
 	fid, ok1 := normUUID(fileID)
 	sid, ok2 := normUUID(f.SnapshotID)
 	pid, ok3 := normUUID(projectID)
@@ -175,7 +175,7 @@ func (s *Sources) putLocked(fileID, projectID string, f imageFields) {
 	}
 }
 
-func (s *Sources) dropOldestLocked(n int) {
+func (s *sourceTable) dropOldestLocked(n int) {
 	recs := make([]*sourceRec, 0, len(s.m))
 	for _, r := range s.m {
 		recs = append(recs, r)

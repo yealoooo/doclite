@@ -13,6 +13,7 @@ import (
 // server 不收封面时去掉封面重传，409 conflict 原样交回、不重试。
 func TestEditUpload(t *testing.T) {
 	var orders []string
+	conflict := false
 	reply := func(w http.ResponseWriter, status int, body string) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)
@@ -53,7 +54,7 @@ func TestEditUpload(t *testing.T) {
 			t.Errorf("字段的值不对：%v", values)
 		case values["cover"] == "BADCOVER":
 			reply(w, 400, `{"code":"invalid_cover","message":"封面不对"}`)
-		case r.Header.Get("X-Version") == "conflict":
+		case conflict:
 			reply(w, 409, `{"code":"conflict","message":"这一页已经有新版本（v4），请重新打开再修","details":{"version_no":4}}`)
 		default:
 			reply(w, 201, `{"file_id":"f1","version_no":4}`)
@@ -80,7 +81,7 @@ func TestEditUpload(t *testing.T) {
 	// 409 原样交回，只发一次。
 	orders = nil
 	in.Cover = nil
-	c.http.Transport = headerTransport{base: c.http.Transport, key: "X-Version", value: "conflict"}
+	conflict = true
 	out, err = c.Edit(context.Background(), srv.URL, "f1", in, func(int64, int64) {})
 	if err != nil {
 		t.Fatal(err)
@@ -89,18 +90,6 @@ func TestEditUpload(t *testing.T) {
 		string(out.Error.Details) != `{"version_no":4}` || len(orders) != 1 {
 		t.Fatalf("409 应原样交回：%+v %+v", out, out.Error)
 	}
-}
-
-// headerTransport 给每个请求加一个头（测试里让 server 回 409）。
-type headerTransport struct {
-	base       http.RoundTripper
-	key, value string
-}
-
-func (h headerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	r = r.Clone(r.Context())
-	r.Header.Set(h.key, h.value)
-	return h.base.RoundTrip(r)
 }
 
 // fakeSession 是测试用的会话：服务器固定，有会话，不加 Cookie。

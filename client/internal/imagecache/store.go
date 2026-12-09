@@ -40,14 +40,14 @@ import (
 
 // 种类。
 const (
-	KindCover    = "cover"
-	KindOriginal = "original"
-	KindTiles    = "tiles"
+	kindCover    = "cover"
+	kindOriginal = "original"
+	kindTiles    = "tiles"
 )
 
 // 上限（字节）：默认 2 GB，可在 100 MB – 1 TB 之间改（web/src/lib/image-cache.ts）。
 const (
-	DefaultLimit = 2 << 30
+	defaultLimit = 2 << 30
 	MinLimit     = 100 << 20
 	MaxLimit     = 1 << 40
 )
@@ -79,9 +79,9 @@ func (e *entry) key() string { return entryKey(e.SnapshotID, e.Kind) }
 func (e *entry) relPath() string {
 	name := e.SnapshotID
 	switch e.Kind {
-	case KindCover:
+	case kindCover:
 		name += ".cover.jpg"
-	case KindOriginal:
+	case kindOriginal:
 		name += ".original." + e.Ext
 	default:
 		name += ".tiles"
@@ -130,7 +130,7 @@ func openStore(dir string, log *slog.Logger) (*store, error) {
 	if err := os.MkdirAll(tmp, 0o700); err != nil {
 		return nil, fmt.Errorf("建不了缓存的临时目录：%w", err)
 	}
-	s := &store{dir: dir, log: log, entries: map[string]*entry{}, limit: DefaultLimit, clears: map[string]uint64{}}
+	s := &store{dir: dir, log: log, entries: map[string]*entry{}, limit: defaultLimit, clears: map[string]uint64{}}
 	path := filepath.Join(dir, indexName)
 	data, err := os.ReadFile(path)
 	switch {
@@ -149,7 +149,7 @@ func openStore(dir string, log *slog.Logger) (*store, error) {
 		}
 		for i := range idx.Entries {
 			e := &idx.Entries[i]
-			if e.Size < 0 || (e.Kind != KindCover && e.Kind != KindOriginal && e.Kind != KindTiles) {
+			if e.Size < 0 || (e.Kind != kindCover && e.Kind != kindOriginal && e.Kind != kindTiles) {
 				continue
 			}
 			if _, dup := s.entries[e.key()]; dup {
@@ -216,11 +216,11 @@ func keyOfName(name string) (string, bool) {
 	}
 	switch {
 	case rest == "cover.jpg":
-		return entryKey(sid, KindCover), true
+		return entryKey(sid, kindCover), true
 	case strings.HasPrefix(rest, "original."):
-		return entryKey(sid, KindOriginal), true
+		return entryKey(sid, kindOriginal), true
 	case rest == "tiles":
-		return entryKey(sid, KindTiles), true
+		return entryKey(sid, kindTiles), true
 	}
 	return "", false
 }
@@ -496,11 +496,11 @@ func (s *store) usage() (total int64, count int, limit int64, projects []Project
 		u.TotalBytes += e.Size
 		u.FileCount++
 		switch e.Kind {
-		case KindCover:
+		case kindCover:
 			u.CoverCount++
-		case KindOriginal:
+		case kindOriginal:
 			u.OriginalCount++
-		case KindTiles:
+		case kindTiles:
 			u.TilesCount++
 		}
 	}

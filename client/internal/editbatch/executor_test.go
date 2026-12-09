@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -32,20 +31,19 @@ func TestBatchRunAndUndo(t *testing.T) {
 	f.files[changed].editConflict = true
 	f.files[flaky].editFail, f.files[flaky].restoreFail = 1, 1
 
-	var events []Event
-	var mu sync.Mutex
+	events := newEventRecorder()
 	dir := t.TempDir()
-	e := newExecutor(t, f, dir, &events, &mu)
+	e := newExecutor(t, f, dir, events.emit)
 	defer e.Shutdown()
 	ids := []string{a, b, same, gone, bad, changed, flaky}
-	st, err := e.StartOps(inplace(t, "2025 文书 / 盒 001", `[{"type":"deskew"}]`, ids...))
+	st, err := e.Start(inplace(t, "2025 文书 / 盒 001", `[{"type":"deskew"}]`, ids...))
 	if err != nil || st.State != StateRunning || st.Counts.Total != 7 {
 		t.Fatalf("开始：%+v %v", st, err)
 	}
-	if _, err := e.StartOps(inplace(t, "又一批", `[{"type":"deskew"}]`, ids...)); code(err) != CodeBusy {
+	if _, err := e.Start(inplace(t, "又一批", `[{"type":"deskew"}]`, ids...)); code(err) != codeBusy {
 		t.Fatalf("同时开第二批应 busy：%v", err)
 	}
-	if _, err := e.Undo(st.BatchID); code(err) != CodeInvalidState {
+	if _, err := e.Undo(st.BatchID); code(err) != codeInvalidState {
 		t.Fatalf("处理中撤销应 invalid_state：%v", err)
 	}
 	st = wait(t, e)
@@ -57,7 +55,7 @@ func TestBatchRunAndUndo(t *testing.T) {
 		t.Fatalf("server 出错应失败：%+v", p)
 	}
 	// 做完的：不带 retryFailed 继续是 invalid_state；带上时重做失败的页。
-	if _, err := e.Resume(st.BatchID, false); code(err) != CodeInvalidState {
+	if _, err := e.Resume(st.BatchID, false); code(err) != codeInvalidState {
 		t.Fatalf("做完后不带 retryFailed 继续应 invalid_state：%v", err)
 	}
 	if st, err = e.Resume(st.BatchID, true); err != nil || st.State != StateRunning {
@@ -67,7 +65,7 @@ func TestBatchRunAndUndo(t *testing.T) {
 	if st.State != StateFinished || st.Counts.Done != 3 || st.Counts.Failed != 0 || pageOf(st, flaky).Error != nil {
 		t.Fatalf("重做后：%s %+v", st.State, st.Counts)
 	}
-	if _, err := e.Resume(st.BatchID, true); code(err) != CodeInvalidState {
+	if _, err := e.Resume(st.BatchID, true); code(err) != codeInvalidState {
 		t.Fatalf("没有失败的页时继续应 invalid_state：%v", err)
 	}
 	for fid, reason := range map[string]string{same: ReasonUnchanged, gone: ReasonDeleted, bad: ReasonUnsupported,
@@ -123,27 +121,27 @@ func TestBatchRunAndUndo(t *testing.T) {
 	if ra.typ != "restore" || ra.no != 3 || *ra.parent != f.files[a].snaps[0].id {
 		t.Fatalf("a 应恢复到 v1：%+v", ra)
 	}
-	if _, err := e.Resume(st.BatchID, true); code(err) != CodeInvalidState {
+	if _, err := e.Resume(st.BatchID, true); code(err) != codeInvalidState {
 		t.Fatalf("撤销后继续应 invalid_state：%v", err)
 	}
-	if _, err := e.Undo(st.BatchID); code(err) != CodeInvalidState {
+	if _, err := e.Undo(st.BatchID); code(err) != codeInvalidState {
 		t.Fatalf("撤销完再撤销应 invalid_state：%v", err)
 	}
-	if _, err := e.Pause("0190a5b2-0000-7000-8000-ffffffffffff"); code(err) != CodeNotFound {
+	if _, err := e.Pause("0190a5b2-0000-7000-8000-ffffffffffff"); code(err) != codeNotFound {
 		t.Fatalf("不认识的 batchId 应 not_found：%v", err)
 	}
 
-	// 事件：每页都有，最后一个是撤销完的批次。
-	mu.Lock()
-	defer mu.Unlock()
+	// 事件：每页都有，以撤销完的批次结束。
 	pages := map[string]bool{}
-	for _, ev := range events {
+	for _, ev := range events.until(t, func(ev Event) bool {
+		return ev.Page == nil && ev.Batch.State == StateUndone && ev.Batch.Counts.UndoDone == 2
+	}) {
 		if ev.Page != nil {
 			pages[ev.Page.FileID] = true
 		}
 	}
-	if len(pages) != 7 || events[len(events)-1].Batch.State != StateUndone || events[len(events)-1].Page != nil {
-		t.Fatalf("事件：%d 页，最后一个 %+v", len(pages), events[len(events)-1])
+	if len(pages) != 7 {
+		t.Fatalf("事件里有 %d 页，应为 7", len(pages))
 	}
 }
 
@@ -156,11 +154,11 @@ func TestBatchPauseAndResume(t *testing.T) {
 		ids = append(ids, fileID(i))
 		f.add(fileID(i), page(float64(i), int64(i)))
 	}
-	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	e := newExecutor(t, f, t.TempDir(), nil)
 	defer e.Shutdown()
 
 	f.unauthorized = true
-	st, err := e.StartOps(inplace(t, "暂停", `[{"type":"rotate","by":90},{"type":"rotate","by":90},{"type":"deskew"}]`, ids...))
+	st, err := e.Start(inplace(t, "暂停", `[{"type":"rotate","by":90},{"type":"rotate","by":90},{"type":"deskew"}]`, ids...))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,13 +204,8 @@ func TestBatchRestart(t *testing.T) {
 	f.add(todo, page(-3, 2))
 	batchID := "0190a5b2-0000-7000-8000-00000000b001"
 	// done 这一页在 server 上已经有这一批的 edit（v2）。
-	f.mu.Lock()
-	fd := f.files[done]
-	base := fd.snaps[0].id
-	fd.snaps = append(fd.snaps, &fakeSnap{id: f.newID(), typ: "edit", no: 2, base: &base, parent: &base,
-		ops: json.RawMessage(`{"engine":"doclite-client/1","settings":{"rotate":0,"deskew":{"angle":3,"auto":true}},"batch_id":"` +
-			batchID + `"}`), data: fd.snaps[0].data})
-	f.mu.Unlock()
+	f.addEdit(done, `{"engine":"doclite-client/1","settings":{"rotate":0,"deskew":{"angle":3,"auto":true}},"batch_id":"`+
+		batchID+`"}`)
 	dir := t.TempDir()
 	rec := Batch{BatchID: batchID, ProjectID: projectID, ServerURL: f.srv.URL, Label: "重启", State: StateRunning,
 		Dest: Dest{Type: DestInplace}, OpList: opList(t, `[{"type":"deskew"}]`), CreatedAt: time.Now().UnixMilli(),
@@ -222,8 +215,8 @@ func TestBatchRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	e := newExecutor(t, f, dir, nil, nil)
-	st, err := e.Status(bridge.ParseID(projectID), true)
+	e := newExecutor(t, f, dir, nil)
+	st, err := e.Status(bridge.ParseID(projectID), true, false)
 	if err != nil || st.State != StatePaused || *st.PausedReason != PauseClosed || st.Counts.Pending != 2 {
 		t.Fatalf("重启后：%+v %v", st, err)
 	}
@@ -238,9 +231,9 @@ func TestBatchRestart(t *testing.T) {
 	}
 	// 退出后记录写好；再打开还是做完的状态。
 	e.Shutdown()
-	e2 := newExecutor(t, f, dir, nil, nil)
+	e2 := newExecutor(t, f, dir, nil)
 	defer e2.Shutdown()
-	if st2, _ := e2.Status(bridge.ParseID(projectID), false); st2 == nil || st2.State != StateFinished || st2.Counts.Done != 2 {
+	if st2, _ := e2.Status(bridge.ParseID(projectID), false, false); st2 == nil || st2.State != StateFinished || st2.Counts.Done != 2 {
 		t.Fatalf("再打开：%+v", st2)
 	}
 }
@@ -254,21 +247,12 @@ func TestBatchCleanup(t *testing.T) {
 	f.add(plainPage, page(0, 1))
 	f.add(edited, page(0, 2))
 	f.add(same, page(0, 3))
-	f.mu.Lock()
-	for fid, settings := range map[string]string{
-		edited: `{"rotate":90,"whiten":"small"}`,
-		same:   `{"rotate":0,"despeckle":"medium","whiten":"medium","binarize":{"threshold":0}}`,
-	} {
-		ff := f.files[fid]
-		base := ff.snaps[0].id
-		ff.snaps = append(ff.snaps, &fakeSnap{id: f.newID(), typ: "edit", no: 2, base: &base, parent: &base,
-			ops: json.RawMessage(`{"engine":"doclite-client/1","settings":` + settings + `}`), data: ff.snaps[0].data})
-	}
-	f.mu.Unlock()
-	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	f.addEdit(edited, `{"engine":"doclite-client/1","settings":{"rotate":90,"whiten":"small"}}`)
+	f.addEdit(same, `{"engine":"doclite-client/1","settings":{"rotate":0,"despeckle":"medium","whiten":"medium","binarize":{"threshold":0}}}`)
+	e := newExecutor(t, f, t.TempDir(), nil)
 	defer e.Shutdown()
 	ops := `[{"type":"despeckle","level":"medium"},{"type":"whiten","level":"medium"},{"type":"binarize","threshold":0}]`
-	if _, err := e.StartOps(inplace(t, "清理", ops, plainPage, edited, same)); err != nil {
+	if _, err := e.Start(inplace(t, "清理", ops, plainPage, edited, same)); err != nil {
 		t.Fatal(err)
 	}
 	st := wait(t, e)
@@ -304,9 +288,9 @@ func TestBatchBilevelSource(t *testing.T) {
 	bwPage, grayPage := fileID(1), fileID(2)
 	f.add(bwPage, bw)
 	f.add(grayPage, page(0, 1))
-	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	e := newExecutor(t, f, t.TempDir(), nil)
 	defer e.Shutdown()
-	if _, err := e.StartOps(inplace(t, "黑白",
+	if _, err := e.Start(inplace(t, "黑白",
 		`[{"type":"spine"},{"type":"whiten","level":"medium"},{"type":"sharpen","level":"large"}]`, bwPage, grayPage)); err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +303,7 @@ func TestBatchBilevelSource(t *testing.T) {
 	if p := pageOf(st, grayPage).Settings; p.Spine || *p.Whiten != "medium" || *p.Sharpen != "large" {
 		t.Fatalf("灰度原图的 settings：%+v", p)
 	}
-	if _, err := e.StartOps(inplace(t, "黑白", `[{"type":"despeckle","level":"small"},{"type":"sharpen","level":"small"}]`,
+	if _, err := e.Start(inplace(t, "黑白", `[{"type":"despeckle","level":"small"},{"type":"sharpen","level":"small"}]`,
 		bwPage)); err != nil {
 		t.Fatal(err)
 	}
@@ -343,14 +327,8 @@ func TestLegacyBatchUndoOnly(t *testing.T) {
 	f.add(done, page(3, 1))
 	f.add(todo, page(-3, 2))
 	batchID := "0190a5b2-0000-7000-8000-00000000b002"
-	f.mu.Lock()
-	fd := f.files[done]
-	base := fd.snaps[0].id
-	edit := &fakeSnap{id: f.newID(), typ: "edit", no: 2, base: &base, parent: &base,
-		ops:  json.RawMessage(`{"engine":"doclite-client/1","settings":{"rotate":0},"batch_id":"` + batchID + `"}`),
-		data: fd.snaps[0].data}
-	fd.snaps = append(fd.snaps, edit)
-	f.mu.Unlock()
+	edit := f.addEdit(done, `{"engine":"doclite-client/1","settings":{"rotate":0},"batch_id":"`+batchID+`"}`)
+	base := *edit.base
 	dir := t.TempDir()
 	rec := `{"batch_id":"` + batchID + `","project_id":"` + projectID + `","server_url":"` + f.srv.URL + `","label":"旧的",` +
 		`"ops":{"deskew":true},"state":"paused","paused_reason":"user","created_at":1,"pages":[` +
@@ -359,12 +337,12 @@ func TestLegacyBatchUndoOnly(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, batchID+".json"), []byte(rec), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	e := newExecutor(t, f, dir, nil, nil)
+	e := newExecutor(t, f, dir, nil)
 	defer e.Shutdown()
-	if st, err := e.Status(bridge.ParseID(projectID), false); err != nil || st == nil || st.BatchID != batchID || st.Counts.Done != 1 {
+	if st, err := e.Status(bridge.ParseID(projectID), false, false); err != nil || st == nil || st.BatchID != batchID || st.Counts.Done != 1 {
 		t.Fatalf("旧的记录应当读得出来：%+v %v", st, err)
 	}
-	if _, err := e.Resume(batchID, false); code(err) != CodeInvalidState {
+	if _, err := e.Resume(batchID, false); code(err) != codeInvalidState {
 		t.Fatalf("旧的批不能继续处理：%v", err)
 	}
 	if _, err := e.Undo(batchID); err != nil {

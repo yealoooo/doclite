@@ -49,7 +49,6 @@ type DailyLog struct {
 	dir  string
 	day  string
 	file *os.File
-	now  func() time.Time
 }
 
 // OpenDailyLog 打开日志目录（不存在时创建）。
@@ -57,7 +56,7 @@ func OpenDailyLog(dir string) (*DailyLog, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
-	l := &DailyLog{dir: dir, now: time.Now}
+	l := &DailyLog{dir: dir}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := l.rotateLocked(); err != nil {
@@ -66,21 +65,16 @@ func OpenDailyLog(dir string) (*DailyLog, error) {
 	return l, nil
 }
 
-// Dir 是日志目录。
-func (l *DailyLog) Dir() string { return l.dir }
-
 func (l *DailyLog) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if LogFileName(l.now()) != l.day {
+	if LogFileName(time.Now()) != l.day {
 		_ = l.rotateLocked()
 	}
 	if l.file == nil {
 		return len(p), nil
 	}
-	if _, err := l.file.Write(p); err != nil {
-		return len(p), nil
-	}
+	_, _ = l.file.Write(p) // 写不进去（磁盘满、没权限）就丢掉这一条
 	return len(p), nil
 }
 
@@ -97,7 +91,7 @@ func (l *DailyLog) Close() error {
 }
 
 func (l *DailyLog) rotateLocked() error {
-	now := l.now()
+	now := time.Now()
 	name := LogFileName(now)
 	if l.file != nil {
 		l.file.Close()

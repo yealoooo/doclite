@@ -3,7 +3,8 @@
 //	Windows  %LOCALAPPDATA%\Doclite\
 //	macOS    ~/Library/Application Support/Doclite/
 //
-// 里面放 settings.json（服务器地址）、cookies.json（会话 Cookie 罐）、logs/（按天滚动），以后还有上传队列和图片缓存。
+// 里面放 settings.json（服务器地址）、cookies.json（会话 Cookie 罐）、logs/（按天滚动）、upload-queue.db（上传队列）、
+// image-cache/（本机图片缓存）、runtime/（推理库）。
 // `--smoke` 用其中的 smoke/ 子目录，布局相同，不碰正式的设置、会话和缓存。环境变量 DOCLITE_DATA_DIR 可以换掉
 // 整个数据目录（开发、测试用，smoke 仍在它下面的 smoke/）。
 package appdata

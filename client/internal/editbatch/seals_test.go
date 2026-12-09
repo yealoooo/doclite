@@ -5,7 +5,6 @@ import (
 	"image"
 	"image/color"
 	"image/jpeg"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +14,7 @@ import (
 	"doclite/client/internal/bridge"
 	"doclite/client/internal/detectcache"
 	"doclite/client/internal/editenv"
+	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
 	"doclite/imaging/raster"
 )
@@ -55,24 +55,29 @@ func colorPage(seed int) []byte {
 	return buf.Bytes()
 }
 
+// withLayout 让执行器用版面检测器 layout、经一个检测缓存（同壳）。
+func withLayout(layout imageedit.LayoutDetector) func(*Config) {
+	return func(c *Config) {
+		c.Env = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit()), nil, c.Log, layout)
+		c.Detect = detectcache.New(8)
+		c.Detect.SetLocal("本机图片不连服务器找印章", "本机图片不连服务器找照片")
+	}
+}
+
 // 找不了印章：这一页照常处理（印章增强那一步跳过、不写进参数），BatchPage.unavailable 记下操作和原因；只有印章增强、
 // 别的没变时是"没有变化"跳过，同样记下。本机图片不问检测器（detectcache 直接给"本机图片不连服务器找印章"）。
-func TestOpsSealsUnavailable(t *testing.T) {
+func TestBatchSealsUnavailable(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
 	a, b := fileID(1), fileID(2)
 	f.add(a, colorPage(0))
 	f.add(b, colorPage(5))
 	dir := t.TempDir()
-	e := newExecutor(t, f, dir, nil, nil)
-	defer e.Shutdown()
 	seals := &unavailableSeals{}
-	log := slog.New(slog.DiscardHandler)
-	e.cfg.Env = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit()), nil, log, seals)
-	e.cfg.Detect = detectcache.NewCache(8)
-	e.cfg.Detect.SetLocal("本机图片不连服务器找印章", "本机图片不连服务器找照片")
+	e := newExecutor(t, f, dir, nil, withLayout(seals))
+	defer e.Shutdown()
 
-	if _, err := e.StartOps(OpsStart{ProjectID: bridge.ParseID(projectID), Label: "盒 001", Sources: []Source{{FileID: bridge.ParseID(a)}},
+	if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "盒 001", Sources: []Source{{FileID: bridge.ParseID(a)}},
 		Ops: opList(t, `[{"type":"seal","level":"medium"},{"type":"despeckle","level":"small"}]`), Dest: DestInput{Type: DestInplace}}); err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +87,7 @@ func TestOpsSealsUnavailable(t *testing.T) {
 		p.Settings.Despeckle == nil {
 		t.Fatalf("测不了的页照常做完：%+v %+v", p, p.Settings)
 	}
-	if _, err := e.StartOps(OpsStart{ProjectID: bridge.ParseID(projectID), Label: "盒 001", Sources: []Source{{FileID: bridge.ParseID(b)}},
+	if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "盒 001", Sources: []Source{{FileID: bridge.ParseID(b)}},
 		Ops: opList(t, `[{"type":"seal","level":"large"}]`), Dest: DestInput{Type: DestInplace}}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,7 +105,7 @@ func TestOpsSealsUnavailable(t *testing.T) {
 	if err := os.WriteFile(path, colorPage(3), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.StartOps(OpsStart{Label: "本机", Sources: []Source{{LocalID: "l1", Name: "l.jpg", LocalPath: path}},
+	if _, err := e.Start(StartRequest{Label: "本机", Sources: []Source{{LocalID: "l1", Name: "l.jpg", LocalPath: path}},
 		Ops: opList(t, `[{"type":"seal","level":"medium"},{"type":"grayscale"}]`), Dest: DestInput{Type: DestLocal, Path: out}}); err != nil {
 		t.Fatal(err)
 	}
@@ -131,12 +136,10 @@ func TestBatchPhotosCached(t *testing.T) {
 	f := newFakeServer(t)
 	a := fileID(1)
 	f.add(a, colorPage(0))
-	e := newExecutor(t, f, t.TempDir(), nil, nil)
-	defer e.Shutdown()
 	lay := &countLayout{}
-	e.cfg.Env = editenv.NewEnvWithLayout(membudget.New(editenv.MemoryLimit()), nil, slog.New(slog.DiscardHandler), lay)
-	e.cfg.Detect = detectcache.NewCache(8)
-	if _, err := e.StartOps(inplace(t, "白化", `[{"type":"whiten","level":"medium"}]`, a)); err != nil {
+	e := newExecutor(t, f, t.TempDir(), nil, withLayout(lay))
+	defer e.Shutdown()
+	if _, err := e.Start(inplace(t, "白化", `[{"type":"whiten","level":"medium"}]`, a)); err != nil {
 		t.Fatal(err)
 	}
 	st := wait(t, e)
@@ -145,7 +148,7 @@ func TestBatchPhotosCached(t *testing.T) {
 		t.Fatalf("第一次：%+v %+v，问了 %d 次", p, p.Settings, lay.calls.Load())
 	}
 	first := p.Settings.Photos
-	if _, err := e.StartOps(inplace(t, "白化 2", `[{"type":"whiten","level":"large"}]`, a)); err != nil {
+	if _, err := e.Start(inplace(t, "白化 2", `[{"type":"whiten","level":"large"}]`, a)); err != nil {
 		t.Fatal(err)
 	}
 	st = wait(t, e)

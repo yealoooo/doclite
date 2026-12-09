@@ -1,8 +1,7 @@
 // Package tiles 把一张原图切成 DZI 金字塔（requirements 第 6 节"大图切块"，5.7 的查看器）：
 //
 //   - 最高一级 `ceil(log2(max(宽, 高)))` 是原图转正后的原尺寸，每低一级宽高减半（向上取整），第 0 级 1×1；
-//     每级由上一级 2×2 取平均（四舍五入；奇数边上的最后一列、一行按实际有的像素平均），和浏览器里的
-//     web/src/lib/viewer/pyramid.ts 一致；
+//     每级由上一级 2×2 取平均（四舍五入；奇数边上的最后一列、一行按实际有的像素平均）；
 //   - 每块 512×512，和相邻块各重叠 1 像素（块最大 514×514）；
 //   - 灰度、彩色是 JPEG（质量 90）；1 位黑白是 PNG（原尺寸一级 1 位，缩小后的各级是 8 位灰度）。
 //
@@ -11,7 +10,7 @@
 // 时间由 ctx 控制（读文件、编码每一块之前都看一眼）。这个包不管缓存、来源和并发名额，见 internal/imagecache。
 package tiles
 
-// 块的边长、重叠、JPEG 质量（和页面 lib/viewer/pyramid.ts、OpenSeadragon 的设置一致）。
+// 块的边长、重叠、JPEG 质量（边长和页面 web/src/lib/viewer/osd.ts 的 TILE_SIZE、OpenSeadragon 的设置一致）。
 const (
 	TileSize    = 512
 	Overlap     = 1

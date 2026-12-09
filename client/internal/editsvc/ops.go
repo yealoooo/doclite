@@ -120,7 +120,7 @@ func (s *Service) loadPage(ctx context.Context, src Source, fresh bool) (*opsPag
 		if img == nil {
 			return nil, errNoLocalImage
 		}
-		pg := &opsPage{key: "local/" + img.id, local: true}
+		pg := &opsPage{key: detectcache.LocalKey(img.id), local: true}
 		var err error
 		pg.pv, pg.cached, err = s.editWorkFrom(ctx, pg.key, func() (string, func(), error) { return img.path, nil, nil })
 		return pg, err
@@ -145,7 +145,7 @@ func (s *Service) loadPage(ctx context.Context, src Source, fresh bool) (*opsPag
 		return nil, bridge.Invalid("not_found", "这一页没有版本")
 	}
 	pg := &opsPage{versionNo: &cur.VersionNo, snapshotID: &cur.SnapshotID, base: cur.Base(), hasPrior: cur.HasSettings(),
-		key: fid + "/" + cur.Base()}
+		key: detectcache.PageKey(fid, cur.Base())}
 	if pg.before, err = cur.Settings(); err != nil {
 		return nil, err
 	}

@@ -5,8 +5,8 @@ import (
 	"strings"
 )
 
-// MaxDepth 是热文件夹（和上传按钮选的文件夹）最多往下看几层子文件夹（requirements 第 6 节：≤ 32 层）。
-const MaxDepth = 32
+// maxDepth 是热文件夹（和上传按钮选的文件夹）最多往下看几层子文件夹（requirements 第 6 节：≤ 32 层）。
+const maxDepth = 32
 
 // 只收这几种扩展名（和浏览器上传、server 收的格式一致；格式最终按文件头的魔数判断）。
 var supportedExts = map[string]bool{".jpg": true, ".jpeg": true, ".tif": true, ".tiff": true, ".png": true,

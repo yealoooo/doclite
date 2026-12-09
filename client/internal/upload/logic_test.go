@@ -174,25 +174,25 @@ func TestRetryDelay(t *testing.T) {
 	want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second,
 		32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute}
 	for i, w := range want {
-		if got := RetryDelay(i + 1); got != w {
+		if got := retryDelay(i + 1); got != w {
 			t.Errorf("第 %d 次：%v，应为 %v", i+1, got, w)
 		}
 	}
-	if RetryDelay(1000) != MaxRetryDelay || RetryDelay(0) != time.Second {
+	if retryDelay(1000) != maxRetryDelay || retryDelay(0) != time.Second {
 		t.Error("边界不对")
 	}
 }
 
 // 许可证到期、没有有效许可证（403）和会话失效一样暂停整个队列，不算文件失败；别的 403 照旧永久失败。
 func TestClassifyLicenseBlocked(t *testing.T) {
-	e := &Queue{}
+	q := &Queue{}
 	for _, code := range []string{"license_expired", "license_missing"} {
-		r := e.classifyAPI(&Item{}, &serverapi.APIError{Status: 403, Code: code, Message: "x"})
+		r := q.classifyAPI(&Item{}, &serverapi.APIError{Status: 403, Code: code, Message: "x"})
 		if r.kind != resPause || r.pause != PauseAuth || r.message == "" {
 			t.Fatalf("%s：%+v", code, r)
 		}
 	}
-	if r := e.classifyAPI(&Item{}, &serverapi.APIError{Status: 403, Code: "forbidden", Message: "x"}); r.kind != resFailed {
+	if r := q.classifyAPI(&Item{}, &serverapi.APIError{Status: 403, Code: "forbidden", Message: "x"}); r.kind != resFailed {
 		t.Fatalf("forbidden：%+v", r)
 	}
 }
@@ -246,26 +246,26 @@ func TestHotScanSkipsUploading(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	e := NewQueue(store, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nopEvents{})
-	e.cancel() // 不调度、不发统计（统计要问会话代理）
+	q := NewQueue(store, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)), nopEvents{})
+	q.cancel() // 不调度、不发统计（统计要问会话代理）
 	ctx := context.Background()
 	const server, target = "http://127.0.0.1:1", "0190a5b2-0000-7000-8000-000000000001"
 	dir := t.TempDir()
 	busy := LocalFile{Path: filepath.Join(dir, "a.jpg"), Size: 10, MtimeNS: 1}
 	idle := LocalFile{Path: filepath.Join(dir, "b.jpg"), Size: 10, MtimeNS: 1}
-	if _, _, err := e.enqueue(ctx, server, SourceHotfolder, []LocalFile{busy}, target); err != nil {
+	if _, _, err := q.enqueue(ctx, server, SourceHotfolder, []LocalFile{busy}, target); err != nil {
 		t.Fatal(err)
 	}
-	it, err := store.FindByPath(ctx, server, busy.Path)
+	it, err := store.findByPath(ctx, server, busy.Path)
 	if err != nil || it == nil {
 		t.Fatal(it, err)
 	}
 	it.Status = StatusUploading
-	if err := store.Update(ctx, it); err != nil {
+	if err := store.update(ctx, it); err != nil {
 		t.Fatal(err)
 	}
 
-	sc := &hotScan{h: &HotFolder{e: e, log: e.log}, cfg: HotConfig{ServerURL: server, TargetFolderID: target},
+	sc := &hotScan{h: &HotFolder{queue: q, log: q.log}, cfg: HotConfig{ServerURL: server, TargetFolderID: target},
 		known: &knownPaths{m: map[string]fileSig{}}}
 	busy.Size = 20 // 上传中被覆盖了
 	if n := sc.enqueue(ctx, []LocalFile{busy, idle}); n != 1 {
@@ -280,7 +280,7 @@ func TestHotScanSkipsUploading(t *testing.T) {
 
 	// 传完以后下次扫描：大小变了，重新入队。
 	it.Status = StatusDone
-	if err := store.Update(ctx, it); err != nil {
+	if err := store.update(ctx, it); err != nil {
 		t.Fatal(err)
 	}
 	if n := sc.enqueue(ctx, []LocalFile{busy}); n != 1 {

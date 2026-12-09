@@ -58,8 +58,8 @@ func boxLuma(img image.Image, b image.Rectangle, fx, fy float64) int {
 }
 
 // 本机图片的封面（解码、内存预算在这里，缩小、编码在 imaging/cover）：长边 400、不放大、短边按比例；方向 6 的 JPEG 转正后是竖的；透明铺白；JPEG 压缩的 TIFF 也有封面（颜色的
-// 比较见 imgdecode 的 consumers_test.go）；BMP、GIF、WebP 也有封面；多页 TIFF、多帧 GIF、动画 WebP 不带封面。转正、铺白
-// 和切块是同一套代码（tiles 的 TestOrientation）。
+// 比较见 internal/tiles 的 consumers_test.go）；BMP、GIF、WebP 也有封面；多页 TIFF、多帧 GIF、动画 WebP 不带封面。转正、铺白
+// 和切块是同一套代码（imaging/imgdecode 的 TestOrientation）。
 func TestCoverSamples(t *testing.T) {
 	cases := []struct {
 		file string

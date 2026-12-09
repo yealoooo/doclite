@@ -155,6 +155,18 @@ func (f *fakeServer) newID() string {
 	return fmt.Sprintf("0190a5b2-0000-7000-9000-%012d", f.seq)
 }
 
+// addEdit 在 fid 上加一版 edit（基于 v1、内容同 v1，edit_ops 是 ops），返回它。
+func (f *fakeServer) addEdit(fid, ops string) *fakeSnap {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ff := f.files[fid]
+	base := ff.snaps[0].id
+	s := &fakeSnap{id: f.newID(), typ: "edit", no: ff.cur().no + 1, base: &base, parent: &base, ops: json.RawMessage(ops),
+		data: ff.snaps[0].data}
+	ff.snaps = append(ff.snaps, s)
+	return s
+}
+
 func (ff *fakeFile) cur() *fakeSnap { return ff.snaps[len(ff.snaps)-1] }
 
 func (ff *fakeFile) byID(id string) *fakeSnap {
@@ -237,26 +249,10 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		reply(w, http.StatusOK, map[string]any{"file_id": parts[2], "project_id": projectID, "snapshots": list})
 	case r.Method == http.MethodPost && parts[3] == "edit":
-		mr, err := r.MultipartReader()
-		if err != nil {
+		form, ok := readForm(r)
+		if !ok {
 			apiErr(w, http.StatusBadRequest, "invalid_input")
 			return
-		}
-		form := formFields{}
-		for {
-			p, err := mr.NextPart()
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				apiErr(w, http.StatusBadRequest, "invalid_input")
-				return
-			}
-			b, _ := io.ReadAll(p)
-			form[p.FormName()] = string(b)
-			if p.FormName() == "file" {
-				form["file_name"] = p.FileName()
-			}
 		}
 		ff.edits = append(ff.edits, form)
 		if ff.editFail > 0 {
@@ -276,9 +272,7 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case ff.dropEditResponse > 0:
 			ff.dropEditResponse--
-			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
-				conn.Close()
-			}
+			dropConn(w)
 			return
 		case ff.commitThenConflict:
 			apiErr(w, http.StatusConflict, "conflict")
@@ -339,19 +333,10 @@ func (f *fakeServer) serveFolder(w http.ResponseWriter, r *http.Request, action 
 		}
 		reply(w, http.StatusOK, res)
 	case "files":
-		mr, err := r.MultipartReader()
-		if err != nil {
+		form, ok := readForm(r)
+		if !ok {
 			apiErr(w, http.StatusBadRequest, "invalid_input")
 			return
-		}
-		form := formFields{}
-		for {
-			p, err := mr.NextPart()
-			if err != nil {
-				break
-			}
-			b, _ := io.ReadAll(p)
-			form[p.FormName()] = string(b)
 		}
 		name := form["file_name"]
 		ru := rule(name)
@@ -359,9 +344,7 @@ func (f *fakeServer) serveFolder(w http.ResponseWriter, r *http.Request, action 
 		switch {
 		case ru.drop > 0:
 			ru.drop--
-			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
-				conn.Close()
-			}
+			dropConn(w)
 		case ru.fail500 > 0:
 			ru.fail500--
 			apiErr(w, http.StatusInternalServerError, "internal")
@@ -378,8 +361,38 @@ func (f *fakeServer) serveFolder(w http.ResponseWriter, r *http.Request, action 
 	}
 }
 
-// newExecutor 建执行器（记录在 dir），事件收进 events。
-func newExecutor(t *testing.T, f *fakeServer, dir string, events *[]Event, mu *sync.Mutex) *Executor {
+// readForm 读 multipart 的请求体：每个字段的值，file 字段的文件名记成 file_name。
+func readForm(r *http.Request) (formFields, bool) {
+	mr, err := r.MultipartReader()
+	if err != nil {
+		return nil, false
+	}
+	form := formFields{}
+	for {
+		p, err := mr.NextPart()
+		if err == io.EOF {
+			return form, true
+		}
+		if err != nil {
+			return nil, false
+		}
+		b, _ := io.ReadAll(p)
+		form[p.FormName()] = string(b)
+		if p.FormName() == "file" {
+			form["file_name"] = p.FileName()
+		}
+	}
+}
+
+// dropConn 不回答、直接断开连接（模拟响应丢了）。
+func dropConn(w http.ResponseWriter) {
+	if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+		conn.Close()
+	}
+}
+
+// newExecutor 建执行器（记录在 dir），事件交给 emit（可为 nil）；opts 在建之前改配置。
+func newExecutor(t *testing.T, f *fakeServer, dir string, emit func(Event), opts ...func(*Config)) *Executor {
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), f.srv.URL), log)
@@ -389,19 +402,41 @@ func newExecutor(t *testing.T, f *fakeServer, dir string, events *[]Event, mu *s
 	t.Cleanup(images.Close)
 	api := serverapi.New(sess)
 	api.SetRetryWait(0, 0) // 存成新文件时上传的重试不真等
-	e, err := New(Config{Dir: dir, Log: log, API: api, Images: images, Server: f.server,
-		Env: editenv.NewEnv(mem, nil, log),
-		Emit: func(ev Event) {
-			if events != nil {
-				mu.Lock()
-				*events = append(*events, ev)
-				mu.Unlock()
-			}
-		}})
+	cfg := Config{Dir: dir, Log: log, API: api, Images: images, Server: f.server, Env: editenv.NewEnv(mem, nil, log),
+		Emit: emit}
+	for _, o := range opts {
+		o(&cfg)
+	}
+	e, err := New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return e
+}
+
+// eventRecorder 收执行器发的事件（newExecutor 的 emit 用它的 emit）。
+type eventRecorder chan Event
+
+func newEventRecorder() eventRecorder { return make(eventRecorder, 4096) }
+
+func (r eventRecorder) emit(ev Event) { r <- ev }
+
+// until 按顺序读事件，直到 last 成立（事件由执行器的协程在批次结束之后发，不能只看结束时已经收到的）；返回读到的全部，
+// 最后一个是让 last 成立的那个。一分钟没等到时测试失败。
+func (r eventRecorder) until(t *testing.T, last func(Event) bool) []Event {
+	t.Helper()
+	var got []Event
+	for {
+		select {
+		case ev := <-r:
+			got = append(got, ev)
+			if last(ev) {
+				return got
+			}
+		case <-time.After(time.Minute):
+			t.Fatalf("等事件超时（收到 %d 个）", len(got))
+		}
+	}
 }
 
 // wait 等正在跑的那一批停下来（处理完、暂停了或撤销完：执行器这一轮的 run 结束），返回最近开始的那一批（带页）。
@@ -437,9 +472,9 @@ func opList(t *testing.T, s string) []imageops.Op {
 }
 
 // inplace 是去向是原位置、来源是项目里这几页的一批。
-func inplace(t *testing.T, label, ops string, fileIDs ...string) OpsStart {
+func inplace(t *testing.T, label, ops string, fileIDs ...string) StartRequest {
 	t.Helper()
-	in := OpsStart{ProjectID: bridge.ParseID(projectID), Label: label, Ops: opList(t, ops), Dest: DestInput{Type: DestInplace}}
+	in := StartRequest{ProjectID: bridge.ParseID(projectID), Label: label, Ops: opList(t, ops), Dest: DestInput{Type: DestInplace}}
 	for _, id := range fileIDs {
 		in.Sources = append(in.Sources, Source{FileID: bridge.ParseID(id)})
 	}

@@ -104,8 +104,6 @@ func (s *Shell) toggleHotfolder() {
 	if _, err := u.hot.Start(); err != nil {
 		s.log.Warn("托盘：继续热文件夹失败", "err", err)
 		s.showWindow(true)
-		if s.app != nil {
-			s.app.Event.Emit("tray:error", map[string]string{"message": "继续热文件夹失败：" + err.Error()})
-		}
+		s.emit("tray:error", map[string]string{"message": "继续热文件夹失败：" + err.Error()})
 	}
 }

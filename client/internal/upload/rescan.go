@@ -22,8 +22,8 @@ import (
 
 // 给页面的提示（和 web/src/lib/rescan.ts 一样）。
 const (
-	MsgIncomplete = "选的文件不完整或还在写入，请等扫描软件写完再选"
-	MsgExtension  = "只能选 jpg、jpeg、tif、tiff、png、bmp、gif、webp 的图片"
+	msgIncomplete = "选的文件不完整或还在写入，请等扫描软件写完再选"
+	msgExtension  = "只能选 jpg、jpeg、tif、tiff、png、bmp、gif、webp 的图片"
 	msgChanged    = "选的文件在上传时被改动了，请等扫描软件写完再选"
 	msgUnreadable = "读不了选的文件"
 )
@@ -31,7 +31,7 @@ const (
 // rescanProgressEvery：重扫上传进度事件的间隔（最多每 200 毫秒一次）。
 const rescanProgressEvery = 200 * time.Millisecond
 
-// UserError 是命令本身不能做（页面收到 invalid_request），Msg 是给人看的原因（不写本机路径）。
+// UserError 是命令本身不能做（重扫件、热文件夹的操作；页面收到 invalid_request），Msg 是给人看的原因（不写本机路径）。
 type UserError struct{ Msg string }
 
 func (e *UserError) Error() string { return e.Msg }
@@ -146,7 +146,7 @@ type pickedFile struct {
 func checkPicked(path string, progress RescanProgress) (pickedFile, error) {
 	name := filepath.Base(path)
 	if !SupportedImage(name) {
-		return pickedFile{}, &UserError{MsgExtension}
+		return pickedFile{}, &UserError{msgExtension}
 	}
 	st, err := os.Stat(path)
 	if err != nil || !st.Mode().IsRegular() {
@@ -159,9 +159,9 @@ func checkPicked(path string, progress RescanProgress) (pickedFile, error) {
 		return pickedFile{}, &UserError{msgUnreadable}
 	}
 	if !complete {
-		return pickedFile{}, &UserError{MsgIncomplete}
+		return pickedFile{}, &UserError{msgIncomplete}
 	}
-	if msg := UnsupportedEncoding(path, f.size); msg != "" {
+	if msg := unsupportedEncoding(path, f.size); msg != "" {
 		return pickedFile{}, &UserError{msg}
 	}
 	if f.sha, err = hashFile(path, f.size); err != nil {

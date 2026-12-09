@@ -92,7 +92,7 @@ func compose(t *testing.T, ops string, d imageedit.AutoDetector) imageedit.Setti
 
 // 检测结果按来源 + 几何参数缓存：同样的前缀不重测，结果一样；换一个来源另算。
 func TestCache(t *testing.T) {
-	c := NewCache(2)
+	c := New(2)
 	d := &fakeDetector{skew: 1.2, orient: 90, crop: &imageedit.Crop{X: 3, Y: 4, W: 500, H: 600}}
 	ops := `[{"type":"orient"},{"type":"deskew"},{"type":"crop_auto","mode":"cut"}]`
 	a := compose(t, ops, c.Detector("p1", d))
@@ -114,10 +114,10 @@ func TestCache(t *testing.T) {
 	}
 }
 
-// 找印章：按来源 + 转角缓存，测成了的（有章、没有章）一直记着，测不了的记 UnavailableTTL，没有检测器的
+// 找印章：按来源 + 转角缓存，测成了的（有章、没有章）一直记着，测不了的记 unavailableTTL，没有检测器的
 // 下一次再问；没有章时仍是空的（合成写 seals: []）。本机图片在设了 SetLocal 时不问检测器；没设时照旧问。
 func TestCacheSeals(t *testing.T) {
-	c := NewCache(4)
+	c := New(4)
 	d := &fakeDetector{seals: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.ScoredBox{{Box: raster.Box{X: 1, Y: 2, W: 3, H: 4}}}}}
 	a := seals(c.Detector("p1", d), 0)
 	a.Boxes[0].X = 99 // 改返回的结果不影响缓存
@@ -147,7 +147,7 @@ func TestCacheSeals(t *testing.T) {
 		}
 	}
 	if d.calls["seals"] != 4 {
-		t.Fatalf("测不了的记 UnavailableTTL：%d 次", d.calls["seals"])
+		t.Fatalf("测不了的记 unavailableTTL：%d 次", d.calls["seals"])
 	}
 
 	// 本机图片：没设时照旧问检测器（没装检测器的客户端，结果同没有版面检测时）；没有检测器的不记。
@@ -169,15 +169,11 @@ func TestCacheSeals(t *testing.T) {
 	if d.calls["orient"] != 1 {
 		t.Fatalf("本机图片的别的检测照常缓存：%d 次", d.calls["orient"])
 	}
-	var none *Cache
-	if none.LocalDetector("x", d) != imageedit.AutoDetector(d) {
-		t.Fatal("没有缓存时就是原来的检测器")
-	}
 }
 
 // 合成：只开文字增强、找印章测成了没有章时写 seals: []；测不了时印章增强记 unavailable、不写进参数。
 func TestCacheSealsCompose(t *testing.T) {
-	c := NewCache(4)
+	c := New(4)
 	d := &fakeDetector{seals: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.ScoredBox{}}}
 	st := compose(t, `[{"type":"text_enhance","level":"medium"}]`, c.Detector("p1", d))
 	st = compose(t, `[{"type":"text_enhance","level":"medium"}]`, c.Detector("p1", d)) // 第二次从缓存来
@@ -192,10 +188,10 @@ func TestCacheSealsCompose(t *testing.T) {
 	}
 }
 
-// 找照片：同印章，按来源 + 转角各自缓存、只记测成了的；章和照片一起要时，已经记着的不再问，没记着的几样一次问；本机图片
+// 找照片：同印章（测不了的记多久见 TestCacheSeals，同一套代码），按来源 + 转角各自缓存；章和照片一起要时，已经记着的不再问，没记着的几样一次问；本机图片
 // 不问检测器（测不了）。
 func TestCachePhotos(t *testing.T) {
-	c := NewCache(4)
+	c := New(4)
 	box := []imageedit.ScoredBox{{Box: raster.Box{X: 5, Y: 6, W: 70, H: 80}}}
 	d := &fakeDetector{seals: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.ScoredBox{}},
 		photos: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: box}}
@@ -212,19 +208,9 @@ func TestCachePhotos(t *testing.T) {
 	if len(d.asked) != 3 || d.asked[2] != (raster.LayoutWant{Photos: true}) {
 		t.Fatalf("已经记着的不再问：%v", d.asked)
 	}
-	// 测不了的记 UnavailableTTL。
-	d.photos = &imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: "服务器正忙"}
-	for range 2 {
-		if r := c.Detector("p3", d).DetectLayout(0, raster.LayoutWant{Photos: true}); r.Photos.Status != imageedit.FindUnavailable {
-			t.Fatalf("测不了：%+v", r)
-		}
-	}
-	if d.calls["photos"] != 3 {
-		t.Fatalf("测不了的记 UnavailableTTL：问了 %d 次", d.calls["photos"])
-	}
 	c.SetLocal("本机图片不连服务器找印章", "本机图片不连服务器找照片")
 	if r := c.LocalDetector("local/z", d).DetectLayout(0, both); r.Photos.Status != imageedit.FindUnavailable ||
-		r.Seals.Status != imageedit.FindUnavailable || len(d.asked) != 4 {
+		r.Seals.Status != imageedit.FindUnavailable || len(d.asked) != 3 {
 		t.Fatalf("本机图片不问检测器：%+v %v", r, d.asked)
 	}
 	// 合成：本机图片的背景白化照常做、不写 photos。
@@ -237,7 +223,7 @@ func TestCachePhotos(t *testing.T) {
 
 // 书脊阴影：按生成到书脊阴影之前的几何参数缓存，同样的参数只找一次，换了裁剪框重找。
 func TestCacheSpine(t *testing.T) {
-	c := NewCache(4)
+	c := New(4)
 	d := &fakeDetector{noSpine: true}
 	st := imageedit.Settings{Rotate: 90, Crop: &imageedit.Crop{X: 1, Y: 2, W: 300, H: 400, Mode: imageedit.CropCut}}
 	for range 2 {
@@ -257,16 +243,16 @@ func TestCacheSpine(t *testing.T) {
 	}
 }
 
-// 测不了的结果：过了 UnavailableTTL、或者 Forget（登录、退出、换服务器）以后重新问；测成了的不受影响。
+// 测不了的结果：过了 unavailableTTL、或者 Forget（登录、退出、换服务器）以后重新问；测成了的不受影响。
 func TestCacheUnavailableTTL(t *testing.T) {
-	c := NewCache(4)
+	c := New(4)
 	now := time.Unix(1000, 0)
 	c.now = func() time.Time { return now }
 	down := &imageedit.FindResult{Status: imageedit.FindUnavailable, Reason: "连不上"}
 	d := &fakeDetector{seals: down, photos: &imageedit.FindResult{Status: imageedit.FindDetected, Boxes: []imageedit.ScoredBox{}}}
 	both := raster.LayoutWant{Seals: true, Photos: true}
 	c.Detector("p", d).DetectLayout(0, both)
-	now = now.Add(UnavailableTTL - time.Second)
+	now = now.Add(unavailableTTL - time.Second)
 	c.Detector("p", d).DetectLayout(0, both)
 	if len(d.asked) != 1 {
 		t.Fatalf("没过期时不再问：%v", d.asked)
@@ -301,7 +287,7 @@ func (s *slowLayout) DetectLayout(deg int, want raster.LayoutWant) imageedit.Lay
 
 // 问服务端时：不占着这个来源的锁——同一来源别的检测照常做；同时要同一样的等这一次的结果，不再问一次。
 func TestCacheLayoutInFlight(t *testing.T) {
-	c := NewCache(4)
+	c := New(4)
 	joined := make(chan struct{}, 1)
 	c.onWait = func() { joined <- struct{}{} }
 	s := &slowLayout{fakeDetector: fakeDetector{skew: 1.5}, started: make(chan struct{}, 1), release: make(chan struct{})}

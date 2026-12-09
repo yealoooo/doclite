@@ -19,10 +19,10 @@
 //   - /__devshell/：给页面里的桥模拟用真实实现的命令：POST prepare_tiles {fileId, snapshotId}、GET cache_stats、
 //     POST cache_clear {projectId}；修图：POST invoke {cmd, args} 调真的 imageedit_*、imageops_* 命令（用页面这次
 //     请求带的会话；失败时回 422 和 {kind, message, code}），POST picks {local?: [路径], outputDir?: 路径} 设置"系统对话框"
-//     下一次选到什么（没设过就是取消），POST bridge_reset 换一个空的数据目录重来（批次记录清空）；GET events 是修图的事件
-//     （imageedit:batch、imageedit:progress；SSE，每条 `data: {"name", "data"}`，连上后先发一行注释）：壳这边发事件的地方
-//     注入成发到这里（shell.DevBridgeOptions 的 Emit），页面里的桥（web/scripts/lib/wails-mock.mjs 的 installImageOpsBridge）
-//     收到后当 Wails 的事件派给页面。连上之前的事件不补。
+//     下一次选到什么（没设过就是取消），POST drop {paths} 模拟把文件拖进图像处理页，POST bridge_reset 换一个空的数据目录
+//     重来（批次记录清空）；GET events 是修图的事件（imageedit:batch、imageedit:progress；SSE，每条 `data: {"name", "data"}`，
+//     连上后先发一行注释）：壳这边发事件的地方注入成发到这里（shell.DevBridgeOptions 的 Emit），页面里的桥
+//     （web/scripts/lib/wails-mock.mjs 的 installImageOpsBridge）收到后当 Wails 的事件派给页面。连上之前的事件不补。
 package main
 
 import (
@@ -131,7 +131,7 @@ func (d *devshell) resetBridge() {
 		d.bridge.Close()
 	}
 	d.bridgeNo++
-	dir := filepath.Join(d.cacheDir, "devshell-data", "run-"+itoa(d.bridgeNo)+"-"+itoa(os.Getpid()))
+	dir := filepath.Join(d.cacheDir, "devshell-data", "run-"+strconv.Itoa(d.bridgeNo)+"-"+strconv.Itoa(os.Getpid()))
 	d.bridge = shell.NewDevBridge(shell.DevBridgeOptions{Version: clientVersion, Server: d.origin, DataDir: dir,
 		Images: d.images, Memory: d.memory, Log: d.log, Emit: d.hub.emit})
 }
@@ -323,8 +323,6 @@ func (h *eventHub) serve(w http.ResponseWriter, r *http.Request) {
 
 // clientVersion 是修图桥发请求时报的客户端版本（server 只看够不够新）。
 const clientVersion = "99.0.0"
-
-func itoa(n int) string { return strconv.Itoa(n) }
 
 // localOnly：会动本机文件的几个地址只给 devshell 自己的页面和脚本（没有 Sec-Fetch-Site 的是脚本）用，别的网页调不了。
 func localOnly(h http.HandlerFunc) http.Handler {

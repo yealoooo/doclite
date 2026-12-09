@@ -18,7 +18,7 @@ import (
 
 // 本机来源的一批写到本机文件夹：每页自己测（自动纠斜），带【手动】的操作只对 current 那一页；文件名是原名换成输出格式的扩展名，
 // 重名的写成"名字 (1)"，不覆盖已有文件；这种批次不存盘、不能撤销。来源和去向对不上是 invalid_dest。
-func TestOpsLocalToLocal(t *testing.T) {
+func TestBatchLocalToLocal(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
 	src, out, rec := t.TempDir(), t.TempDir(), t.TempDir()
@@ -38,26 +38,24 @@ func TestOpsLocalToLocal(t *testing.T) {
 	write(out, "b.jpg", []byte("原来就有的文件"))
 	stale := write(out, ".doclite-old.tmp", []byte("上次被杀时留下的临时文件"))
 
-	var events []Event
-	var mu sync.Mutex
-	e := newExecutor(t, f, rec, &events, &mu)
+	e := newExecutor(t, f, rec, nil)
 	defer e.Shutdown()
 	ops := opList(t, `[{"type":"deskew"},{"type":"erase","boxes":[{"x":10,"y":10,"w":20,"h":20}]},{"type":"despeckle","level":"small"}]`)
 	cur := 0
-	if _, err := e.StartOps(OpsStart{ProjectID: bridge.ParseID(projectID), Label: "本机", Sources: sources, Ops: ops,
-		Dest: DestInput{Type: DestInplace}}); code(err) != CodeInvalidDest {
+	if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "本机", Sources: sources, Ops: ops,
+		Dest: DestInput{Type: DestInplace}}); code(err) != codeInvalidDest {
 		t.Fatalf("本机图片保存到原位置应 invalid_dest：%v", err)
 	}
-	if _, err := e.StartOps(OpsStart{ProjectID: bridge.ParseID(projectID), Label: "项目", Sources: []Source{{FileID: bridge.ParseID(fileID(1)), Name: "x.jpg"}},
-		Ops: ops, Dest: DestInput{Type: DestLocal, Path: out}}); code(err) != CodeInvalidDest {
+	if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "项目", Sources: []Source{{FileID: bridge.ParseID(fileID(1)), Name: "x.jpg"}},
+		Ops: ops, Dest: DestInput{Type: DestLocal, Path: out}}); code(err) != codeInvalidDest {
 		t.Fatalf("项目里的页写到本机应 invalid_dest：%v", err)
 	}
-	st, err := e.StartOps(OpsStart{Label: "本机 4 张", Sources: sources, Ops: ops, Current: &cur,
+	st, err := e.Start(StartRequest{Label: "本机 4 张", Sources: sources, Ops: ops, Current: &cur,
 		Dest: DestInput{Type: DestLocal, Path: out}})
 	if err != nil || st.State != StateRunning || st.ProjectID != "" || st.Dest.Path != out || len(st.OpList) != 3 {
 		t.Fatalf("开始：%+v %v", st, err)
 	}
-	if _, err := e.Undo(st.BatchID); code(err) != CodeInvalidState {
+	if _, err := e.Undo(st.BatchID); code(err) != codeInvalidState {
 		t.Fatalf("写到本机的批次不能撤销：%v", err)
 	}
 	st = wait(t, e)
@@ -102,7 +100,7 @@ func TestOpsLocalToLocal(t *testing.T) {
 		t.Errorf("写到本机的批次不该存盘：%v", files)
 	}
 	// 再跑一遍：全都有同名的了。
-	if _, err := e.StartOps(OpsStart{Label: "再来", Sources: sources[:1], Ops: ops, Dest: DestInput{Type: DestLocal, Path: out}}); err != nil {
+	if _, err := e.Start(StartRequest{Label: "再来", Sources: sources[:1], Ops: ops, Dest: DestInput{Type: DestLocal, Path: out}}); err != nil {
 		t.Fatal(err)
 	}
 	st = wait(t, e)
@@ -112,11 +110,11 @@ func TestOpsLocalToLocal(t *testing.T) {
 	// 写到本机的批不连 server：换了服务器地址照样查得到；退出登录（DropVolatile）后丢弃。
 	f.current.Store("http://127.0.0.1:1")
 	e.ServerChanged(f.server())
-	if st, err := e.Status(bridge.ID{}, false); err != nil || st == nil || st.Dest.Type != DestLocal {
+	if st, err := e.Status(bridge.ID{}, false, false); err != nil || st == nil || st.Dest.Type != DestLocal {
 		t.Fatalf("换服务器后写到本机的批应当还查得到：%+v %v", st, err)
 	}
 	e.DropVolatile()
-	if st, _ := e.Status(bridge.ID{}, false); st != nil {
+	if st, _ := e.Status(bridge.ID{}, false, false); st != nil {
 		t.Fatalf("退出登录后不存盘的批应当丢弃：%+v", st)
 	}
 }
@@ -167,7 +165,7 @@ func TestWriteLocal(t *testing.T) {
 
 // 存成新文件（folder）：预检说内容重复 → skipped duplicate；同名同内容已经在这个文件夹 → done（没有文件 id）；上传时
 // 409 duplicate_content → skipped duplicate；连不上、5xx 自动重试最多 2 次，还不行才 failed。
-func TestOpsFolder(t *testing.T) {
+func TestBatchToFolder(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
 	f.folderRules = map[string]*folderRule{
@@ -185,9 +183,9 @@ func TestOpsFolder(t *testing.T) {
 		sources = append(sources, Source{LocalID: name, Name: name, LocalPath: p})
 	}
 	rec := t.TempDir()
-	e := newExecutor(t, f, rec, nil, nil)
+	e := newExecutor(t, f, rec, nil)
 	defer e.Shutdown()
-	if _, err := e.StartOps(OpsStart{ProjectID: bridge.ParseID(projectID), Label: "本机 → 文件夹", Sources: sources,
+	if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "本机 → 文件夹", Sources: sources,
 		Ops: opList(t, `[{"type":"rotate","by":90}]`), Dest: DestInput{Type: DestFolder, FolderID: bridge.ParseID(fileID(900))}}); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +234,7 @@ func TestOpsFolder(t *testing.T) {
 
 // bigPage 是一张大一些的图（生成、编码比 page 慢：小图常常先做好，上传的先后才考得到）。
 func bigPage(seed int64) []byte {
-	const w, h = 1400, 2000
+	const w, h = 1000, 1400
 	img := image.NewGray(image.Rect(0, 0, w, h))
 	rng := rand.New(rand.NewSource(seed))
 	for i := range img.Pix {
@@ -251,7 +249,7 @@ func bigPage(seed int64) []byte {
 
 // 存成新文件（folder）：同时处理 2 页，但上传严格按来源的顺序——大图（慢）排在小图前面时，小图先做好也等大图传完。
 // 失败的页不挡后面的；"重试失败的"之后它排在已经传完的后面。
-func TestOpsFolderOrder(t *testing.T) {
+func TestBatchToFolderKeepsSourceOrder(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
 	f.folderRules = map[string]*folderRule{"p4.jpg": {fail500: 3}}
@@ -271,9 +269,9 @@ func TestOpsFolderOrder(t *testing.T) {
 		names = append(names, name)
 		sources = append(sources, Source{LocalID: name, Name: name, LocalPath: p})
 	}
-	e := newExecutor(t, f, t.TempDir(), nil, nil)
+	e := newExecutor(t, f, t.TempDir(), nil)
 	defer e.Shutdown()
-	st, err := e.StartOps(OpsStart{ProjectID: bridge.ParseID(projectID), Label: "按顺序", Sources: sources,
+	st, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "按顺序", Sources: sources,
 		Ops: opList(t, `[{"type":"rotate","by":90}]`), Dest: DestInput{Type: DestFolder, FolderID: bridge.ParseID(fileID(900))}})
 	if err != nil {
 		t.Fatal(err)
@@ -302,17 +300,17 @@ func TestOpsFolderOrder(t *testing.T) {
 }
 
 // 用操作列表开的原位置的批：每页 edit 新版本（带处理记录和 batch_id）、没有变化的跳过、存盘、能撤销。
-func TestOpsInplace(t *testing.T) {
+func TestBatchInplaceRecordsSteps(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
 	a, same := fileID(1), fileID(2)
 	f.add(a, page(3, 1))
 	f.add(same, page(0, 2))
 	dir := t.TempDir()
-	e := newExecutor(t, f, dir, nil, nil)
+	e := newExecutor(t, f, dir, nil)
 	defer e.Shutdown()
 	// 没有 current：手画的擦除框哪页都不做，处理记录里也没有它。
-	st, err := e.StartOps(OpsStart{ProjectID: bridge.ParseID(projectID), Label: "盒 001", Sources: []Source{{FileID: bridge.ParseID(a)}, {FileID: bridge.ParseID(same)}},
+	st, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "盒 001", Sources: []Source{{FileID: bridge.ParseID(a)}, {FileID: bridge.ParseID(same)}},
 		Ops:  opList(t, `[{"type":"deskew"},{"type":"erase","boxes":[{"x":10,"y":10,"w":20,"h":20}]},{"type":"grayscale"}]`),
 		Dest: DestInput{Type: DestInplace}})
 	if err != nil {

@@ -56,7 +56,7 @@ func (ec *editCommands) batchStatus(_ context.Context, a batchStatusArgs) (any, 
 	if err != nil {
 		return nil, err
 	}
-	st, err := ex.StatusOf(a.ProjectID, a.Pages, a.InplaceOnly)
+	st, err := ex.Status(a.ProjectID, a.Pages, a.InplaceOnly)
 	if err != nil || st == nil {
 		return nil, err // 没有为 null
 	}
@@ -180,18 +180,9 @@ func (ec *editCommands) batchStart(_ context.Context, a editsvc.BatchStartReques
 	return ec.svc.StartBatch(a)
 }
 
-// pickLocalDialog 用系统对话框选本机图片（可多选）或一个文件夹。取消时返回空。
+// pickLocalDialog 是图像处理选本机图片的系统对话框（pickImagesOrFolder）。
 func (s *Shell) pickLocalDialog(mode string) ([]string, error) {
-	d := s.openDialog().CanCreateDirectories(false).ShowHiddenFiles(false).ResolvesAliases(true)
-	if mode == "folder" {
-		dir, err := d.SetTitle("选择放图片的文件夹").CanChooseDirectories(true).CanChooseFiles(false).PromptForSingleSelection()
-		if err != nil || dir == "" {
-			return nil, err
-		}
-		return []string{dir}, nil
-	}
-	return d.SetTitle("选择要处理的图片").CanChooseFiles(true).CanChooseDirectories(false).
-		AddFilter("图片（JPEG、PNG、TIFF、BMP、GIF、WebP）", imageFilter).PromptForMultipleSelection()
+	return s.pickImagesOrFolder(mode, "选择要处理的图片", "选择放图片的文件夹")
 }
 
 // pickOutputDirDialog 用系统对话框选输出文件夹（可以新建）。取消时返回空。

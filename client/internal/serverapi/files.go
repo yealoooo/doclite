@@ -50,19 +50,14 @@ func (c *Client) Check(ctx context.Context, expect, folderID, fileName, sha stri
 	return &r, nil
 }
 
-// Me 是 `GET /api/me`：上传时网络出错，先用它看是不是会话失效（401）或要升级（426）。
-func (c *Client) Me(ctx context.Context, expect string) error {
-	_, err := c.Do(ctx, Request{Method: http.MethodGet, Path: "/api/me", Expect: expect}, nil)
-	return err
-}
-
 // ProbeSession：上传时网络出错，先问一次 GET /api/me（10 秒）：会话失效（401）、要升级（426）或许可证挡住（403）时返回那个
 // 错误，否则 nil（按网络错误处理）。上传队列、重扫件、修图的保存、存成新文件共用。
 func (c *Client) ProbeSession(ctx context.Context, server string) *APIError {
 	mctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
+	_, err := c.Do(mctx, Request{Method: http.MethodGet, Path: "/api/me", Expect: server}, nil)
 	var me *APIError
-	if errors.As(c.Me(mctx, server), &me) && (me.Status == http.StatusUnauthorized ||
+	if errors.As(err, &me) && (me.Status == http.StatusUnauthorized ||
 		me.Status == http.StatusUpgradeRequired || me.LicenseBlocked()) {
 		return me
 	}

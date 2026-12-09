@@ -11,7 +11,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -31,7 +30,7 @@ import (
 // progressEvery：上传进度事件的间隔。
 const progressEvery = 250 * time.Millisecond
 
-// requestTimeout：建文件夹、预检、GET /api/me 的时限。
+// requestTimeout：建文件夹、预检的时限。
 const requestTimeout = 30 * time.Second
 
 // netErrorCodes 是"连不上服务器"类的错误：server 恢复后（有文件入库了）把等它们重试的项提前。
@@ -62,24 +61,25 @@ type result struct {
 func failed(code, msg string) *result { return &result{kind: resFailed, code: code, message: msg} }
 func retry(code, msg string) *result  { return &result{kind: resRetry, code: code, message: msg} }
 
-func baseName(p string) string { return filepath.Base(p) }
+// msgTargetGone 是目标文件夹本身不在了（404）时的说法。
+const msgTargetGone = "目标文件夹已被删除（或进不了它所在的项目），请重新选择目标文件夹"
 
 // process 处理队首的一项（在工作协程里）。
-func (e *Queue) process(it *Item) {
+func (q *Queue) process(it *Item) {
 	it.Status = StatusUploading
 	it.NextAttemptAt = nil
-	e.save(it)
-	r := e.run(e.ctx, it)
-	if e.ctx.Err() != nil {
+	q.save(it)
+	r := q.run(q.ctx, it)
+	if q.ctx.Err() != nil {
 		// 壳在退出：这一项留给下次启动（库里"上传中"会回到"排队"）。
 		return
 	}
-	e.finish(it, r)
+	q.finish(it, r)
 }
 
-func (e *Queue) finish(it *Item, r *result) {
+func (q *Queue) finish(it *Item, r *result) {
 	now := nowMS()
-	e.logResult(it, r)
+	q.logResult(it, r)
 	switch r.kind {
 	case resDone, resDuplicate:
 		if r.kind == resDone {
@@ -89,8 +89,8 @@ func (e *Queue) finish(it *Item, r *result) {
 		}
 		it.NextAttemptAt, it.ErrorCode, it.ErrorMessage = nil, nil, nil
 		it.FinishedAt = int64Ptr(now)
-		e.save(it)
-		e.afterSuccess()
+		q.save(it)
+		q.afterSuccess()
 		return
 	case resFailed:
 		it.Status = StatusFailed
@@ -100,13 +100,13 @@ func (e *Queue) finish(it *Item, r *result) {
 	case resRetry:
 		it.Status = StatusQueued
 		it.Attempts++
-		it.NextAttemptAt = int64Ptr(now + RetryDelay(it.Attempts).Milliseconds())
+		it.NextAttemptAt = int64Ptr(now + retryDelay(it.Attempts).Milliseconds())
 		it.ErrorCode, it.ErrorMessage = strPtr(r.code), strPtr(r.message)
 		for _, c := range netErrorCodes {
 			if c == r.code {
-				e.mu.Lock()
-				e.netTrouble = true
-				e.mu.Unlock()
+				q.mu.Lock()
+				q.netTrouble = true
+				q.mu.Unlock()
 			}
 		}
 	case resRequeue:
@@ -114,38 +114,38 @@ func (e *Queue) finish(it *Item, r *result) {
 	case resPause:
 		it.Status = StatusQueued
 		it.ErrorCode, it.ErrorMessage = strPtr(r.pause), strPtr(r.message)
-		e.save(it)
-		e.pause(r.pause, r.message, r.details)
+		q.save(it)
+		q.pause(r.pause, r.message, r.details)
 		return
 	case resWaiting:
 		resetResult(it, StatusWaiting)
 	case resRemove:
-		e.remove(it)
+		q.remove(it)
 		return
 	default:
 		it.Status = StatusFailed
 		it.ErrorCode, it.ErrorMessage = strPtr(ErrCodeInternal), strPtr(r.message)
 	}
-	e.save(it)
+	q.save(it)
 }
 
 // logResult 记下每一项的结论（客户现场查问题靠日志）。
-func (e *Queue) logResult(it *Item, r *result) {
+func (q *Queue) logResult(it *Item, r *result) {
 	attrs := []any{"id", it.ID, "source", it.Source, "rel_dir", it.RelDir, "file", it.FileName}
 	switch r.kind {
 	case resDone:
-		e.log.Info("已入库", append(attrs, "server_file_name", deref(it.ServerFileName), "file_id", deref(it.FileID))...)
+		q.log.Info("已入库", append(attrs, "server_file_name", deref(it.ServerFileName), "file_id", deref(it.FileID))...)
 	case resDuplicate:
-		e.log.Info("内容重复，已跳过", attrs...)
+		q.log.Info("内容重复，已跳过", attrs...)
 	case resFailed:
-		e.log.Warn("上传失败（不自动重试）", append(attrs, "code", r.code, "message", r.message)...)
+		q.log.Warn("上传失败（不自动重试）", append(attrs, "code", r.code, "message", r.message)...)
 	case resRetry:
-		e.log.Warn("上传暂时失败，稍后重试", append(attrs, "attempt", it.Attempts+1, "code", r.code, "message", r.message,
-			"delay", RetryDelay(it.Attempts+1).String())...)
+		q.log.Warn("上传暂时失败，稍后重试", append(attrs, "attempt", it.Attempts+1, "code", r.code, "message", r.message,
+			"delay", retryDelay(it.Attempts+1).String())...)
 	case resWaiting:
-		e.log.Info("文件又变了，回到等待写入完成", attrs...)
+		q.log.Info("文件又变了，回到等待写入完成", attrs...)
 	case resRemove:
-		e.log.Info("本地文件不见了，从队列删掉", attrs...)
+		q.log.Info("本地文件不见了，从队列删掉", attrs...)
 	}
 }
 
@@ -157,35 +157,35 @@ func deref(p *string) string {
 }
 
 // afterSuccess：出现过"连不上服务器"之后第一次有文件入库或判重，把等这类错误重试的项提前到现在（只这一次）。
-func (e *Queue) afterSuccess() {
-	e.mu.Lock()
-	trouble := e.netTrouble
-	e.netTrouble = false
-	e.mu.Unlock()
+func (q *Queue) afterSuccess() {
+	q.mu.Lock()
+	trouble := q.netTrouble
+	q.netTrouble = false
+	q.mu.Unlock()
 	if !trouble {
 		return
 	}
-	items, err := e.store.Expedite(context.Background(), e.api.Server(), netErrorCodes)
+	items, err := q.store.expedite(context.Background(), q.api.Server(), netErrorCodes)
 	if err != nil {
-		e.log.Error("上传队列：提前重试失败", "err", err)
+		q.log.Error("上传队列：提前重试失败", "err", err)
 		return
 	}
 	for _, it := range items {
-		e.ev.ItemChanged(it)
+		q.ev.ItemChanged(it)
 	}
 	if len(items) > 0 {
-		e.log.Info("服务器恢复了，等重试的项提前", "count", len(items))
-		e.Wake()
+		q.log.Info("服务器恢复了，等重试的项提前", "count", len(items))
+		q.Wake()
 	}
 }
 
 // run 做一项的全部步骤，返回结论（成功时结果已经写进 it）。
-func (e *Queue) run(ctx context.Context, it *Item) *result {
+func (q *Queue) run(ctx context.Context, it *Item) *result {
 	server := it.ServerURL
-	if e.api.Server() != server {
+	if q.api.Server() != server {
 		return &result{kind: resRequeue}
 	}
-	if r := e.verifyLocal(it); r != nil {
+	if r := q.verifyLocal(it); r != nil {
 		return r
 	}
 	if r := checkEncoding(it); r != nil {
@@ -193,43 +193,43 @@ func (e *Queue) run(ctx context.Context, it *Item) *result {
 	}
 	sha, err := hashFile(it.LocalPath, it.Size)
 	if err != nil {
-		return e.localFailure(it, err)
+		return q.localFailure(it, err)
 	}
-	if r := e.verifyLocal(it); r != nil {
+	if r := q.verifyLocal(it); r != nil {
 		return r
 	}
 	it.SHA256 = &sha
 
 	var cover *Cover
 	for round := 0; ; round++ {
-		folderID, r := e.resolveFolder(ctx, it)
+		folderID, r := q.resolveFolder(ctx, it)
 		if r == nil {
 			it.FolderID = &folderID
-			r = e.checkAndUpload(ctx, it, folderID, &cover)
+			r = q.checkAndUpload(ctx, it, folderID, &cover)
 		}
 		if r.kind != resStale {
 			return r
 		}
 		// 子文件夹在 server 上被删了：忘掉这条路径上的映射，按名字重建（最多三轮）。
-		if err := e.store.ForgetFolders(ctx, server, it.TargetFolderID, RelKey(it.RelDir)); err != nil {
+		if err := q.store.forgetFolders(ctx, server, it.TargetFolderID, RelKey(it.RelDir)); err != nil {
 			return retry(ErrCodeInternal, "写本机队列库失败："+err.Error())
 		}
 		it.FolderID = nil
 		if round >= 2 {
 			return retry(r.code, r.message)
 		}
-		e.log.Info("子文件夹在服务器上不在了，按名字重建", "id", it.ID, "rel_dir", it.RelDir)
+		q.log.Info("子文件夹在服务器上不在了，按名字重建", "id", it.ID, "rel_dir", it.RelDir)
 	}
 }
 
 // checkAndUpload 预检、生成封面、上传。cover 跨重建文件夹的几轮复用（只生成一次）。
-func (e *Queue) checkAndUpload(ctx context.Context, it *Item, folderID string, cover **Cover) *result {
+func (q *Queue) checkAndUpload(ctx context.Context, it *Item, folderID string, cover **Cover) *result {
 	server := it.ServerURL
 	cctx, cancel := context.WithTimeout(ctx, requestTimeout)
-	chk, err := e.api.Check(cctx, server, folderID, it.FileName, *it.SHA256, it.Size)
+	chk, err := q.api.Check(cctx, server, folderID, it.FileName, *it.SHA256, it.Size)
 	cancel()
 	if err != nil {
-		return e.classify(ctx, it, err, false)
+		return q.classify(ctx, it, err, false)
 	}
 	if chk.AlreadyUploaded {
 		// 之前已经传上去了（断网重试）：记为已入库，这时没有 file_id。
@@ -242,39 +242,39 @@ func (e *Queue) checkAndUpload(ctx context.Context, it *Item, folderID string, c
 	}
 
 	if *cover == nil {
-		c := MakeCover(ctx, e.mem, it.LocalPath)
+		c := MakeCover(ctx, q.mem, it.LocalPath)
 		*cover = &c
 		if c.Data != nil {
 			it.CoverStatus, it.CoverReason = strPtr(CoverIncluded), nil
 		} else {
 			it.CoverStatus, it.CoverReason = strPtr(CoverNotGenerated), strPtr(c.Reason)
-			e.log.Info("没有生成封面", "id", it.ID, "file", it.FileName, "reason", c.Reason)
+			q.log.Info("没有生成封面", "id", it.ID, "file", it.FileName, "reason", c.Reason)
 		}
 	}
 	data := (*cover).Data
 	if it.CoverStatus != nil && *it.CoverStatus == CoverRejected {
 		data = nil
 	}
-	e.save(it) // 页面上显示"上传中"、有没有封面
+	q.save(it) // 页面上显示"上传中"、有没有封面
 
 	var last time.Time
-	e.ev.Progress(it.ID, 0, it.Size)
-	ing, err := sendDroppingCover(ctx, e.api, fileUpload{
+	q.ev.Progress(it.ID, 0, it.Size)
+	ing, err := sendDroppingCover(ctx, q.api, fileUpload{
 		Expect: server, Path: "/api/folders/" + folderID + "/files",
 		File: it.LocalPath, FileName: it.FileName, SHA256: *it.SHA256, Size: it.Size, Cover: data,
 		Progress: func(sent int64) {
 			if now := time.Now(); sent >= it.Size || now.Sub(last) >= progressEvery {
 				last = now
-				e.ev.Progress(it.ID, sent, it.Size)
+				q.ev.Progress(it.ID, sent, it.Size)
 			}
 		},
 	}, func(msg string) {
-		e.log.Warn("服务器没收封面，去掉封面重传", "id", it.ID, "file", it.FileName, "message", msg)
+		q.log.Warn("服务器没收封面，去掉封面重传", "id", it.ID, "file", it.FileName, "message", msg)
 		it.CoverStatus, it.CoverReason = strPtr(CoverRejected), strPtr(msg)
-		e.save(it)
+		q.save(it)
 	})
 	if err != nil {
-		return e.classify(ctx, it, err, true)
+		return q.classify(ctx, it, err, true)
 	}
 	it.FileID = strPtr(ing.FileID)
 	it.ServerFileName = strPtr(ing.FileName)
@@ -288,7 +288,7 @@ func (e *Queue) checkAndUpload(ctx context.Context, it *Item, folderID string, c
 
 // resolveFolder 取或建这一项要传到的文件夹：根目录里的文件传到目标文件夹本身；子文件夹逐层按名字建
 // （if_exists: "return"），记住建出来的 folder_id（server 上改名、移动照传，删除后重建）。
-func (e *Queue) resolveFolder(ctx context.Context, it *Item) (string, *result) {
+func (q *Queue) resolveFolder(ctx context.Context, it *Item) (string, *result) {
 	if it.RelDir == "" {
 		return it.TargetFolderID, nil
 	}
@@ -297,7 +297,7 @@ func (e *Queue) resolveFolder(ctx context.Context, it *Item) (string, *result) {
 	parent := it.TargetFolderID
 	for i, name := range parts {
 		relKey := RelKey(strings.Join(parts[:i+1], "/"))
-		id, err := e.store.FolderOf(ctx, server, it.TargetFolderID, relKey)
+		id, err := q.store.folderOf(ctx, server, it.TargetFolderID, relKey)
 		if err != nil {
 			return "", retry(ErrCodeInternal, "读本机队列库失败："+err.Error())
 		}
@@ -306,23 +306,23 @@ func (e *Queue) resolveFolder(ctx context.Context, it *Item) (string, *result) {
 			continue
 		}
 		cctx, cancel := context.WithTimeout(ctx, requestTimeout)
-		f, err := e.api.CreateFolder(cctx, server, parent, name)
+		f, err := q.api.CreateFolder(cctx, server, parent, name)
 		cancel()
 		if err != nil {
 			var ae *serverapi.APIError
 			if errors.As(err, &ae) {
 				switch {
 				case ae.Status == http.StatusNotFound && i == 0:
-					return "", failed(ErrCodeTargetNotFound, "目标文件夹已被删除（或进不了它所在的项目），请重新选择目标文件夹")
+					return "", failed(ErrCodeTargetNotFound, msgTargetGone)
 				case ae.Status == http.StatusNotFound:
 					return "", &result{kind: resStale, code: ErrCodeFolderRejected, message: "上一级子文件夹在服务器上不在了"}
 				case ae.Status == http.StatusBadRequest || (ae.Status == http.StatusConflict && ae.Code == "tree_full"):
 					return "", failed(ErrCodeFolderRejected, fmt.Sprintf("服务器拒绝建子文件夹「%s」：%s", name, ae.Message))
 				}
 			}
-			return "", e.classify(ctx, it, err, false)
+			return "", q.classify(ctx, it, err, false)
 		}
-		if err := e.store.SetFolder(ctx, server, it.TargetFolderID, relKey, f.ID); err != nil {
+		if err := q.store.setFolder(ctx, server, it.TargetFolderID, relKey, f.ID); err != nil {
 			return "", retry(ErrCodeInternal, "写本机队列库失败："+err.Error())
 		}
 		parent = f.ID
@@ -331,29 +331,29 @@ func (e *Queue) resolveFolder(ctx context.Context, it *Item) (string, *result) {
 }
 
 // classify 把请求的错误归类。upload 为 true 时是上传请求本身：网络出错先问一次 GET /api/me，是 401、426 就暂停。
-func (e *Queue) classify(ctx context.Context, it *Item, err error, upload bool) *result {
+func (q *Queue) classify(ctx context.Context, it *Item, err error, upload bool) *result {
 	if serverapi.ServerChanged(err) {
 		return &result{kind: resRequeue}
 	}
 	if errors.Is(err, serverapi.ErrFileChanged) {
-		return e.changedDuringUpload(it)
+		return q.changedDuringUpload(it)
 	}
 	var le *localError
 	if errors.As(err, &le) {
-		return e.localFailure(it, le.err)
+		return q.localFailure(it, le.err)
 	}
 	var ae *serverapi.APIError
 	if errors.As(err, &ae) {
-		return e.classifyAPI(it, ae)
+		return q.classifyAPI(it, ae)
 	}
 	var ne *serverapi.NetError
 	if errors.As(err, &ne) {
 		if upload && ctx.Err() == nil {
-			if r := e.changedDuringUpload(it); r.kind != resFailed {
+			if r := q.changedDuringUpload(it); r.kind != resFailed {
 				return r
 			}
-			if me := e.api.ProbeSession(ctx, it.ServerURL); me != nil {
-				return e.classifyAPI(it, me)
+			if me := q.api.ProbeSession(ctx, it.ServerURL); me != nil {
+				return q.classifyAPI(it, me)
 			}
 		}
 		return retry(ErrCodeNetwork, ne.Msg)
@@ -361,7 +361,7 @@ func (e *Queue) classify(ctx context.Context, it *Item, err error, upload bool) 
 	return retry(ErrCodeInternal, err.Error())
 }
 
-func (e *Queue) classifyAPI(it *Item, ae *serverapi.APIError) *result {
+func (q *Queue) classifyAPI(it *Item, ae *serverapi.APIError) *result {
 	switch {
 	case ae.Status == http.StatusUnauthorized:
 		return &result{kind: resPause, pause: PauseAuth, message: "登录已失效，上传已暂停。重新登录后自动继续"}
@@ -370,7 +370,7 @@ func (e *Queue) classifyAPI(it *Item, ae *serverapi.APIError) *result {
 	case ae.Status == http.StatusUpgradeRequired:
 		return &result{kind: resPause, pause: PauseUpgrade, message: "客户端版本过低，上传已暂停：" + ae.Message, details: ae.Details}
 	case ae.Status == http.StatusNotFound && it.RelDir == "":
-		return failed(ErrCodeTargetNotFound, "目标文件夹已被删除（或进不了它所在的项目），请重新选择目标文件夹")
+		return failed(ErrCodeTargetNotFound, msgTargetGone)
 	case ae.Status == http.StatusNotFound:
 		return &result{kind: resStale, code: ae.Code, message: ae.Message}
 	case ae.Status == http.StatusConflict && ae.Code == "duplicate_content":
@@ -378,7 +378,7 @@ func (e *Queue) classifyAPI(it *Item, ae *serverapi.APIError) *result {
 		return &result{kind: resDuplicate}
 	case ae.Code == "checksum_mismatch":
 		// 本地文件变了：热文件夹的回到等待；没变说明传输出了问题，按永久失败（手动重试）。
-		if r := e.changedDuringUpload(it); r.kind != resFailed {
+		if r := q.changedDuringUpload(it); r.kind != resFailed {
 			return r
 		}
 		return failed(ae.Code, ae.Message)
@@ -391,10 +391,10 @@ func (e *Queue) classifyAPI(it *Item, ae *serverapi.APIError) *result {
 }
 
 // verifyLocal 核对本地文件还是入队时的大小和修改时间。
-func (e *Queue) verifyLocal(it *Item) *result {
+func (q *Queue) verifyLocal(it *Item) *result {
 	st, err := os.Stat(it.LocalPath)
 	if err != nil {
-		return e.localFailure(it, err)
+		return q.localFailure(it, err)
 	}
 	size, mtime := st.Size(), st.ModTime().UnixNano()
 	if size == it.Size && mtime == it.MtimeNS {
@@ -409,8 +409,8 @@ func (e *Queue) verifyLocal(it *Item) *result {
 
 // changedDuringUpload：上传过程中出了问题，看本地文件是不是变了。变了：热文件夹的回到等待、上传按钮的临时失败；
 // 没变返回 resFailed（调用方接着按原来的错误处理）。
-func (e *Queue) changedDuringUpload(it *Item) *result {
-	if r := e.verifyLocal(it); r != nil {
+func (q *Queue) changedDuringUpload(it *Item) *result {
+	if r := q.verifyLocal(it); r != nil {
 		if r.kind == resRetry && r.code == ErrCodeFileChanged {
 			r.message = "文件在上传过程中被改动了"
 		}
@@ -420,7 +420,7 @@ func (e *Queue) changedDuringUpload(it *Item) *result {
 }
 
 // localFailure：读本地文件出错。不见了：热文件夹的从队列删掉，上传按钮的记失败；别的错误按临时失败。
-func (e *Queue) localFailure(it *Item, err error) *result {
+func (q *Queue) localFailure(it *Item, err error) *result {
 	if errors.Is(err, fs.ErrNotExist) {
 		if it.Source == SourceHotfolder {
 			return &result{kind: resRemove}
@@ -428,7 +428,7 @@ func (e *Queue) localFailure(it *Item, err error) *result {
 		return failed(ErrCodeFileMissing, "本地文件不见了")
 	}
 	if errors.Is(err, serverapi.ErrFileChanged) {
-		return e.changedDuringUpload(it)
+		return q.changedDuringUpload(it)
 	}
 	return retry(ErrCodeFileUnreadable, "读不了本地文件："+err.Error())
 }

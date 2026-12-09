@@ -5,8 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"mime/multipart"
 	"strconv"
 	"time"
 )
@@ -38,34 +36,6 @@ type EditUpload struct {
 	Attempts      int
 }
 
-// editBody 是请求体除修好的图以外的部分（前面几个字段和 file 的段头、结尾）。
-func editBody(in EditInput) (prefix, suffix []byte, contentType string, err error) {
-	var buf bytes.Buffer
-	w := multipart.NewWriter(&buf)
-	for _, f := range [][2]string{
-		{"expected_version_no", strconv.FormatInt(in.ExpectedVersionNo, 10)},
-		{"edit_ops", string(in.EditOps)},
-		{"content_sha256", in.SHA256},
-	} {
-		if err := w.WriteField(f[0], f[1]); err != nil {
-			return nil, nil, "", err
-		}
-	}
-	if in.Cover != nil {
-		part, err := w.CreatePart(fileHeader("cover", "cover.jpg", "image/jpeg"))
-		if err != nil {
-			return nil, nil, "", err
-		}
-		if _, err := part.Write(in.Cover); err != nil {
-			return nil, nil, "", err
-		}
-	}
-	if _, err := w.CreatePart(fileHeader("file", in.FileName, "application/octet-stream")); err != nil {
-		return nil, nil, "", err
-	}
-	return buf.Bytes(), []byte("\r\n--" + w.Boundary() + "--\r\n"), w.FormDataContentType(), nil
-}
-
 // editProgressEvery：上传进度最多每 200 毫秒报一次。
 const editProgressEvery = 200 * time.Millisecond
 
@@ -76,16 +46,19 @@ func (c *Client) Edit(ctx context.Context, server, fileID string, in EditInput, 
 	size := int64(len(in.Data))
 	for {
 		out.Attempts++
-		prefix, suffix, ct, err := editBody(in)
+		body, err := newBody([][2]string{
+			{"expected_version_no", strconv.FormatInt(in.ExpectedVersionNo, 10)},
+			{"edit_ops", string(in.EditOps)},
+			{"content_sha256", in.SHA256},
+		}, in.Cover, in.FileName, size)
 		if err != nil {
 			return nil, err
 		}
 		var last time.Time
 		progress(0, size)
 		raw, err := c.PostMultipart(ctx, Multipart{Expect: server, Path: "/api/files/" + fileID + "/edit",
-			Content: bytes.NewReader(in.Data), Assemble: func(r io.Reader) io.Reader {
-				return io.MultiReader(bytes.NewReader(prefix), r, bytes.NewReader(suffix))
-			}, Length: int64(len(prefix)) + size + int64(len(suffix)), ContentType: ct, Progress: func(sent int64) {
+			Content: bytes.NewReader(in.Data), Assemble: body.Reader, Length: body.Length, ContentType: body.ContentType,
+			Progress: func(sent int64) {
 				if now := time.Now(); now.Sub(last) >= editProgressEvery && sent < size {
 					last = now
 					progress(sent, size)

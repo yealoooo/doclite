@@ -7,15 +7,15 @@ func TestNames(t *testing.T) {
 	t.Parallel()
 	for _, c := range [][3]string{{"扫描 001.TIFF", "jpg", "扫描 001.jpg"}, {"a.b.png", "tif", "a.b.tif"}, {"noext", "png", "noext.png"},
 		{".jpg", "jpg", ".jpg.jpg"}} {
-		if got := OutputName(c[0], c[1]); got != c[2] {
-			t.Errorf("OutputName(%q, %q) = %q，要 %q", c[0], c[1], got, c[2])
+		if got := outputName(c[0], c[1]); got != c[2] {
+			t.Errorf("outputName(%q, %q) = %q，要 %q", c[0], c[1], got, c[2])
 		}
 	}
 	taken := map[string]bool{"a.jpg": true, "a (1).jpg": true, "b": true}
 	has := func(n string) bool { return taken[n] }
 	for _, c := range [][2]string{{"a.jpg", "a (2).jpg"}, {"c.jpg", "c.jpg"}, {"b", "b (1)"}} {
-		if got := FreeName(c[0], has); got != c[1] {
-			t.Errorf("FreeName(%q) = %q，要 %q", c[0], got, c[1])
+		if got := freeName(c[0], has); got != c[1] {
+			t.Errorf("freeName(%q) = %q，要 %q", c[0], got, c[1])
 		}
 	}
 }

@@ -36,7 +36,7 @@ type Service struct {
 	server func() string
 	memory *membudget.Budget
 
-	sources Sources
+	sources sourceTable
 	// store 为 nil 时缓存不可用（目录建不了、索引写不了）：图片照常下载显示，只是不存。
 	store    *store
 	storeErr string
@@ -133,7 +133,7 @@ type Stats struct {
 
 // Stats 统计占用和计数。
 func (s *Service) Stats() Stats {
-	st := Stats{Dir: s.dir, Available: s.store != nil, LimitBytes: DefaultLimit, Projects: []ProjectUsage{}}
+	st := Stats{Dir: s.dir, Available: s.store != nil, LimitBytes: defaultLimit, Projects: []ProjectUsage{}}
 	if s.store != nil {
 		st.TotalBytes, st.FileCount, st.LimitBytes, st.Projects = s.store.usage()
 	} else {

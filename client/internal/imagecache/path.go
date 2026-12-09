@@ -16,15 +16,15 @@ const Prefix = "/shell/img/"
 
 // 取图请求的种类。
 const (
-	OpCover    = "cover"
-	OpOriginal = "original"
-	OpDZI      = "dzi"
-	OpTile     = "tile"
-	OpTest     = "test"
+	opCover    = "cover"
+	opOriginal = "original"
+	opDZI      = "dzi"
+	opTile     = "tile"
+	opTest     = "test"
 )
 
-// Request 是解析好的取图地址。file_id、snapshot_id 已转成小写。
-type Request struct {
+// request 是解析好的取图地址。file_id、snapshot_id 已转成小写。
+type request struct {
 	Op         string
 	FileID     string
 	SnapshotID string
@@ -33,57 +33,57 @@ type Request struct {
 	Ext         string
 }
 
-// ParsePath 解析取图地址（r.URL.Path，已解码）。不认识的、格式不对的返回 false。
+// parsePath 解析取图地址（r.URL.Path，已解码）。不认识的、格式不对的返回 false。
 // 只接受规整的写法：每段不能为空，id 必须是 UUID，级和坐标是不带符号的十进制数。
-func ParsePath(p string) (Request, bool) {
+func parsePath(p string) (request, bool) {
 	rest, ok := strings.CutPrefix(p, Prefix)
 	if !ok {
-		return Request{}, false
+		return request{}, false
 	}
 	if rest == "test/probe.png" {
-		return Request{Op: OpTest}, true
+		return request{Op: opTest}, true
 	}
 	parts := strings.Split(rest, "/")
 	if len(parts) < 3 {
-		return Request{}, false
+		return request{}, false
 	}
 	fid, ok1 := normUUID(parts[1])
 	sid, ok2 := normUUID(parts[2])
 	if !ok1 || !ok2 {
-		return Request{}, false
+		return request{}, false
 	}
-	r := Request{Op: parts[0], FileID: fid, SnapshotID: sid}
+	r := request{Op: parts[0], FileID: fid, SnapshotID: sid}
 	switch r.Op {
-	case OpCover, OpOriginal, OpDZI:
+	case opCover, opOriginal, opDZI:
 		if len(parts) != 3 {
-			return Request{}, false
+			return request{}, false
 		}
 		return r, true
-	case OpTile:
+	case opTile:
 		if len(parts) != 5 {
-			return Request{}, false
+			return request{}, false
 		}
 		level, ok := smallInt(parts[3])
 		if !ok || level > 62 {
-			return Request{}, false
+			return request{}, false
 		}
 		name, ext, ok := strings.Cut(parts[4], ".")
 		if !ok || (ext != "jpg" && ext != "png") {
-			return Request{}, false
+			return request{}, false
 		}
 		xs, ys, ok := strings.Cut(name, "_")
 		if !ok {
-			return Request{}, false
+			return request{}, false
 		}
 		x, okX := smallInt(xs)
 		y, okY := smallInt(ys)
 		if !okX || !okY {
-			return Request{}, false
+			return request{}, false
 		}
 		r.Level, r.X, r.Y, r.Ext = level, x, y, ext
 		return r, true
 	}
-	return Request{}, false
+	return request{}, false
 }
 
 // normUUID 核对 UUID 的写法（8-4-4-4-12 位十六进制），返回小写。

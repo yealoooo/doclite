@@ -145,24 +145,24 @@ func TestDetectUnavailable(t *testing.T) {
 			writeJSON(w, 200, map[string]any{"detectors": []any{map[string]any{"name": "seals", "available": false, "reason": "没有版面模型文件"}}})
 		}, reason: "服务器上找印章用不了：没有版面模型文件"},
 		{name: "能力里没有 seals", caps: func(w http.ResponseWriter) { writeJSON(w, 200, map[string]any{"detectors": []any{}}) },
-			reason: ReasonNoFeature},
+			reason: reasonNoFeature},
 		{name: "旧服务端", caps: func(w http.ResponseWriter) { writeJSON(w, 404, map[string]any{"code": "not_found"}) },
-			reason: ReasonOldServer},
+			reason: reasonOldServer},
 		{name: "能力查询 401", caps: func(w http.ResponseWriter) { writeJSON(w, 401, map[string]any{"code": "unauthorized"}) },
-			reason: ReasonNoLogin},
+			reason: reasonNoLogin},
 		{name: "这一项用不了", detect: func(w http.ResponseWriter, img *raster.Raster) {
 			writeJSON(w, 200, map[string]any{"width": img.W, "height": img.H, "results": map[string]any{
 				"seals": map[string]any{"status": "unavailable", "reason": "模型还在加载", "items": []any{}}}})
 		}, reason: "服务器上找印章用不了：模型还在加载", uploaded: true},
 		{name: "忙", detect: func(w http.ResponseWriter, _ *raster.Raster) {
 			writeJSON(w, 503, map[string]any{"code": "busy", "message": "图像接口正忙"})
-		}, reason: ReasonBusy, uploaded: true},
+		}, reason: reasonBusy, uploaded: true},
 		{name: "不收这张图", detect: func(w http.ResponseWriter, _ *raster.Raster) {
 			writeJSON(w, 413, map[string]any{"code": "payload_too_large", "message": "太大了"})
 		}, reason: "服务器不收这张图：太大了", uploaded: true},
 		{name: "检测 401", detect: func(w http.ResponseWriter, _ *raster.Raster) {
 			writeJSON(w, 401, map[string]any{"code": "unauthorized"})
-		}, reason: ReasonNoLogin, uploaded: true},
+		}, reason: reasonNoLogin, uploaded: true},
 		{name: "服务端出错", detect: func(w http.ResponseWriter, _ *raster.Raster) {
 			writeJSON(w, 500, map[string]any{"code": "internal"})
 		}, reason: "服务器没能找印章（HTTP 500）", uploaded: true},
@@ -187,7 +187,7 @@ func TestCapsRemembered(t *testing.T) {
 	f := &fakeServer{caps: func(w http.ResponseWriter) { writeJSON(w, 404, map[string]any{"code": "not_found"}) }}
 	d, _ := setup(t, f)
 	for range 3 {
-		if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != ReasonOldServer {
+		if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != reasonOldServer {
 			t.Fatalf("旧服务端：%v %q", ok, reason)
 		}
 	}
@@ -218,15 +218,15 @@ func TestCapsRemembered(t *testing.T) {
 	}
 }
 
-// 没配置服务器、没登录：不发请求；连不上、超时：给人看的原因。
+// 没配置服务器、没登录：不发请求，给人看的原因（连不上、超时见 TestNetFailRemembered）。
 func TestDetectNoSession(t *testing.T) {
 	f := &fakeServer{detect: sealsOK()}
 	d, jar := setup(t, f)
 	jar.Apply(jar.Server(), []string{"doclite_session=; Max-Age=0; Path=/"}, time.Now())
-	if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != ReasonNoLogin {
+	if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != reasonNoLogin {
 		t.Fatalf("没登录：%v %q", ok, reason)
 	}
-	if ok, reason := d.Status(t.Context()); ok || reason != ReasonNoLogin {
+	if ok, reason := d.Status(t.Context()); ok || reason != reasonNoLogin {
 		t.Fatalf("没登录时 Status：%v %q", ok, reason)
 	}
 	jar.Reset("")
@@ -235,31 +235,6 @@ func TestDetectNoSession(t *testing.T) {
 	}
 	if f.capsCalls.Load()+f.detectCalls.Load() != 0 {
 		t.Fatal("没登录、没配置服务器时不该发请求")
-	}
-
-	// 连不上（端口上没有服务）。
-	srv := httptest.NewServer(http.NotFoundHandler())
-	url := srv.URL
-	srv.Close()
-	jar.Reset(url)
-	jar.Apply(url, []string{"doclite_session=abc; Path=/"}, time.Now())
-	if _, ok, reason := findSeals(d, page(50, 50)); ok || !strings.HasPrefix(reason, "连不上服务器，不能找印章：") {
-		t.Fatalf("连不上：%v %q", ok, reason)
-	}
-}
-
-// 服务端一直不回答：到时限算超时。
-func TestDetectTimeout(t *testing.T) {
-	release := make(chan struct{})
-	f := &fakeServer{detect: func(w http.ResponseWriter, _ *raster.Raster) {
-		<-release
-		writeJSON(w, 200, map[string]any{})
-	}}
-	d, _ := setup(t, f)
-	t.Cleanup(func() { close(release) }) // 在关假 server 之前放走卡着的请求
-	d.timeout = 100 * time.Millisecond
-	if _, ok, reason := findSeals(d, page(50, 50)); ok || reason != ReasonTimeout {
-		t.Fatalf("超时：%v %q", ok, reason)
 	}
 }
 
@@ -293,7 +268,7 @@ func TestDetectPhotos(t *testing.T) {
 	f = &fakeServer{detect: sealsOK(map[string]any{"x": 1, "y": 2, "w": 3, "h": 4, "score": 0.5})}
 	d, _ = setup(t, f)
 	r = d.DetectLayout(page(100, 100), both)
-	if !r.Seals.OK || len(r.Seals.Boxes) != 1 || r.Photos.OK || r.Photos.Reason != ReasonNoPhotos || f.detectCalls.Load() != 1 {
+	if !r.Seals.OK || len(r.Seals.Boxes) != 1 || r.Photos.OK || r.Photos.Reason != reasonNoPhotos || f.detectCalls.Load() != 1 {
 		t.Fatalf("旧服务端：%+v", r)
 	}
 	if r := d.DetectLayout(page(100, 100), raster.LayoutWant{Photos: true}); r.Photos.OK || f.detectCalls.Load() != 1 {
@@ -320,7 +295,7 @@ func TestDetectPhotos(t *testing.T) {
 	}
 	// 服务器正忙：两样都测不了。
 	f.detect = func(w http.ResponseWriter, _ *raster.Raster) { writeJSON(w, 503, map[string]any{"code": "busy"}) }
-	if r := d.DetectLayout(page(100, 100), both); r.Seals.OK || r.Photos.OK || r.Seals.Reason != ReasonBusy ||
+	if r := d.DetectLayout(page(100, 100), both); r.Seals.OK || r.Photos.OK || r.Seals.Reason != reasonBusy ||
 		r.Photos.Reason != "服务器正忙，这次没找照片（稍后再试）" {
 		t.Fatalf("忙（各说各的）：%+v", r)
 	}
@@ -347,7 +322,7 @@ func TestNetFailRemembered(t *testing.T) {
 	})
 	d.timeout = 100 * time.Millisecond
 	both := raster.LayoutWant{Seals: true, Photos: true}
-	if r := d.DetectLayout(page(50, 50), both); r.Seals.Reason != ReasonTimeout || r.Photos.Reason != "找照片超时（15 秒），这次没找" {
+	if r := d.DetectLayout(page(50, 50), both); r.Seals.Reason != reasonTimeout || r.Photos.Reason != "找照片超时（15 秒），这次没找" {
 		t.Fatalf("超时：%+v", r)
 	}
 	calls := f.detectCalls.Load()

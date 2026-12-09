@@ -8,7 +8,7 @@ package shell
 // 打包，照样收紧）：
 //   - 只许 POST、Content-Type: application/json、没有查询串、请求体非空；
 //   - 请求体按 Wails 自己的结构解析（同样的 Go 结构体和 encoding/json：重复的键以最后一个为准、键名不分大小写，
-//     和 Wails 看到的一致），只放行页面和客户端自带的页面实际用到的两种：
+//     和 Wails 看到的一致），只放行页面和客户端自带的页面实际用到的三种：
 //       Call（object 0）的 CallBinding（method 0），methodName 是 Bridge.Invoke —— 所有命令都走它；
 //       CancelCall（object 10，method 0）—— 运行时取消一个还在进行的 Call（CancellablePromise）。
 //       Window（object 6）的 FilesDropped（method 50）—— 文件拖进窗口时运行时把路径和落点交回 Go。页面自己

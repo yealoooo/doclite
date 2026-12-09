@@ -7,7 +7,6 @@ type level struct {
 }
 
 // halve 缩成一半：2×2 取平均（四舍五入）；奇数边上的最后一列、一行按实际有的像素平均。
-// 和 web/src/lib/viewer/pyramid.ts 的 halve 一致。
 func halve(src *level) *level {
 	w, h, ch := src.w, src.h, src.ch
 	ow, oh := (w+1)/2, (h+1)/2

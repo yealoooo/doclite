@@ -13,6 +13,7 @@ import (
 	"doclite/client/internal/appdata"
 	"doclite/client/internal/bridge"
 	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 )
 
 // Bridge 是绑定给页面的服务，只有一个方法 Invoke。页面用壳的运行时（/wails/runtime.js）
@@ -326,11 +327,16 @@ func (s *Shell) observeResponse(req *proxy.Request, status int, _ []byte) {
 	switch {
 	case status == http.StatusUpgradeRequired:
 		s.setSessionState(func() { s.upgradeRequired = true })
-	case req.Path == proxy.LoginPath && req.Method == http.MethodPost && status >= 200 && status < 300:
+	case loginSucceeded(req, status):
 		s.setSessionState(func() { s.authRequired = false })
-	case status == http.StatusUnauthorized && req.Path != proxy.LoginPath:
+	case status == http.StatusUnauthorized && req.Path != serverapi.LoginPath:
 		s.setSessionState(func() { s.authRequired = true })
 	}
+}
+
+// loginSucceeded：会话代理看到的是登录成功（POST /api/auth/login 回 2xx）。
+func loginSucceeded(req *proxy.Request, status int) bool {
+	return req.Method == http.MethodPost && req.Path == serverapi.LoginPath && status >= 200 && status < 300
 }
 
 func (s *Shell) setSessionState(change func()) {

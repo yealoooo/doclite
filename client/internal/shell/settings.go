@@ -152,7 +152,5 @@ func (s *Shell) registerSettingsCommands(c commands) {
 func (s *Shell) openSettings() {
 	s.log.Info("托盘菜单：设置")
 	s.showWindow(true)
-	if s.app != nil {
-		s.app.Event.Emit(traySettingsEvent, nil)
-	}
+	s.emit(traySettingsEvent, nil)
 }

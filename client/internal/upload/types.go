@@ -26,7 +26,7 @@ const (
 	SourceManual    = "manual"
 )
 
-// 壳在本地记的错误代码（web/src/views/scan/status.ts 的 LOCAL_ERRORS；其余是 server 的 code）。
+// 壳在本地记的错误代码（web/src/views/scan/queue-text.ts 的 LOCAL_ERRORS；其余是 server 的 code）。
 const (
 	ErrCodeFileMissing    = "file_missing"
 	ErrCodeFileUnreadable = "file_unreadable"
@@ -114,7 +114,7 @@ type HotConfig struct {
 	TargetFolderID string `json:"target_folder_id"`
 	// ServerURL 是目标文件夹所属的服务器。
 	ServerURL string `json:"server_url"`
-	// ScanIntervalSecs 总是 [PollIntervalSecs]（页面在目录事件不可用时显示"每 N 秒扫描一次"）。
+	// ScanIntervalSecs 总是 [pollIntervalSecs]（页面在目录事件不可用时显示"每 N 秒扫描一次"）。
 	ScanIntervalSecs int `json:"scan_interval_secs"`
 	// AutoStart：壳重启后是否自动开始（JSON 沿用旧名 running）。
 	AutoStart bool `json:"running"`

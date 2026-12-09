@@ -24,8 +24,6 @@ type Options struct {
 	// MaxOutputBytes：写出的块合计超过它就中止（too_large）；0 表示不限。几 KB 的压缩文件也能解出极大、
 	// 极难压缩的图，不限的话会把缓存挤满。
 	MaxOutputBytes int64
-	// Workers：同时编码几块；0 表示按 CPU 数（最多 4）。
-	Workers int
 }
 
 // Result 是切好的金字塔（imagecache 记进索引，分块描述按它拼）。
@@ -37,7 +35,7 @@ type Result struct {
 	Mode      Mode   `json:"mode"`
 	TileCount int    `json:"tile_count"`
 	Bytes     int64  `json:"tiles_bytes"`
-	ElapsedMs int64  `json:"elapsed_ms"`
+	ElapsedMS int64  `json:"elapsed_ms"`
 }
 
 // Generate 整张解码、转正，逐级减半，把块写到 outDir/<级>/<x>_<y>.<jpg|png>（outDir 要已经存在）。
@@ -65,10 +63,7 @@ func (p *Plan) Generate(ctx context.Context, outDir string, opt Options) (*Resul
 	if lv.w != p.Width || lv.h != p.Height {
 		return nil, fail(imgdecode.KindCorrupt, "转正后是 %d×%d，文件头算出的是 %d×%d", lv.w, lv.h, p.Width, p.Height)
 	}
-	workers := opt.Workers
-	if workers <= 0 {
-		workers = min(4, max(1, runtime.NumCPU()))
-	}
+	workers := min(4, max(1, runtime.NumCPU())) // 同时编码几块
 	w := &writer{ctx: ctx, dir: outDir, ext: p.Format, mode: p.Mode, limit: opt.MaxOutputBytes, workers: workers}
 	maxLevel := MaxLevel(lv.w, lv.h)
 	for l := maxLevel; l >= 0; l-- {
@@ -90,7 +85,7 @@ func (p *Plan) Generate(ctx context.Context, outDir string, opt Options) (*Resul
 		Mode:      p.Mode,
 		TileCount: int(w.count.Load()),
 		Bytes:     w.bytes.Load(),
-		ElapsedMs: time.Since(started).Milliseconds(),
+		ElapsedMS: time.Since(started).Milliseconds(),
 	}, nil
 }
 
@@ -270,5 +265,5 @@ func (e *tileEncoder) palOf(w, h int) *image.Paletted {
 
 // String 方便日志。
 func (r *Result) String() string {
-	return fmt.Sprintf("%d×%d %s/%s %d 块 %d KB %d ms", r.Width, r.Height, r.Mode, r.Format, r.TileCount, r.Bytes>>10, r.ElapsedMs)
+	return fmt.Sprintf("%d×%d %s/%s %d 块 %d KB %d ms", r.Width, r.Height, r.Mode, r.Format, r.TileCount, r.Bytes>>10, r.ElapsedMS)
 }

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"time"
 
+	"doclite/client/internal/detectcache"
 	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/serverapi"
@@ -283,7 +284,7 @@ func (e *Executor) fetchOriginal(j pageJob, snaps *Snapshots, cur *Snapshot) (*i
 		return ret(failed("source_lost", "处理期间图片的来源记录被清空了（重新登录了），请重试"))
 	}
 	if err != nil {
-		var oe *imagecache.OriginalError
+		var oe *imagecache.Error
 		switch {
 		case e.ctx.Err() != nil:
 			return ret(outcome{pause: PauseClosed})
@@ -302,9 +303,9 @@ func (e *Executor) fetchOriginal(j pageJob, snaps *Snapshots, cur *Snapshot) (*i
 func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.Settings, path string) outcome {
 	// 检测都经过共用的缓存（按来源：单页预览、保存、批量共用，同一页的结果一样；找照片、印章只问一次服务端）。
 	// 本机图片找印章、照片不连服务端。
-	key, detector := "local/"+j.localID, e.cfg.Detect.LocalDetector
+	key, detector := detectcache.LocalKey(j.localID), e.cfg.Detect.LocalDetector
 	if cur != nil {
-		key, detector = j.fileID+"/"+cur.Base(), e.cfg.Detect.Detector
+		key, detector = detectcache.PageKey(j.fileID, cur.Base()), e.cfg.Detect.Detector
 	}
 	// unavailable：合成时测不了、跳过的操作（找不了印章时的印章增强），这一页照常处理，记进 BatchPage.unavailable。
 	// steps：这一页的处理记录，存到原位置时写进 edit_ops。

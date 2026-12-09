@@ -17,21 +17,16 @@ import (
 
 // WithTileLevel 取一个快照切好的块（没切过的先切，同提前切块；切不了按切块的错误）里宽高都不小于 minW×minH 的最小一层（都小于时用
 // 最高一级，原尺寸），拼成灰度（w×h，转正后）交给 use：use 在占着内存预算时调用（这一层的像素和读块的临时数据），之后 pix 归 use。
-// 不在来源记录里（或没有原图地址）时 ok 为 false；ctx 先取消时返回它的错误。错误同 [Service.FetchOriginal]（*OriginalError）。
+// 不在来源记录里（或没有原图地址）时 ok 为 false；ctx 先取消时返回它的错误。错误同 [Service.FetchOriginal]（*Error）。
 func (s *Service) WithTileLevel(ctx context.Context, fileID, snapshotID string, minW, minH int,
 	use func(w, h int, pix []byte)) (ok bool, err error) {
-	fid, ok1 := normUUID(fileID)
-	sid, ok2 := normUUID(snapshotID)
-	if !ok1 || !ok2 {
-		return false, nil
-	}
-	src, found := s.lookup(fid, sid)
-	if !found || src.OriginalURL == "" {
+	src, found := s.originalSource(fileID, snapshotID)
+	if !found {
 		return false, nil
 	}
 	meta, dir, _, herr := s.tiler.ensure(ctx, src)
 	if herr != nil {
-		return true, &OriginalError{Status: herr.status, Code: herr.code, Message: herr.message}
+		return true, herr
 	}
 	if meta == nil {
 		return true, ctx.Err()
@@ -47,7 +42,7 @@ func (s *Service) WithTileLevel(ctx context.Context, fileID, snapshotID string, 
 	// 这一层的灰度 + 读一块的临时数据（解出来的块、换成灰度），×2 是 Go 回收的余量。
 	need := 2*int64(w)*int64(h) + 16<<20
 	if limit := s.memory.Limit(); need > limit {
-		return true, &OriginalError{Status: http.StatusUnprocessableEntity, Code: "too_large",
+		return true, &Error{Status: http.StatusUnprocessableEntity, Code: "too_large",
 			Message: "原图太大，切块的一层约要 " + mb(need) + "，超过客户端的内存上限 " + mb(limit)}
 	}
 	if err := s.memory.Acquire(ctx, need); err != nil {
@@ -62,7 +57,7 @@ func (s *Service) WithTileLevel(ctx context.Context, fileID, snapshotID string, 
 				return true, ctx.Err()
 			}
 			if err := readTile(tileFile(dir, level, tx, ty, meta.Format), meta.Format, canvas, tx, ty); err != nil {
-				return true, &OriginalError{Status: http.StatusInternalServerError, Code: "io", Message: "读不了切好的块：" + err.Error()}
+				return true, &Error{Status: http.StatusInternalServerError, Code: "io", Message: "读不了切好的块：" + err.Error()}
 			}
 		}
 	}

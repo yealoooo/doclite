@@ -28,8 +28,8 @@ import (
 //   - 换目标只影响之后发现的文件；暂停 = 停监控 + 队列不再开始热文件夹的项（正在传的传完），配置里记 running，
 //     壳重启后按它恢复；服务器换了热文件夹停下（目标属于原来的服务器）。
 
-// PollIntervalSecs 是没有目录事件时定时全量扫描的间隔（秒，hotfolder 状态里的 scan_interval_secs）。
-const PollIntervalSecs = 15
+// pollIntervalSecs 是没有目录事件时定时全量扫描的间隔（秒，hotfolder 状态里的 scan_interval_secs）。
+const pollIntervalSecs = 15
 
 const (
 	// fullScanEvery 是有目录事件时兜底的全量扫描间隔。
@@ -42,8 +42,8 @@ const (
 
 // HotFolder 是热文件夹。
 type HotFolder struct {
-	e   *Queue
-	log *slog.Logger
+	queue *Queue
+	log   *slog.Logger
 
 	// op 让开始、暂停、设置、停下、服务器换了一个一个来（托盘、页面、壳启动时的恢复可能同时调用）。
 	op sync.Mutex
@@ -60,18 +60,13 @@ type HotFolder struct {
 }
 
 // NewHotFolder 读出配置（不开始运行，见 [HotFolder.Restore]）。
-func NewHotFolder(e *Queue, log *slog.Logger) (*HotFolder, error) {
-	cfg, err := e.store.HotConfig(context.Background())
+func NewHotFolder(q *Queue, log *slog.Logger) (*HotFolder, error) {
+	cfg, err := q.store.HotConfig(context.Background())
 	if err != nil {
 		return nil, err
 	}
-	return &HotFolder{e: e, log: log, cfg: cfg}, nil
+	return &HotFolder{queue: q, log: log, cfg: cfg}, nil
 }
-
-// HotError 是热文件夹的操作不能做（给页面看的原因）。
-type HotError struct{ Msg string }
-
-func (e *HotError) Error() string { return e.Msg }
 
 // Status 是 hotfolder_status。
 func (h *HotFolder) Status() HotStatus {
@@ -96,7 +91,7 @@ func (h *HotFolder) statusLocked() HotStatus {
 }
 
 func (h *HotFolder) emit() {
-	h.e.ev.HotfolderChanged(h.Status())
+	h.queue.ev.HotfolderChanged(h.Status())
 }
 
 // Restore 在壳启动时按上次的状态恢复：配置里记着在运行、目标属于当前服务器就开始。
@@ -114,12 +109,12 @@ func (h *HotFolder) Restore() {
 
 // Set 保存监控目录和目标文件夹（目标属于当前服务器）。正在运行时按新配置继续。
 func (h *HotFolder) Set(watchDir, targetFolderID string) (HotStatus, error) {
-	server := h.e.api.Server()
+	server := h.queue.api.Server()
 	if server == "" {
-		return HotStatus{}, &HotError{"还没有配置服务器地址"}
+		return HotStatus{}, &UserError{"还没有配置服务器地址"}
 	}
 	if _, err := uuid.Parse(targetFolderID); err != nil {
-		return HotStatus{}, &HotError{"目标文件夹的 id 不对"}
+		return HotStatus{}, &UserError{"目标文件夹的 id 不对"}
 	}
 	if err := checkWatchDir(watchDir); err != nil {
 		return HotStatus{}, err
@@ -129,8 +124,8 @@ func (h *HotFolder) Set(watchDir, targetFolderID string) (HotStatus, error) {
 	h.mu.Lock()
 	running := h.running
 	cfg := HotConfig{WatchDir: filepath.Clean(watchDir), TargetFolderID: targetFolderID, ServerURL: server,
-		ScanIntervalSecs: PollIntervalSecs, AutoStart: running}
-	if err := h.e.store.SetHotConfig(context.Background(), cfg); err != nil {
+		ScanIntervalSecs: pollIntervalSecs, AutoStart: running}
+	if err := h.queue.store.setHotConfig(context.Background(), cfg); err != nil {
 		h.mu.Unlock()
 		return HotStatus{}, err
 	}
@@ -149,18 +144,18 @@ func (h *HotFolder) Set(watchDir, targetFolderID string) (HotStatus, error) {
 // checkWatchDir：监控目录要存在、是目录，不能是盘符根目录或用户主目录本身（错误信息不写路径）。
 func checkWatchDir(dir string) error {
 	if dir == "" || !filepath.IsAbs(dir) {
-		return &HotError{"监控目录要是完整的路径"}
+		return &UserError{"监控目录要是完整的路径"}
 	}
 	clean := filepath.Clean(dir)
 	if filepath.Dir(clean) == clean {
-		return &HotError{"不能监控整个磁盘的根目录，请选择扫描软件保存文件的文件夹"}
+		return &UserError{"不能监控整个磁盘的根目录，请选择扫描软件保存文件的文件夹"}
 	}
 	if home, err := os.UserHomeDir(); err == nil && PathKey(home) == PathKey(clean) {
-		return &HotError{"不能监控用户主目录本身，请选择扫描软件保存文件的文件夹"}
+		return &UserError{"不能监控用户主目录本身，请选择扫描软件保存文件的文件夹"}
 	}
 	st, err := os.Stat(clean)
 	if err != nil || !st.IsDir() {
-		return &HotError{"监控目录不存在或打不开"}
+		return &UserError{"监控目录不存在或打不开"}
 	}
 	return nil
 }
@@ -172,7 +167,7 @@ func (h *HotFolder) Start() (HotStatus, error) {
 	h.mu.Lock()
 	if h.cfg == nil {
 		h.mu.Unlock()
-		return HotStatus{}, &HotError{"还没有设置热文件夹：先选择监控目录和目标文件夹"}
+		return HotStatus{}, &UserError{"还没有设置热文件夹：先选择监控目录和目标文件夹"}
 	}
 	cfg := *h.cfg
 	running := h.running
@@ -180,15 +175,15 @@ func (h *HotFolder) Start() (HotStatus, error) {
 	if running {
 		return h.Status(), nil
 	}
-	if server := h.e.api.Server(); server == "" || server != cfg.ServerURL {
-		return HotStatus{}, &HotError{"热文件夹的目标文件夹属于另一个服务器（" + cfg.ServerURL + "），请重新选择目标文件夹"}
+	if server := h.queue.api.Server(); server == "" || server != cfg.ServerURL {
+		return HotStatus{}, &UserError{"热文件夹的目标文件夹属于另一个服务器（" + cfg.ServerURL + "），请重新选择目标文件夹"}
 	}
 	if err := checkWatchDir(cfg.WatchDir); err != nil {
 		h.setError(err.Error())
 		return HotStatus{}, err
 	}
 	cfg.AutoStart = true
-	if err := h.e.store.SetHotConfig(context.Background(), cfg); err != nil {
+	if err := h.queue.store.setHotConfig(context.Background(), cfg); err != nil {
 		return HotStatus{}, err
 	}
 	h.mu.Lock()
@@ -210,7 +205,7 @@ func (h *HotFolder) Pause() (HotStatus, error) {
 	if h.cfg != nil && h.cfg.AutoStart {
 		cfg := *h.cfg
 		cfg.AutoStart = false
-		if err := h.e.store.SetHotConfig(context.Background(), cfg); err != nil {
+		if err := h.queue.store.setHotConfig(context.Background(), cfg); err != nil {
 			h.mu.Unlock()
 			return HotStatus{}, err
 		}
@@ -237,14 +232,14 @@ func (h *HotFolder) setError(msg string) {
 }
 
 func (h *HotFolder) startRun(cfg HotConfig) {
-	ctx, cancel := context.WithCancel(h.e.ctx)
+	ctx, cancel := context.WithCancel(h.queue.ctx)
 	done := make(chan struct{})
 	h.mu.Lock()
 	h.running = true
 	h.cancel = cancel
 	h.done = done
 	h.mu.Unlock()
-	h.e.SetSourceActive(SourceHotfolder, true)
+	h.queue.setSourceActive(SourceHotfolder, true)
 	go func() {
 		defer close(done)
 		h.run(ctx, cfg, done)
@@ -258,7 +253,7 @@ func (h *HotFolder) stopRun() {
 	h.running = false
 	h.watching = false
 	h.mu.Unlock()
-	h.e.SetSourceActive(SourceHotfolder, false)
+	h.queue.setSourceActive(SourceHotfolder, false)
 	if cancel != nil {
 		cancel()
 		<-done
@@ -269,15 +264,15 @@ func (h *HotFolder) stopRun() {
 func (h *HotFolder) run(ctx context.Context, cfg HotConfig, done chan struct{}) {
 	sc := &hotScan{h: h, cfg: cfg, watched: map[string]bool{}}
 
-	known, err := h.e.store.KnownPaths(ctx, cfg.ServerURL, SourceHotfolder)
+	known, err := h.queue.store.KnownPaths(ctx, cfg.ServerURL, SourceHotfolder)
 	if err != nil {
 		// 读不出来就从空的开始：每个文件都去库里查一次（慢一些，结果一样）。
 		h.log.Error("热文件夹：读已入队的文件失败", "err", err)
 		known = map[string]fileSig{}
 	}
 	sc.known = &knownPaths{m: known}
-	h.e.setKnown(sc.known)
-	defer h.e.setKnown(nil)
+	h.queue.setKnown(sc.known)
+	defer h.queue.setKnown(nil)
 
 	w, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -299,14 +294,14 @@ func (h *HotFolder) watch(ctx context.Context, sc *hotScan, done chan struct{}) 
 	settle := map[int64]*Settle{}
 	var events <-chan fsnotify.Event
 	var errs <-chan error
-	interval := time.Duration(PollIntervalSecs) * time.Second
+	interval := time.Duration(pollIntervalSecs) * time.Second
 	if sc.watcher != nil {
 		events, errs = sc.watcher.Events, sc.watcher.Errors
 		interval = fullScanEvery
 	}
 	scanTick := time.NewTicker(interval)
 	defer scanTick.Stop()
-	serverTick := time.NewTicker(time.Duration(PollIntervalSecs) * time.Second)
+	serverTick := time.NewTicker(time.Duration(pollIntervalSecs) * time.Second)
 	defer serverTick.Stop()
 	settleTick := time.NewTicker(settleEvery)
 	defer settleTick.Stop()
@@ -343,7 +338,7 @@ func (h *HotFolder) watch(ctx context.Context, sc *hotScan, done chan struct{}) 
 			dirty = map[string]bool{}
 			sc.scan(ctx, dirs)
 		case <-serverTick.C:
-			if cur := h.e.api.Server(); cur != server {
+			if cur := h.queue.api.Server(); cur != server {
 				h.log.Warn("服务器地址换了，热文件夹停下", "from", server, "to", cur)
 				go h.serverChanged(done)
 				return
@@ -505,7 +500,7 @@ func (sc *hotScan) enqueue(ctx context.Context, files []LocalFile) int {
 	if len(files) == 0 || ctx.Err() != nil {
 		return 0
 	}
-	added, skipped, err := sc.h.e.enqueue(ctx, sc.cfg.ServerURL, SourceHotfolder, files, sc.cfg.TargetFolderID)
+	added, skipped, err := sc.h.queue.enqueue(ctx, sc.cfg.ServerURL, SourceHotfolder, files, sc.cfg.TargetFolderID)
 	if err != nil {
 		if ctx.Err() == nil {
 			sc.h.log.Error("热文件夹：加入队列失败", "err", err)
@@ -528,7 +523,7 @@ func (sc *hotScan) enqueue(ctx context.Context, files []LocalFile) int {
 
 // settle 推进"等待写入完成"的项。
 func (h *HotFolder) settle(ctx context.Context, server string, state map[int64]*Settle, sc *hotScan) {
-	items, err := h.e.store.WaitingOf(ctx, server, SourceHotfolder)
+	items, err := h.queue.store.waitingOf(ctx, server, SourceHotfolder)
 	if err != nil {
 		if ctx.Err() == nil {
 			h.log.Error("热文件夹：读等待写完的项失败", "err", err)
@@ -544,7 +539,7 @@ func (h *HotFolder) settle(ctx context.Context, server string, state map[int64]*
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				// 写完之前不见了（扫描软件的临时文件改名、用户删了）：从队列删掉。
-				h.e.remove(it) // 也从 known 里拿掉
+				h.queue.remove(it) // 也从 known 里拿掉
 				delete(state, it.ID)
 			}
 			continue
@@ -579,7 +574,7 @@ func (h *HotFolder) settle(ctx context.Context, server string, state map[int64]*
 			}
 		}
 		if dirty {
-			h.e.save(it)
+			h.queue.save(it)
 		}
 	}
 	for id := range state {
@@ -588,6 +583,6 @@ func (h *HotFolder) settle(ctx context.Context, server string, state map[int64]*
 		}
 	}
 	if ready {
-		h.e.Wake()
+		h.queue.Wake()
 	}
 }
