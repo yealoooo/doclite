@@ -2,14 +2,15 @@
 // 登录后的外框：左侧导航 + 右侧页面（M17 按 requirements 5.13"外壳"改）。
 // 导航完全由 /api/me/menus 生成：
 // - 业务界面：非 system.* 的菜单，按 lib/menu-icons.ts 的分组排（工作台；处理；归档）；"审核""审核分配"后面带
-//   待审数、待分配数（composables/useNavCounts.ts）；有任意 system.* 菜单时，下面显示"系统管理"入口。
+//   待审数、待分配数（composables/useNavCounts.ts）。
 // - /system 下：侧栏换成 system.* 菜单，顶部提供"← 返回业务界面"。
-// - 侧栏底部：项目切换器（业务界面）、当前用户、设置（只在客户端里）、退出。
-// 侧栏能收起：收起是一条窄栏，只有菜单图标（悬停提示名字），项目切换器只显示项目编码，用户区只剩头像
-// （点开是用户菜单）；顶部的按钮或 ⌘B / Ctrl+B 切换，按本机记住（composables/useSidebarCollapse.ts）。
-// 用户区的"设置"（只在客户端里）：客户端的设置页 /settings，取代原来的"关于""本机图片缓存"两个对话框。
+// - 侧栏底部：项目切换器（业务界面），下面是当前用户（头像和姓名），点开是用户菜单：设置（只在客户端里，客户端的
+//   设置页 /settings）、系统管理（有任意 system.* 菜单时）、退出登录。
+// 侧栏能收起：收起是一条窄栏，只有菜单图标（悬停提示名字），项目切换器只显示项目编码，用户只剩头像；
+// 顶部的按钮或 ⌘B / Ctrl+B 切换，按本机记住（composables/useSidebarCollapse.ts）。
 import {
   ArrowLeftIcon,
+  ChevronsUpDownIcon,
   LogOutIcon,
   MonitorCogIcon,
   PanelLeftCloseIcon,
@@ -67,11 +68,14 @@ const { loggingOut, logout } = useLogout()
 /** 客户端的设置页只在客户端里有。 */
 const hasSettings = computed(() => shell.inShell)
 const onSettings = computed(() => route.path === SETTINGS_PATH)
+/** 用户菜单里的"系统管理"：有 system.* 菜单、不在系统管理里。 */
+const showSystem = computed(() => !inSystem.value && session.hasSystem)
 const userMenuOpen = ref(false)
 
-function openSettings() {
+/** 用户菜单里的跳转（设置页、系统管理）：先关菜单。 */
+function go(path: string) {
   userMenuOpen.value = false
-  void router.push(SETTINGS_PATH)
+  void router.push(path)
 }
 
 function logoutFromMenu() {
@@ -146,88 +150,67 @@ useTrayErrors()
 
       <div class="min-h-2 flex-1" />
 
-      <SideNavLink
-        v-if="!inSystem && session.hasSystem"
-        to="/system"
-        :icon="SettingsIcon"
-        label="系统管理"
-        :collapsed="collapsed"
-        class="mb-2 shrink-0"
-        data-testid="nav-system"
-      />
-
-      <!-- 底部：项目切换器（当前项目在 stores/project.ts；没有业务菜单的用户不显示）和当前用户。
-           展开时用户一行是姓名和角色、设置（只在客户端里）、退出；收起时只有头像，点开是用户菜单。 -->
+      <!-- 底部：项目切换器（当前项目在 stores/project.ts；没有业务菜单的用户不显示）和当前用户。用户一行是头像和姓名
+           （收起时只有头像），点开是用户菜单：姓名和角色、设置（只在客户端里）、系统管理（有 system.* 菜单时）、退出。 -->
       <div class="flex shrink-0 flex-col gap-1 border-t border-sidebar-border pt-2">
         <ProjectSwitcher
           v-if="!inSystem && session.businessMenus.length > 0"
           :collapsed="collapsed"
           @expand="expand"
         />
-        <div v-if="!collapsed" class="flex h-7 items-center gap-0.5 pl-2" data-testid="user-area">
-          <div class="min-w-0 flex-1 truncate text-xs text-muted-foreground" :title="roleNames">
-            <span class="text-foreground">{{ session.me?.display_name }}</span>
-            <span class="text-faint"> · </span>{{ roleNames }}
-          </div>
-          <button
-            v-if="hasSettings"
-            type="button"
-            class="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-fill hover:text-foreground"
-            :class="onSettings ? 'bg-sidebar-accent text-foreground' : ''"
-            title="设置（服务器、本机存储、版本）"
-            data-testid="open-settings"
-            @click="openSettings"
-          >
-            <MonitorCogIcon class="size-4" :stroke-width="1.6" />
-          </button>
-          <button
-            type="button"
-            class="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-fill hover:text-foreground"
-            title="退出登录"
-            data-testid="logout"
-            :disabled="loggingOut"
-            @click="logout"
-          >
-            <LogOutIcon class="size-4" :stroke-width="1.6" />
-          </button>
-        </div>
-        <div v-else class="flex justify-center" data-testid="user-area">
-          <Popover v-model:open="userMenuOpen">
-            <PopoverTrigger as-child>
-              <button
-                type="button"
-                class="flex size-7 items-center justify-center rounded-full bg-fill-strong text-xs font-medium text-foreground hover:bg-black/12"
-                :class="onSettings ? 'ring-2 ring-primary/40' : ''"
-                :aria-label="`${session.me?.display_name ?? ''}的菜单`"
-                data-testid="user-menu"
-              >{{ initial }}</button>
-            </PopoverTrigger>
-            <PopoverContent side="right" align="end" :side-offset="10" class="w-52 gap-0 p-1.5" data-testid="user-menu-content">
-              <div class="mb-1 border-b px-2.5 pt-1 pb-2">
-                <div class="truncate text-sm font-medium text-foreground">{{ session.me?.display_name }}</div>
-                <div class="truncate text-xs text-muted-foreground">{{ roleNames }}</div>
-              </div>
-              <button
-                v-if="hasSettings"
-                type="button"
-                class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground hover:bg-fill"
-                data-testid="open-settings"
-                @click="openSettings"
-              >
-                <MonitorCogIcon class="size-4 text-muted-foreground" :stroke-width="1.6" />设置
-              </button>
-              <button
-                type="button"
-                class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground hover:bg-fill"
-                data-testid="logout"
-                :disabled="loggingOut"
-                @click="logoutFromMenu"
-              >
-                <LogOutIcon class="size-4 text-muted-foreground" :stroke-width="1.6" />退出登录
-              </button>
-            </PopoverContent>
-          </Popover>
-        </div>
+        <Popover v-model:open="userMenuOpen">
+          <PopoverTrigger as-child>
+            <button
+              type="button"
+              class="flex h-9 items-center gap-2 rounded-[7px] text-left hover:bg-fill aria-expanded:bg-fill"
+              :class="[collapsed ? 'justify-center' : 'px-2', onSettings ? 'bg-sidebar-accent' : '']"
+              :aria-label="`${session.me?.display_name ?? ''}的菜单`"
+              data-testid="user-menu"
+            >
+              <span class="flex size-6 shrink-0 items-center justify-center rounded-full bg-fill-strong text-xs font-medium text-foreground">
+                {{ initial }}
+              </span>
+              <template v-if="!collapsed">
+                <span class="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{{ session.me?.display_name }}</span>
+                <ChevronsUpDownIcon class="size-3.5 shrink-0 text-faint" />
+              </template>
+            </button>
+          </PopoverTrigger>
+          <PopoverContent side="right" align="end" :side-offset="10" class="w-52 gap-0 p-1.5" data-testid="user-menu-content">
+            <div class="mb-1 border-b px-2.5 pt-1 pb-2">
+              <div class="truncate text-sm font-medium text-foreground">{{ session.me?.display_name }}</div>
+              <div class="truncate text-xs text-muted-foreground" :title="roleNames">{{ roleNames }}</div>
+            </div>
+            <button
+              v-if="hasSettings"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground hover:bg-fill"
+              data-testid="open-settings"
+              @click="go(SETTINGS_PATH)"
+            >
+              <MonitorCogIcon class="size-4 text-muted-foreground" :stroke-width="1.6" />设置
+            </button>
+            <button
+              v-if="showSystem"
+              type="button"
+              class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground hover:bg-fill"
+              data-testid="nav-system"
+              @click="go('/system')"
+            >
+              <SettingsIcon class="size-4 text-muted-foreground" :stroke-width="1.6" />系统管理
+            </button>
+            <div v-if="hasSettings || showSystem" class="mx-1.5 my-1 h-px bg-border" />
+            <button
+              type="button"
+              class="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-sm text-foreground hover:bg-fill"
+              data-testid="logout"
+              :disabled="loggingOut"
+              @click="logoutFromMenu"
+            >
+              <LogOutIcon class="size-4 text-muted-foreground" :stroke-width="1.6" />退出登录
+            </button>
+          </PopoverContent>
+        </Popover>
       </div>
     </aside>
 
