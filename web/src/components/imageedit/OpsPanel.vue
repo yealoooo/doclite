@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：最上面是处理流程的按钮（M20-1，
+// 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：最上面是处理流程的按钮（
 // 服务器上显示为按钮的流程，预置的"清理背景"在第一个；取不到时只有内置的清理背景。一次加上几步，见 useOpsEditor 的
 // applyFlow；做不了的那几步按各自按钮的规则跳过，客户端太旧做不了的也跳过）、三组动作按钮（校正、清理、颜色）、
 // 三个滑杆（角度、亮度、对比度，两头有 − / + 微调）、"本次操作"（每行可以改参数、删掉）、底部"全部还原""历史版本"。没有开关，不显示以前做过什么。

@@ -15,9 +15,9 @@ import { installImageOpsBridge, installWailsMock, shellOrigin, useShellSession }
 
 export const ADMIN = process.env.INIT_ADMIN_USERNAME ?? 'admin'
 export const ADMIN_PASSWORD = process.env.INIT_ADMIN_PASSWORD ?? 'change-me-now'
-export const DEMO_PASSWORD = process.env.DEMO_PASSWORD ?? 'demo123456'
+const DEMO_PASSWORD = process.env.DEMO_PASSWORD ?? 'demo123456'
 /** npm run seed 建的项目（冒烟脚本都在它里面建自己的文件夹）。 */
-export const PROJECT = 'DEMO-A'
+const PROJECT = 'DEMO-A'
 
 export function assert(cond, message) {
   if (!cond) throw new Error(`断言失败：${message}`)

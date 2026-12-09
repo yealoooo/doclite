@@ -18,7 +18,7 @@ import {
   missingCover,
   progressPercent,
   statusText,
-} from '@/views/scan/queue-text'
+} from './queue-text'
 
 const props = defineProps<{
   rows: QueueItem[]

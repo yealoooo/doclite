@@ -1,13 +1,13 @@
 <script setup lang="ts">
-// 登录后的外框：左侧导航 + 右侧页面（M17 按 requirements 5.13"外壳"改）。
+// 登录后的外框：左侧导航 + 右侧页面（requirements 5.13"外壳"）。
 // 导航完全由 /api/me/menus 生成：
 // - 业务界面：非 system.* 的菜单，按 lib/menu-icons.ts 的分组排（工作台；处理；归档）；"审核""审核分配"后面带
-//   待审数、待分配数（composables/useNavCounts.ts）。
+//   待审数、待分配数（useNavCounts.ts）。
 // - /system 下：侧栏换成 system.* 菜单，顶部提供"← 返回业务界面"。
 // - 侧栏底部：项目切换器（业务界面），下面是当前用户（头像和姓名），点开是用户菜单：设置（只在客户端里，客户端的
 //   设置页 /settings）、系统管理（有任意 system.* 菜单时）、退出登录。
 // 侧栏能收起：收起是一条窄栏，只有菜单图标（悬停提示名字），项目切换器只显示项目编码，用户只剩头像；
-// 顶部的按钮或 ⌘B / Ctrl+B 切换，按本机记住（composables/useSidebarCollapse.ts）。
+// 顶部的按钮或 ⌘B / Ctrl+B 切换，按本机记住（useSidebarCollapse.ts）。
 import {
   ArrowLeftIcon,
   ChevronsUpDownIcon,
@@ -25,16 +25,17 @@ import SideNavLink from '@/components/app/SideNavLink.vue'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useLogout } from '@/composables/useLogout'
-import { useNavCounts } from '@/composables/useNavCounts'
-import { SIDEBAR_SHORTCUT, useSidebarCollapse } from '@/composables/useSidebarCollapse'
 import { SETTINGS_PATH } from '@/composables/useTraySettings'
 import { groupMenus, menuIcon, menuName } from '@/lib/menu-icons'
 import { useSessionStore } from '@/stores/session'
 import { useShellStore } from '@/stores/shell'
-// 托盘菜单"继续热文件夹"失败时（tray:error），在任何页面都弹出原因（只在壳里订阅）。
-import { useTrayErrors } from '@/composables/useTrayErrors'
 // 许可证提醒条（只给管理员）。
 import LicenseBanner from '@/components/app/LicenseBanner.vue'
+
+import { useNavCounts } from './useNavCounts'
+import { SIDEBAR_SHORTCUT, useSidebarCollapse } from './useSidebarCollapse'
+// 托盘菜单"继续热文件夹"失败时（tray:error），在任何页面都弹出原因（只在壳里订阅）。
+import { useTrayErrors } from './useTrayErrors'
 
 const session = useSessionStore()
 const shell = useShellStore()

@@ -48,7 +48,7 @@ export const REFRESH_FILES_MAX = 40
 /** 同时取几个文件的分配记录。 */
 const REFRESH_CONCURRENCY = 6
 /** 核对计数的节流间隔。 */
-export const COUNTS_CHECK_MS = 3000
+const COUNTS_CHECK_MS = 3000
 
 export interface ReviewScope {
   projectId: string

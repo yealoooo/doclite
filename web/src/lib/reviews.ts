@@ -1,10 +1,6 @@
-// 审核的显示文字：驳回原因、审核人不能再审的原因、一个文件的分配行的状态。
-// 驳回原因：内置的 8 个存代码，前端翻成中文；项目自定义的直接存中文，原样显示（用户决定 Q4）。
-// 驳回原因的中文只有一份，在 lib/reject-reasons.ts（M2-6 合并）；这里沿用原来的名字转出去。
+// 审核的显示文字：审核人不能再审的原因、一个文件的分配行的状态。驳回原因的显示名在 lib/reject-reasons.ts。
 
 import type { FileReviewRow, ReviewerProblem } from '@/api/types'
-
-export { BUILTIN_REJECT_REASONS as REJECT_REASON_LABELS, rejectReasonLabel } from './reject-reasons'
 
 const PROBLEM_LABELS: Record<ReviewerProblem, string> = {
   disabled: '已停用',
@@ -13,7 +9,7 @@ const PROBLEM_LABELS: Record<ReviewerProblem, string> = {
 }
 
 /** 审核人不能再审这个项目的原因（review-assignments 的 `problems`）。 */
-export function reviewerProblemLabel(problem: string): string {
+function reviewerProblemLabel(problem: string): string {
   return PROBLEM_LABELS[problem as ReviewerProblem] ?? problem
 }
 

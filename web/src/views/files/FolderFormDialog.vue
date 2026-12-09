@@ -21,7 +21,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { checkEntryName, checkRemark, MAX_ENTRY_NAME_CHARS } from '@/lib/validate'
 import { HANDLE_ALL } from '@/api/http'
 
-import { fileOpErrorText } from '@/views/files/file-op-errors'
+import { fileOpErrorText } from './file-op-errors'
 
 export interface EditableFolder {
   id: string

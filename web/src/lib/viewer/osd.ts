@@ -29,7 +29,7 @@ export type OsdViewer = OpenSeadragon.Viewer
 export type OsdTiledImage = OpenSeadragon.TiledImage
 
 /** 100% 之后最多再放大几倍（4 = 400%）。 */
-export const MAX_ZOOM_PIXEL_RATIO = 4
+const MAX_ZOOM_PIXEL_RATIO = 4
 
 /** 建一个查看器（只有画布，没有自带的按钮）。 */
 export function createOsdViewer(element: HTMLElement): OsdViewer {

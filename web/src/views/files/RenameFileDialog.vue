@@ -19,7 +19,7 @@ import { Label } from '@/components/ui/label'
 import { checkEntryName, MAX_ENTRY_NAME_CHARS } from '@/lib/validate'
 import { HANDLE_ALL } from '@/api/http'
 
-import { fileOpErrorText } from '@/views/files/file-op-errors'
+import { fileOpErrorText } from './file-op-errors'
 
 const open = defineModel<boolean>('open', { required: true })
 

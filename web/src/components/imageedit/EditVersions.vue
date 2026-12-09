@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 编辑器的"历史版本"（requirements 5.12"编辑器"）：从新到旧，标出当前版本；每版写类型（原始上传、重扫、修图、恢复、复制）、
 // 谁、什么时候、审过这一版的结果；文件夹自动处理存的版本写"自动处理（流程名）"。点一版在中间看它；不是当前的有"恢复为当前"。
-// M22-2（history 给了时）：每版下面写那一次做的几步（imageops_history）；中间正在看的那一版（expanded）
+// history 给了时：每版下面写那一次做的几步（imageops_history）；中间正在看的那一版（expanded）
 // 一步一行，指着一步（hover-step）在图上亮出位置、点一下（focus-step）放大过去；有更早的版本的有"对比"（它和它的上一版）。
 // 截图脚本用的属性：data-testid=edit-versions；edit-version（data-version、data-current、data-viewing、data-expanded）；version-restore；
 // edit-version-review；edit-version-compare；edit-version-steps（没展开时的一句）；edit-step（data-index、data-type、data-on）；edit-step-inferred。

@@ -42,13 +42,13 @@ export async function pool<T>(items: T[], limit: number, fn: (item: T) => Promis
 // ---------- 交付后变更什么时候重取（规则是审查第 1 轮总控定的） ----------
 
 /** 对话框：最后一条事件过去多久再重取。 */
-export const CHANGES_DEBOUNCE_MS = 400
+const CHANGES_DEBOUNCE_MS = 400
 /** 对话框：标成过时后最多等多久（连续的事件不会让它一直推迟）。 */
-export const CHANGES_MAX_WAIT_MS = 1500
+const CHANGES_MAX_WAIT_MS = 1500
 /** 对话框：两轮之间至少隔多久。 */
-export const CHANGES_FAST_MIN_INTERVAL_MS = 2000
+const CHANGES_FAST_MIN_INTERVAL_MS = 2000
 /** 列表行：离上次取过至少多久才重取（总控定的 20 秒）。 */
-export const CHANGES_ROW_MIN_INTERVAL_MS = 20_000
+const CHANGES_ROW_MIN_INTERVAL_MS = 20_000
 
 /** 一个任务的计数现在的样子（ChangesEntry 里排期要用的几项）。 */
 export interface ChangesTiming {

@@ -24,7 +24,7 @@ import {
 } from '@/lib/image-edit'
 
 /** 校正几步：按存的先后合成，改流程时可以拖。 */
-export const GEO_TYPES: readonly OpType[] = ['rotate', 'orient', 'deskew', 'dewarp', 'crop_auto', 'holes', 'spine']
+const GEO_TYPES: readonly OpType[] = ['rotate', 'orient', 'deskew', 'dewarp', 'crop_auto', 'holes', 'spine']
 /** 清理和调颜色几步：引擎按这个固定顺序做。 */
 export const COLOR_ORDER: readonly OpType[] = ['despeckle', 'whiten', 'seal', 'text_enhance', 'adjust', 'grayscale', 'sharpen', 'binarize']
 
@@ -75,7 +75,7 @@ export function stepLabel(op: Op): string {
 
 /**
  * 流程按钮的说明气泡：做哪几步（参数不是默认的写在括号里：去噪（重）、去黑边（涂白）），测不出的跳过。
- * 预置的"清理背景"没改过时和 M23-2 的一字不差。
+ * 预置的"清理背景"没改过时和内置的一字不差。
  */
 export function flowTip(steps: readonly Op[]): string {
   const names = steps.map((op) => {

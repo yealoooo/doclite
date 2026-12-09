@@ -2,7 +2,7 @@
 
 import type { ItemStatus } from './catalog'
 
-// ---------- 文件目录（M1-10 浏览） ----------
+// ---------- 文件目录 ----------
 
 /** 审核状态（design §2.2）。 */
 export type ReviewStatus = 'unassigned' | 'pending' | 'approved' | 'rejected'
@@ -158,10 +158,10 @@ export interface SnapshotImageFields {
 export interface FileImageItem extends SnapshotImageFields {
   file_id: string
   project_id: string
-  /** 当前版本的类型（M12 加）：`original`、`rescan`、`copy`、`edit`、`restore`。 */
+  /** 当前版本的类型：`original`、`rescan`、`copy`、`edit`、`restore`。 */
   snapshot_type?: string
   /**
-   * 已修图（M12-4c 加，requirements 5.12）：当前版本的内容和它的原图不一样（有原图、sha 和原图的不同）。original、rescan、
+   * 已修图（requirements 5.12）：当前版本的内容和它的原图不一样（有原图、sha 和原图的不同）。original、rescan、
    * copy、恢复成原始扫描件的（含撤销批量）为 false；修图出来的、恢复成某个修图版本的为 true。旧 server 没有这个字段，
    * 界面退回按 snapshot_type 判断（lib/files.ts 的 isEdited）。
    */

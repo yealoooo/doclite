@@ -10,7 +10,7 @@ export const TREE_DEFAULT = 0.4
 /** 最多占 80%，下面的内容至少留一些。 */
 export const TREE_MAX = 0.8
 /** 拖到比这还矮（像素）就收起。 */
-export const TREE_SNAP_PX = 40
+const TREE_SNAP_PX = 40
 
 export interface TreeSplit {
   size: number

@@ -33,7 +33,7 @@ import { latestOnly } from '@/lib/latest-only'
 import { shellErrorMessage } from '@/lib/shell'
 
 /** 列表最多留多少行（"上传中""失败"的不算）。 */
-export const LIST_LIMIT = 200
+const LIST_LIMIT = 200
 
 /** 不受 LIST_LIMIT 限制的状态。 */
 const KEEP_STATUSES: readonly ItemStatus[] = ['uploading', 'failed']
@@ -44,7 +44,7 @@ export interface UploadQueueHandlers {
 }
 
 /** 其余的只留 id 最大的 `limit` 项，"上传中""失败"的另外都留着（不算在 `limit` 里）。原地修改 `map`，返回删掉了几项。 */
-export function trimItems(map: Map<number, QueueItem>, limit = LIST_LIMIT): number {
+function trimItems(map: Map<number, QueueItem>, limit = LIST_LIMIT): number {
   if (map.size <= limit) return 0
   const ids = [...map.values()]
     .filter((i) => !KEEP_STATUSES.includes(i.status))
@@ -62,7 +62,7 @@ export function trimItems(map: Map<number, QueueItem>, limit = LIST_LIMIT): numb
  * 读回来的快照 + 读的期间事件里收到的项 → 新表。`touched` 里 null 表示删掉了；同一项快照更新时以快照为准。
  * `keep` 决定一项该不该显示（当前服务器、筛选）。
  */
-export function mergeSnapshot(
+function mergeSnapshot(
   snapshot: QueueItem[],
   touched: Map<number, QueueItem | null>,
   keep: (item: QueueItem) => boolean,

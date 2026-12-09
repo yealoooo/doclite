@@ -12,7 +12,8 @@ import FileLogList from '@/components/files/FileLogList.vue'
 import { reviewStatusOf } from '@/lib/files'
 import { formatDateTime } from '@/lib/format'
 import { latestOnly } from '@/lib/latest-only'
-import { rejectReasonLabel, reviewRowLabel } from '@/lib/reviews'
+import { rejectReasonLabel } from '@/lib/reject-reasons'
+import { reviewRowLabel } from '@/lib/reviews'
 import { useImageInfoStore } from '@/stores/image-info'
 
 const props = defineProps<{

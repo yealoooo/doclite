@@ -32,7 +32,7 @@
 // 以后 Windows 上照样能用：只要本机有 Chrome、node 和 devshell。
 
 /** 当前客户端的能力（同 client/internal/shell/bridge.go 的 capabilities，见 client/BRIDGE.md；2026-12-09 起不分档）。 */
-export const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops']
+const ALL_CAPABILITIES = ['api', 'server', 'pages', 'external', 'tray', 'upload', 'rescan', 'images', 'settings', 'imageedit', 'imageops']
 
 /** 壳模式的地址：把 base 的主机换成 wails.localhost（端口不变）。 */
 export function shellOrigin(base) {

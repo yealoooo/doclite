@@ -74,7 +74,7 @@ export function isLevelOp(op: Op): op is LevelOp {
 /** 可以框选的操作：带档的三种和亮度对比度。 */
 export type AreaLevelOpType = 'despeckle' | 'text_enhance' | 'sharpen'
 export type AreaOpType = AreaLevelOpType | 'adjust'
-export const AREA_TYPES: readonly AreaOpType[] = ['text_enhance', 'despeckle', 'sharpen', 'adjust']
+const AREA_TYPES: readonly AreaOpType[] = ['text_enhance', 'despeckle', 'sharpen', 'adjust']
 
 export function isAreaType(type: string): type is AreaOpType {
   return (AREA_TYPES as readonly string[]).includes(type)

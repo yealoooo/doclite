@@ -115,7 +115,7 @@ export function itemName(archiveNo: string | null | undefined, itemNo: number): 
 }
 
 /** 一个节点的名称链：顶层（根节点）是"全部"。 */
-export function categoryChainText(names: readonly string[]): string {
+function categoryChainText(names: readonly string[]): string {
   return names.length ? names.join(' · ') : '全部'
 }
 

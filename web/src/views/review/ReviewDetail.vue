@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 审核台右边的详情栏（M2-6；M17-4 改版，requirements 5.8"审核台"：默认收起，点 ⓘ 从右边滑出；M22-6 改版，设计稿
+// 审核台右边的详情栏（requirements 5.8"审核台"：默认收起，点 ⓘ 从右边滑出；设计稿
 // doclite-compare-sidebar.html）。数据由页面取好传进来（snapshots、files/{fid}/reviews、batch），这里只显示。
 // - 上面：文件名（大一号），下面灰色小字写位置；尺寸、dpi、色彩、格式 · 大小并成一排小标签（SpecChips，dpi 不足的标橙色）。
 // - "版本和审核"（VersionTimeline，标题右边"第 n 轮"）：版本新的在上，每版挂它的审核结果（驳回原因小标签和说明的引用框、通过、

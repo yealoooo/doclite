@@ -3,8 +3,7 @@
 // - 总占用、上限、文件数、缓存目录；各项目的占用（封面、原图张数），项目名取自 GET /api/projects，
 //   当前账号进不了的项目（例如别的账号在这台电脑上看过）只显示 id；
 // - 按项目清空、全部清空（都先确认）；修改上限（GB）。
-// 独立组件：客户端设置页的"本机存储"里用（M7-11，原来在用户菜单的"本机图片缓存"对话框里；/scan 页头部的一行摘要
-// 去掉了，缓存占用只在设置页看）。打开时加载一次，`refresh()` 可以从外面调用。
+// 独立组件：客户端设置页的"本机存储"里用（缓存占用只在设置页看）。打开时加载一次，`refresh()` 可以从外面调用。
 import { RefreshCwIcon } from '@lucide/vue'
 import { computed, onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'

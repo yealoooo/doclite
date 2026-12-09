@@ -25,7 +25,7 @@ import { Label } from '@/components/ui/label'
 import { CATEGORY_TYPES, categoryTypeLabel, checkCategoryCode, checkCategoryName } from '@/lib/catalog'
 import { HANDLE_ALL } from '@/api/http'
 
-import { categoryOpErrorText } from '@/views/catalog/catalog-op-errors'
+import { categoryOpErrorText } from './catalog-op-errors'
 
 const open = defineModel<boolean>('open', { required: true })
 

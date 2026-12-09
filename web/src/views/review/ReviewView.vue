@@ -1,9 +1,9 @@
 <script setup lang="ts">
-// 审核台 /review（M17-4 改版，requirements 5.8"审核台"、Mockup doclite-image-review-redesign.html；菜单码 review）。
+// 审核台 /review（requirements 5.8"审核台"、Mockup doclite-image-review-redesign.html；菜单码 review）。
 // 审核员只做一件事：看图 → 通过 / 驳回 → 下一张。
 //
 // 布局：
-// - 中间是图，占满（M2-4 的 ImageViewer；按 C 换成 CompareViewer：左边是上一轮被驳回的版本，标出原因）。客户端里看当前
+// - 中间是图，占满（ImageViewer；按 C 换成 CompareViewer：左边是上一轮被驳回的版本，标出原因）。客户端里看当前
 //   这张时给下一张提前切块（prepareTiles）。图上方的小条只放状态：第 2 轮起"上次驳回 <原因>"和"对比"、"DPI 不足（n）"、
 //   "只看了封面"、不能审的原因、对比时的"并排 / 切换 / 退出对比"。
 // - 图正下方（位置不变）："驳回 R""通过 A"；点"驳回"在按钮上方弹出原因列表；不是待审时同一个位置显示状态（ReviewActions）。
@@ -12,7 +12,7 @@
 // - 工具栏：文件夹下拉（"全部"和有我的页的文件夹，带待审数；底下"其他项目还有 n 个待审"，点一个项目切过去）、进度
 //   "已审 x / y"、缩放、旋转（只转视图）、"修图"、批量、详情 ⓘ、实时状态。范围跟随项目切换（Q12），可以缩到一个文件夹子树
 //   （地址栏 `?folder=<id>`）。
-// - 详情（默认收起，ⓘ 从右边滑出，ReviewDetail）：文件名、位置、规格的小标签，"版本和审核"时间线（M22-6：每版挂它的审核结果，
+// - 详情（默认收起，ⓘ 从右边滑出，ReviewDetail）：文件名、位置、规格的小标签，"版本和审核"时间线（每版挂它的审核结果，
 //   旧版本"和当前对比"，也可以勾两版；已取消的默认隐藏）、归类信息、下载原图。进对比时自动收起（ⓘ 还能打开），退出对比恢复。
 // - 批量（工具栏的网格图标，ReviewBatch）：单独的缩略图视图，列出当前范围里的待审，点选、Shift 连选、"全选"、
 //   "通过选中的"（Q9：最多 500 个，确认框写明个数）。
@@ -21,7 +21,7 @@
 // 修图（requirements 5.12"入口"）：工具栏"修图"和键 E 原地进入编辑器（ImageEditor，盖住这一页的内容区；只在客户端里、
 // 有能力 imageops 时，否则提示"请在客户端中使用 / 请升级客户端"）；完成、取消后回到这一页，出了新版本（完成、恢复旧版本）时
 // 这里重取图片信息、版本和审核记录，看的是新版本，可以直接按 A。编辑器开着时这一页的键盘不管。工具栏原来的 ⟲ ⟳ 只转视图、不保存，不变。
-// 批量通过带上每页看到的版本（snapshot_ids，M12-1：图片信息里的当前版本，没取过的先取）；409 conflict（有页刚有了新版本）
+// 批量通过带上每页看到的版本（snapshot_ids：图片信息里的当前版本，没取过的先取）；409 conflict（有页刚有了新版本）
 // 提示"有 n 页刚有了新版本，请看过再通过"并刷新。
 //
 // 全键盘（Q3，document 上绑，见 onKeydown）：← → ↑ ↓ 上一张、下一张；A 通过并跳到下一张待审；E 修图；R 打开驳回面板
@@ -43,7 +43,7 @@
 //
 // 实时（useProjectStream，去抖 300 ms、最多等 1 秒）：`files.changed` 的 file_ids 在列表里的逐个刷新（被改派走的
 // 从待办里消失），不在列表里的、只带 folder_ids 的（超过 500 个文件）按 useMyReviews 的规则核对计数或按文件夹整体重拉；
-// `folders.changed`、`resync`、断线重连整体重拉。M3-7：详情栏的归类信息在当前这张的 `files.changed`、任何一条
+// `folders.changed`、`resync`、断线重连整体重拉。详情栏的归类信息在当前这张的 `files.changed`、任何一条
 // `catalog.changed` 和整体重拉时重新取（catalogRefresh）。
 //
 // 截图脚本用的属性：data-testid=review-page（data-list、data-stream、data-current、data-phase（当前原图的状态）、data-seen、
@@ -155,7 +155,7 @@ const list = useMyReviews(
       ? {
           projectId: project.current.id,
           folderId: switchingProject.value ? null : folderScope.value,
-          // 不筛状态：审过的留在原位（变淡）。状态、DPI 不足这两个筛选 M17-4 去掉了，接口参数留着不用。
+          // 不筛状态：审过的留在原位（变淡）。状态、DPI 不足这两个筛选界面上没有，接口参数不用。
           state: 'all',
           lowDpi: false,
         }
@@ -1215,7 +1215,7 @@ const hintVisible = computed(
               :class="compare ? (rich ? 'bottom-14' : 'bottom-3') : 'top-3'"
               data-testid="review-hint"
             >
-              <!-- 对比中：并排 / 切换、退出（M22-2 的对比这些在它自己的上面一行） -->
+              <!-- 对比中：并排 / 切换、退出（版本对比的这些在它自己的上面一行） -->
               <template v-if="compare && !rich">
                 <div class="ui-seg sm -ml-2" role="radiogroup" aria-label="对比方式">
                   <button type="button" role="radio" :aria-checked="compareMode === 'side'" data-testid="compare-mode-side" @mousedown.prevent @click="compareMode = 'side'">

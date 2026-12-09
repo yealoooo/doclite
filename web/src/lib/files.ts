@@ -1,8 +1,7 @@
-// 文件目录的显示文字：审核状态、颜色模式、快照类型、文件日志、大小和规格（M1-10；审核动作的日志说明 M2-5；
-// 挂接、移出的日志说明 M3-7；修图、恢复和"审的是 v2，当前 v3" M12-3）。
+// 文件目录的显示文字：审核状态、颜色模式、快照类型、文件日志（含审核、挂接和移出、修图和恢复）、大小和规格。
 
 import type { ColorMode, FileImageItem, FileLog, ReviewStatus, SnapshotImageFields, SnapshotItem } from '@/api/types'
-import { rejectReasonLabel } from '@/lib/reviews'
+import { rejectReasonLabel } from '@/lib/reject-reasons'
 import { type StatusStyle, unknownStatus } from '@/lib/status-style'
 
 /** 审核状态的文字和颜色（design §2.2）。 */
@@ -32,7 +31,7 @@ const SNAPSHOT_TYPE: Record<string, string> = {
   restore: '恢复',
 }
 
-export function snapshotTypeLabel(type: string): string {
+function snapshotTypeLabel(type: string): string {
   return SNAPSHOT_TYPE[type] ?? type
 }
 
@@ -136,7 +135,7 @@ export function snapshotLabel(s: { snapshot_type: string; edit_ops?: Record<stri
 }
 
 /** 自动处理出的版本的流程名：日志的 detail、版本的 edit_ops 里的 image_flow.flow_name；不是自动处理的为 null。 */
-export function autoFlowName(d: Record<string, unknown> | null | undefined): string | null {
+function autoFlowName(d: Record<string, unknown> | null | undefined): string | null {
   const f = d?.image_flow
   return f && typeof f === 'object' && typeof (f as { flow_name?: unknown }).flow_name === 'string' ? (f as { flow_name: string }).flow_name : null
 }
@@ -253,7 +252,7 @@ export function logSummary(log: FileLog): string {
       const where = path(d.folder_path) ?? str(d.folder)
       return where ? `从 ${where} 删除` : ''
     }
-    // 挂接、移出条目（M3-7 补；日志由 M3-3 写，detail 按 roadmap M3 全局约定：item_id、archive_no、title、page_no、
+    // 挂接、移出条目（detail 按 roadmap M3 全局约定：item_id、archive_no、title、page_no、
     // file_name、folder_path、version_no、review_status，都是当时的值）。档号为空时有 item_no 就写"第 n 件"。
     // 动作名（"挂接""移出条目"）由调用方显示。删除条目时一并移出的 unlink 带 `item_deleted: true`，
     // 写成"条目已删除，从 … 移出"。

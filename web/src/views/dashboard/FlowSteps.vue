@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 工作台的总数（2026-10-19 简化；M17-5 改版，requirements 5.13）：整个项目一行五个数，按流程从左到右——大数字、
+// 工作台的总数（requirements 5.13）：整个项目一行五个数，按流程从左到右——大数字、
 // 下面一行灰字（名称和单位）、再一行更淡的小字；不带进度条。
 // 审核按页（`total`、`review.*`）；归档、锁定、导出按件（`items.*`），页数做补充（已归档的页 `catalog.cataloged`）。
 //   已上传 total 页 → 审核通过 review.approved / total 页 → 已归档 items.total 件 · catalog.cataloged 页 →

@@ -1,5 +1,5 @@
 // 壳的上传队列、热文件夹和托盘给页面的命令和事件，只在 isShell() 时调用。
-// Wails 壳：托盘在 client/internal/shell/tray.go、upload_tray.go，上传队列和热文件夹在 client/internal/upload（M6-2，
+// Wails 壳：托盘在 client/internal/shell/tray.go、upload_tray.go，上传队列和热文件夹在 client/internal/upload（
 // 命令和事件在 client/internal/shell/upload.go、hotfolder.go）；字段说明见 design §5。
 //
 // - 命令失败时 reject `{kind, message}`（ShellError，见 lib/shell.ts）。

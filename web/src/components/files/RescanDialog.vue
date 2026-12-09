@@ -36,7 +36,7 @@ import {
   rescanInShell,
   withinProject,
 } from '@/lib/rescan'
-import { rejectReasonLabel } from '@/lib/reviews'
+import { rejectReasonLabel } from '@/lib/reject-reasons'
 import { useImageInfoStore } from '@/stores/image-info'
 
 const open = defineModel<boolean>('open', { required: true })

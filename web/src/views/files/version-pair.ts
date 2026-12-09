@@ -8,7 +8,7 @@ import { snapshotLabel } from '@/lib/files'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
 
 /** 一版 → 对比的一侧。日志新的在前：同一个版本被驳回多次（撤回通过后再驳回）时取最近一次。 */
-export function compareSideOf(s: SnapshotItem, label: string, logs: FileLog[]): CompareSide {
+function compareSideOf(s: SnapshotItem, label: string, logs: FileLog[]): CompareSide {
   const r = logs.find((l) => l.action === 'reject' && l.detail.version_no === s.version_no)
   const reasons = Array.isArray(r?.detail.reasons) ? (r.detail.reasons as unknown[]).map(String) : null
   const comment = typeof r?.detail.comment === 'string' ? r.detail.comment : null

@@ -141,7 +141,7 @@ export function stepSkip(op: Op, r: OpResult | undefined, keepNothing: boolean, 
 // ---------- 滑杆 ----------
 
 /** 滑杆那一行：角度是 deskew_by，亮度、对比度按 slot。 */
-export function sliderRow(rows: readonly OpRow[], kind: SliderKind): OpRow | undefined {
+function sliderRow(rows: readonly OpRow[], kind: SliderKind): OpRow | undefined {
   return kind === 'angle' ? rows.find((r) => r.op.type === 'deskew_by') : rows.find((r) => r.slot === kind)
 }
 
@@ -267,7 +267,7 @@ export function flowReport(name: string, n: number, skipped: readonly string[], 
 // ---------- 框选 ----------
 
 /** settings_after 里框选的框一共几个（四种合起来）。 */
-export function areasCount(p: OpsPreview | null): number {
+function areasCount(p: OpsPreview | null): number {
   const a = p?.settings_after.areas
   if (!a || typeof a !== 'object') return 0
   return Object.values(a as Record<string, unknown>).reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0)

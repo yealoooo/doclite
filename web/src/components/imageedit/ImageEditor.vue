@@ -25,6 +25,7 @@ import type { EditResponse, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
 import VersionCompare from '@/components/viewer/VersionCompare.vue'
+import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { openOriginal } from '@/lib/original'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
@@ -157,25 +158,11 @@ function onRestored(e: { fileId: string; result: EditResponse }) {
 
 // ---------- 取消、换页、离开（有操作先确认） ----------
 
-const discard = reactive({ open: false, title: '', resolve: null as null | ((ok: boolean) => void) })
+const { ask: discard, confirm: askDiscard, answer } = useConfirmDialog({ title: '' })
 
 function confirmDiscard(title: string): Promise<boolean> {
-  if (!ed.dirty.value) return Promise.resolve(true)
-  discard.resolve?.(false)
-  return new Promise((resolve) => Object.assign(discard, { open: true, title, resolve }))
+  return ed.dirty.value ? askDiscard({ title }) : Promise.resolve(true)
 }
-function answer(ok: boolean) {
-  const r = discard.resolve
-  discard.resolve = null
-  discard.open = false
-  r?.(ok)
-}
-watch(
-  () => discard.open,
-  (o) => {
-    if (!o) answer(false)
-  },
-)
 
 async function cancel() {
   if (save.state === 'saving') return

@@ -10,7 +10,7 @@ import {
   type Op,
   opLabel,
   signedText,
-} from '@/lib/image-edit'
+} from './image-edit'
 
 const box = { x: 0, y: 0, w: 1, h: 1 }
 

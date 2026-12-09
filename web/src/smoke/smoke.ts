@@ -336,6 +336,18 @@ function fileBatch(fileIds: string[]) {
   return request<FileBatchResponse>('/api/files/batch', { method: 'POST', body: { file_ids: fileIds }, handle: HANDLE_ALL })
 }
 
+/** 从项目根起按名字逐层找文件夹（`盒 1/补扫`），返回它的 id；哪一层没有就报错。 */
+async function folderAt(rootId: string, folder: string): Promise<string> {
+  let id = rootId
+  for (const name of folder.split('/').filter(Boolean)) {
+    const children = await listChildren(id, HANDLE_ALL)
+    const sub = children.folders.find((f) => f.folder_name === name)
+    if (!sub) throw new Error(`找不到文件夹 ${folder}（没有「${name}」这一层）`)
+    id = sub.id
+  }
+  return id
+}
+
 /**
  * 找要加载封面的文件：指定了文件夹就用它，否则从根起按层找第一个有封面的文件夹（前 count 个文件里至少一个有封面；
  * 演示数据的「格式样本」没有封面，跳过它）。返回前 count 个 file_id。
@@ -346,14 +358,7 @@ async function findFiles(
   count: number,
 ): Promise<{ path: string; fileIds: string[] }> {
   if (folder) {
-    let id = rootId
-    for (const name of folder.split('/').filter(Boolean)) {
-      const children = await listChildren(id, HANDLE_ALL)
-      const sub = children.folders.find((f) => f.folder_name === name)
-      if (!sub) throw new Error(`找不到文件夹 ${folder}（没有「${name}」这一层）`)
-      id = sub.id
-    }
-    const children = await listChildren(id, HANDLE_ALL)
+    const children = await listChildren(await folderAt(rootId, folder), HANDLE_ALL)
     if (children.files.length === 0) throw new Error(`文件夹 ${folder} 里没有文件（先用 seed:files 传几张图）`)
     return { path: folder, fileIds: children.files.slice(0, count).map((f) => f.file_id) }
   }
@@ -463,14 +468,7 @@ async function findTiffs(
     return g4 && lzw ? { g4, lzw } : null
   }
   if (folder) {
-    let id = rootId
-    for (const name of folder.split('/').filter(Boolean)) {
-      const children = await listChildren(id, HANDLE_ALL)
-      const sub = children.folders.find((f) => f.folder_name === name)
-      if (!sub) throw new Error(`找不到文件夹 ${folder}（没有「${name}」这一层）`)
-      id = sub.id
-    }
-    const found = pick((await listChildren(id, HANDLE_ALL)).files)
+    const found = pick((await listChildren(await folderAt(rootId, folder), HANDLE_ALL)).files)
     if (!found) throw new Error(`文件夹 ${folder} 里没有文件名含 g4、lzw 的 TIFF（用 gen-samples 生成后上传）`)
     return { path: folder, ...found }
   }
@@ -491,14 +489,7 @@ async function findTiffs(
 
 /** 文件夹（从项目根起的路径）里按名字找几个文件。 */
 async function findNamed(rootId: string, folder: string, names: string[]): Promise<FileEntry[]> {
-  let id = rootId
-  for (const name of folder.split('/').filter(Boolean)) {
-    const children = await listChildren(id, HANDLE_ALL)
-    const sub = children.folders.find((f) => f.folder_name === name)
-    if (!sub) throw new Error(`找不到文件夹 ${folder}（没有「${name}」这一层）`)
-    id = sub.id
-  }
-  const files = (await listChildren(id, HANDLE_ALL)).files
+  const files = (await listChildren(await folderAt(rootId, folder), HANDLE_ALL)).files
   return names.map((n) => {
     const f = files.find((x) => x.file_name === n)
     if (!f) throw new Error(`文件夹 ${folder} 里没有 ${n}`)
@@ -1379,7 +1370,7 @@ export async function runSmoke(hooks: SmokeHooks) {
       }
     }
 
-    // 桥的白名单（M7-6 的加固，M7-8 加的自检）。失败时同样接着跑后面各步。
+    // 桥的白名单。失败时同样接着跑后面各步。
     try {
       await step('runtime_guard', checkRuntimeGuard)
     } catch (e) {

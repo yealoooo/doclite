@@ -7,7 +7,7 @@
 // - 双击一行：`activate` 事件（CategoryPicker 用来直接确认）；双击箭头、双击禁用的行不发；
 // - 键盘：上下移动，左右收起、展开，Enter / 空格选中（reka-ui 自带）；
 // - `isDisabled`：不能选的节点（例如移动节点时它自己和它的子树），显示为灰色；
-// - 插槽 `suffix`（`{node, selected}`）：行尾的附加信息；`dropTargetId`：拖动经过的节点画虚线框（M9 归档）。
+// - 插槽 `suffix`（`{node, selected}`）：行尾的附加信息；`dropTargetId`：拖动经过的节点画虚线框（拖进来归档）。
 // - 截图脚本用的属性：每行 data-testid=tree-category、data-category-id、data-code、data-items。
 import { ChevronRightIcon, LibraryBigIcon, LoaderCircleIcon } from '@lucide/vue'
 import { TreeItem, TreeRoot } from 'reka-ui'

@@ -2,13 +2,13 @@
 // 长度按 Unicode 字符（码点）计数，和后端的 `chars().count()` 一致；不能用 `.length`（UTF-16 单元，
 // 一个生僻字或表情符号算 2 个）。只做体验上的预检，后端仍会校验。
 
-export const MAX_USERNAME_CHARS = 64
-export const MAX_DISPLAY_NAME_CHARS = 64
-export const MIN_PASSWORD_CHARS = 6
-export const MAX_PASSWORD_CHARS = 128
+const MAX_USERNAME_CHARS = 64
+const MAX_DISPLAY_NAME_CHARS = 64
+const MIN_PASSWORD_CHARS = 6
+const MAX_PASSWORD_CHARS = 128
 export const MAX_KEYWORD_CHARS = 64
-export const MAX_ROLE_NAME_CHARS = 64
-export const MAX_DESCRIPTION_CHARS = 500
+const MAX_ROLE_NAME_CHARS = 64
+const MAX_DESCRIPTION_CHARS = 500
 
 /** 字符数（按码点）。 */
 export function charCount(s: string): number {
@@ -77,7 +77,7 @@ export function checkKeyword(value: string): string {
 // ---------- 文件名和文件夹名（design §1.7，和 server 的 doclite_domain::tree::validate_name 一致） ----------
 
 export const MAX_ENTRY_NAME_CHARS = 255
-export const MAX_REMARK_CHARS = 500
+const MAX_REMARK_CHARS = 500
 
 const FORBIDDEN_NAME_CHARS = /[\\/:*?"<>|]/u
 

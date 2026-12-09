@@ -2,7 +2,7 @@
 // 去黑边找得到纸边）。scan-pages.mjs 的页是端正、没有黑边的，自动的按钮在它们上面都是"没有可做的"。
 //
 // 黑色的底上一张发黄的纸（四周留黑边），整张纸连同上面的字行转 angle 度（正数顺时针）；字行是一段段深色的短横条。seal 时
-// 右下角另盖一个红色的圆章（同 scan-pages.mjs 的章，跟着纸转；M19-6：服务端的版面模型认得出）。
+// 右下角另盖一个红色的圆章（同 scan-pages.mjs 的章，跟着纸转；服务端的版面模型认得出）。
 // 同一个种子总是生成同样的字节；种子不同内容（sha）不同。封面按上传的规则（长边 400）用同一张图缩小。
 //
 //   import { makeSkewedPage } from './lib/skewed-page.mjs'
@@ -11,27 +11,11 @@
 
 import jpeg from 'jpeg-js'
 
-import { coverSize, sealMask } from './scan-pages.mjs'
-
-function rng(seed) {
-  let h = 0x811c9dc5
-  for (const ch of Buffer.from(String(seed), 'utf8')) {
-    h ^= ch
-    h = Math.imul(h, 0x01000193)
-  }
-  let a = h >>> 0
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0
-    let t = a
-    t = Math.imul(t ^ (t >>> 15), t | 1)
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
-  }
-}
+import { coverSize, sealMask, seededRandom } from './scan-pages.mjs'
 
 /** width × height 的 RGBA；border 是四周黑边占短边的比例。 */
 export function makeSkewedPage({ seed, angle = -3, width = 1240, height = 1754, border = 0.07, seal = false }) {
-  const rand = rng(seed)
+  const rand = seededRandom(seed)
   const data = Buffer.alloc(width * height * 4)
   const cx = width / 2
   const cy = height / 2

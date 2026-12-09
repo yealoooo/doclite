@@ -1,6 +1,6 @@
 // 图片地址（design §4.4、§4.5）：页面里所有 <img> 的 src 都用 `imageSrc()` 生成。
 // - 浏览器里：直接用 batch / snapshots 接口返回的预签名 URL（直连 S3）；
-// - 壳里：用壳的取图地址（先查本机缓存，没有再用预签名 URL 下载）。取图挂在壳的资产服务器上（M6-3，
+// - 壳里：用壳的取图地址（先查本机缓存，没有再用预签名 URL 下载）。取图挂在壳的资产服务器上（
 //   client/internal/imagecache），和页面同源：页面不直连存储（局域网 http 的存储不会被当作混合内容拦下），
 //   CSP 只放行 'self'。
 //
@@ -51,7 +51,7 @@ export function imageSrc(info: ImageInfo, kind: ImageKind): string | null {
 }
 
 /** 壳里打包的测试图（验证取图地址在 CSP 下能显示）。 */
-export const SHELL_TEST_IMAGE_PATH = 'test/probe.png'
+const SHELL_TEST_IMAGE_PATH = 'test/probe.png'
 
 export function shellTestImageSrc(): string {
   return shellImageUrl(SHELL_TEST_IMAGE_PATH)

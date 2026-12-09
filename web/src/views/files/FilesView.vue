@@ -982,7 +982,6 @@ function onPositionConflict(message: string) {
             <Button v-if="actions.kind.value === 'file' || canBatch" variant="outline" class="rounded-full" data-testid="bar-edit-image" @click="editSelected()">
               修图
             </Button>
-            <!-- M2-7 -->
             <Button v-if="rescanFile" variant="outline" class="rounded-full" data-testid="bar-rescan" @click="openRescan(rescanFile)">
               上传重扫件
             </Button>

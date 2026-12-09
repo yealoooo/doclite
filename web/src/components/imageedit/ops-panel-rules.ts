@@ -138,7 +138,7 @@ export function colorNote(bw: boolean, nonColor: boolean): string {
 // ---------- 处理流程 ----------
 
 /** 流程的一步为什么做不了（null：能做）：同那个按钮的；客户端没有那个按钮的做不了。亮度对比度是滑杆，总能做。 */
-export function stepOffReason(op: Op, offReason: (a: Action) => string | null): string | null {
+function stepOffReason(op: Op, offReason: (a: Action) => string | null): string | null {
   if (op.type === 'adjust') return null
   const a = ALL_ACTIONS.find((x) => x.op?.type === op.type)
   if (!a) return CLIENT_OLD_REASON

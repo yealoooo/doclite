@@ -5,39 +5,16 @@
 //   onBeforeRouteLeave(() => discard.confirm())
 //   <ConfirmDialog v-model:open="discard.ask.open" @confirm="discard.resolve(true)" />
 
-import { reactive, watch } from 'vue'
+import { useConfirmDialog } from '@/composables/useConfirmDialog'
 
 export function useDiscardConfirm(isDirty: () => boolean) {
-  const ask = reactive({ open: false, resolve: null as ((ok: boolean) => void) | null })
-
-  /** 没有未保存的修改时直接放行；有时打开确认框，等用户选。 */
-  function confirm(): Promise<boolean> {
-    if (!isDirty()) return Promise.resolve(true)
-    return new Promise((resolve) => {
-      ask.resolve?.(false)
-      ask.resolve = resolve
-      ask.open = true
-    })
+  const { ask, confirm, answer, dispose } = useConfirmDialog({})
+  return {
+    ask,
+    /** 没有未保存的修改时直接放行；有时打开确认框，等用户选。 */
+    confirm: (): Promise<boolean> => (isDirty() ? confirm() : Promise.resolve(true)),
+    resolve: answer,
+    /** 卸载：在等的算不放弃。 */
+    dispose,
   }
-
-  function resolve(ok: boolean) {
-    const r = ask.resolve
-    ask.resolve = null
-    ask.open = false
-    r?.(ok)
-  }
-
-  watch(
-    () => ask.open,
-    (v) => {
-      if (!v) resolve(false)
-    },
-  )
-
-  /** 卸载：在等的算不放弃。 */
-  function dispose() {
-    ask.resolve?.(false)
-  }
-
-  return { ask, confirm, resolve, dispose }
 }

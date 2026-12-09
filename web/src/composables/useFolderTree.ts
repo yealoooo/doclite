@@ -1,5 +1,5 @@
 // 文件夹树的状态：按需加载子文件夹，给 `FolderTree` 组件用。文件目录页的左侧树和 `FolderPicker`
-// 各建一个实例（展开状态互不影响）。加载、去重、竞态处理在 `useLazyTree`（M3-5 抽出来和归类树共用），
+// 各建一个实例（展开状态互不影响）。加载、去重、竞态处理在 `useLazyTree`（和归类树共用），
 // 这里只注入文件夹的数据源。
 //
 // - 只在展开时加载这个文件夹的子项（`GET /api/folders/{id}/children`，只取其中的子文件夹）；
@@ -19,7 +19,7 @@ import type { FolderArchive, FolderChildren, FolderItem, SubfolderEntry } from '
 import { useLazyTree } from './useLazyTree'
 
 /** 根文件夹的路径编码（建项目时固定为 `00001.`）。 */
-export const ROOT_PATH_CODE = '00001.'
+const ROOT_PATH_CODE = '00001.'
 
 /** 树上的一个文件夹。 */
 export interface TreeFolder {

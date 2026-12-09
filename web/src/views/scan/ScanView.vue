@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 扫描上传页 /scan（布局 M17-5b，requirements 5.13）。工具栏中间"上传 / 待重扫 n"切换（地址栏 `?tab=rescan`）。
+// 扫描上传页 /scan（布局见 requirements 5.13）。工具栏中间"上传 / 待重扫 n"切换（地址栏 `?tab=rescan`）。
 //
 // 上传（在壳里）：
 // - 队列因 401 暂停：提示重新登录（登录成功后壳自动继续）；因 426 暂停：显示升级提示。工具栏下的一条。
@@ -21,7 +21,6 @@ import PageHeader from '@/components/app/PageHeader.vue'
 import { Button } from '@/components/ui/button'
 import { Segmented } from '@/components/ui/segmented'
 import type { SegmentedOption } from '@/components/ui/segmented/Segmented.vue'
-import { useUploadQueue } from '@/composables/useUploadQueue'
 import { SHELL_ONLY } from '@/lib/client'
 import { type HotFolderStatus, type ItemStatus, type QueueItem, uploadResume, uploadRetryFailed } from '@/lib/scan-queue'
 import { openExternal, shellErrorMessage } from '@/lib/shell'
@@ -32,7 +31,8 @@ import { useShellStore } from '@/stores/shell'
 import HotFolderCard from './HotFolderCard.vue'
 import QueueList from './QueueList.vue'
 import RescanList from './RescanList.vue'
-import { STATUS_TILES } from '@/views/scan/queue-text'
+import { STATUS_TILES } from './queue-text'
+import { useUploadQueue } from './useUploadQueue'
 
 const shell = useShellStore()
 const session = useSessionStore()

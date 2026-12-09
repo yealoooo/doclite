@@ -54,7 +54,7 @@ import { latestOnly } from '@/lib/latest-only'
 import type { Entry } from '@/components/files/entries'
 import FileGrid from '@/components/files/FileGrid.vue'
 
-import { itemOpErrorText } from '@/views/catalog/catalog-op-errors'
+import { itemOpErrorText } from './catalog-op-errors'
 import {
   freshAction,
   itemShortName,
@@ -609,7 +609,7 @@ defineExpose({
     </div>
 
     <template v-else-if="item">
-      <!-- 封存、修改中：一条细横条（M17-5 改细；外框和 SealBanner 共用 StateBanner） -->
+      <!-- 封存、修改中：一条细横条（外框和 SealBanner 共用 StateBanner） -->
       <StateBanner v-if="modifying" thin tone="modifying" data-testid="item-banner" data-state="modifying">
         <span class="shrink-0 font-medium text-warn">修改中</span>
         <span

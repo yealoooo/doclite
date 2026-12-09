@@ -1,4 +1,4 @@
-// 按文件夹的子树计数（M2-5 的 useReviewCounts 抽出来的通用部分；M3-7 的看板也用）：review-summary、
+// 按文件夹的子树计数（审核分配、看板共用）：review-summary、
 // catalog-summary 这类接口——传一个文件夹（不传是根文件夹）返回它自己的子树计数（`counts`）、直接放在里面的
 // （`direct_counts`），以及每个子文件夹的子树计数（`children[].counts`），外加 `parent_id`。
 //

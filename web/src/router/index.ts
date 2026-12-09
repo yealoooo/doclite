@@ -4,7 +4,7 @@
 // - 导航完全由 `/api/me/menus` 生成；这里只登记页面组件。需要菜单权限的路由写 `meta.requiresMenu`，
 //   守卫按路径匹配菜单的 `route_path`（相等或是它的子路径），不在当前用户菜单里就不能进入。
 // - 业务路由是 design §7 的 `/dashboard`、`/files`、`/scan`、`/review`、`/review-assign`、`/catalog`、
-//   `/export`，M12 加了 `/image`；系统管理在 `/system/*` 下，和 `system.*` 菜单的 `route_path` 一一对应。
+//   `/export`、`/image`；系统管理在 `/system/*` 下，和 `system.*` 菜单的 `route_path` 一一对应。
 //   还没实现的页面先用占位页，实现时把 component 换掉即可。
 // - 没登录跳 `/login?redirect=原路径`，登录后回到原路径；已登录访问 `/login` 跳走。
 // - 没有权限显示 `/forbidden`（带 `from`），那里提供"前往第一个有权限的页面"。

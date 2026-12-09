@@ -30,7 +30,7 @@ import { useFolderBrowser } from '@/composables/useFolderBrowser'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useSelection } from '@/composables/useSelection'
 import { Button } from '@/components/ui/button'
-import { itemShortLabel, treeFolderModifying } from '@/lib/catalog'
+import { folderArchiveTitle, itemShortLabel, treeFolderModifying } from '@/lib/catalog'
 import { useImageInfoStore } from '@/stores/image-info'
 import { type Entry, fileKey, folderKey } from '@/components/files/entries'
 import FileGrid from '@/components/files/FileGrid.vue'
@@ -120,12 +120,6 @@ watch(currentId, (id) => void browser.open(id), { immediate: true })
 
 function go(id: string | null) {
   emit('update:folderId', id && id !== props.rootFolderId ? id : null)
-}
-
-function archiveTitle(a: FolderArchive): string {
-  const where = [...a.category_names, a.archive_no ?? `第 ${a.item_no} 件`].join(' / ')
-  if (a.source_status === 'modifying') return `修改中：将重新归档到 ${where}${a.title ? `「${a.title}」` : ''}`
-  return `已归档为 ${where}${a.title ? `「${a.title}」` : ''}（${a.locked ? '已锁定' : '未锁定'}），已封存`
 }
 
 // ---------- 归档状态 ----------
@@ -318,9 +312,9 @@ const pathItems = computed(() =>
           <span class="min-w-0 flex-1 truncate font-medium text-foreground" :title="f.remark ? `${f.folder_name}（${f.remark}）` : f.folder_name">{{ f.folder_name }}</span>
           <span class="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
             <template v-if="f.archive">
-              <span v-if="f.archive.source_status === 'modifying'" class="text-warn" :title="archiveTitle(f.archive)">修改中 · {{ itemShortLabel(f.archive, props.itemNoWidth) }}</span>
+              <span v-if="f.archive.source_status === 'modifying'" class="text-warn" :title="folderArchiveTitle(f.archive)">修改中 · {{ itemShortLabel(f.archive, props.itemNoWidth) }}</span>
               <template v-else>
-                <span :title="archiveTitle(f.archive)">{{ itemShortLabel(f.archive, props.itemNoWidth) }}</span>
+                <span :title="folderArchiveTitle(f.archive)">{{ itemShortLabel(f.archive, props.itemNoWidth) }}</span>
                 <LockIcon v-if="f.archive.locked" class="size-3.5" aria-label="已锁定" />
               </template>
             </template>

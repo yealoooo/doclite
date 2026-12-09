@@ -11,7 +11,7 @@
 // - `files.changed` 事件里的 file_id 用 `invalidate()` 标成过期（版本可能变了），旧图先留着，取到新的再换。
 //   请求还在路上的 id 被标过期时记下来，结果写进缓存后马上再标过期、再取一次（路上那份可能是旧版本）。
 // - 缓存最多 5000 项，超出时按最近使用淘汰（可见的、正在取的不淘汰）；`missing` 最多 5000 个，先进先出。
-// 图片地址一律通过 `imageSrc()`（lib/image-url.ts）使用：浏览器里是预签名 URL，壳里走 img 协议（M1-11 缓存）。
+// 图片地址一律通过 `imageSrc()`（lib/image-url.ts）使用：浏览器里是预签名 URL，壳里走 img 协议（本机缓存）。
 //
 // 用法：
 //   const images = useImageInfoStore()

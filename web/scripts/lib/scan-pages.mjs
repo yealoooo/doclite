@@ -21,10 +21,10 @@ import jpeg from 'jpeg-js'
 /** A4 的宽高（毫米）。 */
 const A4 = { w: 210, h: 297 }
 /** 封面的长边（design §4.3）。 */
-export const COVER_LONG_EDGE = 400
+const COVER_LONG_EDGE = 400
 
 /** 按 DPI 算 A4 的像素尺寸。 */
-export function a4Pixels(dpi) {
+function a4Pixels(dpi) {
   return { width: Math.round((A4.w / 25.4) * dpi), height: Math.round((A4.h / 25.4) * dpi) }
 }
 
@@ -47,6 +47,11 @@ function hashString(s) {
     h = Math.imul(h, 0x01000193)
   }
   return h >>> 0
+}
+
+/** 按种子（字符串）生成 [0, 1) 的伪随机数序列：同一个种子总是同一串。 */
+export function seededRandom(seed) {
+  return mulberry32(hashString(String(seed)))
 }
 
 function mulberry32(seed) {
@@ -209,7 +214,7 @@ const SEAL = [200, 40, 40]
  * kind：text 正文；form 表格；blank 近乎空白的页（只有页码）。
  */
 function layoutFor(seed, pageNo) {
-  const rnd = mulberry32(hashString(seed))
+  const rnd = seededRandom(seed)
   const kind = pageNo % 25 === 0 ? 'blank' : pageNo % 6 === 0 ? 'form' : 'text'
   const lines = []
   if (kind === 'text') {
@@ -242,7 +247,7 @@ function drawPage(canvas, layout, pageNo, color) {
 
   if (layout.kind === 'blank') return
 
-  // 标题和副标题。彩色页是红头（红色的标题，下面一道红线；M19-6：印章增强只加深章，红头不加深）。
+  // 标题和副标题。彩色页是红头（红色的标题，下面一道红线；印章增强只加深章，红头不加深）。
   const tw = layout.title
   canvas.rect(sx(0.5 - tw / 2), sy(0.1), sx(0.5 + tw / 2), sy(0.118), color ? SEAL : INK)
   canvas.rect(sx(0.38), sy(0.135), sx(0.62), sy(0.142), INK_LIGHT)

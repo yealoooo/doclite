@@ -42,7 +42,7 @@ const MAX_DELAY_MS = 30_000
 /** 连接保持这么久以上，断开后从最短的退避重新开始。 */
 const STABLE_MS = 10_000
 /** 这么久没有收到任何数据（含保活注释）就断开重连。 */
-export const STREAM_IDLE_TIMEOUT_MS = 45_000
+const STREAM_IDLE_TIMEOUT_MS = 45_000
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -63,7 +63,7 @@ function isFatal(e: unknown): e is ApiError {
 }
 
 /**
- * 旁听（M17 侧栏的计数用）：当前页面的实时连接收到的每条事件，也发给这里登记的函数；断线后重新连上时发一条
+ * 旁听（侧栏的计数用）：当前页面的实时连接收到的每条事件，也发给这里登记的函数；断线后重新连上时发一条
  * `resync`（断开期间的事件不补发）。外框自己不另开一条连接——页面没开实时连接时旁听的人什么也收不到，要自己
  * 在别的时机刷新（例如换页时）。返回取消登记的函数。
  */

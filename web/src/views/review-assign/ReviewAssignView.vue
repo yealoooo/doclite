@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 审核分配页 /review-assign（参考 plan.html 的 p-assign Mockup；菜单码 review_assign）。
 //
-// - M17-5 改版（requirements 5.13）：和文件目录同一个布局——左边目录树（FolderTree，按需加载）带每个文件夹整棵子树的
+// - 布局（requirements 5.13）：和文件目录同一个布局——左边目录树（FolderTree，按需加载）带每个文件夹整棵子树的
 //   待分配数（review-summary：每加载一层树调一次），右边当前文件夹里直接放的文件（FileGrid，图标和列表两种视图）。
 //   工具栏：当前文件夹和它的待分配数、整个项目的四个计数（一行灰字）、视图切换、ⓘ 详情栏（默认收起：选中文件的
 //   分配记录和操作日志，AssignPanel）、"…"菜单（改派…、按状态筛选）、蓝色的"分配给…"（点开是可分配的人和各自
@@ -186,7 +186,7 @@ const selectedFiles = computed(() =>
 )
 /**
  * 当前文件夹里直接放的文件各自的 open 分配（file_id → 审核人和分配行，loadOpenReviewers）；null：还没取到或取失败。
- * 给"改派给 X"去掉已经是 X 在审的（M2-8 验收：原来这些也算进个数，点了 server 只是跳过），单个改派用分配行的 id。
+ * 给"改派给 X"去掉已经是 X 在审的（不然这些也算进个数，点了 server 只是跳过），单个改派用分配行的 id。
  */
 const openReviewers = ref<Map<string, OpenReviewer> | null>(null)
 const openReviewersReq = latestOnly()

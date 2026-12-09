@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 文件目录的 ⓘ 详情栏（默认收起，点工具栏的 ⓘ 才出现，收起时不挂载、不取快照和日志）：
-// - 选中一个文件（M22-6 改版，设计稿 doclite-compare-sidebar.html）：左边小封面，右边文件名、"文件夹 · 第 n 页"（悬停看完整位置）、
+// - 选中一个文件（设计稿 doclite-compare-sidebar.html）：左边小封面，右边文件名、"文件夹 · 第 n 页"（悬停看完整位置）、
 //   审核状态小标签（待审橙、通过绿、驳回红，"· 第 n 轮"）和"已修图"；规格的一排小标签（SpecChips，DPI 低于 200 标橙色）；
 //   "版本和审核"时间线（VersionTimeline，按 snapshots 每一版的 review，当前版本的状态按文件的 review_status；标题旁"版本历史 ›"、
 //   旧版本"和当前对比"发 compare，页面在看原图里打开版本对比）；归类信息；文件日志（今年的时间不写年份）；最下面"技术信息 ▸"
@@ -18,17 +18,18 @@
 // - 单个文件的归类信息（只读，用户决定 Q10）：CatalogPlacementInfo 自己取 files/{fid}/catalog，只给档号
 //   （为空时"第 n 件"）、题名、第几页，没挂接时"未归类"；`refreshToken`、`catalogRefreshToken` 变了重新取。
 import { LoaderCircleIcon, PencilIcon } from '@lucide/vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import { getFileLogs, getFileSnapshots } from '@/api/files'
-import { errorMessage, HANDLE_ALL } from '@/api/http'
-import type { FileEntry, FileLog, FolderItem, SnapshotItem } from '@/api/types'
+import { HANDLE_ALL } from '@/api/http'
+import type { FileEntry, FolderItem } from '@/api/types'
 import CatalogPlacementInfo from '@/components/files/CatalogPlacementInfo.vue'
 import FileCover from '@/components/files/FileCover.vue'
 import FolderGlyph from '@/components/files/FolderGlyph.vue'
 import SpecChips from '@/components/files/SpecChips.vue'
 import VersionTimeline from '@/components/files/VersionTimeline.vue'
 import { Button } from '@/components/ui/button'
+import { useFileLoad } from '@/composables/useFileLoad'
 import { formatDateTime, formatShortDateTime } from '@/lib/format'
 import {
   formatBytes,
@@ -39,7 +40,6 @@ import {
   reviewedVersionNote,
   reviewStatusOf,
 } from '@/lib/files'
-import { latestOnly } from '@/lib/latest-only'
 import { useImageInfoStore } from '@/stores/image-info'
 
 import type { Entry } from '@/components/files/entries'
@@ -82,14 +82,22 @@ const info = computed(() => (file.value ? images.get(file.value.file_id) : undef
 
 // ---------- 单个文件：快照和日志 ----------
 
-const snapshots = ref<SnapshotItem[] | null>(null)
-const logs = ref<FileLog[] | null>(null)
-const loading = ref(false)
-const loadError = ref<string | null>(null)
-let timer: ReturnType<typeof setTimeout> | null = null
-const loadReq = latestOnly()
-/** 快照和日志属于哪个文件（防止上一个文件的请求晚到、写进这个文件的面板）。 */
-const loadedFor = ref<string | null>(null)
+/** 快照和日志一起取（loadedFor：属于哪个文件，防止上一个文件的请求晚到、写进这个文件的面板）。 */
+const {
+  data: history,
+  loadedFor,
+  loading,
+  error: loadError,
+} = useFileLoad({
+  fileId: () => file.value?.file_id ?? null,
+  refresh: () => [file.value?.version_no, props.refreshToken],
+  fetch: async (fileId) => {
+    const [s, l] = await Promise.all([getFileSnapshots(fileId, HANDLE_ALL), getFileLogs(fileId, HANDLE_ALL)])
+    return { snapshots: s.snapshots, logs: l.logs }
+  },
+})
+const snapshots = computed(() => history.value?.snapshots ?? null)
+const logs = computed(() => history.value?.logs ?? null)
 
 const current = computed(() =>
   loadedFor.value !== null && loadedFor.value === file.value?.file_id
@@ -107,55 +115,6 @@ const techOpen = ref(false)
 
 /** 审核状态小标签的颜色。 */
 const STATUS_TONE: Record<string, string> = { pending: 'orange', approved: 'green', rejected: 'red' }
-
-/** 清空快照和日志，并让在途的请求作废。 */
-function reset() {
-  loadReq.cancel()
-  snapshots.value = null
-  logs.value = null
-  loadedFor.value = null
-  loading.value = false
-  loadError.value = null
-}
-
-async function load(fileId: string) {
-  const isLatest = loadReq.next()
-  loading.value = true
-  loadError.value = null
-  try {
-    const [s, l] = await Promise.all([getFileSnapshots(fileId, HANDLE_ALL), getFileLogs(fileId, HANDLE_ALL)])
-    if (!isLatest() || file.value?.file_id !== fileId) return
-    snapshots.value = s.snapshots
-    logs.value = l.logs
-    loadedFor.value = fileId
-  } catch (e) {
-    if (!isLatest() || file.value?.file_id !== fileId) return
-    // 失败时不留旧内容（哪怕是同一个文件刷新失败），只显示错误。
-    snapshots.value = null
-    logs.value = null
-    loadedFor.value = null
-    loadError.value = errorMessage(e)
-  } finally {
-    if (isLatest()) loading.value = false
-  }
-}
-
-watch(
-  () => [file.value?.file_id ?? null, file.value?.version_no, props.refreshToken] as const,
-  ([fileId], old) => {
-    if (timer) clearTimeout(timer)
-    // 换了文件（或不再是单个文件）：马上清空，在途的请求作废；同一个文件刷新时先保留旧的内容。
-    if (!fileId || old?.[0] !== fileId) reset()
-    if (!fileId) return
-    loading.value = true
-    timer = setTimeout(() => void load(fileId), 150)
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => {
-  if (timer) clearTimeout(timer)
-  loadReq.cancel()
-})
 
 // ---------- 多选汇总 ----------
 

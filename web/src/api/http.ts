@@ -127,7 +127,7 @@ export function setHttpHandlers(h: Handlers) {
 const LOGIN_PATH = '/api/auth/login'
 
 /** 许可证挡住非管理员时的错误码（403）。 */
-export const LICENSE_BLOCK_CODES: readonly string[] = ['license_expired', 'license_missing']
+const LICENSE_BLOCK_CODES: readonly string[] = ['license_expired', 'license_missing']
 
 /** 查询参数去掉空值后的键值对（顺序不变）。 */
 export function queryPairs(query?: Record<string, QueryValue>): [string, string][] {

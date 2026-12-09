@@ -18,6 +18,7 @@ import type {
   CatalogPlacement,
   CatalogSettings,
   FieldIssue,
+  FolderArchive,
   ItemFieldDef,
   ItemFieldType,
   ItemStatus,
@@ -52,10 +53,10 @@ export const ITEM_FIELD_TYPE_LABEL: Record<ItemFieldType, string> = {
 
 /** 默认模板（`doclite_domain::projects::default_settings`）。 */
 export const DEFAULT_ARCHIVE_NO_TEMPLATE = '{fonds}-{category}·{year}-{retention}-{org}-{item_no:04}'
-export const MAX_TEMPLATE_CHARS = 200
-export const MAX_ITEM_NO_WIDTH = 10
+const MAX_TEMPLATE_CHARS = 200
+const MAX_ITEM_NO_WIDTH = 10
 /** 文字部分、归类编码里一律不能有的字符（Windows 文件名不允许的）。 */
-export const FILE_NAME_FORBIDDEN_CHARS = ['\\', '/', ':', '*', '?', '"', '<', '>', '|']
+const FILE_NAME_FORBIDDEN_CHARS = ['\\', '/', ':', '*', '?', '"', '<', '>', '|']
 
 /** 预览用的示例编码（plan.html 的 Mockup：Z109-WS·2025-Y-BGS-0012）。 */
 export const SAMPLE_CODES: Record<CategoryType, string> = {
@@ -88,7 +89,7 @@ const ALNUM = /^[\p{Alphabetic}\p{N}]$/u
 const SPACE_OR_CONTROL = /^[\p{White_Space}\p{Cc}]$/u
 
 /** 不是字母、数字的字符（和 Rust 的 `!char::is_alphanumeric()` 一致）。 */
-export function isSeparatorChar(c: string): boolean {
+function isSeparatorChar(c: string): boolean {
   return !ALNUM.test(c)
 }
 
@@ -372,7 +373,7 @@ export function formatItemNo(itemNo: number, width: number): string {
 /** 件号的范围（server：1–999999999）。 */
 export const MAX_ITEM_NO = 999_999_999
 /** 题名最多多少个字符（server `MAX_TITLE_CHARS`）。 */
-export const MAX_TITLE_CHARS = 1000
+const MAX_TITLE_CHARS = 1000
 /** 题名的 key（著录校验错误里用它指题名；项目设置的著录项不能叫 title）。 */
 export const TITLE_KEY = 'title'
 
@@ -446,6 +447,14 @@ export function itemShortLabel(a: { category_names: string[]; item_no: number },
   const node = a.category_names[a.category_names.length - 1]
   const no = formatItemNo(a.item_no, width)
   return node ? `${node} ${no}` : `第 ${no} 件`
+}
+
+/** 文件夹归档状态的悬停说明："已归档为 办公室 / 2025-WS-0003「题名」（已锁定），已封存"，修改中时"将重新归档到…"。 */
+export function folderArchiveTitle(a: FolderArchive): string {
+  const where = [...a.category_names, a.archive_no ?? `第 ${a.item_no} 件`].join(' / ')
+  const title = a.title ? `「${a.title}」` : ''
+  if (a.source_status === 'modifying') return `修改中：将重新归档到 ${where}${title}`
+  return `已归档为 ${where}${title}（${a.locked ? '已锁定' : '未锁定'}），已封存`
 }
 
 /**

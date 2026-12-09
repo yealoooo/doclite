@@ -8,11 +8,12 @@
 // 截图脚本用的属性：data-testid=catalog-info（data-state：loading、ready、error；data-placed：true / false；
 // data-archive-no、data-page-no、data-item-id）。
 import { LoaderCircleIcon } from '@lucide/vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed } from 'vue'
 
 import { getFileCatalog } from '@/api/catalog'
 import { errorMessage, HANDLE_ALL, isApiError } from '@/api/http'
 import type { CatalogPlacement } from '@/api/types'
+import { useFileLoad } from '@/composables/useFileLoad'
 import { placementNo } from '@/lib/catalog'
 
 const props = withDefaults(
@@ -20,58 +21,21 @@ const props = withDefaults(
     fileId: string | null
     /** 变了就重新取。 */
     refreshToken?: number
-    /** 标题下面的一句说明（例如"不影响审核"）。 */
-    note?: string
   }>(),
-  { refreshToken: 0, note: '' },
+  { refreshToken: 0 },
 )
 
-const placement = ref<CatalogPlacement | null>(null)
-const loadedFor = ref<string | null>(null)
-const loading = ref(false)
-const loadError = ref<string | null>(null)
-let timer: ReturnType<typeof setTimeout> | null = null
-let seq = 0
-
-async function load(fileId: string) {
-  const my = ++seq
-  loading.value = true
-  try {
-    const res = await getFileCatalog(fileId, HANDLE_ALL)
-    if (my !== seq || props.fileId !== fileId) return
-    placement.value = res.placement
-    loadedFor.value = fileId
-    loadError.value = null
-  } catch (e) {
-    if (my !== seq || props.fileId !== fileId) return
-    placement.value = null
-    loadedFor.value = null
-    loadError.value = isApiError(e, 'not_found') ? '文件已不存在' : errorMessage(e)
-  } finally {
-    if (my === seq) loading.value = false
-  }
-}
-
-watch(
-  () => [props.fileId, props.refreshToken] as const,
-  ([fileId], old) => {
-    if (timer) clearTimeout(timer)
-    if (!fileId || old?.[0] !== fileId) {
-      seq++
-      placement.value = null
-      loadedFor.value = null
-      loadError.value = null
-      loading.value = false
-    }
-    if (!fileId) return
-    loading.value = true
-    timer = setTimeout(() => void load(fileId), 150)
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => {
-  if (timer) clearTimeout(timer)
-  seq++
+const {
+  data: placement,
+  loadedFor,
+  loading,
+  error: loadError,
+} = useFileLoad<CatalogPlacement | null>({
+  fileId: () => props.fileId,
+  refresh: () => props.refreshToken,
+  fetch: async (fileId) => (await getFileCatalog(fileId, HANDLE_ALL)).placement,
+  errorText: (e) => (isApiError(e, 'not_found') ? '文件已不存在' : errorMessage(e)),
+  clearErrorOnStart: false,
 })
 
 const ready = computed(() => loadedFor.value !== null && loadedFor.value === props.fileId)
@@ -90,7 +54,6 @@ const state = computed(() => (loadError.value ? 'error' : ready.value ? 'ready' 
   >
     <div class="flex items-center gap-1.5 text-2xs text-sealed">
       <span>归类信息（只读）</span>
-      <span v-if="props.note">· {{ props.note }}</span>
       <LoaderCircleIcon v-if="loading" class="ml-auto size-3 animate-spin" />
     </div>
     <p v-if="loadError" class="text-destructive">{{ loadError }}</p>

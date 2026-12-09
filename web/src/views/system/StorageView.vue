@@ -40,6 +40,7 @@ import GuardedButton from '@/components/app/GuardedButton.vue'
 import PageHeader from '@/components/app/PageHeader.vue'
 import { StatusBadge } from '@/components/ui/status-badge'
 import { Button } from '@/components/ui/button'
+import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { formatBytes } from '@/lib/files'
 import {
   conflictTitle,
@@ -138,30 +139,13 @@ function dropStaleCardTests() {
 
 // ---------- 切换编辑对象（有未保存的修改时先确认） ----------
 
-const discardOpen = ref(false)
-let pendingAction: (() => void) | null = null
+const { ask: discard, confirm: askDiscard, answer: answerDiscard } = useConfirmDialog({})
 
-/** 表单有未保存的修改时先确认放弃，确认后（或本来就没有修改时）执行 `action`。 */
-function guardDirty(action: () => void) {
-  if (!formRef.value?.isDirty()) {
-    action()
-    return
-  }
-  pendingAction = action
-  discardOpen.value = true
+/** 表单有未保存的修改时先确认放弃，确认后（或本来就没有修改时）执行 `action`；用取消关掉确认框是放弃这次切换。 */
+async function guardDirty(action: () => void) {
+  if (formRef.value?.isDirty() && !(await askDiscard())) return
+  action()
 }
-
-function confirmDiscard() {
-  discardOpen.value = false
-  const action = pendingAction
-  pendingAction = null
-  action?.()
-}
-
-// 用取消关掉确认框：放弃这次切换。
-watch(discardOpen, (open) => {
-  if (!open) pendingAction = null
-})
 
 function editProfile(p: StorageProfileItem) {
   if (p.id === editingId.value) return
@@ -523,12 +507,12 @@ onBeforeUnmount(() => {
   </div>
 
   <ConfirmDialog
-    v-model:open="discardOpen"
+    v-model:open="discard.open"
     title="放弃未保存的修改？"
     :description="`右侧表单${editing ? `（${editing.profile_name}）` : '（新增存储）'}里的修改还没有保存，继续会丢失这些修改。`"
     confirm-text="放弃修改"
     destructive
-    @confirm="confirmDiscard"
+    @confirm="answerDiscard(true)"
   />
   <ConfirmDialog
     v-model:open="disableOpen"

@@ -3,7 +3,7 @@
 // 审的必须是看到的那一版（验收第 1 轮，用户决定；design §4.4"审核台"）：
 // - 原图和封面都没显示出来时不能审；原图加载失败、只显示了封面时先确认再审；原图太大或看不了、只显示了封面时可以审
 //   （画面上醒目标出"只看了封面"）；
-// - 对比时当前版没在看的不能审：老样子的对比右边不是当前版本、同位切换正在看左边（上一轮）；M22-2 的版本对比（rich）
+// - 对比时当前版没在看的不能审：老样子的对比右边不是当前版本、同位切换正在看左边（上一轮）；版本对比（rich）
 //   当前版不在两边之一；
 // - 这个文件的审核请求在途时不接受新的操作。
 
@@ -42,7 +42,7 @@ export function seenOf(status: Pick<ViewerStatus, 'phase' | 'cover'> | null): Se
 export interface CompareState {
   /** 左、右两边的版本（snapshot_id）。 */
   sides: readonly [string, string] | null
-  /** M22-2 的版本对比（客户端里）：四种看法，当前版在哪一边都行。 */
+  /** 版本对比（客户端里）：四种看法，当前版在哪一边都行。 */
   rich: boolean
   mode: CompareMode
   /** 同位切换正在显示的那一边。 */
@@ -50,13 +50,13 @@ export interface CompareState {
 }
 
 /** 对比里没有当前版本（在快照时间线上挑了两个旧版本，或对比期间重扫出了新版本）。 */
-export function compareHidesCurrent(c: CompareState, current: string | null | undefined): boolean {
+function compareHidesCurrent(c: CompareState, current: string | null | undefined): boolean {
   if (!c.sides) return false
   return c.rich ? c.sides[0] !== current && c.sides[1] !== current : c.sides[1] !== current
 }
 
 /** 同位切换正在显示左边（旧版本）：当前版本没在看。 */
-export function compareShowsOld(c: CompareState): boolean {
+function compareShowsOld(c: CompareState): boolean {
   return !!c.sides && c.mode === 'toggle' && c.showing === 'left'
 }
 
@@ -100,7 +100,7 @@ export function actionHint(g: GateInput): { text: string; warn?: boolean } | nul
 type Row = Pick<MyReviewItem, 'file_id' | 'status'>
 
 /** [from, to) 里第一张待审（请求在途的不算）。 */
-export function pendingIn(items: readonly Row[], from: number, to: number, busy: ReadonlySet<string>): string | null {
+function pendingIn(items: readonly Row[], from: number, to: number, busy: ReadonlySet<string>): string | null {
   for (let k = from; k < to; k++) {
     const it = items[k]!
     if (it.status === 'open' && !busy.has(it.file_id)) return it.file_id

@@ -1,4 +1,4 @@
-// 审核分配（M2-1 的写接口、M2-2 的读接口，design §2.2、§7）：分配、改派、撤回通过；可以分给的人、按文件夹的
+// 审核分配（design §2.2、§7）：分配、改派、撤回通过；可以分给的人、按文件夹的
 // 状态计数、open 分配、一个文件的全部分配。除撤回通过（review 或 review_assign）、一个文件的分配（review 或
 // review_assign）外，菜单码都是 review_assign。都不返回图片地址，图片一律经 batch（image-info store）取。
 // 每个函数的最后一个参数可以传 `handle`（见 http.ts）。

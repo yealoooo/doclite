@@ -64,6 +64,7 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useFolderTree } from '@/composables/useFolderTree'
 import { useEventBatch, useProjectStream } from '@/composables/useProjectStream'
 import { useSelection } from '@/composables/useSelection'
@@ -128,34 +129,15 @@ const ed = useOpsEditor({ keepNothing: true })
 
 // ---------- 确认框（放弃操作、撤销批量） ----------
 
-const ask = reactive({ open: false, title: '', description: '', confirmText: '确定', destructive: false, resolve: null as null | ((ok: boolean) => void) })
-
-function confirm(title: string, opts: { description?: string; confirmText?: string; destructive?: boolean } = {}): Promise<boolean> {
-  ask.resolve?.(false)
-  return new Promise((resolve) =>
-    Object.assign(ask, { open: true, title, description: opts.description ?? '', confirmText: opts.confirmText ?? '确定', destructive: !!opts.destructive, resolve }),
-  )
-}
-function answer(ok: boolean) {
-  const r = ask.resolve
-  ask.resolve = null
-  ask.open = false
-  r?.(ok)
-}
-watch(
-  () => ask.open,
-  (o) => {
-    if (!o) answer(false)
-  },
-)
+const { ask, confirm, answer } = useConfirmDialog({ title: '', description: '', confirmText: '确定', destructive: false })
 
 /** 要丢掉这一串操作之前：有操作先确认。 */
 function confirmDiscard(): Promise<boolean> {
   if (!ed.dirty.value || opsUsed.value) return Promise.resolve(true)
   if (ed.flowEdit.value) {
-    return confirm('放弃正在改的流程？', { description: `"${ed.flowEdit.value.flow_name}"没保存的修改会丢掉，这一页原来的操作也不留。`, confirmText: '放弃', destructive: true })
+    return confirm({ title: '放弃正在改的流程？', description: `"${ed.flowEdit.value.flow_name}"没保存的修改会丢掉，这一页原来的操作也不留。`, confirmText: '放弃', destructive: true })
   }
-  return confirm('放弃这次的操作？', { confirmText: '放弃', destructive: true })
+  return confirm({ title: '放弃这次的操作？', confirmText: '放弃', destructive: true })
 }
 
 // ---------- 来源 ----------
@@ -370,7 +352,7 @@ async function pick(key: string, mods: { toggle: boolean; range: boolean }) {
   }
   if (key !== currentKey.value) {
     if (!opsUsed.value && ed.hasManual()) {
-      const ok = await confirm('换一页会去掉手画的框和手拖的角度', { description: '它们只用于画它的那一页；其余的操作留着。', confirmText: '换页' })
+      const ok = await confirm({ title: '换一页会去掉手画的框和手拖的角度', description: '它们只用于画它的那一页；其余的操作留着。', confirmText: '换页' })
       if (!ok) return
       ed.dropManual()
     }
@@ -487,7 +469,7 @@ const recentCanUndo = computed(() => canUndoBatch(recent.value))
 async function undoRecent() {
   const r = recent.value
   if (!r) return
-  const ok = await confirm('撤销最近一次批量？', { description: `${r.counts.done} 页恢复到处理之前的那一版；之后又改过的页不动。`, confirmText: '撤销' })
+  const ok = await confirm({ title: '撤销最近一次批量？', description: `${r.counts.done} 页恢复到处理之前的那一版；之后又改过的页不动。`, confirmText: '撤销' })
   if (ok) await batchAct(batch.undo)
 }
 

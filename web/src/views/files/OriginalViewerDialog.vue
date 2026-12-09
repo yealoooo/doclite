@@ -7,7 +7,7 @@
 //   驳回原因也取自文件日志。角标是"v<n> · 类型"，当前版本加"· 当前"。
 // - comparePair：打开时直接进对比（文件目录详情栏的"版本历史 ›"传 'default'，"和当前对比"传那两版）。
 // - 工具栏：适合窗口、100%、缩放、旋转查看（不保存）、版本历史、修图（editable 时，发 edit，调用方进编辑器）、
-//   下载原图。键盘只有 Esc 关闭（审核台的键位在 M2-6）。
+//   下载原图。键盘只有 Esc 关闭。
 // - 版本对比（在客户端里时）：对比换成 VersionCompare（并排、滑动、洋葱皮、差异，几步和位置，在它上面一行选两版；
 //   V 在洋葱皮里切换），工具栏只留"退出对比"。
 import {
@@ -39,7 +39,7 @@ import { HANDLE_ALL } from '@/api/http'
 
 import { neighbourIds, versionPair } from './version-pair'
 
-// 布尔型的 prop 不传时 Vue 按 false 处理，canReadLogs 的默认值要显式写成 true（M5-3：原来 /files 的对比一直不取日志，
+// 布尔型的 prop 不传时 Vue 按 false 处理，canReadLogs 的默认值要显式写成 true（不取日志时
 // 左侧只显示"上一版"、没有驳回原因）。
 const props = withDefaults(defineProps<{
   /** 当前文件夹里的文件（按列表的顺序），左右切换在它们之间。 */
@@ -110,7 +110,7 @@ function go(delta: number) {
 
 const viewerRef = ref<InstanceType<typeof ImageViewer> | null>(null)
 const compareRef = ref<InstanceType<typeof CompareViewer> | null>(null)
-/** M22-2 的版本对比（在客户端里时代替 compareRef）。 */
+/** 版本对比（在客户端里时代替 compareRef）。 */
 const richRef = ref<InstanceType<typeof VersionCompare> | null>(null)
 const status = ref<ViewerStatus | null>(null)
 const view = ref<ViewerView | null>(null)

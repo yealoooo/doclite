@@ -1,11 +1,10 @@
 // 项目编辑对话框里"著录项和档号"的草稿：从项目详情的 settings 读出来，编辑，写回 settings。
 // - 读：`GET /api/system/projects/{id}` 的 settings（补上了默认值）。不用 catalog-settings：那个接口要求能进项目，
 //   持 system.projects 的人不一定能进（403 会走全局的无权处理）。item_fields 按 catalog-settings 的格式补齐
-//   （`normalizeItemFields`），所以写回去的格式和 catalog-settings 读出来的一样（M3-1 验收过能原样写回）。
+//   （`normalizeItemFields`），所以写回去的格式和 catalog-settings 读出来的一样（能原样写回）。
 // - 写：`PATCH /api/system/projects/{id}` 的 settings 是整体替换——在详情的 settings 上只换 `archive_no.template`、
 //   `item_fields`、`catalog.lock_requires_approved` 三处，其余键原样带回（含不认识的键）。整体替换不会盖掉别人在这期间
-//   的修改，靠的是 PATCH 的版本检查 `expected_updated_at`（M4-4，见 ProjectFormDialog.vue；替换了 M3-7 的
-//   "保存前重读、深比较 settings"）。
+//   的修改，靠的是 PATCH 的版本检查 `expected_updated_at`（见 ProjectFormDialog.vue）。
 // - 本地检查（`fieldProblems`、模板预览）只是提示，不挡保存：以 server 的校验为准，它返回的 400（message 以
 //   "settings 不对："开头）显示在对话框里，`item_fields[i]` 对应第 i+1 行。
 
@@ -39,12 +38,12 @@ export interface CatalogDraft {
   template: string
   lockRequiresApproved: boolean
   fields: DraftField[]
-  /** settings 里格式不对、读不出来的著录项个数（M3-1 之前写入的；保存时会去掉，界面上提示）。 */
+  /** settings 里格式不对、读不出来的著录项个数（旧版本写入的；保存时会去掉，界面上提示）。 */
   skippedFields: number
 }
 
 let uidSeq = 0
-export function nextUid(): number {
+function nextUid(): number {
   return ++uidSeq
 }
 
@@ -137,7 +136,7 @@ export function fieldProblems(f: DraftField, all: DraftField[]): string[] {
   const out: string[] = []
   const key = f.key.trim()
   if (!key) out.push('key 不能为空')
-  // server 拒绝 key 为 title（题名是条目的固定列）；M3-2 合入前前端先提示。
+  // server 拒绝 key 为 title（题名是条目的固定列），前端先提示。
   else if (key === 'title') out.push('title 是题名的固定 key，不能用作著录项')
   else if (all.some((o) => o !== f && o.key.trim() === key)) out.push(`key「${key}」重复`)
   if (!f.label.trim()) out.push('名称不能为空')

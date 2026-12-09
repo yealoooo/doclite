@@ -5,7 +5,7 @@
 import type { RoleItem } from '@/api/types'
 
 export const ADMIN_ROLE_CODE = 'admin'
-export const SYSTEM_MENU_PREFIX = 'system.'
+const SYSTEM_MENU_PREFIX = 'system.'
 
 /** 是否是系统管理菜单（`system.` 开头）。 */
 export function isSystemMenu(menuCode: string): boolean {

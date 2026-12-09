@@ -1,4 +1,4 @@
-// 归类（M3-1 的归类树和设置、M3-4 的读接口，design §2.2"接口细化"、§2.5、§7）：
+// 归类（归类树和设置、读接口，design §2.2"接口细化"、§2.5、§7）：
 // - 归类设置 `GET /api/projects/{pid}/catalog-settings`（能进项目即可）；
 // - 归类树 `GET /api/projects/{pid}/archive-categories?parent_id=`（catalog 菜单，按需加载一层）；
 // - 看板矩阵 `GET /api/projects/{pid}/catalog-summary?folder_id=`（dashboard 菜单）；
@@ -67,7 +67,7 @@ export function getCatalogPlacements(projectId: string, fileIds: string[], handl
   })
 }
 
-// ---------- 归类节点的写接口（catalog 菜单；M3-5 用） ----------
+// ---------- 归类节点的写接口（catalog 菜单） ----------
 // 错误：400 `invalid_input`（类型、编码、名称）；404（节点、父节点）；409 `conflict`（同一层编码重复）、`tree_full`、
 // `tree_cycle`（移进自己的子树）、`item_locked`（子树里有已锁定的条目时移动、改编码、改类型）、`category_not_empty`
 // （删除时子树里还有条目）、`invalid_state`（根节点；模板解析不了又要重算档号）。

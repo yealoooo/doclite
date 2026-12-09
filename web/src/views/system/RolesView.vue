@@ -18,6 +18,7 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
+import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { ADMIN_ROLE_CODE, deleteRoleBlock } from '@/lib/privilege'
 import { checkDescription, checkRoleName } from '@/lib/validate'
 import { useSessionStore } from '@/stores/session'
@@ -88,30 +89,16 @@ onMounted(load)
 
 // ---------- 未保存的修改 ----------
 
-const discardOpen = ref(false)
-let pendingAction: (() => void) | null = null
+const { ask: discard, confirm: askDiscard, answer: answerDiscard } = useConfirmDialog({})
 
-/** 有未保存的修改时先确认放弃，确认后（或本来就没有修改时）执行 `action`。 */
-function guardDirty(action: () => void) {
-  if (!dirty.value) {
-    action()
-    return
+/** 有未保存的修改时先确认放弃（放弃时还原表单），确认后（或本来就没有修改时）执行 `action`。 */
+async function guardDirty(action: () => void) {
+  if (dirty.value) {
+    if (!(await askDiscard())) return
+    resetForm()
   }
-  pendingAction = action
-  discardOpen.value = true
+  action()
 }
-
-function confirmDiscard() {
-  discardOpen.value = false
-  resetForm()
-  const action = pendingAction
-  pendingAction = null
-  action?.()
-}
-
-watch(discardOpen, (open) => {
-  if (!open) pendingAction = null
-})
 
 function select(role: RoleItem) {
   if (role.role_code === selectedCode.value) return
@@ -311,12 +298,12 @@ function badgeOf(role: RoleItem): { text: string; cls: string } {
 
   <RoleCreateDialog v-model:open="createOpen" @created="onCreated" />
   <ConfirmDialog
-    v-model:open="discardOpen"
+    v-model:open="discard.open"
     title="放弃未保存的修改？"
     :description="`「${current?.role_name}」的名称、说明或菜单权限还没有保存，继续会丢失这些修改。`"
     confirm-text="放弃修改"
     destructive
-    @confirm="confirmDiscard"
+    @confirm="answerDiscard(true)"
   />
   <ConfirmDialog
     v-model:open="deleteOpen"

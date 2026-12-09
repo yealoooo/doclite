@@ -36,7 +36,7 @@ import { latestOnly } from '@/lib/latest-only'
 import { reviewerProblemsText } from '@/lib/reviews'
 import { chunk } from '@/lib/utils'
 
-import { assignOpErrorText } from '@/views/review-assign/assign-op-errors'
+import { assignOpErrorText } from './assign-op-errors'
 
 const open = defineModel<boolean>('open', { required: true })
 /** 改派目标（和右栏共用）。 */

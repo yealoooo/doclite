@@ -17,8 +17,8 @@ export const PROJECT_STATUS: Record<ProjectStatus, StatusStyle> = {
 }
 
 export const MAX_PROJECT_CODE_CHARS = 32
-export const MAX_PROJECT_NAME_CHARS = 100
-export const MAX_PROJECT_DESCRIPTION_CHARS = 500
+const MAX_PROJECT_NAME_CHARS = 100
+const MAX_PROJECT_DESCRIPTION_CHARS = 500
 
 /** 项目编码：英文字母或数字开头，只能有英文字母、数字和 . _ -，最长 32 个字符；建好后不能改。 */
 export function checkProjectCode(value: string): string {

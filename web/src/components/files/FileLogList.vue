@@ -6,11 +6,10 @@
 // - 审核分配页的右栏用它；文件目录的详情面板（FileDetailPanel）有自己的一份（和快照一起取），说明文字共用
 //   `lib/files.ts` 的 `logSummary`。
 import { LoaderCircleIcon } from '@lucide/vue'
-import { onBeforeUnmount, ref, watch } from 'vue'
 
 import { getFileLogs } from '@/api/files'
-import { errorMessage, HANDLE_ALL } from '@/api/http'
-import type { FileLog } from '@/api/types'
+import { HANDLE_ALL } from '@/api/http'
+import { useFileLoad } from '@/composables/useFileLoad'
 import { logActionLabel, logSummary } from '@/lib/files'
 import { formatDateTime } from '@/lib/format'
 
@@ -24,52 +23,15 @@ const props = withDefaults(
   { refreshToken: 0, title: '操作日志' },
 )
 
-const logs = ref<FileLog[] | null>(null)
-const loading = ref(false)
-const loadError = ref<string | null>(null)
-const loadedFor = ref<string | null>(null)
-let timer: ReturnType<typeof setTimeout> | null = null
-let seq = 0
-
-async function load(fileId: string) {
-  const my = ++seq
-  loading.value = true
-  loadError.value = null
-  try {
-    const res = await getFileLogs(fileId, HANDLE_ALL)
-    if (my !== seq || props.fileId !== fileId) return
-    logs.value = res.logs
-    loadedFor.value = fileId
-  } catch (e) {
-    if (my !== seq || props.fileId !== fileId) return
-    logs.value = null
-    loadedFor.value = null
-    loadError.value = errorMessage(e)
-  } finally {
-    if (my === seq) loading.value = false
-  }
-}
-
-watch(
-  () => [props.fileId, props.refreshToken] as const,
-  ([fileId], old) => {
-    if (timer) clearTimeout(timer)
-    if (!fileId || old?.[0] !== fileId) {
-      seq++
-      logs.value = null
-      loadedFor.value = null
-      loadError.value = null
-      loading.value = false
-    }
-    if (!fileId) return
-    loading.value = true
-    timer = setTimeout(() => void load(fileId), 150)
-  },
-  { immediate: true },
-)
-onBeforeUnmount(() => {
-  if (timer) clearTimeout(timer)
-  seq++
+const {
+  data: logs,
+  loadedFor,
+  loading,
+  error: loadError,
+} = useFileLoad({
+  fileId: () => props.fileId,
+  refresh: () => props.refreshToken,
+  fetch: async (fileId) => (await getFileLogs(fileId, HANDLE_ALL)).logs,
 })
 </script>
 

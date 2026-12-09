@@ -149,7 +149,7 @@ export const MIGRATION_FAILURE_LABEL: Record<StorageMigrationFailureCode, string
 
 // ---------- 表单校验（只做预检，后端仍会校验） ----------
 
-export const MAX_PROFILE_NAME_CHARS = 64
+const MAX_PROFILE_NAME_CHARS = 64
 
 export function checkProfileName(v: string): string {
   const s = v.trim()

@@ -2,14 +2,13 @@
 // 原图查看器（基于 OpenSeadragon；design §4.4 的"看原图"，用户决定 Q1）。
 //
 // - 先显示封面（当作原图大小，缩放、位置和原图一致），原图就绪后盖上去，画完再拿掉封面。
-// - 原图：客户端里用 M2-3 的分块（只取看得到的块，lib/viewer/load-original.ts）；浏览器里只显示封面，提示"请在客户端中
+// - 原图：客户端里用壳的分块（只取看得到的块，lib/viewer/load-original.ts）；浏览器里只显示封面，提示"请在客户端中
 //   使用"。同一个查看器同时只加载一张原图：换图（fileId、snapshot_id 变了）时先取消上一张的请求，再开始新的。换文件后
-//   先只显示封面，停留 SWITCH_SETTLE_MS 再取分块描述（快速翻页时中间那几张不发请求，壳那边就不会下载、切块；M2-4
-//   审查第 1 轮）。
+//   先只显示封面，停留 SWITCH_SETTLE_MS 再取分块描述（快速翻页时中间那几张不发请求，壳那边就不会下载、切块）。
 // - 取块失败（壳里 503、超时等，每块已自动重试过）：OpenSeadragon 不会再取这一块，那里只能显示低一级的块（发虚）
 //   或空白；失败的块数到 TILE_FAILURE_NOTICE 就提示，带"重试"（reload）。一块都没取到就按加载失败（保留封面，可以重试）。
 // - 操作：适合窗口、100%、滚轮缩放、拖动平移、旋转查看（只转视图，不保存）。按钮和键盘由使用它的页面做，
-//   通过 ref 调下面暴露的方法（M2-6 的键位见 roadmap Q3）。OpenSeadragon 自带的按键已关掉。
+//   通过 ref 调下面暴露的方法（审核台的键位见 roadmap Q3）。OpenSeadragon 自带的按键已关掉。
 // - 三种提示：加载中、失败（可以重试）、太大或解不了（只显示封面，提示下载原图）。
 // - 截图脚本用的属性：data-testid=image-viewer，data-state（empty、loading、ready、too_large、unsupported、failed）、
 //   data-step、data-mode（tiles）、data-cover（none、loading、loaded、failed）、data-zoom（百分比）、
@@ -63,7 +62,7 @@ const props = defineProps<{
   fileId: string | null
   /** batch 的一项或 snapshots 的一个版本；没有时显示空白。 */
   info: ViewerImageInfo | null | undefined
-  /** 画布的样式（M22-2 的对比：滑动时裁掉一半、洋葱皮的透明度、差异时变灰）。 */
+  /** 画布的样式（版本对比：滑动时裁掉一半、洋葱皮的透明度、差异时变灰）。 */
   canvasStyle?: StyleValue
   /** 不显示加载中、失败、封面这些提示（叠在下面的那一版，提示由上面那一版显示）。 */
   quiet?: boolean

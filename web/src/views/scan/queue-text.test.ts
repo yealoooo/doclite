@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import type { QueueItem } from '@/lib/scan-queue'
 
-import { duplicateOf, errorText, progressPercent, statusText } from '@/views/scan/queue-text'
+import { duplicateOf, errorText, progressPercent, statusText } from './queue-text'
 
 const item = (q: Partial<QueueItem>) =>
   ({ status: 'queued', attempts: 0, next_attempt_at: null, error_code: null, error_message: null, warnings: [], duplicate_of: null, ...q }) as QueueItem

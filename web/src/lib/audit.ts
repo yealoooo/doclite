@@ -27,7 +27,7 @@ export const TARGET_LABELS: Record<string, string> = {
 }
 
 /** 各类型现在会写的动作（筛选栏按类型列出；顺序就是下拉框里的顺序）。 */
-export const AUDIT_ACTIONS: Record<string, string[]> = {
+const AUDIT_ACTIONS: Record<string, string[]> = {
   user: ['create', 'update', 'disable', 'enable', 'reset_password', 'set_roles'],
   role: ['create', 'update', 'delete', 'set_menus'],
   project: ['create', 'update', 'delete', 'set_access'],
@@ -221,7 +221,7 @@ export function knownNames(logs: AuditLog[]): Map<string, string> {
 }
 
 /** 字段的中文名；不认识的原样返回。 */
-export const FIELD_LABELS: Record<string, string> = {
+const FIELD_LABELS: Record<string, string> = {
   username: '登录名',
   display_name: '姓名',
   status: '状态',
@@ -318,7 +318,7 @@ export const FIELD_LABELS: Record<string, string> = {
   show_button: '显示为按钮',
 }
 
-export function fieldLabel(key: string): string {
+function fieldLabel(key: string): string {
   return FIELD_LABELS[key] ?? key
 }
 

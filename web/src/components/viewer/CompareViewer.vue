@@ -5,7 +5,7 @@
 //   （点"100%"后鼠标划进另一侧，原来为准的一侧的动画会被截断）。换 leader 时先把旧 leader 的
 //   目标值（动画的终点，不是动画进行到一半的值）同步给新 leader，接着在新 leader 上操作。
 // - toggle：两张叠在同一个位置，只显示一张，`toggleSide()` 在两张之间切换（位置、缩放不变），方便看出差别。
-// - 两侧角标写版本号和那一轮的驳回原因（数据由页面传进来：M2-6 用 M2-2 的审核记录，/files 里用文件日志）；只有两个小标签
+// - 两侧角标写版本号和那一轮的驳回原因（数据由页面传进来：审核台用审核记录，/files 里用文件日志）；只有两个小标签
 //   "v1 · 原始上传"和红色"驳回 · 原因"，驳回说明不压在图上，放在红色小标签的悬停提示里。
 // - 两张原图同时加载（对比时允许，Q2）；每侧是一个 ImageViewer，各自显示加载、失败、太大的提示。
 //   `status` 事件带上是哪一侧，页面据此重取过期的图片信息。
@@ -21,7 +21,7 @@
 // - nudgeable（不是同一张原图，滑动、洋葱皮里）：在图上拖动不平移，改成挪左边那版（`nudge` 事件，右边那版的像素），页面改了 align 再联动。
 // - 图上的位置（layers）：并排时画在各自的图上，叠着时画在右边那版上（MarksSvg，按各自的视口换到屏幕上）。
 // - focus(side, rect)：放大到一处（那一版全尺寸的像素）。
-// 截图脚本用的属性：data-testid=compare-viewer，data-mode（side、toggle；M22-2 另有 swipe、onion、diff）、data-showing（left、right）、
+// 截图脚本用的属性：data-testid=compare-viewer，data-mode（side、toggle；版本对比另有 swipe、onion、diff）、data-showing（left、right）、
 // data-aligned（有 align 时）、data-swipe、data-opacity；两侧 data-testid=compare-pane、data-side；compare-swipe-handle。
 import { ArrowLeftRightIcon } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, type StyleValue, watch } from 'vue'
@@ -57,7 +57,7 @@ const props = defineProps<{
   align?: Align | null
   /** 画在两边图上的位置（各自那一版的像素）。 */
   layers?: { left: readonly Shape[]; right: readonly Shape[] } | null
-  /** M22-2 洋葱皮：右边那版的不透明度（0～1）。 */
+  /** 洋葱皮：右边那版的不透明度（0～1）。 */
   opacity?: number
   /** 在图上拖动是挪左边那版（手动对齐），不是平移。 */
   nudgeable?: boolean
@@ -66,7 +66,7 @@ const props = defineProps<{
 const mode = defineModel<CompareMode>('mode', { default: 'side' })
 /** toggle 模式下显示哪一侧。 */
 const showing = defineModel<CompareSideKey>('showing', { default: 'right' })
-/** M22-2 滑动：中间那条线的位置（0～1，从左边数）。 */
+/** 滑动：中间那条线的位置（0～1，从左边数）。 */
 const swipe = defineModel<number>('swipe', { default: 0.5 })
 
 const emit = defineEmits<{
@@ -74,7 +74,7 @@ const emit = defineEmits<{
   /** 视图变了（并排时取右侧，同位切换时取显示的那一侧；两侧联动，缩放比例按各自原图的像素算）。 */
   view: [view: ViewerView]
   download: [side: CompareSideKey]
-  /** M22-2 手动对齐：左边那版挪了多少（右边那版的像素）。 */
+  /** 手动对齐：左边那版挪了多少（右边那版的像素）。 */
   nudge: [dx: number, dy: number]
 }>()
 
@@ -410,7 +410,7 @@ function layerOf(key: CompareSideKey): readonly Shape[] {
   return key === 'left' ? l.left : l.right
 }
 
-/** 角标：老样子一直有；M22-2 只在并排时有（叠着时页面在上面写"v1 ← 拖动 → v4"之类）。 */
+/** 角标：老样子一直有；版本对比只在并排时有（叠着时页面在上面写"v1 ← 拖动 → v4"之类）。 */
 const showLabels = computed(() => !props.align || mode.value === 'side')
 
 // ---------- 滑动的线 ----------

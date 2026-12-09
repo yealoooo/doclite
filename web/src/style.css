@@ -40,7 +40,7 @@
 
 /* 字体：只用系统字体（客户内网不联网，不引外网字体）。 */
 @theme {
-  /* 字号（M17，requirements 5.13）：正文 13px（text-sm、text-compact 都是它），小字 12px（text-xs），角注 11px（text-2xs）。 */
+  /* 字号（requirements 5.13）：正文 13px（text-sm、text-compact 都是它），小字 12px（text-xs），角注 11px（text-2xs）。 */
   --text-2xs: 11px;
   --text-compact: 13px;
   --text-sm: 13px;
@@ -73,16 +73,13 @@
   --color-info: var(--info);
   --color-info-soft: var(--info-soft);
   --color-ok: var(--ok);
-  --color-ok-soft: var(--ok-soft);
   --color-warn: var(--warn);
   --color-warn-soft: var(--warn-soft);
   --color-sealed: var(--sealed);
   --color-sealed-soft: var(--sealed-soft);
-  --color-sealed-foreground: var(--sealed-foreground);
   --color-modifying: var(--modifying);
   --color-modifying-soft: var(--modifying-soft);
   --color-edited: var(--edited);
-  --color-edited-soft: var(--edited-soft);
   --color-canvas: var(--canvas);
   --color-folder: var(--folder);
   --color-folder-fill: var(--folder-fill);
@@ -111,7 +108,7 @@
 
 :root {
   /*
-   * 配色（M17，requirements 5.13，Mockup doclite-image-review-redesign.html）：全部浅色，黑、白、灰加一个强调色蓝。
+   * 配色（requirements 5.13，Mockup doclite-image-review-redesign.html）：全部浅色，黑、白、灰加一个强调色蓝。
    * - 文字三档：foreground（正文）、muted-foreground（次要）、faint（更淡：计数、占位）。
    * - 底色：background（白）、muted（浅灰的面，不透明）、fill / fill-strong（叠在任何底色上的浅灰：按钮、输入框、
    *   悬停、选中的行）。
@@ -143,16 +140,13 @@
   --info: #007aff;
   --info-soft: rgba(0, 122, 255, 0.08);
   --ok: #34c759;
-  --ok-soft: #f5f5f7;
   --warn: #c96a00;
   --warn-soft: rgba(255, 149, 0, 0.1);
   --sealed: #6e6e73;
   --sealed-soft: #f5f5f7;
-  --sealed-foreground: #ffffff;
   --modifying: var(--warn);
   --modifying-soft: var(--warn-soft);
   --edited: #6e6e73;
-  --edited-soft: var(--fill);
   /* 看图区的底色（大图、对比、原图）。 */
   --canvas: #ececee;
   /* 文件夹图标（FolderGlyph）。 */
@@ -195,7 +189,7 @@
 }
 
 /*
- * 公用控件里不是组件的那几样（M17，requirements 5.13）。组件见 components/ui（Button、Input、Dialog、Popover、
+ * 公用控件里不是组件的那几样（requirements 5.13）。组件见 components/ui（Button、Input、Dialog、Popover、
  * ContextMenu、Table、Segmented、StatusBadge）和 components/app（PageHeader、ConfirmDialog）。
  */
 @layer components {
@@ -254,8 +248,7 @@
     color: #fff;
   }
 
-  /* 右侧的详情栏：容器写 class="ui-inspector"（272px 宽、左边一条细线、自己滚动）；里面的小标题用 <h4>，
-     一组"名称 值"用 class="ui-kv"（两列，左边灰色）。 */
+  /* 右侧的详情栏：容器写 class="ui-inspector"（272px 宽、左边一条细线、自己滚动）；里面的小标题用 <h4>。 */
   .ui-inspector {
     display: flex;
     flex-direction: column;
@@ -272,16 +265,8 @@
     font-size: 11px;
     font-weight: 600;
   }
-  .ui-kv {
-    display: grid;
-    grid-template-columns: max-content 1fr;
-    gap: 4px 10px;
-  }
-  .ui-kv > :nth-child(odd) {
-    color: var(--muted-foreground);
-  }
 
-  /* 小标签（M22-6，处理记录、版本和审核）：<span class="ui-pill">，默认灰底灰字；blue 当前、orange 待审和重扫、
+  /* 小标签（处理记录、版本和审核）：<span class="ui-pill">，默认灰底灰字；blue 当前、orange 待审和重扫、
      red 驳回、green 通过。文字太长时里面再包一层 <span class="truncate">。 */
   .ui-pill {
     display: inline-flex;

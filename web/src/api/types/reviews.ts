@@ -161,7 +161,7 @@ export interface ReopenResult {
   reviewer_id: string | null
 }
 
-// ---------- 待重扫和重扫件（M2-2 的 rescans、M1-7 的重扫接口；M2-7 用） ----------
+// ---------- 待重扫和重扫件 ----------
 
 /** 最近一次驳回（rescans 的 `last_reject`）。 */
 export interface LastReject {
@@ -230,7 +230,7 @@ export interface RescanStateDetails {
  */
 export type EditResponse = RescanResponse
 
-// ---------- 审核工作台（M2-1 的审核写接口、M2-2 的"我的审核"；M2-6 用） ----------
+// ---------- 审核工作台（审核写接口、"我的审核"） ----------
 
 /** `GET /api/me/reviews` 的 `state`：all（缺省）、open（待审）、approved（我通过的）、rejected（我驳回的）。 */
 export type MyReviewState = 'all' | 'open' | 'approved' | 'rejected'
