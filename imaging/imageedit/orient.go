@@ -113,7 +113,7 @@ func orientFrames(r *raster.Raster) ([2]orientFrame, bool) {
 		}
 		// 投影的角度 deg 就是纠斜要转的角度（同 detectSkew）；按 90° 转过以后要再转 deg − 90。
 		angle := fine[argmax(fs)] - float64(base)
-		m := deskew(rotate(mask, base), angle)
+		m := deskew(raster.Rotate(mask, base), angle)
 		ink := make([]bool, len(m.Pix))
 		for i, x := range m.Pix {
 			ink[i] = x < 128

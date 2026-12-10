@@ -47,6 +47,7 @@ const (
 	fnReleaseTypeInfo                  = 98
 	fnReleaseTensorTypeAndShapeInfo    = 99
 	fnReleaseSessionOptions            = 100
+	fnAddSessionConfigEntry            = 130
 )
 
 // 头文件里的枚举值。

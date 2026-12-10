@@ -151,6 +151,29 @@ func TestRunNamed(t *testing.T) {
 	}
 }
 
+// 会话的选项（几个线程、不用内存池、线程不空转）不改结果：和默认的会话逐位一样。
+func TestSessionOptionsSameResult(t *testing.T) {
+	m := models(t)
+	rt, err := infer.Open(m.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := rt.NewSessionWith(docOriModel, infer.SessionOptions{Threads: 2, LowMemory: true, NoSpin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	in, shape := orientFixedInput(), []int64{1, 3, orientCrop, orientCrop}
+	want, _, err := m.orient.Run(in, shape)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _, err := s.Run(in, shape)
+	if err != nil || !slices.Equal(got, want) {
+		t.Fatalf("%v %v，默认的 %v", got, err, want)
+	}
+}
+
 // 方向：一张正的合成扫描件按四个方向转，都测对、把握够；空白页没把握。
 func TestOrient(t *testing.T) {
 	m := models(t)

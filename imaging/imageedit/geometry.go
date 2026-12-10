@@ -19,47 +19,6 @@ func view(r *raster.Raster) image.Image {
 	return &imgdecode.RGB{Pix: r.Pix, Stride: r.W * 3, Rect: rect}
 }
 
-// rotate 顺时针转 deg 度（0、90、180、270）。0 度原样返回 r。
-func rotate(r *raster.Raster, deg int) *raster.Raster {
-	w, h, ch := r.W, r.H, r.Ch
-	// 目标图的 (X, Y) 取原图下标 base + X*sx + Y*sy 的像素（以像素计）：
-	//   90  原图 (x, y) → (h−1−y, x)，所以 (X, Y) ← (Y, h−1−X)
-	//   180 (X, Y) ← (w−1−X, h−1−Y)
-	//   270 原图 (x, y) → (y, w−1−x)，所以 (X, Y) ← (w−1−Y, X)
-	var base, sx, sy, ow, oh int
-	switch deg {
-	case 90:
-		base, sx, sy, ow, oh = (h-1)*w, -w, 1, h, w
-	case 180:
-		base, sx, sy, ow, oh = h*w-1, -1, -w, w, h
-	case 270:
-		base, sx, sy, ow, oh = w-1, w, -1, h, w
-	default:
-		return r
-	}
-	out := raster.New(ow, oh, ch)
-	src, dst := r.Pix, out.Pix
-	parallel.For(oh, parallel.MinRows, func(y0, y1 int) {
-		for y := y0; y < y1; y++ {
-			p, o := base+y*sy, y*ow*ch
-			if ch == 1 {
-				for x := 0; x < ow; x++ {
-					dst[o+x] = src[p]
-					p += sx
-				}
-				continue
-			}
-			for x := 0; x < ow; x++ {
-				q := p * 3
-				dst[o], dst[o+1], dst[o+2] = src[q], src[q+1], src[q+2]
-				o += 3
-				p += sx
-			}
-		}
-	})
-	return out
-}
-
 // deskewFrac 是纠斜时三角函数的定点精度（2^20）：一行 10 万像素累计的位置误差也只有约 0.1 像素。
 const deskewFrac = 20
 
@@ -184,7 +143,7 @@ func (e *Env) Render(r *raster.Raster, st Settings, info imagehdr.Info, beforeCr
 		}
 	}
 	pw, ph := r.W, r.H // 旋转之前（局部处理的框按它换算）
-	step(rotate(r, st.Rotate))
+	step(raster.Rotate(r, st.Rotate))
 	if d := st.Deskew; d != nil {
 		step(deskew(r, d.Angle))
 	}

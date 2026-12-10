@@ -40,7 +40,7 @@ func TestGeometry(t *testing.T) {
 		{180, 5, 3, func(x, y int) (int, int) { return 5 - 1 - x, 3 - 1 - y }, 5, 3},
 		{270, 3, 5, func(x, y int) (int, int) { return 5 - 1 - y, x }, 3, 5},
 	} {
-		got := rotate(src, tc.deg)
+		got := raster.Rotate(src, tc.deg)
 		if got.W != tc.w || got.H != tc.h {
 			t.Fatalf("转 %d°：%d×%d，应为 %d×%d", tc.deg, got.W, got.H, tc.w, tc.h)
 		}
@@ -60,7 +60,7 @@ func TestGeometry(t *testing.T) {
 	}
 	r := src
 	for range 4 {
-		r = rotate(r, 90)
+		r = raster.Rotate(r, 90)
 	}
 	if !bytes.Equal(r.Pix, src.Pix) {
 		t.Fatal("转四次 90° 应回到原样")
@@ -107,7 +107,7 @@ func TestGeometry(t *testing.T) {
 	if err := st.Check(5, 3); err != nil {
 		t.Fatal(err)
 	}
-	rot := rotate(src, 90)
+	rot := raster.Rotate(src, 90)
 	info := imagehdr.Info{Width: 5, Height: 3}
 	cutImg, _, _ := plainEnv.Render(src, st, info, false)
 	if cutImg.W != 2 || cutImg.H != 3 {

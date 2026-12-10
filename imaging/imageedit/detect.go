@@ -756,7 +756,7 @@ func (d *previewDetector) geometry(deg int, angle float64, dw *Dewarp, withOutsi
 		case d.img != nil && d.deg == deg && d.dw == nil && d.angle == 0: // 转过、没纠斜
 			r = deskew(d.img, angle)
 		default:
-			r = deskew(rotate(d.p.Img, deg), angle)
+			r = deskew(raster.Rotate(d.p.Img, deg), angle)
 		}
 		if dw != nil {
 			r = dewarp(r, dw)

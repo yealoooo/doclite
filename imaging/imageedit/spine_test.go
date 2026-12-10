@@ -48,7 +48,7 @@ func TestSpineOnRealScanCases(t *testing.T) {
 		t.Error("竖版页上边的暗带被提亮了")
 	}
 	// 同样的暗带在横版页的上边是沿长边的，照样找。
-	if band, _, _, ok := spineFind(rotate(shadedPage(func(x, y int) float64 { return shade(float64(x), 0.45, 110) }), 90), mm); !ok ||
+	if band, _, _, ok := spineFind(raster.Rotate(shadedPage(func(x, y int) float64 { return shade(float64(x), 0.45, 110) }), 90), mm); !ok ||
 		band.axis != 1 || band.side != 0 {
 		t.Errorf("横版页上边的阴影没找到：%+v %v", band, ok)
 	}
@@ -161,11 +161,11 @@ func TestSpineShadow(t *testing.T) {
 		at         func(u, v int) (int, int)
 	}{
 		{"左边", page, 0, 0, func(u, v int) (int, int) { return u, v }},
-		{"上边", rotate(page, 90), 1, 0, func(u, v int) (int, int) { return 1199 - v, u }},
-		{"右边", rotate(page, 180), 0, 1, func(u, v int) (int, int) { return 899 - u, 1199 - v }},
-		{"下边", rotate(page, 270), 1, 1, func(u, v int) (int, int) { return v, 899 - u }},
+		{"上边", raster.Rotate(page, 90), 1, 0, func(u, v int) (int, int) { return 1199 - v, u }},
+		{"右边", raster.Rotate(page, 180), 0, 1, func(u, v int) (int, int) { return 899 - u, 1199 - v }},
+		{"下边", raster.Rotate(page, 270), 1, 1, func(u, v int) (int, int) { return v, 899 - u }},
 		{"两页摊开（竖着）", spread, 0, 2, func(u, v int) (int, int) { return 900 + u, v }},
-		{"两页摊开（横着）", rotate(spread, 90), 1, 2, func(u, v int) (int, int) { return 1199 - v, 900 + u }},
+		{"两页摊开（横着）", raster.Rotate(spread, 90), 1, 2, func(u, v int) (int, int) { return 1199 - v, 900 + u }},
 	} {
 		in := tc.img
 		band, _, _, ok := spineFind(in, mm)

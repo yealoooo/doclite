@@ -80,6 +80,9 @@ type SessionOptions struct {
 	// LowMemory：不用推理库的内存池、不按上一次推理预先分配（中间结果用完就还，不留给下一次）。在版面模型上量过：速度一样，
 	// 跑一次的峰值少约 1/3。客户端的模型不用（结果和以前一样）。
 	LowMemory bool
+	// NoSpin：推理线程没活时不空转等着（推理库的 session.intra_op.allow_spinning = 0）。在识别模型上量过：速度一样，CPU 时间少
+	// 约 10%～15%（空转的时间省给别的请求）。客户端的模型不用（一个线程，本来就不空转）。
+	NoSpin bool
 }
 
 // NewSession 从内存里的模型建会话，一次推理只用一个线程（[SessionOptions] 的默认）。
@@ -108,6 +111,13 @@ func (rt *Runtime) NewSessionWith(model []byte, opt SessionOptions) (*Session, e
 		{fnSetSessionGraphOptimizationLevel, graphOptimizeAll, "SetSessionGraphOptimizationLevel"},
 	} {
 		if err := rt.check(rt.call(set.fn, opts, set.v), set.name); err != nil {
+			return nil, err
+		}
+	}
+	if opt.NoSpin {
+		key, val := cString("session.intra_op.allow_spinning"), cString("0")
+		if err := rt.check(rt.call(fnAddSessionConfigEntry, opts, uintptr(unsafe.Pointer(&key[0])), uintptr(unsafe.Pointer(&val[0]))),
+			"AddSessionConfigEntry"); err != nil {
 			return nil, err
 		}
 	}

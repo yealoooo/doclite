@@ -282,7 +282,7 @@ func (d *previewDetector) textBoxes(deg int, angle float64, dw *Dewarp) ([]raste
 		if d.img != nil && d.deg == deg && d.angle == 0 && d.dw == nil {
 			r = d.img
 		} else {
-			r = rotate(d.p.Img, deg) // 不动几何缓存（它可能正留着纠斜之后的图）
+			r = raster.Rotate(d.p.Img, deg) // 不动几何缓存（它可能正留着纠斜之后的图）
 		}
 		t.base, t.baseOK = m.TextBoxes(r)
 		t.deg, t.hasBase = deg, true

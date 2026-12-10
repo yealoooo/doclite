@@ -46,8 +46,8 @@ func fakeEnv(f *fakeModels, log *slog.Logger) *Env {
 // 自动摆正：方向模型把握够用模型的（和规则法不一样时记日志），把握不够、出错、没装用规则法；规则法测不出时模型
 // 有把握也能测出。
 func TestDetectOrientWithModels(t *testing.T) {
-	page := rotate(testkit.DocPage(false, 1), 90) // 规则法测出 270
-	blank := testkit.Plain(620, 860, 240)         // 规则法测不出
+	page := raster.Rotate(testkit.DocPage(false, 1), 90) // 规则法测出 270
+	blank := testkit.Plain(620, 860, 240)                // 规则法测不出
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	for _, tc := range []struct {
