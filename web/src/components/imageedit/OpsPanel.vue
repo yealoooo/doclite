@@ -17,10 +17,12 @@
 // - 历史版本：每版的几步（imageops_history）；中间正在看的那一版一步一行，指着一步在图上亮出位置
 //   （imageops_compare(上一版, 这一版) 的 right marks，按版本记住），点一下放大过去；每版的"对比"发 compare（它和它的上一版），
 //   编辑器里打开对比。
-// - 做不了的按钮置灰，说明气泡（title）写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
+// - 说明气泡（OpsBubble，Mockup doclite-image-panel.html）：鼠标停在流程按钮、动作按钮、滑杆上约 0.3 秒，在操作栏左边弹出（已经弹着时
+//   换一个立刻换），写做什么、可以调什么、提醒、做不了的原因；键盘聚焦时也弹。加上了的动作按钮（本次操作里有这一种的行）变蓝。
+// - 做不了的按钮置灰，气泡写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
 //   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。
 //   印章增强只加深服务器找到的章：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
-//   说不能时置灰、写原因；能点时说明气泡写"只加深印章"。文字增强照常能点。行上：印章增强没找到章标"这一页没找到章"，测不了标原因；
+//   说不能时置灰、写原因；能点时气泡写它只加深找到的红章。文字增强照常能点。行上：印章增强没找到章标"这一页没找到章"，测不了标原因；
 //   去书脊阴影没找到标"这一页没找到书脊阴影"。
 // - 局部处理：文字增强、去噪、锐化和亮度、对比度的滑杆那一行下面有"整页 / 框选"，
 //   选框选在图上拖框（useOpsEditor 的 startAreaFrame），框选的行写"n 处"和"改范围"；亮度、对比度那一行框选后变成"亮度对比度 · 框选"
@@ -35,7 +37,7 @@
 // op-adjust-value（data-kind）、op-photos、op-photos-edit、op-seals、op-seals-edit；ops-color-note；ops-after；ops-reset、ops-versions、
 // versions-back；历史版本里的见 EditVersions。
 import { ChevronLeftIcon, EllipsisIcon, GripVerticalIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
-import { computed, nextTick, reactive, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef } from 'vue'
 import { toast } from 'vue-sonner'
 
 import type { ImageFlow } from '@/api/image-flows'
@@ -68,17 +70,21 @@ import { useImageFlowsStore } from '@/stores/image-flows'
 import EditVersions from './EditVersions.vue'
 import FlowManageSheet from './FlowManageSheet.vue'
 import FlowSaveSheet from './FlowSaveSheet.vue'
+import OpsBubble from './OpsBubble.vue'
 import {
   ACTION_GROUPS as GROUPS,
   type Action,
+  actionBubble,
   actionOffReason,
-  actionTip,
+  actionOn,
   ADJUST_KINDS,
+  type Bubble,
   clampThreshold,
   clientOldSteps,
   colorNote as colorNoteOf,
   dropIndex,
   dropLine as dropLineOf,
+  flowBubble,
   flowStepsOf,
   flowWide as isFlowWide,
   listRowsOf,
@@ -89,6 +95,7 @@ import {
   rowNote as rowNoteOf,
   rowValue,
   sealText as sealTextOf,
+  sliderBubble,
   SLIDERS,
   sliderText as sliderTextOf,
 } from './ops-panel-rules'
@@ -141,9 +148,56 @@ function offReason(a: Action): string | null {
   return actionOffReason(a, actionCtx.value)
 }
 
-function tip(a: Action): string | undefined {
-  return actionTip(a, offReason(a))
+function isOn(a: Action): boolean {
+  return actionOn(a, ed.rows.value)
 }
+
+// ---------- 说明气泡 ----------
+
+type HoverTarget = { kind: 'action'; a: Action } | { kind: 'flow'; f: ImageFlow } | { kind: 'slider'; k: SliderKind }
+
+const BUBBLE_DELAY = 300
+const panelEl = ref<HTMLElement>()
+/** 指着的按钮（还在等 BUBBLE_DELAY 时也有）；bubbleShown：气泡弹出来了。 */
+const hover = shallowRef<{ target: HoverTarget; el: HTMLElement } | null>(null)
+const bubbleShown = ref(false)
+let showTimer: ReturnType<typeof setTimeout> | undefined
+let hideTimer: ReturnType<typeof setTimeout> | undefined
+
+/** 鼠标进来：等一会儿弹出；已经弹着时立刻换成这一个。focus：键盘聚焦，立刻弹。 */
+function enter(target: HoverTarget, e: Event, focus = false) {
+  clearTimeout(showTimer)
+  clearTimeout(hideTimer)
+  hover.value = { target, el: e.currentTarget as HTMLElement }
+  if (bubbleShown.value || focus) bubbleShown.value = true
+  else showTimer = setTimeout(() => (bubbleShown.value = true), BUBBLE_DELAY)
+}
+
+/** 鼠标出去：稍等一下再收（从一个按钮移到旁边的按钮时不闪）。 */
+function leave() {
+  clearTimeout(showTimer)
+  clearTimeout(hideTimer)
+  hideTimer = setTimeout(hideBubble, 80)
+}
+
+function hideBubble() {
+  clearTimeout(showTimer)
+  bubbleShown.value = false
+  hover.value = null
+}
+
+onBeforeUnmount(() => {
+  clearTimeout(showTimer)
+  clearTimeout(hideTimer)
+})
+
+const bubble = computed<Bubble | null>(() => {
+  const t = hover.value?.target
+  if (!t) return null
+  if (t.kind === 'flow') return flowBubble(t.f.flow_name, flowTip(t.f.steps), editing.value)
+  if (t.kind === 'slider') return sliderBubble(t.k)
+  return actionBubble(t.a, offReason(t.a), isOn(t.a))
+})
 
 const colorNote = computed(() => colorNoteOf(ed.bwOriginal.value, ed.nonColorOriginal.value))
 
@@ -385,6 +439,7 @@ const {
 
 <template>
   <aside
+    ref="panelEl"
     class="ui-inspector overflow-hidden! text-[13px]"
     data-testid="ops-panel"
     :data-pane="pane"
@@ -392,23 +447,30 @@ const {
     :data-flow-edit="ed.flowEdit.value?.flow_name"
   >
     <template v-if="pane === 'ops'">
-      <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+      <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5" @scroll="hideBubble()">
         <div class="flex gap-[5px]">
           <div class="grid min-w-0 flex-1 grid-cols-2 gap-[5px]">
-            <button
+            <span
               v-for="(f, k) in flows.buttons"
               :key="f.id"
-              type="button"
-              class="h-[27px] min-w-0 truncate rounded-[7px] bg-fill px-1.5 font-medium text-primary enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
+              class="flex min-w-0"
               :class="{ 'col-span-2': flowWide(k) }"
-              :disabled="off || editing"
-              :title="editing ? '正在改流程' : flowTip(f.steps)"
-              data-testid="ops-flow"
-              :data-name="f.flow_name"
-              :data-preset="f.is_preset ? 'true' : undefined"
-              :data-flow-id="f.id"
-              @click="runFlow(f)"
-            >{{ f.flow_name }}</button>
+              @pointerenter="enter({ kind: 'flow', f }, $event)"
+              @pointerleave="leave()"
+              @focusin="enter({ kind: 'flow', f }, $event, true)"
+              @focusout="leave()"
+            >
+              <button
+                type="button"
+                class="h-[27px] w-full min-w-0 truncate rounded-[7px] bg-fill px-1.5 font-medium text-primary enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:pointer-events-none disabled:opacity-40"
+                :disabled="off || editing"
+                data-testid="ops-flow"
+                :data-name="f.flow_name"
+                :data-preset="f.is_preset ? 'true' : undefined"
+                :data-flow-id="f.id"
+                @click="runFlow(f)"
+              >{{ f.flow_name }}</button>
+            </span>
           </div>
           <DropdownMenu v-if="canManage">
             <DropdownMenuTrigger as-child>
@@ -430,19 +492,36 @@ const {
         <template v-for="g in GROUPS" :key="g.title">
           <h4>{{ g.title }}</h4>
           <div class="mb-1 grid grid-cols-2 gap-[5px]">
-            <button
+            <span
               v-for="a in g.actions"
               :key="a.key"
-              type="button"
-              class="h-[27px] rounded-[7px] bg-fill text-foreground enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
-              :disabled="off || !!offReason(a)"
-              :title="tip(a)"
-              data-testid="op-btn"
-              :data-op="a.key"
-              @click="run(a)"
-            >{{ a.label }}</button>
+              class="flex min-w-0"
+              @pointerenter="enter({ kind: 'action', a }, $event)"
+              @pointerleave="leave()"
+              @focusin="enter({ kind: 'action', a }, $event, true)"
+              @focusout="leave()"
+            >
+              <button
+                type="button"
+                class="h-[27px] w-full min-w-0 truncate rounded-[7px] px-1.5 enabled:active:bg-black/15 disabled:pointer-events-none disabled:opacity-40"
+                :class="isOn(a) ? 'bg-primary/10 font-medium text-primary enabled:hover:bg-primary/15' : 'bg-fill text-foreground enabled:hover:bg-fill-strong'"
+                :disabled="off || !!offReason(a)"
+                data-testid="op-btn"
+                :data-op="a.key"
+                :data-on="isOn(a) ? 'true' : undefined"
+                @click="run(a)"
+              >{{ a.label }}</button>
+            </span>
           </div>
-          <div v-for="k in g.slider ?? []" :key="k" class="flex min-h-[30px] items-center gap-1.5" @pointerleave="ed.endSlider()">
+          <div
+            v-for="k in g.slider ?? []"
+            :key="k"
+            class="flex min-h-[30px] items-center gap-1.5"
+            @pointerenter="enter({ kind: 'slider', k }, $event)"
+            @pointerleave="ed.endSlider(); leave()"
+            @focusin="enter({ kind: 'slider', k }, $event, true)"
+            @focusout="leave()"
+          >
             <span class="w-12 shrink-0">{{ SLIDERS[k].label }}</span>
             <button
               type="button"
@@ -694,6 +773,8 @@ const {
       <FlowSaveSheet v-model:open="flowSaveOpen" :ops="ed.ops.value" />
       <FlowManageSheet v-model:open="flowManageOpen" :can-edit="canEditFlow" @edit="editFlow" />
     </template>
+
+    <OpsBubble v-if="bubbleShown && bubble && hover && pane === 'ops'" :bubble="bubble" :anchor="hover.el" :panel="panelEl ?? null" />
 
     <ConfirmDialog
       v-model:open="ask.open"

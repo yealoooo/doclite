@@ -16,7 +16,8 @@ import {
   type Op,
   opLabel,
   type OpStatus,
-  SEAL_TIP,
+  OP_CAUTION,
+  type OpType,
   SEALS_CHECKING,
   SEALS_LOCAL,
   SEALS_UNAVAILABLE,
@@ -37,8 +38,10 @@ export interface Action {
   /** 点了做什么：一个操作，或进框选。 */
   op?: Op
   frame?: 'crop' | 'erase' | 'photos' | 'seals'
-  /** 说明气泡（能点时）。 */
-  tip?: string
+  /** 说明气泡：做什么（一句）、可以调什么或别的说明、会改变原貌或有风险的提醒（没给时用 OP_CAUTION）。 */
+  what: string
+  more?: string
+  caution?: string
   /** 1 位黑白的原图做不了。 */
   noBw?: boolean
   /** 只对彩色的原图（灰度、1 位黑白的做不了）。 */
@@ -53,36 +56,110 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
   {
     title: '校正',
     actions: [
-      { key: 'rotate-left', label: '左转', op: { type: 'rotate', by: 270 } },
-      { key: 'rotate-right', label: '右转', op: { type: 'rotate', by: 90 } },
-      { key: 'orient', label: '自动摆正', op: { type: 'orient' } },
-      { key: 'deskew', label: '自动纠斜', op: { type: 'deskew' } },
-      { key: 'crop_auto', label: '去黑边', op: { type: 'crop_auto', mode: 'cut' } },
-      { key: 'crop', label: '裁剪…', frame: 'crop' },
-      { key: 'dewarp', label: '展平书页', op: { type: 'dewarp' } },
-      { key: 'spine', label: '去书脊阴影', op: { type: 'spine' }, noBw: true },
+      { key: 'rotate-left', label: '左转', op: { type: 'rotate', by: 270 }, what: '逆时针转 90°。' },
+      { key: 'rotate-right', label: '右转', op: { type: 'rotate', by: 90 }, what: '顺时针转 90°。' },
+      {
+        key: 'orient',
+        label: '自动摆正',
+        op: { type: 'orient' },
+        what: '页放倒了、横着时，按文字方向整页转 90°、180° 转正。',
+        more: '只管倒没倒；扫歪了一点用"自动纠斜"。',
+      },
+      {
+        key: 'deskew',
+        label: '自动纠斜',
+        op: { type: 'deskew' },
+        what: '纸扫歪了一点（几度以内）时，把字行拉成水平。',
+        more: '只管歪了几度；页倒着、横着用"自动摆正"。不准就用下面的"角度"手动调。',
+      },
+      {
+        key: 'crop_auto',
+        label: '去黑边',
+        op: { type: 'crop_auto', mode: 'cut' },
+        what: '找到纸的边，去掉扫描仪留下的黑边。',
+        more: '在"本次操作"里可以选裁掉（图变小）或涂白（尺寸不变）。',
+      },
+      { key: 'crop', label: '裁剪…', frame: 'crop', what: '在图上拖框，只留框里的。', more: '在"本次操作"里可以选裁掉或框外涂白。' },
+      { key: 'dewarp', label: '展平书页', op: { type: 'dewarp' }, what: '书本扫描时弯成弧形的字行拉直。', caution: '测错了会把字拉变形，存之前看一眼' },
+      { key: 'spine', label: '去书脊阴影', op: { type: 'spine' }, noBw: true, what: '书页靠装订那边的一道暗影提亮。' },
     ],
     slider: ['angle'],
   },
   {
     title: '清理',
     actions: [
-      { key: 'holes', label: '去装订孔', op: { type: 'holes' } },
-      { key: 'erase', label: '擦除…', frame: 'erase' },
-      { key: 'photo_boxes', label: '照片框…', frame: 'photos', noBw: true, tip: '画、删照片框：框里不拉白，黑白时框里用网点' },
-      { key: 'despeckle', label: '去噪', op: { type: 'despeckle', level: 'medium' } },
-      { key: 'whiten', label: '去底色', op: { type: 'whiten', level: 'medium' }, noBw: true },
+      { key: 'holes', label: '去装订孔', op: { type: 'holes' }, what: '找出装订孔，涂成纸的颜色。' },
+      { key: 'erase', label: '擦除…', frame: 'erase', what: '在图上框出污渍、黑线，涂成纸的颜色。' },
+      {
+        key: 'photo_boxes',
+        label: '照片框…',
+        frame: 'photos',
+        noBw: true,
+        what: '画、删照片框：去底色时框里不变白，黑白时框里用网点。',
+        more: '照片会自动找，找错了才需要改。',
+      },
+      {
+        key: 'despeckle',
+        label: '去噪',
+        op: { type: 'despeckle', level: 'medium' },
+        what: '去掉零星的小黑点、灰尘。',
+        more: '在"本次操作"里可以改轻 / 中 / 重，或者只框一块。',
+      },
+      {
+        key: 'whiten',
+        label: '去底色',
+        op: { type: 'whiten', level: 'medium' },
+        noBw: true,
+        what: '发黄、发灰的纸底变白，字不动。',
+        more: '在"本次操作"里可以改轻 / 中 / 重。照片框里不变白。',
+      },
     ],
   },
   {
     title: '颜色',
     actions: [
-      { key: 'grayscale', label: '灰度', op: { type: 'grayscale' } },
-      { key: 'binarize', label: '黑白', op: { type: 'binarize', threshold: 0 } },
-      { key: 'sharpen', label: '锐化', op: { type: 'sharpen', level: 'medium' }, noBw: true },
-      { key: 'seal', label: '印章增强', op: { type: 'seal', level: 'medium' }, colorOnly: true, seals: true },
-      { key: 'seal_boxes', label: '章框…', frame: 'seals', colorOnly: true, tip: '画、删章框：印章增强只加深框里的' },
-      { key: 'text_enhance', label: '文字增强', op: { type: 'text_enhance', level: 'medium' }, noBw: true, model: true },
+      { key: 'grayscale', label: '灰度', op: { type: 'grayscale' }, what: '去掉颜色，转成灰度。' },
+      {
+        key: 'binarize',
+        label: '黑白',
+        op: { type: 'binarize', threshold: 0 },
+        what: '转成纯黑白，文件最小。',
+        more: '在"本次操作"里阈值可以选自动或手动填数。照片框里用网点。',
+      },
+      {
+        key: 'sharpen',
+        label: '锐化',
+        op: { type: 'sharpen', level: 'medium' },
+        noBw: true,
+        what: '字的边缘更清楚。',
+        more: '在"本次操作"里可以改轻 / 中 / 重，或者只框一块。',
+      },
+      {
+        key: 'seal',
+        label: '印章增强',
+        op: { type: 'seal', level: 'medium' },
+        colorOnly: true,
+        seals: true,
+        what: '只加深找到的红章，别的不动。',
+        more: '在"本次操作"里可以改轻 / 中 / 重。章找错了用"章框…"改。',
+      },
+      {
+        key: 'seal_boxes',
+        label: '章框…',
+        frame: 'seals',
+        colorOnly: true,
+        what: '画、删章框：印章增强只加深框里的。',
+        more: '章会自动找，找错了才需要改。',
+      },
+      {
+        key: 'text_enhance',
+        label: '文字增强',
+        op: { type: 'text_enhance', level: 'medium' },
+        noBw: true,
+        model: true,
+        what: '找到字，把淡的字迹加深。',
+        more: '在"本次操作"里可以改轻 / 中 / 重，或者只框一块。',
+      },
     ],
     slider: ['brightness', 'contrast'],
   },
@@ -123,9 +200,58 @@ export function actionOffReason(a: Action, c: ActionContext): string | null {
   return null
 }
 
-/** 按钮的说明气泡：做不了时写原因；印章增强能点时写它只加深印章。 */
-export function actionTip(a: Action, reason: string | null): string | undefined {
-  return reason ?? (a.seals ? SEAL_TIP : a.tip)
+// ---------- 说明气泡（鼠标停在按钮、滑杆上时弹出） ----------
+
+/** 气泡里的几行：名字和标签、做什么、说明、橙色的提醒、红色的做不了的原因。 */
+export interface Bubble {
+  title: string
+  /** 名字旁边的小标签：要在图上画、一键加几步。 */
+  tag?: string
+  what: string
+  more?: string
+  caution?: string
+  /** 做不了的原因。 */
+  off?: string
+}
+
+const FRAME_TYPE: Record<NonNullable<Action['frame']>, OpType> = { crop: 'crop', erase: 'erase', photos: 'photo_boxes', seals: 'seal_boxes' }
+
+/** 按钮加上了（本次操作里有这一种的行）：按钮变蓝。左转、右转能点几次，不算。 */
+export function actionOn(a: Action, rows: readonly OpRow[]): boolean {
+  const type = a.op ? a.op.type : FRAME_TYPE[a.frame!]
+  return type !== 'rotate' && rows.some((r) => r.op.type === type)
+}
+
+export const ON_NOTE = '已经加上了；改参数、去掉在下面的"本次操作"里。'
+
+/** 动作按钮的气泡：reason 是做不了的原因，on 是已经加上了。 */
+export function actionBubble(a: Action, reason: string | null, on: boolean): Bubble {
+  const caution = a.caution ?? (a.op ? OP_CAUTION[a.op.type] : a.frame === 'erase' ? OP_CAUTION.erase : undefined)
+  const more = on && !reason ? [a.more, ON_NOTE].filter(Boolean).join('\n') : a.more
+  return {
+    title: a.label.replace('…', ''),
+    tag: a.frame ? '在图上画' : undefined,
+    what: a.what,
+    more,
+    caution,
+    off: reason ?? undefined,
+  }
+}
+
+const SLIDER_HELP: Record<SliderKind, { what: string; more?: string }> = {
+  angle: { what: '手动转一个小角度，两头的 − / + 每次转 0.1°。', more: '自动纠斜不准时用。' },
+  brightness: { what: '整页调亮、调暗。', more: '在"本次操作"里可以改成只调一块。' },
+  contrast: { what: '整页调反差：字更黑、纸更白，或者反过来。', more: '在"本次操作"里可以改成只调一块。' },
+}
+
+export function sliderBubble(k: SliderKind): Bubble {
+  return { title: SLIDERS[k].label, ...SLIDER_HELP[k] }
+}
+
+/** 处理流程按钮的气泡：做哪几步（flowTip 的两行）。 */
+export function flowBubble(name: string, tip: string, editing: boolean): Bubble {
+  const [what = '', more] = tip.split('\n')
+  return { title: name, tag: '一键加几步', what, more, off: editing ? '正在改流程' : undefined }
 }
 
 /** 因为原图的颜色做不了的按钮，操作栏底下写一句（照片框…、章框… 跟着去底色、印章增强，不另写）。 */

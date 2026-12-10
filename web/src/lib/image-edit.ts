@@ -226,8 +226,6 @@ export interface SealsStatus {
   reason: string | null
 }
 
-/** 印章增强按钮的说明。 */
-export const SEAL_TIP = '只加深印章'
 /** 本机图片做不了印章增强时说什么（同壳的说法）。 */
 export const SEALS_LOCAL = '本机图片不连服务器找印章'
 /** 还没问到能不能找印章时说什么。 */

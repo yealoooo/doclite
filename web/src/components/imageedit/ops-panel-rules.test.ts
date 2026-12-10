@@ -1,25 +1,28 @@
 import { describe, expect, it } from 'vitest'
 
 import type { SnapshotItem } from '@/api/types'
-import { type Op, SEAL_TIP, SEALS_LOCAL, signedText } from '@/lib/image-edit'
+import { type Op, OP_CAUTION, SEALS_LOCAL, signedText } from '@/lib/image-edit'
 
 import {
   ACTION_GROUPS,
   type Action,
   type ActionContext,
+  actionBubble,
   actionOffReason,
-  actionTip,
+  actionOn,
   BW_REASON,
   CLIENT_OLD_REASON,
   clientOldSteps,
   colorNote,
   dropIndex,
   dropLine,
+  flowBubble,
   flowStepsOf,
   GRAY_REASON,
   lastRejecter,
   listRowsOf,
   moveKey,
+  ON_NOTE,
   previousOf,
   rowNote,
   rowValue,
@@ -44,9 +47,32 @@ describe('action buttons', () => {
     expect(actionOffReason(action(key), { ...OK, ...ctx } as ActionContext)).toBe(want)
   })
 
-  it('explains seal enhance only deepens seals when it can be used', () => {
-    expect(actionTip(action('seal'), null)).toBe(SEAL_TIP)
-    expect(actionTip(action('seal'), BW_REASON)).toBe(BW_REASON)
+  it('every button explains what it does in its bubble', () => {
+    for (const a of ACTION_GROUPS.flatMap((g) => g.actions)) expect(a.what, a.key).not.toBe('')
+  })
+
+  it('bubbles tag drawing tools, carry cautions and say why a button is off', () => {
+    expect(actionBubble(action('crop'), null, false)).toMatchObject({ title: '裁剪', tag: '在图上画' })
+    expect(actionBubble(action('seal'), null, false).caution).toBe(OP_CAUTION.seal)
+    expect(actionBubble(action('erase'), null, false).caution).toBe(OP_CAUTION.erase)
+    expect(actionBubble(action('dewarp'), null, false).caution).toContain('变形')
+    expect(actionBubble(action('seal'), BW_REASON, false).off).toBe(BW_REASON)
+    expect(actionBubble(action('whiten'), null, true).more).toContain(ON_NOTE)
+    expect(actionBubble(action('whiten'), BW_REASON, true).more).not.toContain(ON_NOTE)
+  })
+
+  it('a button is on when this edit has a row of its kind; rotating never is', () => {
+    const rows: OpRow[] = [
+      { key: 1, op: { type: 'rotate', by: 90 } },
+      { key: 2, op: { type: 'whiten', level: 'large' } },
+      { key: 3, op: { type: 'seal_boxes', add: [] } },
+    ]
+    expect(['rotate-right', 'whiten', 'seal_boxes', 'seal', 'crop'].map((k) => actionOn(action(k), rows))).toEqual([false, true, true, false, false])
+  })
+
+  it('flow bubbles show the steps, and say so while a flow is being edited', () => {
+    expect(flowBubble('清理背景', '一次做：去噪\n测不出的跳过', false)).toMatchObject({ what: '一次做：去噪', more: '测不出的跳过', off: undefined })
+    expect(flowBubble('清理背景', '一次做：去噪', true).off).toBe('正在改流程')
   })
 
   it('lists the buttons the original colors rule out, without the frame tools', () => {

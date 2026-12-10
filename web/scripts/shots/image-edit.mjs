@@ -1,7 +1,7 @@
 // 冒烟：修图一条主路（原 m12-image-edit 的主流程）。demo_scanner 在壳模式里（修图命令经 devshell 走客户端的真实现：合成、
 // 检测、预览、保存，上传真的发到 server）：
 // 1. 接口传两页扫歪了、带黑边的页（P_01、P_02）；
-// 2. /files 右键 P_01 →"修图…"原地进编辑器 → 自动纠斜、去黑边各记一行 → 完成：server 上出 v2（edit，参数是合成的），
+// 2. /files 右键 P_01 →"修图…"原地进编辑器 → 自动纠斜、去黑边各记一行（两个按钮变蓝；停在按钮上弹出说明气泡）→ 完成：server 上出 v2（edit，参数是合成的），
 //    保存进度是壳发的事件；再打开是 v2、操作是空的；
 // 3. P_02 点"清理背景"（预置的流程按钮）：一次记下测得出的几步 → 完成：v2 的处理记录和记下的行一一对应。
 
@@ -81,7 +81,15 @@ export default {
       }
       const rows = await opRows(page)
       assert(rows.map((r) => r.type).join() === 'deskew,crop_auto' && rows.every((r) => r.status === 'applied'), `记下的行：${JSON.stringify(rows)}`)
+      // 加上了的按钮变蓝；鼠标停在按钮上弹出说明气泡。
+      const on = await page.$$eval('[data-testid=op-btn][data-on=true]', (els) => els.map((el) => el.dataset.op).join())
+      assert(on === 'deskew,crop_auto', `变蓝的按钮：${on}`)
+      await page.hover('[data-testid=op-btn][data-op=orient]')
+      await page.waitForSelector('[data-testid=ops-bubble]', { timeout: 5000 })
+      const title = await page.$eval('[data-testid=ops-bubble-title]', (el) => el.textContent.trim())
+      assert(title === '自动摆正', `气泡：${title}`)
       await t.shot(page, 'editor')
+      await page.mouse.move(0, 0)
       const v2 = await finish(page, scanner, files.p1, 2)
       const s = v2.edit_ops?.settings
       assert(s?.deskew?.auto && s.crop?.mode === 'cut', `v2 的参数：${JSON.stringify(v2.edit_ops)}`)
