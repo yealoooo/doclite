@@ -198,6 +198,8 @@ func settingsOf(raw []byte) (st imageedit.Settings, has bool, err error) {
 type PreviewInput struct {
 	Ops        json.RawMessage `json:"ops"`
 	BeforeCrop bool            `json:"before_crop"`
+	// SnapshotID 不为空时看这一页的这个版本本来的样子（历史版本里点一版）：用它存着的图、不带参数，ops 要是 []。
+	SnapshotID *uuid.UUID `json:"snapshot_id"`
 }
 
 // PreviewByOps 是项目里的页的"应用"（M31-2）：读当前版本（参数是起点）和原图，在缩小图上按 ops 合成、生成预览，不存（imageapi.Service.Preview）。
@@ -217,14 +219,14 @@ func (a *Auto) PreviewByOps(ctx context.Context, fileID uuid.UUID, in PreviewInp
 	if err != nil {
 		return nil, nil, err
 	}
-	orig, err := file.SnapshotOf(ctx, a.pool, fileID, cur.OriginalID())
+	src, err := a.previewSource(ctx, fileID, cur, in, len(ops))
 	if err != nil {
 		return nil, nil, err
 	}
-	if orig == nil {
-		return nil, nil, errors.New("找不到这一页的原图（内部错误）")
+	if in.SnapshotID != nil {
+		cur, before, has = src, imageedit.Settings{}, false
 	}
-	path, err := a.fetchObject(ctx, orig.StorageProfileID, orig.StorageKey)
+	path, err := a.fetchObject(ctx, src.StorageProfileID, src.StorageKey)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -236,6 +238,27 @@ func (a *Auto) PreviewByOps(ctx context.Context, fileID uuid.UUID, in PreviewInp
 	sid, no := cur.ID.String(), cur.VersionNo
 	res.VersionNo, res.SnapshotID = &no, &sid
 	return res, data, nil
+}
+
+// previewSource 是预览用的图：平时是当前版本的原图；看某个版本（in.SnapshotID）时是那个版本存着的图（不能带操作）。
+func (a *Auto) previewSource(ctx context.Context, fileID uuid.UUID, cur *file.Snapshot, in PreviewInput, nOps int) (*file.Snapshot, error) {
+	id := cur.OriginalID()
+	if in.SnapshotID != nil {
+		if nOps > 0 {
+			return nil, httpx.InvalidField("ops", "看某个版本时 ops 要是 []")
+		}
+		id = *in.SnapshotID
+	}
+	snap, err := file.SnapshotOf(ctx, a.pool, fileID, id)
+	switch {
+	case err != nil:
+		return nil, err
+	case snap == nil && in.SnapshotID != nil:
+		return nil, httpx.NotFound("这一页没有这个版本")
+	case snap == nil:
+		return nil, errors.New("找不到这一页的原图（内部错误）")
+	}
+	return snap, nil
 }
 
 func (h *EditHandler) preview(w http.ResponseWriter, r *http.Request) error {

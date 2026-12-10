@@ -65,7 +65,7 @@ func TestEditCommandsOverBridge(t *testing.T) {
 			"invalid_request//expectedVersionNo 要是打开时的当前版本号"},
 		{"imageedit_preview", `{"fileId":"` + upper + `","snapshotId":"nope","settings":{}}`, "invalid_request//快照 id 不对"},
 		{"imageedit_preview", `{"fileId":"` + upper + `","snapshotId":"` + upper + `","settings":{}}`,
-			"invalid_request/not_found/这张图不在客户端的来源记录里（图片信息要先经 batch 或 snapshots 接口取得）"},
+			"network//服务器拒绝连接（服务没有运行，或端口不对）"}, // 看版本在服务端（M31-3）
 		{"imageops_compare", `{"fileId":"` + upper + `","left":"x","right":"` + upper + `"}`, "invalid_request//left 不对（要是快照 id）"},
 		{"imageedit_batch_status", `{"projectId":"nope"}`, "invalid_request//projectId 不是项目 id"},
 		{"imageops_nope", `{}`, "unsupported//这个版本的客户端没有命令 imageops_nope，请升级客户端"},

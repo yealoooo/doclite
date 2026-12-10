@@ -12,9 +12,6 @@ import (
 	"os"
 	"sync"
 	"time"
-
-	"doclite/imaging/docmodel"
-	"doclite/imaging/imageedit"
 )
 
 // Host 是自检要用的壳的功能。
@@ -36,8 +33,6 @@ type Host interface {
 	Quit()
 	// NavGuard：导航保护装上了。
 	NavGuard() bool
-	// EditEngine 是修图用的模型和引擎的环境（models 一步）。
-	EditEngine() (*docmodel.Models, *imageedit.Env)
 }
 
 // Info 是这个客户端的版本、数据目录和日志。
@@ -428,9 +423,6 @@ func (r *Run) drive() {
 			r.finishWith("failed", err.Error())
 		}
 	}
-
-	// 推理库和方向模型：失败只记下，后面的步骤照常。
-	_ = r.step(&r.before, "models", r.checkModels)
 
 	// 第 1 段：客户端自带的页面。
 	if err := r.step(&r.before, "shell_page", r.checkShellPage); err != nil {

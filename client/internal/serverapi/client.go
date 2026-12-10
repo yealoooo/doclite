@@ -64,6 +64,8 @@ type Request struct {
 	ContentType string
 	// MaxResponse 是响应体最多读多少（0 是 4 MB）。
 	MaxResponse int64
+	// RespType 不为 nil 时记下响应的 Content-Type（multipart/mixed 的响应要它的 boundary）。
+	RespType *string
 }
 
 // Send 带会话发一个请求、读完响应体：任何状态都返回状态码和响应体。没发出去时是 [ErrNoServer]、[ErrServerChanged]；
@@ -109,6 +111,9 @@ func (c *Client) send(ctx context.Context, r Request) (status int, data []byte, 
 	}
 	defer resp.Body.Close()
 	c.sess.Absorb(server, resp)
+	if r.RespType != nil {
+		*r.RespType = resp.Header.Get("Content-Type")
+	}
 	limit := r.MaxResponse
 	if limit <= 0 {
 		limit = maxJSONResponse
@@ -122,18 +127,9 @@ func (c *Client) send(ctx context.Context, r Request) (status int, data []byte, 
 
 // Do 发一个请求：2xx 时响应体解进 out（可为 nil），否则是 *APIError；连不上、中途断开是 *NetError；没发出去时同 [Client.Send]。
 func (c *Client) Do(ctx context.Context, r Request, out any) (int, error) {
-	status, data, stage, err := c.send(ctx, r)
-	switch {
-	case err == nil:
-	case stage == failSend:
-		return 0, &NetError{Msg: DescribeRequestError(ctx, err), Err: err}
-	case stage == failRead:
-		return status, &NetError{Msg: "读取服务器的响应时连接中断", Err: err}
-	default:
+	status, data, err := c.doRaw(ctx, r)
+	if err != nil {
 		return status, err
-	}
-	if status < 200 || status > 299 {
-		return status, parseAPIError(status, data)
 	}
 	if out != nil {
 		if err := json.Unmarshal(data, out); err != nil {
@@ -163,6 +159,24 @@ func (c *Client) PostJSON(ctx context.Context, expect, path string, body any) (j
 	_, err := c.Do(ctx, Request{Method: http.MethodPost, Path: path, Expect: expect, Body: r, Length: n,
 		ContentType: "application/json"}, &out)
 	return out, err
+}
+
+// doRaw 同 [Client.Do]，2xx 时原样返回响应体（不解 JSON）。
+func (c *Client) doRaw(ctx context.Context, r Request) (int, []byte, error) {
+	status, data, stage, err := c.send(ctx, r)
+	switch {
+	case err == nil:
+	case stage == failSend:
+		return 0, nil, &NetError{Msg: DescribeRequestError(ctx, err), Err: err}
+	case stage == failRead:
+		return status, nil, &NetError{Msg: "读取服务器的响应时连接中断", Err: err}
+	default:
+		return status, nil, err
+	}
+	if status < 200 || status > 299 {
+		return status, nil, parseAPIError(status, data)
+	}
+	return status, data, nil
 }
 
 // LoginPath、LogoutPath 是登录、退出的接口（会话代理、图片缓存的来源记录、修图在登录、退出时要特别处理）。

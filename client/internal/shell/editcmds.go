@@ -134,7 +134,9 @@ func (ec *editCommands) opsSave(_ context.Context, a editsvc.OpsSaveRequest) (an
 	return ec.svc.OpsSave(a)
 }
 
-func (ec *editCommands) models(context.Context, noArgs) (any, error) { return ec.svc.Models(), nil }
+func (ec *editCommands) models(ctx context.Context, _ noArgs) (any, error) {
+	return ec.svc.Models(ctx), nil
+}
 
 func (ec *editCommands) seals(ctx context.Context, _ noArgs) (any, error) {
 	return ec.svc.Seals(ctx), nil

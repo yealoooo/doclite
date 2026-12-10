@@ -350,7 +350,10 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
 
 **预览** `imageedit_preview`：
 
-- 壳取原图（本机缓存，没有就下载）、解码一次，转正后缩到长边 2400 留在内存里（最近两张原图）。同一张原图再调只在缩小图上
+- **M31-3 起只用来看某个版本本来的样子**（历史版本里点一版，`settings` 要是 `{}`，别的 `invalid_request`），在服务端做：壳发
+  `POST /api/files/{fid}/preview-ops {ops: [], snapshot_id}`，服务端取那个版本存着的图、缩到长边 2400、编 JPEG 返回，壳只留下来给页面。
+  下面几条是 M31 以前在本机算的说法，`url`、最近 4 张、`superseded` 照旧；
+- （M31 以前）壳取原图（本机缓存，没有就下载）、解码一次，转正后缩到长边 2400 留在内存里（最近两张原图）。同一张原图再调只在缩小图上
   按同一套算法算（几十毫秒），结果里 `cached: true`；
 - `beforeCrop: true` 停在擦除、裁剪之前：框选裁剪、擦除时看的图（旋转、纠斜、弯曲矫正之后，没擦、没裁，不清理）；
 - 预览图是 JPEG（质量 85；黑白的原图没开二值化时预览里是灰度，保存时才重新阈值；开了二值化的预览就是黑白的结果），`url` 是同源地址（`/shell/img/edit/<n>.jpg`），
@@ -1115,6 +1118,10 @@ Box = { x, y, w, h: number }
   `Mark`），界面画框、删框用。
 
 **预览** `imageops_preview`：合成 + 画预览（同 `imageedit_preview`：缩小图、最近 4 张、连续请求只保证最后一个，旧的 `superseded`）。
+**M31-3 起在服务端算**（用户 2026-12-11：客户端只显示、调参数、框选）：项目里的页 `POST /api/files/{fid}/preview-ops {ops, before_crop}`
+（服务端读当前版本和原图），本机图片 `POST /api/imaging/preview`（multipart：`ops`、`before_crop?`、`image`，图随请求传，服务端不存）；
+响应 multipart/mixed（JSON 同 `OpsPreview`、没有 `url`，后面是预览图），壳把图留下、填上 `url`。`ops` 先在本机校验（不对的
+`invalid_ops`，不发）；没配置服务器 `not_configured`，连不上 `network`。
 `ops: []` 就是"打开时的样子"（界面的"原图"按钮）。可选 `fresh: true`（M17-3b）：重读这一页的当前版本再预览（壳平时把读到的当前版本
 留 10 秒，见实现说明）——界面自己调接口给这一页出了新版本（恢复旧版本 `POST restore`）之后的第一次预览带上它；本机图片带不带一样。
 
@@ -1171,8 +1178,9 @@ server 收下时 `result` 是它响应里的 `version`（同原来 POST edit 的
 - `inplace`：每页一个 edit 新版本（见"修图"的"批量处理"的"执行"），记录存盘、能继续、能撤销；
 - `folder`：**项目里的页 M30-3 起由服务端生成**：轮到这一页时 `POST /api/folders/{folderId}/files:from-ops {source_file_id, file_name（来源的名字）, ops}`，
   服务端读原图、合成、生成（没有有效操作时原样用当前版本的文件和封面）、经上传同一条路放进文件夹：201、200（同名同内容已在）→ `done`，
-  409 `duplicate_content` → `skipped`（`duplicate`），413 → `too_large`，415、原图解不了 → `unsupported`，其余同下面的上传失败。本机图片照旧：
-  每页合成 → 生成、编码、封面 → 走上传的接口传进 `folderId`（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
+  409 `duplicate_content` → `skipped`（`duplicate`），413 → `too_large`，415、原图解不了 → `unsupported`，其余同下面的上传失败。本机图片（M31-3 起也在服务端）：
+  每页把图和操作列表发给 `POST /api/imaging/process`（直接二进制，服务端不存）拿回生成的全尺寸图（参数没有变化时原样用原文件），
+  壳生成封面 → 走上传的接口传进 `folderId`；写到本机文件夹（`local`）同样先经处理接口（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
   server 说内容重复（项目里别处已有）→ `skipped`（`duplicate`）；同名同内容已经在这个文件夹里（`already_uploaded`：上一次其实传上去了，
   或重新跑了一遍）→ `done`，`output.file_id` 接口给了就带、拿不到为 null；连不上、5xx 自动重试最多 2 次；其他拒绝（409 `folder_archived`、文件名不合规等）→ `failed`，带 server 的 code、message。
   没有有效操作的页（合成后的参数和这一页当前的一样，同 `inplace` 的 `unchanged`）不生成、不重新编码（M26-1）：原样传这一页当前版本的文件
@@ -1225,7 +1233,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   - 检测结果的缓存：按来源（项目里的页是 文件 id + 原图快照 id，本机图片是 `local_id`）+ 检测种类 + 测之前的方向、角度、网格记，
     留最近 64 个来源的，单页预览、保存、批量共用。检测本身是确定的（同一张缩小图、同样的参数结果一样），缓存只是不重测。找印章
     （M19-6）、找照片（M21-3）同样按来源（原图）+ 转角记，测成了的（有、没有）一直记着，`unavailable` 记 30 秒（见下面"找印章"的实现说明）。
-- **预览、保存**：`imageops_preview` 读到的一页的当前版本留 10 秒（同一个 fileId 连续预览不每次都发 `GET snapshots`；最多留 64 页的）：
+- **预览、保存**（M31-3 起预览在服务端，壳不再留读到的当前版本、缩小图，也不在本机检测；下面是以前的说法）：`imageops_preview` 读到的一页的当前版本留 10 秒（同一个 fileId 连续预览不每次都发 `GET snapshots`；最多留 64 页的）：
   `imageops_save` 传完（含 409）、批量处理或撤销完这一页、换服务器、退出登录时作废，原图不在来源记录里了也重读；
   `imageops_save` 保存前总是重读，`imageops_preview` 带 `fresh: true` 时也重读（读到的记回去，接着的预览用它）。所以别人在这 10 秒里
   改了这一页，预览里的 `version_no` 可能还是旧的，保存时会得到 conflict。缩小图和 `imageedit_preview` 共用（最近两张）；
@@ -1267,7 +1275,8 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   - `folder`、`local` 的批留在内存里（和存盘的一起最多 20 批：超了先淘汰不存盘且做完的，再是不存盘且停着的，最后才删最早的 `inplace`
     记录），关掉客户端就没了；`inplace` 的记录里多了 `dest`、`op_list`、`current`，
     旧记录读出来当 `inplace`。
-- **`imageops_models`**（M18-4b）：调 `docmodel.Models.Available`（等 `Warm` 做完：第一次把推理库解到数据目录 `runtime/`、加载推理库和
+- **`imageops_models`**（M31-3 起）：现问服务端的能力查询（`GET /api/imaging/capabilities` 的 `edit_models`），客户端不再带推理库和
+  模型（不链接 `imaging/docmodel`、`imaging/infer`）；`--smoke` 去掉了 `models` 一步。以前的说法：调 `docmodel.Models.Available`（等 `Warm` 做完：第一次把推理库解到数据目录 `runtime/`、加载推理库和
   两个模型）。`reason` 由 `imaging/infer` 的错误给（"没有这个系统的推理库""推理库没能解到数据目录（磁盘满了或没有写权限）"
   "推理库加载不了（要 macOS 14 以上 / 可能缺 VC++ 2015–2022 运行库）""推理库初始化失败"），模型加载失败是"修图用的模型加载不了
   （详情见客户端日志）"，都不带路径；加载失败的结果一直留着（同一次运行里不重试）。devshell 里同样能用。

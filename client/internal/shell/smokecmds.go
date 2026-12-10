@@ -8,8 +8,6 @@ import (
 	"encoding/json"
 
 	"doclite/client/internal/shell/smoke"
-	"doclite/imaging/docmodel"
-	"doclite/imaging/imageedit"
 )
 
 func registerSmokeCommands(c commands, r *smoke.Run) {
@@ -95,5 +93,3 @@ func (h smokeHost) WindowState() (exists, visible bool) {
 	}
 	return true, w.IsVisible()
 }
-
-func (h smokeHost) EditEngine() (*docmodel.Models, *imageedit.Env) { return h.s.models, h.s.env }

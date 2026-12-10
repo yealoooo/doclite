@@ -21,8 +21,6 @@ import (
 type testOptions struct {
 	// server 是服务器地址（空：还没配置）。
 	server string
-	// layout：装版面检测器（带会话调服务端找印章、照片）。
-	layout bool
 	// log 为 nil 时不记日志。
 	log *slog.Logger
 	// noBatch：数据目录是个文件，批次记录的目录建不了（批量的执行器为 nil）。
@@ -55,11 +53,7 @@ func newTestService(t *testing.T, o testOptions) testService {
 		}
 	}
 	cfg := Config{DataDir: dataDir, Log: log, API: serverapi.New(sess), Images: images, Memory: mem,
-		Env: editenv.NewEnv(mem, nil, log)}
-	if o.layout {
-		cfg.Layout = layoutdetect.New(sess, log)
-		cfg.Env = editenv.NewEnvWithLayout(mem, nil, log, cfg.Layout)
-	}
+		Env: editenv.NewEnv(mem), Layout: layoutdetect.New(sess, log)}
 	svc := New(cfg)
 	t.Cleanup(svc.Shutdown)
 	return testService{Service: svc, sess: sess}

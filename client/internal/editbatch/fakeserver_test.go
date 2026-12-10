@@ -16,8 +16,10 @@ import (
 	"log/slog"
 	"math"
 	"math/rand"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -131,8 +133,11 @@ type fakeServer struct {
 	folderRules map[string]*folderRule
 	uploaded    []string
 	received    map[string]formFields
-	// env 是 edit-ops 生成用的引擎（没有模型、版面检测器）。
+	// env 是 edit-ops、处理接口生成用的引擎（没有模型、版面检测器）。
 	env *imageedit.Env
+	// processed 是收到几次处理接口（本机图片）；processFail 不为 0 时处理接口回这个状态。
+	processed   int
+	processFail int
 }
 
 // folderRule 是一个文件名在预检、上传时的表现。
@@ -217,6 +222,10 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if r.URL.Path == "/api/imaging/process" && r.Method == http.MethodPost {
+		f.process(w, r)
 		return
 	}
 	if len(parts) == 4 && parts[0] == "api" && parts[1] == "folders" && r.Method == http.MethodPost {
@@ -420,7 +429,7 @@ func newExecutor(t *testing.T, f *fakeServer, dir string, emit func(Event), opts
 	t.Cleanup(images.Close)
 	api := serverapi.New(sess)
 	api.SetRetryWait(0, 0) // 存成新文件时上传的重试不真等
-	cfg := Config{Dir: dir, Log: log, API: api, Images: images, Server: f.server, Env: editenv.NewEnv(mem, nil, log),
+	cfg := Config{Dir: dir, Log: log, API: api, Images: images, Server: f.server,
 		Memory: mem, Emit: emit}
 	for _, o := range opts {
 		o(&cfg)
@@ -605,7 +614,14 @@ func (f *fakeServer) generate(w http.ResponseWriter, ff *fakeFile, ops []imageop
 		apiErr(w, http.StatusInternalServerError, "internal")
 		return nil, before, false
 	}
+	p, ok = f.run(w, path, before, ops)
+	return p, before, ok
+}
+
+// run 按 ops 从 path 的原图生成（起点 before）；出错时已经回了错误（同 server：413、415、500），ok 为 false。
+func (f *fakeServer) run(w http.ResponseWriter, path string, before imageedit.Settings, ops []imageops.Op) (*imageops.Processed, bool) {
 	job, err := imageops.NewJob(f.env, path, before, ops)
+	var p *imageops.Processed
 	if err == nil {
 		p, err = job.Run(context.Background())
 	}
@@ -618,9 +634,47 @@ func (f *fakeServer) generate(w http.ResponseWriter, ff *fakeFile, ops []imageop
 	case err != nil:
 		apiErr(w, http.StatusInternalServerError, "internal")
 	default:
-		return p, before, true
+		return p, true
 	}
-	return nil, before, false
+	return nil, false
+}
+
+// process 是假的 POST /api/imaging/process（同 server：ops、image；回 multipart/mixed，JSON 和生成的图）。调用方持有 f.mu。
+func (f *fakeServer) process(w http.ResponseWriter, r *http.Request) {
+	f.processed++
+	if f.processFail != 0 {
+		apiErr(w, f.processFail, "busy")
+		return
+	}
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		apiErr(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	ops, err := imageops.Parse(json.RawMessage(r.FormValue("ops")))
+	file, _, ferr := r.FormFile("image")
+	if err != nil || ferr != nil {
+		apiErr(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	data, _ := io.ReadAll(file)
+	path := filepath.Join(f.t.TempDir(), "local")
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		apiErr(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	p, ok := f.run(w, path, imageedit.Settings{}, ops)
+	if !ok {
+		return
+	}
+	editOps, _ := imageedit.EditOps(p.Settings, nil, "")
+	head, _ := json.Marshal(map[string]any{"edit_ops": json.RawMessage(editOps), "results": p.Results})
+	mw := multipart.NewWriter(w)
+	w.Header().Set("Content-Type", "multipart/mixed; boundary="+mw.Boundary())
+	pw, _ := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/json"}})
+	_, _ = pw.Write(head)
+	pw, _ = mw.CreatePart(textproto.MIMEHeader{"Content-Type": {p.Output.Format.MIME()}})
+	_, _ = pw.Write(p.Data)
+	_ = mw.Close()
 }
 
 // fromOps 是假的 POST /api/folders/{id}/files:from-ops（M30-3，同 server：生成，没有有效操作时原样用当前版本的文件；名字换成输出格式的

@@ -4,16 +4,19 @@ package editsvc
 // （imaging/imageops，单页预览、单页保存、批量同一份），自动的自己测。来源除了项目里的页，还可以是这一组本机图片（local.go）。
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime/multipart"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"doclite/client/internal/bridge"
-	"doclite/client/internal/detectcache"
-	"doclite/client/internal/editbatch"
 	"doclite/client/internal/serverapi"
 	"doclite/client/internal/upload"
 	"doclite/imaging/imageedit"
@@ -21,16 +24,8 @@ import (
 	"doclite/imaging/versions"
 )
 
-const (
-	// currentTTL：预览时读到的一页的当前版本留多久（拖滑块时不每次都发 GET snapshots）；keepCurrent：最多留几页的。
-	currentTTL  = 10 * time.Second
-	keepCurrent = 64
-)
-
-// opsState 是 imageops 的状态：这一组本机图片、选过的输出文件夹、读到的当前版本、自动检测结果和版本差异的缓存。
+// opsState 是 imageops 的状态：这一组本机图片、选过的输出文件夹、版本差异的缓存。
 type opsState struct {
-	detect *detectcache.Cache
-
 	mu         sync.Mutex
 	local      map[string]*localImage
 	thumbBytes int64
@@ -39,29 +34,10 @@ type opsState struct {
 	// dirs 是选过的输出文件夹（编号 → 路径），dirOrder 是先后。
 	dirs     map[string]string
 	dirOrder []string
-	// current 是预览时读到的各页的当前版本（文件 id → 读到的），留 currentTTL。
-	current map[string]currentEntry
 	// userID 是上次登录成功的用户（换了用户时丢掉不存盘的批）。
 	userID string
 	// diffs 是算过的版本差异（versions.go）。
 	diffs diffCache
-}
-
-type currentEntry struct {
-	server string
-	snaps  *editbatch.Snapshots
-	at     time.Time
-}
-
-// forgetCurrent 作废读到的一页的当前版本（保存了、批量处理了这一页、409 conflict）；fid 为空时全部作废。
-func (o *opsState) forgetCurrent(fid string) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if fid == "" {
-		o.current = nil
-		return
-	}
-	delete(o.current, fid)
 }
 
 // Source 是 imageops_preview 的 source、imageops_batch_start 的 sources 的一项（BRIDGE.md 的 Source / BatchSource）：
@@ -95,105 +71,12 @@ type OpsSaveOutcome struct {
 	Changed bool `json:"changed"`
 }
 
-// opsPage 是合成一页要用的：现在的参数、原图的缩小图、检测器。
-type opsPage struct {
-	versionNo  *int64
-	snapshotID *string
-	// base 是原图的快照（项目里的页）；local：来源是本机图片。
-	base     string
-	local    bool
-	before   imageedit.Settings
-	hasPrior bool // 当前版本有参数（settings_before 不是 {}）
-	pv       *imageedit.Preview
-	cached   bool
-	key      string
-}
-
-// loadPage 取一页的当前状态：项目里的页读当前版本（同批量：壳自己发 snapshots、带会话，同时记来源），原图是它的 base；本机
-// 图片就是那个文件、参数是空的。fresh：不用缓存的当前版本，重读并更新缓存（保存前；预览带 fresh 时）。
-func (s *Service) loadPage(ctx context.Context, src Source, fresh bool) (*opsPage, error) {
-	if !src.oneOf() {
-		return nil, bridge.InvalidRequest("source 要么是 fileId，要么是 localId")
-	}
-	if src.LocalID != "" {
-		img := s.ops.localImage(src.LocalID)
-		if img == nil {
-			return nil, errNoLocalImage
-		}
-		pg := &opsPage{key: detectcache.LocalKey(img.id), local: true}
-		var err error
-		pg.pv, pg.cached, err = s.editWorkFrom(ctx, pg.key, func() (string, func(), error) { return img.path, nil, nil })
-		return pg, err
-	}
-	if !src.FileID.Valid() {
-		return nil, bridge.InvalidRequest("文件 id 不对")
-	}
-	fid := src.FileID.String()
-	server := s.api.Server()
-	if server == "" {
-		return nil, bridge.NotConfigured()
-	}
-	snaps, err := s.currentVersions(ctx, server, fid, fresh)
-	if err != nil {
-		return nil, snapshotsError(ctx, err)
-	}
-	cur := snaps.Current()
-	if cur == nil {
-		return nil, bridge.Invalid("not_found", "这一页没有版本")
-	}
-	pg := &opsPage{versionNo: &cur.VersionNo, snapshotID: &cur.SnapshotID, base: cur.Base(), hasPrior: cur.HasSettings(),
-		key: detectcache.PageKey(fid, cur.Base())}
-	if pg.before, err = cur.Settings(); err != nil {
-		return nil, err
-	}
-	pg.pv, pg.cached, err = s.editWork(ctx, fid, pg.base)
-	return pg, err
-}
-
-// currentVersions 读一页的全部版本（GET snapshots，同时记来源）。预览时同一页 currentTTL 内读到的直接用（原图还在来源记录里
-// 才用：登录、退出时来源记录清空）；fresh 时总是重读。
-func (s *Service) currentVersions(ctx context.Context, server, fid string, fresh bool) (*editbatch.Snapshots, error) {
-	o := s.ops
-	if !fresh {
-		o.mu.Lock()
-		ent, ok := o.current[fid]
-		o.mu.Unlock()
-		if ok && ent.server == server && time.Since(ent.at) < currentTTL {
-			if cur := ent.snaps.Current(); cur != nil && s.images.Known(fid, cur.Base()) {
-				return ent.snaps, nil
-			}
-		}
-	}
-	snaps, err := editbatch.FetchSnapshots(ctx, s.api, s.images, server, fid)
-	if err != nil {
-		o.forgetCurrent(fid)
-		return nil, err
-	}
-	o.mu.Lock()
-	if o.current == nil || len(o.current) >= keepCurrent {
-		o.current = map[string]currentEntry{}
-	}
-	o.current[fid] = currentEntry{server: server, snaps: snaps, at: time.Now()}
-	o.mu.Unlock()
-	return snaps, nil
-}
-
-// compose 在这一页上合成（单页：带【手动】的操作都生效）。本机图片找印章不连服务端。
-func (s *Service) compose(pg *opsPage, ops []imageops.Op) (imageedit.Settings, []imageops.Result, error) {
-	info := pg.pv.Info
-	detector := s.ops.detect.Detector
-	if pg.local {
-		detector = s.ops.detect.LocalDetector
-	}
-	return imageops.Compose(pg.before, ops, true, info.Width, info.Height, info.ColorMode, detector(pg.key, pg.pv.Detector()))
-}
-
 // OpsPreviewRequest 是 imageops_preview 的参数。
 type OpsPreviewRequest struct {
 	Source Source `json:"source"`
 	// Ops 是操作列表（JSON，imaging/imageops）。
 	Ops json.RawMessage `json:"ops"`
-	// Fresh：重读这一页的当前版本（界面自己调接口出了新版本之后的第一次预览）。
+	// Fresh：旧的约定（壳留着读到的当前版本时用）；预览在服务端（M31-3）以后每次都读当前版本，忽略。
 	Fresh bool `json:"fresh"`
 	// BeforeCrop：画停在擦除、裁剪之前的整张（调整裁边时看的图，同 imageedit_preview 的 beforeCrop；M29-2）。
 	BeforeCrop bool `json:"beforeCrop"`
@@ -209,47 +92,80 @@ func (s *Service) OpsPreview(ctx context.Context, r OpsPreviewRequest) (*OpsPrev
 }
 
 func (s *Service) opsPreview(ctx context.Context, r OpsPreviewRequest) (*OpsPreview, error) {
-	started := time.Now()
-	ops, err := imageops.Parse(r.Ops)
-	if err != nil {
+	if _, err := imageops.Parse(r.Ops); err != nil { // 先在本机校验（不对的不发）
 		return nil, err
+	}
+	if !r.Source.oneOf() {
+		return nil, bridge.InvalidRequest("source 要么是 fileId，要么是 localId")
 	}
 	e := s.edit
 	ctx, gen, done := e.begin(ctx, &e.opsPreview)
 	defer done()
 	stillLatest := func() bool { return e.latest(&e.opsPreview, gen) }
-	pg, err := s.loadPage(ctx, r.Source, r.Fresh)
+	server := s.api.Server()
+	if server == "" {
+		return nil, bridge.NotConfigured()
+	}
+	head, data, err := s.serverPreview(ctx, server, r)
 	if err != nil {
-		return nil, err
+		return nil, previewError(ctx, err)
 	}
 	if !stillLatest() {
 		return nil, errSuperseded
 	}
-	after, results, err := s.compose(pg, ops)
+	var res OpsPreview
+	if err := json.Unmarshal(head, &res); err != nil || res.Preview == nil {
+		return nil, bridge.InternalDetail("服务器的响应格式不对", err)
+	}
+	res.Preview.URL = e.publish(data)
+	return &res, nil
+}
+
+// serverPreview 发"应用"（M31-3：预览在服务端算）：项目里的页 POST /api/files/{fid}/preview-ops（服务端读当前版本和原图）；本机图片
+// POST /api/imaging/preview，图随请求传（直接二进制，服务端不存）。返回 JSON（同 OpsPreview，没有 url）和预览图。
+func (s *Service) serverPreview(ctx context.Context, server string, r OpsPreviewRequest) (json.RawMessage, []byte, error) {
+	if r.Source.LocalID == "" {
+		body := map[string]any{"ops": r.Ops, "before_crop": r.BeforeCrop}
+		return s.api.PostJSONMixed(ctx, server, "/api/files/"+r.Source.FileID.String()+"/preview-ops", body)
+	}
+	img := s.ops.localImage(r.Source.LocalID)
+	if img == nil {
+		return nil, nil, errNoLocalImage
+	}
+	data, err := os.ReadFile(img.path)
 	if err != nil {
-		return nil, err
+		return nil, nil, bridge.Invalid("io", "读不了这张本机图片（可能被移走或改动了）")
 	}
-	res := &OpsPreview{VersionNo: pg.versionNo, SnapshotID: pg.snapshotID, Changed: !imageedit.Same(pg.before, after),
-		SettingsBefore: json.RawMessage("{}"), SettingsAfter: after, Results: results}
-	if pg.hasPrior {
-		res.SettingsBefore, _ = json.Marshal(pg.before)
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("ops", string(r.Ops))
+	if r.BeforeCrop {
+		_ = mw.WriteField("before_crop", "true")
 	}
-	if res.Preview, err = e.renderPreview(pg.pv, after, renderOptions{beforeCrop: r.BeforeCrop, cached: pg.cached, stillLatest: stillLatest}); err != nil {
-		return nil, err
+	fw, err := mw.CreateFormFile("image", filepath.Base(img.path))
+	if err == nil {
+		_, err = fw.Write(data)
 	}
-	res.Boxes = versions.BoxesOn(after, pg.pv.Info.Width, pg.pv.Info.Height)
-	// binarize 的 value 是这次预览的阈值（自动时是整页一个阈值的等价值）。
-	if t := res.Preview.BinarizeThreshold; t != nil {
-		for i, op := range ops {
-			if op.Type == imageops.TypeBinarize {
-				v := float64(*t)
-				res.Results[i].Value = &v
-			}
-		}
+	if err == nil {
+		err = mw.Close()
 	}
-	res.ElapsedMS = time.Since(started).Milliseconds()
-	res.Preview.ElapsedMS = res.ElapsedMS
-	return res, nil
+	if err != nil {
+		return nil, nil, err
+	}
+	return s.api.PostMixed(ctx, server, "/api/imaging/preview", mw.FormDataContentType(), buf.Bytes())
+}
+
+// previewError 把"应用"的错误换成给页面的：ops 不对是 invalid_ops，服务器忙是 busy，别的同取 snapshots 的（[snapshotsError]）。
+func previewError(ctx context.Context, err error) error {
+	var be *bridge.Error
+	if errors.As(err, &be) {
+		return err
+	}
+	var ae *serverapi.APIError
+	if errors.As(err, &ae) && ae.Code == "invalid_input" && strings.Contains(string(ae.Details), `"ops"`) {
+		return bridge.Invalid(imageops.CodeInvalidOps, ae.Message)
+	}
+	return snapshotsError(ctx, err)
 }
 
 // OpsSaveRequest 是 imageops_save 的参数。
@@ -324,7 +240,6 @@ func (s *Service) opsSave(fileID bridge.ID, expected int64, raw json.RawMessage)
 	defer cancel()
 	body := map[string]any{"expected_version_no": expected, "ops": raw}
 	resp, err := s.api.PostJSON(ctx, server, "/api/files/"+fid+"/edit-ops", body)
-	s.ops.forgetCurrent(fid) // 这一页的当前版本变了（或 409：已经被别人改了）
 	out := &OpsSaveOutcome{}
 	out.Cover = upload.CoverOutcome{Status: upload.CoverNotGenerated}
 	out.EditOps = json.RawMessage("{}")

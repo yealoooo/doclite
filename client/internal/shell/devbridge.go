@@ -63,9 +63,9 @@ func NewDevBridge(o DevBridgeOptions) *DevBridge {
 	sess.Observe(func(req *proxy.Request, status int, body []byte) {
 		images.Observe(sess.Server(), req.Method, req.Path, status, body)
 	})
-	rt := newEditRuntime(o.DataDir, sess, o.Memory, o.Log)
+	rt := newEditRuntime(sess, o.Memory, o.Log)
 	svc := editsvc.New(editsvc.Config{DataDir: o.DataDir, Log: o.Log, API: serverapi.New(sess), Images: images,
-		Memory: o.Memory, Env: rt.env, Models: rt.models, Layout: rt.layout, Emit: o.Emit})
+		Memory: o.Memory, Env: rt.env, Layout: rt.layout, Emit: o.Emit})
 	d := &DevBridge{svc: svc, jar: jar, server: o.Server}
 	cmds := commands{}
 	(&editCommands{svc: svc, log: o.Log,
@@ -81,7 +81,6 @@ func NewDevBridge(o DevBridgeOptions) *DevBridge {
 		},
 	}).register(cmds)
 	d.bridge = &Bridge{commands: cmds, log: o.Log}
-	go rt.models.Warm()
 	return d
 }
 

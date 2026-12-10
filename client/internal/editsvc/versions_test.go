@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"image"
 	"image/png"
-	"log/slog"
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
@@ -62,7 +61,6 @@ func TestVersionCompare(t *testing.T) {
 	const v1, v2, v3 = "0190a5b2-0000-7000-8000-0000000001a1", "0190a5b2-0000-7000-8000-0000000001a2",
 		"0190a5b2-0000-7000-8000-0000000001a3"
 	const w, h = 800, 1130
-	log := slog.New(slog.DiscardHandler)
 	objects := map[string][]byte{"/o1": textPagePNG(t, w, h, 1), "/o3": textPagePNG(t, w, h, 2)}
 
 	// v2 是 v1 右转、擦掉一块（原图的 (150, 200) 起 200×100）、去底色：用引擎真的生成。
@@ -71,7 +69,7 @@ func TestVersionCompare(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "v1.png"), objects["/o1"], 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := editenv.NewEnv(membudget.New(editenv.MemoryLimit()), nil, log)
+	env := editenv.NewEnv(membudget.New(editenv.MemoryLimit()))
 	p, err := env.Generate(context.Background(), filepath.Join(dir, "v1.png"), st, imageedit.GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +194,7 @@ func TestVersionCompare(t *testing.T) {
 	}
 
 	// 整张解码超过引擎的内存预算：用切块（没切过的先切），结果一样。
-	s.env = editenv.NewEnv(membudget.New(1<<20), nil, log)
+	s.env = editenv.NewEnv(membudget.New(1 << 20))
 	s.ops.diffs.clear()
 	if d, err = s.Diff(ctx, pair(v1, v2)); err != nil {
 		t.Fatal(err)

@@ -8,15 +8,12 @@ import (
 	"testing"
 
 	"doclite/imaging/imageedit"
-	"doclite/imaging/imagehdr"
 	"doclite/imaging/membudget"
-	"doclite/imaging/raster"
 )
 
-// 引擎中性的说明换成客户端一直用的话：超过内存预算的 too_large（带宽高、要的和上限）、没有模型的 model_unavailable；
-// 别的原样。
+// 引擎中性的说明换成客户端一直用的话：超过内存预算的 too_large（带宽高、要的和上限）；别的原样。
 func TestMessage(t *testing.T) {
-	env := NewEnv(membudget.New(32<<20), nil, nil)
+	env := NewEnv(membudget.New(32 << 20))
 	_, err := env.Generate(context.Background(), "../../testdata/samples/jpeg-rgb.jpg", imageedit.Settings{},
 		imageedit.GenerateOptions{})
 	var ie *imageedit.Error
@@ -28,22 +25,9 @@ func TestMessage(t *testing.T) {
 		t.Errorf("too_large：%q，应为 %q", got, want)
 	}
 
-	level := "medium"
-	page := &raster.Raster{W: 64, H: 64, Ch: 1, Pix: make([]byte, 64*64)}
-	_, _, err = env.Render(page, imageedit.Settings{TextEnhance: &level},
-		imagehdr.Info{Width: 64, Height: 64, ColorMode: imagehdr.ColorGray}, false)
-	if !errors.As(err, &ie) || ie.Code != imageedit.CodeModelUnavailable {
-		t.Fatalf("没有模型时文字增强应 model_unavailable：%v", err)
-	}
-	if got := Message(ie); got != "这台电脑上没有文字检测模型，不能做文字增强" {
-		t.Errorf("model_unavailable：%q", got)
-	}
 	other := &imageedit.Error{Code: imageedit.CodeInvalidSettings, Msg: "参数不对"}
 	if got := Message(other); got != "参数不对" {
 		t.Errorf("别的错误应原样：%q", got)
-	}
-	if ok, reason := Available(nil); ok || reason != "这个客户端没有装修图用的模型" {
-		t.Errorf("没装模型：%v %q", ok, reason)
 	}
 }
 

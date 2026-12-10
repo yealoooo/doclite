@@ -11,12 +11,10 @@ import (
 	"log/slog"
 	"path/filepath"
 
-	"doclite/client/internal/detectcache"
 	"doclite/client/internal/editbatch"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/serverapi"
-	"doclite/imaging/docmodel"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
 )
@@ -34,8 +32,6 @@ type Config struct {
 	Memory *membudget.Budget
 	// Env 是修图引擎的环境（模型、版面检测器、内存预算、像素上限）。
 	Env *imageedit.Env
-	// Models 是修图用的模型（imageops_models；可为 nil：这个客户端没有装模型）。
-	Models *docmodel.Models
 	// Layout 是版面检测器（找印章、照片；可为 nil）。
 	Layout *layoutdetect.Remote
 	// Emit 发事件给页面（imageedit:batch、imageedit:progress、imageops:drop；可为 nil），可能在别的协程里调用。
@@ -49,7 +45,6 @@ type Service struct {
 	images *imagecache.Service
 	memory *membudget.Budget
 	env    *imageedit.Env
-	models *docmodel.Models
 	layout *layoutdetect.Remote
 	emit   func(name string, data any)
 
@@ -61,27 +56,21 @@ type Service struct {
 	ops  *opsState
 }
 
-// detectSources：检测结果留最近几个来源的。
-const detectSources = 64
-
 // New 建修图服务和批量处理的执行器（读出批次记录）。执行器建不了时服务照常能用，批量的命令报"批量修图不可用"。
 func New(cfg Config) *Service {
-	s := &Service{log: cfg.Log, api: cfg.API, images: cfg.Images, memory: cfg.Memory, env: cfg.Env, models: cfg.Models,
+	s := &Service{log: cfg.Log, api: cfg.API, images: cfg.Images, memory: cfg.Memory, env: cfg.Env,
 		layout: cfg.Layout, emit: cfg.Emit,
-		edit: &editState{flights: map[string]*editFlight{}},
-		ops: &opsState{detect: detectcache.New(detectSources), local: map[string]*localImage{},
+		edit: &editState{},
+		ops: &opsState{local: map[string]*localImage{},
 			dirs: map[string]string{}},
 	}
 	if s.emit == nil {
 		s.emit = func(string, any) {}
 	}
-	if s.layout != nil {
-		s.ops.detect.SetLocal(layoutdetect.ReasonLocal, layoutdetect.ReasonLocalPhotos) // 本机图片不连服务端找印章、照片
-	}
 	s.batch, s.batchErr = editbatch.New(editbatch.Config{
 		Dir: batchesDir(cfg.DataDir), Log: s.log, API: s.api, Images: s.images, Server: s.api.Server,
-		Detect: s.ops.detect, Changed: s.ops.forgetCurrent, Env: s.env, Memory: s.memory,
-		Emit: func(ev editbatch.Event) { s.emit("imageedit:batch", ev) },
+		Memory: s.memory,
+		Emit:   func(ev editbatch.Event) { s.emit("imageedit:batch", ev) },
 	})
 	if s.batchErr != nil {
 		s.log.Error("批量修图的记录目录用不了", "err", s.batchErr)
@@ -106,7 +95,6 @@ func (s *Service) ServerChanged(server string) {
 		s.batch.ServerChanged(server)
 	}
 	s.ops.clearLocal()
-	s.ops.forgetCurrent("")
 	s.ops.diffs.clear()
 	s.SessionChanged()
 }
@@ -116,7 +104,6 @@ func (s *Service) SessionChanged() {
 	if s.layout != nil {
 		s.layout.Forget()
 	}
-	s.ops.detect.Forget()
 }
 
 // LoggedOut：退出登录，见 [Service.endSession]。
@@ -139,7 +126,6 @@ func (s *Service) LoggedIn(userID string) {
 func (s *Service) endSession() {
 	o := s.ops
 	o.clearLocal()
-	o.forgetCurrent("")
 	o.diffs.clear()
 	o.mu.Lock()
 	o.dirs, o.dirOrder = map[string]string{}, nil

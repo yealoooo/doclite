@@ -1822,3 +1822,12 @@
   和原图）。响应都是 multipart/mixed（JSON、JPEG；同处理接口，`writeMixed` 抽出来共用）。服务端不缓存、不存临时文件，要处理什么就处理什么。
 - 验证：API 测试 `TestPreviewOps`（项目页右转的预览、版本不变；一键处理带 parts、before_crop 有整页尺寸；ops 不对 400；本机图片随请求传）；路由表加两行。
 
+### [x] M31-3 client：预览、看版本、本机图片的批量都改调服务端，客户端去掉图像处理和模型（2026-12-11）
+- 结果：`imageops_preview` → 服务端（项目页 `preview-ops`，本机图片 `/api/imaging/preview` 随请求传图）；`imageedit_preview` 只看某个版本本来的样子
+  （服务端 `preview-ops` 加 `snapshot_id`）；本机图片的批量每页发 `/api/imaging/process` 拿回全尺寸图，写本机或（本机生成封面后）上传；
+  `imageops_models` 问服务端能力（`edit_models`）。删掉：客户端的缩小图缓存和本机合成（editsvc）、`internal/detectcache`、layoutdetect 的检测部分
+  （只剩能力查询）、editenv 的模型、`--smoke` 的 models 一步；客户端不再链接 `imaging/docmodel`、`imaging/infer`（不带推理库和模型）。
+  serverapi 加 `PostMixed`（读 multipart/mixed 响应）。
+- 验证：client 全部单元测试（批量：本机图片经假服务端的处理接口、服务端出错失败；预览：假服务端收到图和 ops、预览图经取图地址给页面）；
+  API 测试 `TestPreviewOps` 加看版本。
+

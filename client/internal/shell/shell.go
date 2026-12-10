@@ -27,7 +27,6 @@ import (
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/serverapi"
 	"doclite/client/internal/shell/smoke"
-	"doclite/imaging/docmodel"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
 )
@@ -90,9 +89,8 @@ type Shell struct {
 
 	// api 是壳自己发给 server 的请求（上传、修图；和页面共用会话）。
 	api *serverapi.Client
-	// memory 是进程共用的内存预算（封面、切块、修图）；models、env 是修图用的模型和引擎的环境。
+	// memory 是进程共用的内存预算（封面、切块、修图）；env 是引擎的环境（不装模型，M31）。
 	memory *membudget.Budget
-	models *docmodel.Models
 	env    *imageedit.Env
 	// uploads 是上传队列、热文件夹、重扫件（upload.go）；images 是取图协议、本机图片缓存和切块（images.go）；
 	// edit 是修图（editcmds.go）。
@@ -128,7 +126,6 @@ func Run(cfg Config) (int, error) {
 	}
 	s.openServices(membudget.New(editenv.MemoryLimit()))
 	s.registerCommands()
-	go s.models.Warm() // 后台先加载修图用的模型（第一次要把推理库解到数据目录）；加载不了时只记日志，自动类的检测用规则法
 	s.proxy.Observe(s.observeResponse)
 	s.installNavGuard()
 
@@ -174,12 +171,12 @@ func (s *Shell) logFrontendSource() {
 func (s *Shell) openServices(memory *membudget.Budget) {
 	s.memory = memory
 	s.api = serverapi.New(s.proxy)
-	rt := newEditRuntime(s.cfg.DataDir, s.proxy, memory, s.log)
-	s.models, s.env = rt.models, rt.env
+	rt := newEditRuntime(s.proxy, memory, s.log)
+	s.env = rt.env
 	s.openUploads()
 	s.openImages()
 	s.edit = editsvc.New(editsvc.Config{DataDir: s.cfg.DataDir, Log: s.log, API: s.api, Images: s.images, Memory: memory,
-		Env: rt.env, Models: rt.models, Layout: rt.layout, Emit: s.emit})
+		Env: rt.env, Layout: rt.layout, Emit: s.emit})
 	s.proxy.Observe(func(req *proxy.Request, status int, body []byte) { observeSession(s.edit, req, status, body) })
 }
 

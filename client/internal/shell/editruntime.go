@@ -5,30 +5,25 @@ import (
 	"log/slog"
 	"net/http"
 
-	"doclite/client/internal/appdata"
 	"doclite/client/internal/editenv"
 	"doclite/client/internal/editsvc"
 	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/serverapi"
-	"doclite/imaging/docmodel"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
 )
 
-// editRuntime 是修图的进程级默认（internal/editenv）：修图用的模型（推理库解到数据目录的 runtime/，这时还不加载）、版面检测器
-// （找印章、照片，带会话调服务端的检测接口，每次调用时取会话当前的服务器和 Cookie），装着它们和内存预算的引擎环境。
+// editRuntime 是修图的进程级默认（internal/editenv）：问服务端能力（能不能找印章、修图模型能不能用）的 layout，装着内存预算的
+// 引擎环境（不装模型：M31 起图像处理都在服务端）。
 type editRuntime struct {
-	models *docmodel.Models
 	layout *layoutdetect.Remote
 	env    *imageedit.Env
 }
 
 // newEditRuntime 建修图的进程级默认：sess 是和页面共用的会话，memory 是进程共用的内存预算。壳和 devshell 共用。
-func newEditRuntime(dataDir string, sess *proxy.Proxy, memory *membudget.Budget, log *slog.Logger) editRuntime {
-	models := docmodel.New(appdata.RuntimeDir(dataDir), log)
-	layout := layoutdetect.New(sess, log)
-	return editRuntime{models: models, layout: layout, env: editenv.NewEnvWithLayout(memory, models, log, layout)}
+func newEditRuntime(sess *proxy.Proxy, memory *membudget.Budget, log *slog.Logger) editRuntime {
+	return editRuntime{layout: layoutdetect.New(sess, log), env: editenv.NewEnv(memory)}
 }
 
 // observeSession 把会话代理看到的登录、退出交给修图服务：登录、退出之后重新问服务端能不能找印章、照片；退出登录、换了用户

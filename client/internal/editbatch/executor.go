@@ -18,10 +18,8 @@ import (
 
 	"doclite/client/internal/appdata"
 	"doclite/client/internal/bridge"
-	"doclite/client/internal/detectcache"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/serverapi"
-	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
 )
 
@@ -61,11 +59,7 @@ type Config struct {
 	Emit func(Event)
 	// Changed（可为 nil）：项目里的一页处理完或撤销完了（它的当前版本可能变了；壳用它作废读到的当前版本的缓存）。
 	Changed func(fileID string)
-	// Detect 是自动检测结果的缓存（合成操作列表用，和单页预览共用；可为 nil）。
-	Detect *detectcache.Cache
-	// Env 是修图引擎的环境（和单页预览、保存共用进程的那一个：模型、内存预算）。
-	Env *imageedit.Env
-	// Memory 是 Env 的那个内存预算：存成新文件时原样拷贝的页从文件生成封面用（可为 nil：不带封面）。
+	// Memory 是进程的内存预算：存成新文件时生成封面用（可为 nil：不带封面）。
 	Memory *membudget.Budget
 }
 

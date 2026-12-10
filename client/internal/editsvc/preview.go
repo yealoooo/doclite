@@ -1,9 +1,7 @@
 package editsvc
 
-// 单页预览（BRIDGE.md 的"修图（能力 imageedit）"）：从原图快照（只认来源记录，原图走本机图片缓存）解码一次，缩到长边约 2400
-// 留在内存里（最近两张），每次在缩小图上按同一套算法算，编成 JPEG，经取图协议给页面（/shell/img/edit/<n>.jpg）。连续请求时
-// 只保证最后一个：新请求来了，旧的不再等（superseded）；解码不跟着取消，做完照样留下。解码和封面、切块同一套（imgdecode），
-// 共用进程的内存预算：超了 too_large。
+// 预览（BRIDGE.md 的"修图"）：M31-3 起都在服务端算（POST /api/files/{fid}/preview-ops、/api/imaging/preview），壳只把服务端
+// 返回的预览图留几张、经取图协议给页面（/shell/img/edit/<n>.jpg）。连续请求时只保证最后一个：新请求来了，旧的不再等（superseded）。
 
 import (
 	"context"
@@ -18,7 +16,6 @@ import (
 	"doclite/client/internal/bridge"
 	"doclite/client/internal/imagecache"
 	"doclite/imaging/imageedit"
-	"doclite/imaging/imgencode"
 )
 
 const (
@@ -39,24 +36,9 @@ type editState struct {
 	mu sync.Mutex
 	// preview、opsPreview 是最新的预览、操作列表的预览请求（各自只保证最后一个）。
 	preview, opsPreview latestSlot
-	// works 是最近解码的缩小图（新的在前），flights 是正在解码的。
-	works   []editWork
-	flights map[string]*editFlight
 	// previews 是最近生成的预览图（新的在后）。
 	previews []editPreviewImage
 	seq      uint64
-}
-
-// editWork 是一张原图的缩小图。key 是来源：项目里的页是"文件 id/原图快照 id"，本机图片是"local/编号"。
-type editWork struct {
-	key string
-	pv  *imageedit.Preview
-}
-
-type editFlight struct {
-	done chan struct{}
-	pv   *imageedit.Preview
-	err  error
 }
 
 type editPreviewImage struct {
@@ -151,8 +133,8 @@ func (s *Service) Preview(ctx context.Context, r PreviewRequest) (*EditPreview, 
 }
 
 func (s *Service) preview(ctx context.Context, r PreviewRequest) (*EditPreview, error) {
-	started := time.Now()
-	if s.api.Server() == "" {
+	server := s.api.Server()
+	if server == "" {
 		return nil, bridge.NotConfigured()
 	}
 	if !r.FileID.Valid() {
@@ -161,149 +143,30 @@ func (s *Service) preview(ctx context.Context, r PreviewRequest) (*EditPreview, 
 	if !r.SnapshotID.Valid() {
 		return nil, bridge.InvalidRequest("快照 id 不对")
 	}
-	fid, sid := r.FileID.String(), r.SnapshotID.String()
-	st, err := imageedit.ParseSettings(r.Settings)
-	if err != nil {
+	if st, err := imageedit.ParseSettings(r.Settings); err != nil {
 		return nil, err
-	}
-	// 只认来源记录：内存里的缩小图也要求快照还在记录里（登录、退出、换服务器时记录清空）。
-	if !s.images.Known(fid, sid) {
-		return nil, errEditNotFound
+	} else if !imageedit.Same(st, imageedit.Settings{}) {
+		return nil, bridge.InvalidRequest("只能看版本本来的样子（settings 要是 {}；改参数看效果用 imageops_preview）")
 	}
 	e := s.edit
 	ctx, gen, done := e.begin(ctx, &e.preview)
 	defer done()
-	pv, cached, err := s.editWork(ctx, fid, sid)
+	body := map[string]any{"ops": json.RawMessage("[]"), "snapshot_id": r.SnapshotID.String()}
+	head, data, err := s.api.PostJSONMixed(ctx, server, "/api/files/"+r.FileID.String()+"/preview-ops", body)
 	if err != nil {
-		return nil, err
+		return nil, previewError(ctx, err)
 	}
 	if !e.latest(&e.preview, gen) {
 		return nil, errSuperseded
 	}
-	res, err := e.renderPreview(pv, st, renderOptions{beforeCrop: r.BeforeCrop, cached: cached,
-		stillLatest: func() bool { return e.latest(&e.preview, gen) }})
-	if err != nil {
-		return nil, err
+	var res struct {
+		Preview *EditPreview `json:"preview"`
 	}
-	res.ElapsedMS = time.Since(started).Milliseconds()
-	return res, nil
-}
-
-// renderOptions 是 [editState.renderPreview] 的选项。
-type renderOptions struct {
-	// beforeCrop：画裁掉之前的整张；cached：缩小图本来就在内存里。
-	beforeCrop, cached bool
-	// stillLatest 为 false 时不留这张预览图（superseded）。
-	stillLatest func() bool
-}
-
-// renderPreview 在缩小图上按参数算、编成 JPEG、留下。
-func (e *editState) renderPreview(pv *imageedit.Preview, st imageedit.Settings, o renderOptions) (*EditPreview, error) {
-	t := time.Now()
-	r, threshold, err := pv.Render(st, o.beforeCrop)
-	if err != nil {
-		return nil, err
+	if err := json.Unmarshal(head, &res); err != nil || res.Preview == nil {
+		return nil, bridge.InternalDetail("服务器的响应格式不对", err)
 	}
-	renderMS := time.Since(t).Milliseconds()
-	t = time.Now()
-	data, err := imgencode.EncodePreview(r)
-	if err != nil {
-		return nil, err
-	}
-	encodeMS := time.Since(t).Milliseconds()
-	if !o.stillLatest() {
-		return nil, errSuperseded
-	}
-	info := pv.Info
-	out := imageedit.OutputFor(info, st)
-	res := &EditPreview{URL: e.publish(data), Width: r.W, Height: r.H, Format: string(out.Format),
-		ColorMode: string(out.ColorMode()), DPI: dpiPtr(info.DPI), Cached: o.cached, RenderMS: renderMS, EncodeMS: encodeMS}
-	if threshold > 0 {
-		res.BinarizeThreshold = &threshold
-	}
-	res.FullWidth, res.FullHeight = imageedit.GeometrySize(info.Width, info.Height, st.Rotate)
-	res.OutputWidth, res.OutputHeight = st.OutputSize(info.Width, info.Height)
-	if !o.cached {
-		res.LoadMS = pv.LoadMS
-	}
-	return res, nil
-}
-
-// editWork 取一张原图（来源记录里的快照）的缩小图：内存里有就用，没有就取原图、解码（同一张同时只解一次）。ctx 先取消时
-// 返回它的原因，解码照常做完、留在内存里。
-func (s *Service) editWork(ctx context.Context, fid, sid string) (*imageedit.Preview, bool, error) {
-	return s.editWorkFrom(ctx, fid+"/"+sid, func() (string, func(), error) {
-		orig, ok, err := s.images.FetchOriginal(context.Background(), fid, sid)
-		if !ok {
-			return "", nil, errEditNotFound
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		return orig.Path, orig.Release, nil
-	})
-}
-
-// editWorkFrom 是 editWork 的通用部分：open 给出原图的本机路径（和用完后的清理，可为 nil）。
-func (s *Service) editWorkFrom(ctx context.Context, key string, open func() (string, func(), error)) (*imageedit.Preview, bool, error) {
-	e := s.edit
-	e.mu.Lock()
-	for i, w := range e.works {
-		if w.key == key {
-			copy(e.works[1:i+1], e.works[:i])
-			e.works[0] = w
-			e.mu.Unlock()
-			return w.pv, true, nil
-		}
-	}
-	f := e.flights[key]
-	if f == nil {
-		f = &editFlight{done: make(chan struct{})}
-		e.flights[key] = f
-		go s.loadEditWork(key, open, f)
-	}
-	e.mu.Unlock()
-	select {
-	case <-f.done:
-		return f.pv, false, f.err
-	case <-ctx.Done():
-		return nil, false, context.Cause(ctx)
-	}
-}
-
-func (s *Service) loadEditWork(key string, open func() (string, func(), error), f *editFlight) {
-	e := s.edit
-	defer func() {
-		if r := recover(); r != nil {
-			s.log.Error("修图解码时出错", "source", key, "panic", r)
-			f.pv, f.err = nil, bridge.Internal("修图解码时出错（详情见客户端日志）")
-		}
-		e.mu.Lock()
-		delete(e.flights, key)
-		if f.err == nil {
-			e.works = append([]editWork{{key: key, pv: f.pv}}, e.works...)
-			if len(e.works) > keepWorks {
-				e.works = e.works[:keepWorks]
-			}
-		}
-		e.mu.Unlock()
-		close(f.done)
-	}()
-	path, release, err := open()
-	if err != nil {
-		f.err = err
-		return
-	}
-	if release != nil {
-		defer release()
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
-	defer cancel()
-	f.pv, f.err = s.env.LoadPreview(ctx, path, imageedit.PreviewLongEdge)
-	if f.err == nil {
-		s.log.Debug("修图预览：解码原图", "source", key, "size", strconv.Itoa(f.pv.Img.W)+"×"+strconv.Itoa(f.pv.Img.H),
-			"ms", f.pv.LoadMS)
-	}
+	res.Preview.URL = e.publish(data)
+	return res.Preview, nil
 }
 
 // publish 留下一张预览图，返回它的地址。

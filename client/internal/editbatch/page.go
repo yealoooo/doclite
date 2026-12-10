@@ -1,20 +1,22 @@
 package editbatch
 
 import (
+	"bytes"
 	"context"
+	"doclite/client/internal/upload"
+	"doclite/imaging/imagehdr"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"image"
+	"mime/multipart"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
-	"doclite/client/internal/detectcache"
-	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/serverapi"
-	"doclite/imaging/cover"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imageops"
 )
@@ -22,8 +24,6 @@ import (
 const (
 	// requestTimeout：snapshots、restore 的时限。
 	requestTimeout = 2 * time.Minute
-	// generateTimeout：解码、自动测、生成、编码的时限（同修图窗口的保存）。
-	generateTimeout = 3 * time.Minute
 )
 
 // Snapshot 是 `GET /api/files/{fid}/snapshots` 里一个版本用到的字段。
@@ -205,9 +205,6 @@ func ownDone(edit, parent *Snapshot, before *Version) outcome {
 	return out
 }
 
-// errUnchanged：合成、自动测之后参数和原来一样（原位置跳过；存成新文件、写到本机原样拷贝）。
-var errUnchanged = errors.New("参数没有变化")
-
 // requestFailed 把 snapshots、restore 的错误换成结果（处理、撤销都用）：服务器换了、401 → 暂停；404 → 跳过（deleted）；
 // 其余失败（可以重试）。
 func (e *Executor) requestFailed(err error) outcome {
@@ -234,7 +231,7 @@ func (e *Executor) requestFailed(err error) outcome {
 func (e *Executor) processPage(j pageJob) outcome {
 	if j.localPath != "" {
 		j.regenerate = j.dest.Type == DestFolder && !uploadable(j.localPath)
-		out := e.generateAndDeliver(j, nil, imageedit.Settings{}, j.localPath)
+		out := e.serverLocal(j)
 		if out.copy {
 			out = e.deliverCopy(j, j.localPath, out)
 		}
@@ -388,54 +385,102 @@ func (e *Executor) serverToFolder(j pageJob) outcome {
 	return outcome{state: PageDone, settings: &st, output: &Output{FileID: &r.File.FileID}, unavailable: unavailableOps(ops, r.Results)}
 }
 
-// generateAndDeliver 从 path 的原图生成（按操作列表合成参数、自动测），按去向交出去：edit 新版本、新文件、本机文件。cur 是
-// 这一页的当前版本（来源是本机图片时为 nil），cur0 是它现在的参数。
-func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.Settings, path string) outcome {
-	// 检测都经过共用的缓存（按来源：单页预览、保存、批量共用，同一页的结果一样；找照片、印章只问一次服务端）。
-	// 本机图片找印章、照片不连服务端。
-	key, detector := detectcache.LocalKey(j.localID), e.cfg.Detect.LocalDetector
-	if cur != nil {
-		key, detector = detectcache.PageKey(j.fileID, cur.Base()), e.cfg.Detect.Detector
+// serverLocal 处理一张本机图片（M31-3：处理在服务端）：把图和操作列表发给 server（POST /api/imaging/process，直接二进制，服务端不存），
+// 拿回生成的全尺寸图，按去向交出去（项目文件夹：本机生成封面、上传；本机文件夹：写进去）。参数没有变化（且不用重新生成）时原样拷贝
+// （out.copy）。413 → too_large；415、解不了 → unsupported；其余同 requestFailed。
+func (e *Executor) serverLocal(j pageJob) outcome {
+	if e.cfg.Server() != j.server {
+		return outcome{pause: PauseServerChanged}
 	}
-	// unavailable：合成时测不了、跳过的操作（找不了印章时的印章增强），这一页照常处理，记进 BatchPage.unavailable。
-	// steps：这一页的处理记录，存到原位置时写进 edit_ops。
-	var unavailable []OpNote
-	var steps []imageedit.Step
-	var composed imageedit.Settings
-	// 按操作列表合成（imaging/imageops，和单页预览同一份）。参数没有变化时不生成：原位置跳过，存成新文件、写到本机原样拷贝。
-	prepare := func(pv *imageedit.Preview) (imageedit.Settings, error) {
-		st, results, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
-			detector(key, pv.Detector()))
-		unavailable, steps, composed = unavailableOps(j.opList, results), imageops.Steps(j.opList, results), st
-		if err == nil && !j.regenerate && imageedit.Same(st, cur0) {
-			err = errUnchanged
-		}
-		return st, err
+	img, err := os.ReadFile(j.localPath)
+	if err != nil {
+		return failed("io", "读不了这张本机图片（可能被移走或改动了）")
 	}
-	var coverData []byte
-	ctx, cancel := context.WithTimeout(e.ctx, generateTimeout)
-	// 不用看图的几项（去噪点、背景白化、亮度对比度、灰度、锐化、二值化……）先合进初始参数（输出格式、内存预算按它定；还不知道
-	// 原图的颜色，几项都写上，imageops.Prelim）。合成的结果里这几项一样，只是对原图没有效果的不写——输出一样，不写才判得出"参数
-	// 没有变化"，不出像素不变的新版本。
-	opt := imageedit.GenerateOptions{Prepare: prepare}
-	if j.dest.Type != DestLocal {
-		opt.Cover = func(img image.Image) { coverData, _ = cover.Encode(img, 1) }
+	ops := opsFor(j)
+	raw, err := json.Marshal(ops)
+	if err != nil {
+		return failed("shell_internal", err.Error())
 	}
-	p, err := e.cfg.Env.Generate(ctx, path, imageops.Prelim(cur0, j.opList), opt)
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	_ = mw.WriteField("ops", string(raw))
+	fw, err := mw.CreateFormFile("image", filepath.Base(j.localPath))
+	if err == nil {
+		_, err = fw.Write(img)
+	}
+	if err == nil {
+		err = mw.Close()
+	}
+	if err != nil {
+		return failed("shell_internal", err.Error())
+	}
+	img = nil
+	ctx, cancel := context.WithTimeout(e.ctx, processTimeout)
+	head, data, err := e.cfg.API.PostMixed(ctx, j.server, "/api/imaging/process", mw.FormDataContentType(), buf.Bytes())
 	cancel()
-	var out outcome
+	var ae *serverapi.APIError
 	switch {
-	case errors.Is(err, errUnchanged) && j.dest.Type != DestInplace:
-		out = outcome{copy: true, settings: &composed}
-	case err != nil:
-		out = e.generateFailed(j, cur, err)
+	case err == nil:
+	case e.ctx.Err() != nil:
+		return outcome{pause: PauseClosed}
+	case errors.As(err, &ae) && ae.Status == http.StatusRequestEntityTooLarge:
+		return skipped(ReasonTooLarge)
+	case errors.As(err, &ae) && (ae.Status == http.StatusUnsupportedMediaType || ae.Code == "invalid_image"):
+		return skipped(ReasonUnsupported)
 	default:
-		out = e.deliver(j, cur, p, coverData, steps)
+		return e.requestFailed(err)
 	}
-	if out.state == PageDone || out.state == PageSkipped || out.copy {
+	var r struct {
+		EditOps struct {
+			Settings json.RawMessage `json:"settings"`
+		} `json:"edit_ops"`
+		Results []imageops.Result `json:"results"`
+	}
+	if err := json.Unmarshal(head, &r); err != nil {
+		return failed("invalid_response", "服务器的响应格式不对："+err.Error())
+	}
+	st, err := imageedit.ParseSettings(r.EditOps.Settings)
+	if err != nil {
+		return failed("invalid_response", "服务器的响应格式不对："+err.Error())
+	}
+	unavailable := unavailableOps(ops, r.Results)
+	if !j.regenerate && imageedit.Same(st, imageedit.Settings{}) {
+		return outcome{copy: true, settings: &st, unavailable: unavailable}
+	}
+	info, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
+	if err != nil {
+		return failed("invalid_response", "服务器返回的图读不了")
+	}
+	var out outcome
+	if j.dest.Type == DestFolder {
+		out = e.deliverFolder(j, data, info.Format.Ext(), st, e.coverOf(data))
+	} else {
+		out = e.deliverLocal(j, data, info.Format.Ext(), st)
+	}
+	if out.state == PageDone || out.state == PageSkipped {
 		out.unavailable = unavailable
 	}
 	return out
+}
+
+// processTimeout 是本机图片发给 server 处理一次最多等多久（传图、服务端生成最多 3 分钟、传回）。
+const processTimeout = 6 * time.Minute
+
+// coverOf 给生成的图做封面（客户端生成封面，硬性规则 11）：写进临时文件、按文件生成（同上传）；生成不了为 nil。
+func (e *Executor) coverOf(data []byte) []byte {
+	if e.cfg.Memory == nil {
+		return nil
+	}
+	f, err := os.CreateTemp("", "doclite-cover-*")
+	if err != nil {
+		return nil
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if cerr := f.Close(); err != nil || cerr != nil {
+		return nil
+	}
+	return upload.MakeCover(e.ctx, e.cfg.Memory, f.Name()).Data
 }
 
 // unavailableOps 是合成结果里测不了（unavailable）的操作，每种操作记一次（第一个的原因）；没有为 nil。
@@ -450,35 +495,6 @@ func unavailableOps(ops []imageops.Op, results []imageops.Result) []OpNote {
 		}
 	}
 	return out
-}
-
-// generateFailed 把生成的错误 err 换成这一页的结果（cur 同 generateAndDeliver）。
-func (e *Executor) generateFailed(j pageJob, cur *Snapshot, err error) outcome {
-	var ie *imageedit.Error
-	var oe *imageops.Error
-	switch {
-	case errors.As(err, &oe):
-		return failed(imageops.CodeInvalidOps, oe.Msg)
-	case errors.Is(err, errUnchanged):
-		return skipped(ReasonUnchanged)
-	case e.ctx.Err() != nil:
-		return outcome{pause: PauseClosed}
-	case !errors.As(err, &ie):
-		return failed("shell_internal", err.Error())
-	case ie.Code == imageedit.CodeTooLarge:
-		return skipped(ReasonTooLarge)
-	case ie.Code == "unsupported_format" || ie.Code == "unsupported" || ie.Code == "corrupt":
-		return skipped(ReasonUnsupported)
-	case ie.Code == imageedit.CodeCanceled:
-		return failed("canceled", "处理超时")
-	case ie.Code == "io" && cur == nil:
-		return failed("io", "读不了这张本机图片（可能被移走或改动了）")
-	case ie.Code == "io":
-		// 原因带本机路径（缓存里的原图）：只写日志。
-		e.cfg.Log.Warn("批量修图：读原图出错", "file_id", j.fileID, "err", ie.Msg)
-		return failed("io", "读原图时本机读写出错")
-	}
-	return failed(ie.Code, editenv.Message(ie))
 }
 
 // deliver 把生成的图 p 按去向交出去：edit 新版本（带处理记录 steps）、新文件、本机文件。

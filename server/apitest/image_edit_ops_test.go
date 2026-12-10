@@ -110,7 +110,8 @@ func TestToFolder(t *testing.T) {
 }
 
 type previewOutcome struct {
-	VersionNo     *int `json:"version_no"`
+	VersionNo     *int    `json:"version_no"`
+	SnapshotID    *string `json:"snapshot_id"`
 	Changed       bool `json:"changed"`
 	SettingsAfter struct {
 		Rotate int  `json:"rotate"`
@@ -177,6 +178,20 @@ func TestPreviewOps(t *testing.T) {
 	}
 	e.scan.Post("/api/files/"+fid.String()+"/preview-ops", map[string]any{"ops": json.RawMessage(`[{"type":"nope"}]`)}).
 		ExpectError(http.StatusBadRequest, "invalid_input")
+
+	// 看某个版本本来的样子：snapshot_id、ops 为 []；带操作 400，别的文件的版本 404。
+	sid := *out.SnapshotID
+	out = previewOutcome{}
+	mixedParts(t, e.scan.Post("/api/files/"+fid.String()+"/preview-ops", map[string]any{"ops": json.RawMessage(`[]`), "snapshot_id": sid}).
+		Expect(http.StatusOK), &out)
+	if out.Changed || *out.SnapshotID != sid || out.Preview.Width == 0 {
+		t.Fatalf("看版本：%+v", out)
+	}
+	e.scan.Post("/api/files/"+fid.String()+"/preview-ops", map[string]any{"ops": json.RawMessage(`[{"type":"grayscale"}]`), "snapshot_id": sid}).
+		ExpectError(http.StatusBadRequest, "invalid_input")
+	other := e.uploadScan(e.box.ID, "p2.jpg").FileID
+	e.scan.Post("/api/files/"+other.String()+"/preview-ops", map[string]any{"ops": json.RawMessage(`[]`), "snapshot_id": sid}).
+		ExpectError(http.StatusNotFound, "not_found")
 
 	// 本机图片：图随请求传。
 	body, ct := multipartBody(t, textPart("ops", `[{"type":"rotate","by":270}]`), filePart("image", sampleBytes(t, "scans/scan-stamp.jpg")))

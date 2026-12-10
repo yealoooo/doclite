@@ -3,7 +3,6 @@ package editsvc
 import (
 	"context"
 
-	"doclite/client/internal/editenv"
 	"doclite/client/internal/layoutdetect"
 )
 
@@ -20,9 +19,12 @@ func availability(ok bool, reason string) Availability {
 	return Availability{Reason: &reason}
 }
 
-// Models 是 imageops_models：修图用的模型能不能用（第一次等它加载完）。
-func (s *Service) Models() Availability {
-	return availability(editenv.Available(s.models))
+// Models 是 imageops_models：修图用的模型能不能用（M31：处理都在服务端，现问服务端的能力查询）。
+func (s *Service) Models(ctx context.Context) Availability {
+	if s.layout == nil {
+		return availability(false, layoutdetect.ReasonNoDetector)
+	}
+	return availability(s.layout.Models(ctx))
 }
 
 // Seals 是 imageops_seals：现在能不能找印章（现问服务端的能力查询；BRIDGE.md"找印章"）。
