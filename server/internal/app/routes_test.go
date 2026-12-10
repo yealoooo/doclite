@@ -40,6 +40,7 @@ const routeRules = `
 	POST   /api/files/batch                                  login
 	GET    /api/files/{fid}/catalog                          login +project
 	POST   /api/files/{fid}/edit                             image|files|scan|review +project
+	POST   /api/files/{fid}/edit-ops                         image|files|scan|review +project
 	GET    /api/files/{fid}/logs                             files +project
 	POST   /api/files/{fid}/reopen                           review|review_assign +project
 	POST   /api/files/{fid}/rescan                           scan|files +project

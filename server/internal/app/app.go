@@ -92,6 +92,8 @@ type App struct {
 	Migrations *storage.Migrator
 	// ImageAPI 是图像接口（推理库、模型、引擎的运行环境、同时处理的个数和内存预算、能力查询、检测）。
 	ImageAPI *imageapi.Service
+	// ImageFlowAuto 是文件夹自动处理的后台任务，也是服务端生成修图（POST /api/files/{fid}/edit-ops，M30-1）。
+	ImageFlowAuto *imageflow.Auto
 
 	cleanupEvery time.Duration
 	stopCleanup  context.CancelFunc
@@ -159,6 +161,7 @@ func (a *App) wire(pool *pgxpool.Pool, opts Options) error {
 	auto := imageflow.NewAuto(imageflow.AutoDeps{Pool: pool, Bus: a.Events, Jobs: a.Jobs, Storage: a.Storage, Files: a.Files,
 		Reviews: a.Reviews, ImageAPI: a.ImageAPI, TmpDir: tmp, Log: log})
 	a.Files.SetAutoFlow(auto)
+	a.ImageFlowAuto = auto
 	a.Jobs.Register(imageflow.JobType, auto.JobHandler())
 	a.Jobs.ClearDirOnStart(imageflow.TmpDir(tmp))
 	return nil
@@ -184,6 +187,7 @@ func (a *App) routes(pool *pgxpool.Pool, opts Options) *httpx.Router {
 	storage.NewMigrateHandler(a.Migrations).Routes(api, gate)
 	imageapi.NewHandler(a.ImageAPI, a.Files).Routes(api, gate)
 	imageflow.NewHandler(imageflow.NewService(pool, a.Events, a.Files)).Routes(api, gate)
+	imageflow.NewEditHandler(a.ImageFlowAuto, a.Files).Routes(api, gate)
 	return api
 }
 

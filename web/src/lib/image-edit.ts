@@ -193,7 +193,7 @@ export interface OpsSaveOutcome {
   error: { status: number; code: string; message: string; details: unknown } | null
 }
 
-export type EditPhase = 'downloading' | 'decoding' | 'rendering' | 'cover' | 'encoding' | 'uploading'
+export type EditPhase = 'processing' | 'downloading' | 'decoding' | 'rendering' | 'cover' | 'encoding' | 'uploading'
 
 /** 事件 `imageedit:progress`。 */
 export interface EditProgress {
@@ -204,6 +204,7 @@ export interface EditProgress {
 }
 
 export const EDIT_PHASE_LABEL: Record<EditPhase, string> = {
+  processing: '服务器正在处理',
   downloading: '正在取原图',
   decoding: '正在解码',
   rendering: '正在生成',

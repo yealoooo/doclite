@@ -1,8 +1,8 @@
 // 冒烟：修图一条主路（原 m12-image-edit 的主流程）。demo_scanner 在壳模式里（修图命令经 devshell 走客户端的真实现：合成、
 // 检测、预览、保存，上传真的发到 server）：
 // 1. 接口传两页扫歪了、带黑边的页（P_01、P_02）；
-// 2. /files 右键 P_01 →"修图…"原地进编辑器 → 展开细调，点自动纠斜、去黑边，在下面"加上"，各记一行（两块变蓝）→ 完成：server 上出 v2
-//    （edit，参数是合成的），保存进度是壳发的事件；再打开是 v2、操作是空的；
+// 2. /files 右键 P_01 →"修图…"原地进编辑器 → 展开细调，点自动纠斜、去黑边，在下面"加上"，各记一行（两块变蓝）→ 完成：server 生成、
+//    存出 v2（edit，参数是服务端合成的，M30-1），保存进度是壳发的事件；再打开是 v2、操作是空的；
 // 3. P_02 点"清理背景"（预置的流程按钮）：一次记下测得出的几步 → 完成：v2 的处理记录和记下的行一一对应；
 // 4. P_03 点"一键处理"（M29-2）→ 背景保留拖到 50%（M29-3）→ 调整裁边（中间是裁之前的整页、现在的裁剪框）→ 好了 → 完成：处理记录是一键处理、裁剪两步。
 
@@ -100,9 +100,9 @@ export default {
       const v2 = await finish(page, scanner, files.p1, 2)
       const s = v2.edit_ops?.settings
       assert(s?.deskew?.auto && s.crop?.mode === 'cut', `v2 的参数：${JSON.stringify(v2.edit_ops)}`)
-      // 保存的进度是壳（devshell 里的客户端代码）发的事件。
+      // 保存（M30-1 起服务端生成）：壳发一次 processing 的进度事件，然后等服务端的结果。
       const phases = await page.evaluate((fid) => window.__shell.opsEvents.filter((e) => e.name === 'imageedit:progress' && e.data.file_id === fid).map((e) => e.data.phase), files.p1)
-      assert(phases[0] === 'downloading' && phases.includes('uploading'), `imageedit:progress：${[...new Set(phases)]}`)
+      assert(phases.join() === 'processing', `imageedit:progress：${[...new Set(phases)]}`)
     })
 
     await t.step('再打开：是 v2、操作是空的', async () => {

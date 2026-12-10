@@ -1,0 +1,223 @@
+package imageflow
+
+// 修图的正式生成在服务端（M30-1，用户 2026-12-11："参数在客户端调，实际处理在服务端"）：客户端调参数、在缩小图上看预览，点"完成"时
+// 把打开时的版本号和操作列表发过来，这里读当前版本（参数是合成的起点）和它的原图、按操作合成和生成全尺寸的新版本和封面
+// （图像接口 imageapi.Service.Process，同文件夹自动处理），经保存修图同一条路存（review.Service.Edit：审核状态、件的标记、日志、事件
+// 都一样）。参数和当前版本一样时不存，返回 changed: false。
+//
+//	POST /api/files/{fid}/edit-ops {expected_version_no, ops} → 201 {changed: true, version, image, cover, edit_ops, elapsed_ms}
+//	                                                          → 200 {changed: false, edit_ops, elapsed_ms}
+//
+// 错误：菜单 403 → 项目 404 / 403 → 参数 400（ops 不对 invalid_input、details.field 是 ops）→ 文件不在 404、版本不对 409 conflict →
+// 图像接口的错（同 POST /api/imaging/process：忙、超时 503 busy，太大 413，原图解不了 415 / 400）。
+//
+// 读完请求以后不受客户端断开影响（同 POST /api/files/{fid}/edit 收完请求体之后）：生成、存版本做完，客户端重连后看到新版本。
+
+import (
+	"bytes"
+	"context"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"time"
+
+	"github.com/google/uuid"
+
+	"doclite/imaging/imageedit"
+	"doclite/imaging/imageops"
+	"doclite/server/internal/auth"
+	"doclite/server/internal/file"
+	"doclite/server/internal/imageapi"
+	"doclite/server/internal/platform/httpx"
+	"doclite/server/internal/review"
+)
+
+// editTimeout 是服务端生成一页修图最长多久（含等图像接口的名额）：同时有批量、自动处理在跑时排队。
+const editTimeout = 5 * time.Minute
+
+// EditInput 是 POST /api/files/{fid}/edit-ops 的请求。
+type EditInput struct {
+	ExpectedVersionNo int             `json:"expected_version_no"`
+	Ops               json.RawMessage `json:"ops"`
+}
+
+// EditImage 是生成的新版本的图（同客户端保存时报的）。
+type EditImage struct {
+	Format    string `json:"format"`
+	MimeType  string `json:"mime_type"`
+	ColorMode string `json:"color_mode"`
+	Width     int    `json:"width"`
+	Height    int    `json:"height"`
+	DPI       *int   `json:"dpi"`
+	Size      int64  `json:"size"`
+	SHA256    string `json:"sha256"`
+}
+
+// EditOutcome 是服务端生成修图的结果。Cover：generated（带上了封面）、not_generated（生成不了或不合规，存成没有封面的版本）。
+type EditOutcome struct {
+	Changed   bool                    `json:"changed"`
+	Version   *review.VersionResponse `json:"version,omitempty"`
+	Image     *EditImage              `json:"image,omitempty"`
+	Cover     string                  `json:"cover,omitempty"`
+	EditOps   json.RawMessage         `json:"edit_ops"`
+	ElapsedMS int64                   `json:"elapsed_ms"`
+}
+
+// EditByOps 在服务端按操作列表生成一页修图、存成新版本（见文件开头；项目授权已经查过）。ctx 要已经脱离请求的取消。
+func (a *Auto) EditByOps(ctx context.Context, userID, projectID, fileID uuid.UUID, in EditInput) (*EditOutcome, error) {
+	started := time.Now()
+	if in.ExpectedVersionNo < 1 {
+		return nil, httpx.InvalidField("expected_version_no", "expected_version_no 要是正整数（打开修图时的当前版本号）")
+	}
+	ops, err := imageops.Parse(in.Ops)
+	if err != nil {
+		return nil, httpx.InvalidField("ops", "%s", err.Error())
+	}
+	if err := a.reviews.CheckEditable(ctx, projectID, fileID, in.ExpectedVersionNo); err != nil {
+		return nil, err
+	}
+	cur, err := file.Current(ctx, a.pool, fileID)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, httpx.NotFound("文件不存在")
+	}
+	before, err := settingsOf(cur.EditOps)
+	if err != nil {
+		return nil, err
+	}
+	orig, err := file.SnapshotOf(ctx, a.pool, fileID, cur.OriginalID())
+	if err != nil {
+		return nil, err
+	}
+	if orig == nil {
+		return nil, errors.New("找不到这一页的原图（内部错误）")
+	}
+	path, err := a.fetchObject(ctx, orig.StorageProfileID, orig.StorageKey)
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(path)
+
+	ctx, cancel := context.WithTimeout(ctx, editTimeout)
+	defer cancel()
+	out := &EditOutcome{}
+	var upload *file.Upload
+	defer func() { upload.Close() }()
+	err = a.imageAPI.Process(ctx, path, before, ops, imageapi.ProcessOptions{Wait: true, Cover: true},
+		func(p *imageops.Processed) error {
+			_ = os.Remove(path)
+			raw, err := imageedit.EditOps(p.Settings, imageops.Steps(ops, p.Results), "")
+			if err != nil {
+				return err
+			}
+			out.EditOps = raw
+			if imageedit.Same(before, p.Settings) {
+				return nil
+			}
+			if len(raw) > review.MaxEditOpsBytes {
+				return httpx.Invalid("处理后的参数太长（%d 字节，上限 %d），存不了", len(raw), review.MaxEditOpsBytes)
+			}
+			u, err := a.files.ReceiveImage(bytes.NewReader(p.Data))
+			if err != nil {
+				return err
+			}
+			upload, out.Cover = u, "not_generated"
+			switch {
+			case p.CoverErr != nil:
+				a.log.Warn("修图：封面没生成，存成没有封面的版本", "file_id", fileID, "error", p.CoverErr)
+			case p.Cover != nil:
+				if err := file.ValidateCover(p.Cover, u.Info); err != nil {
+					a.log.Warn("修图：生成的封面不合规，存成没有封面的版本", "file_id", fileID, "error", err)
+				} else {
+					u.Cover, out.Cover = p.Cover, "generated"
+				}
+			}
+			return nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	if upload == nil {
+		out.ElapsedMS = time.Since(started).Milliseconds()
+		return out, nil
+	}
+	v, err := a.reviews.Edit(ctx, userID, projectID, fileID, review.EditForm{ExpectedVersionNo: in.ExpectedVersionNo, EditOps: out.EditOps}, upload)
+	if err != nil {
+		return nil, err
+	}
+	info := upload.Info
+	out.Changed, out.Version = true, v
+	out.Image = &EditImage{Format: string(info.Format), MimeType: info.Format.MIME(), ColorMode: string(info.ColorMode),
+		Width: info.Width, Height: info.Height, Size: upload.Size, SHA256: hex.EncodeToString(upload.SHA256)}
+	if info.DPI > 0 {
+		dpi := info.DPI
+		out.Image.DPI = &dpi
+	}
+	out.ElapsedMS = time.Since(started).Milliseconds()
+	a.log.Info("修图已在服务端生成", "file_id", fileID, "version_no", v.VersionNo, "bytes", upload.Size, "ms", out.ElapsedMS)
+	return out, nil
+}
+
+// settingsOf 是一版的修图参数（edit_ops.settings；原图、重扫、复制没有，是空的）。这个服务端不认识的写法（更新的引擎写的）409：
+// 先升级服务器再修。
+func settingsOf(raw []byte) (imageedit.Settings, error) {
+	var ops struct {
+		Settings json.RawMessage `json:"settings"`
+	}
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &ops); err != nil {
+			return imageedit.Settings{}, err
+		}
+	}
+	if len(ops.Settings) == 0 || string(ops.Settings) == "null" {
+		return imageedit.Settings{}, nil
+	}
+	st, err := imageedit.ParseSettings(ops.Settings)
+	if err != nil {
+		return imageedit.Settings{}, httpx.NewError(http.StatusConflict, "invalid_state", "这一页现在的参数这个服务器读不了（"+err.Error()+"），请先升级服务器")
+	}
+	return st, nil
+}
+
+// EditHandler 是服务端生成修图的接口（菜单同保存修图：image、files、scan、review 之一）。
+type EditHandler struct {
+	auto  *Auto
+	files *file.Service
+}
+
+// NewEditHandler 建 EditHandler。
+func NewEditHandler(auto *Auto, files *file.Service) *EditHandler {
+	return &EditHandler{auto: auto, files: files}
+}
+
+// Routes 注册路由。
+func (h *EditHandler) Routes(r *httpx.Router, g *auth.Gate) {
+	editors := g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview)
+	r.Handle("POST /api/files/{fid}/edit-ops", g.InProject(editors, auth.ByPath("fid", h.files.ProjectOfFile)), h.edit)
+}
+
+func (h *EditHandler) edit(w http.ResponseWriter, r *http.Request) error {
+	fid, err := httpx.PathUUID(r, "fid")
+	if err != nil {
+		return err
+	}
+	var in EditInput
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		return err
+	}
+	ctx := context.WithoutCancel(r.Context())
+	out, err := h.auto.EditByOps(ctx, auth.Current(ctx).UserID, auth.ProjectID(ctx), fid, in)
+	if err != nil {
+		return imageapi.HTTPError(w, r, err)
+	}
+	status := http.StatusOK
+	if out.Changed {
+		status = http.StatusCreated
+	}
+	httpx.WriteJSON(w, status, out)
+	return nil
+}

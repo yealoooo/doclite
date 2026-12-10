@@ -1148,9 +1148,11 @@ PreviewBox = {
 }
 ```
 
-**保存一页** `imageops_save`：合成（重读当前版本；版本号不是 `expectedVersionNo` 时不合成，返回 `error` 409 `conflict` 的样子，同 server 的）
-→ 保存（见"修图"的"保存"），edit_ops 带处理记录 `steps`（见下）。`changed: false` 时什么都不传，`result`、`error` 都是 null（`edit_ops` 照样是
-合成出来的那份）。进度事件同 `imageedit:progress`。
+**保存一页** `imageops_save`（M30-1 起正式生成在服务端）：壳先在本机校验 ops，然后带会话 `POST /api/files/{fid}/edit-ops
+{expected_version_no, ops}`，由 server 读当前版本、合成、生成全尺寸新版本和封面、存好（edit_ops 带处理记录 `steps`，见下）。结果的写法不变：
+server 收下时 `result` 是它响应里的 `version`（同原来 POST edit 的响应），`format`、`width` 等是新版本的图，`cover.status` 是 `included`
+（server 生成了封面）或 `not_generated`；版本号不对是 `error` 409 `conflict`，其他拒绝原样放进 `error`；`changed: false`（参数没变，server 不存）
+时 `result`、`error` 都是 null。`timings` 都是 0（只看 `elapsed_ms`）。进度事件 `imageedit:progress` 只发一次，phase 是 `processing`。
 
 **处理记录**（M22-1，requirements 5.12"处理记录和版本对比"）：存成 edit 新版本时（`imageops_save`、批量的 `inplace`）edit_ops 里写
 `steps: [{type, status, undetected?}]`——这一次按先后做了哪几步、每步的结果：`type` 是操作的种类（`Op.type`），`status` 是合成给的结果（`applied`、
@@ -1518,7 +1520,7 @@ StepRef = { version_no: number, type: string }
 | `rescan:progress` | `{file_id, phase: 'hashing' \| 'cover' \| 'uploading', sent, size}` | `rescan` |
 | `tray:error` | `{message}`（托盘上"继续热文件夹"失败） | `tray` |
 | `tray:open-settings` | 无（托盘菜单的"设置…"，页面跳到设置页） | `settings` |
-| `imageedit:progress` | `{file_id, phase: 'downloading' \| 'decoding' \| 'rendering' \| 'cover' \| 'encoding' \| 'uploading', sent, size}`（修图保存的进度，见[修图](#修图能力-imageedit)） | `imageedit` |
+| `imageedit:progress` | `{file_id, phase: 'processing' \| 'downloading' \| 'decoding' \| 'rendering' \| 'cover' \| 'encoding' \| 'uploading', sent, size}`（修图保存的进度，见[修图](#修图能力-imageedit)） | `imageedit` |
 | `imageedit:batch` | `{batch: BatchStatus, page: BatchPage \| null}`（批量处理、撤销的进度，见[自动检测、批量处理](#自动检测批量处理m12-4)） | `imageedit` |
 
 ## 流

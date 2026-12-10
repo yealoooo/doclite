@@ -6,8 +6,8 @@ package editsvc
 import (
 	"context"
 	"encoding/json"
-	"net/http"
-	"strconv"
+	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -279,7 +279,8 @@ func (s *Service) OpsSave(r OpsSaveRequest) (*OpsSaveOutcome, error) {
 	}
 	defer s.edit.saving.Store(false)
 	fid := r.FileID.String()
-	out, err := s.opsSave(r.FileID, r.ExpectedVersionNo, ops)
+	_ = ops // 先在本机校验一遍（不对的不发），正式合成、生成在服务端
+	out, err := s.opsSave(r.FileID, r.ExpectedVersionNo, r.Ops)
 	if err != nil {
 		s.log.Info("修图没有保存", "file_id", fid, "reason", err)
 		return nil, opsError(err)
@@ -287,47 +288,77 @@ func (s *Service) OpsSave(r OpsSaveRequest) (*OpsSaveOutcome, error) {
 	return out, nil
 }
 
-func (s *Service) opsSave(fileID bridge.ID, expected int64, ops []imageops.Op) (*OpsSaveOutcome, error) {
+// serverEditTimeout：服务端生成一页修图最长等多久（服务端自己 5 分钟，含排队）。
+const serverEditTimeout = 6 * time.Minute
+
+// serverEdit 是 POST /api/files/{fid}/edit-ops 的响应（server 的 imageflow.EditOutcome）。
+type serverEdit struct {
+	Changed bool            `json:"changed"`
+	Version json.RawMessage `json:"version"`
+	Image   *struct {
+		Format    string `json:"format"`
+		MimeType  string `json:"mime_type"`
+		ColorMode string `json:"color_mode"`
+		Width     int    `json:"width"`
+		Height    int    `json:"height"`
+		DPI       *int   `json:"dpi"`
+		Size      int64  `json:"size"`
+		SHA256    string `json:"sha256"`
+	} `json:"image"`
+	Cover   string          `json:"cover"`
+	EditOps json.RawMessage `json:"edit_ops"`
+}
+
+// opsSave 是项目里的页的保存（M30-1 起正式生成在服务端）：把打开时的版本号和操作列表发给 server（POST /api/files/{fid}/edit-ops），
+// 服务端读当前版本和原图、合成、生成全尺寸的新版本和封面、存好。版本不对、参数不对这些 server 的拒绝原样放进结果的 error（同原来
+// 上传被拒）；连不上是错误。期间发一次 imageedit:progress（phase processing）。
+func (s *Service) opsSave(fileID bridge.ID, expected int64, raw json.RawMessage) (*OpsSaveOutcome, error) {
 	started := time.Now()
 	fid := fileID.String()
-	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
-	defer cancel()
-	pg, err := s.loadPage(ctx, Source{FileID: fileID}, true)
-	if err != nil {
-		return nil, err
+	server := s.api.Server()
+	if server == "" {
+		return nil, bridge.NotConfigured()
 	}
+	s.emit("imageedit:progress", map[string]any{"file_id": fid, "phase": "processing", "sent": 0, "size": 0})
+	ctx, cancel := context.WithTimeout(context.Background(), serverEditTimeout)
+	defer cancel()
+	body := map[string]any{"expected_version_no": expected, "ops": raw}
+	resp, err := s.api.PostJSON(ctx, server, "/api/files/"+fid+"/edit-ops", body)
+	s.ops.forgetCurrent(fid) // 这一页的当前版本变了（或 409：已经被别人改了）
 	out := &OpsSaveOutcome{}
 	out.Cover = upload.CoverOutcome{Status: upload.CoverNotGenerated}
 	out.EditOps = json.RawMessage("{}")
-	if *pg.versionNo != expected {
-		s.ops.forgetCurrent(fid)
-		out.Error = &serverapi.Failure{Status: http.StatusConflict, Code: "conflict",
-			Message: "这一页已经有新版本（v" + strconv.FormatInt(*pg.versionNo, 10) + "），请重新打开再修"}
+	var apiErr *serverapi.APIError
+	switch {
+	case serverapi.ServerChanged(err):
+		return nil, bridge.InvalidRequest("服务器地址换了，没有保存")
+	case errors.As(err, &apiErr):
+		out.Error, out.Attempts = apiErr.Failure(), 1
 		out.ElapsedMS = time.Since(started).Milliseconds()
+		s.log.Info("修图没有保存（服务端拒绝）", "file_id", fid, "status", out.Error.Status, "code", out.Error.Code)
 		return out, nil
-	}
-	st, results, err := s.compose(pg, ops)
-	if err != nil {
+	case err != nil:
 		return nil, err
 	}
-	steps := imageops.Steps(ops, results) // 处理记录
-	if imageedit.Same(pg.before, st) {
-		if raw, err := imageedit.EditOps(st, steps, ""); err == nil {
-			out.EditOps = raw
+	var r serverEdit
+	if err := json.Unmarshal(resp, &r); err != nil {
+		return nil, fmt.Errorf("服务器的响应格式不对：%w", err)
+	}
+	if len(r.EditOps) > 0 {
+		out.EditOps = r.EditOps
+	}
+	out.Changed, out.Attempts = r.Changed, 1
+	if r.Changed {
+		out.Result = r.Version
+		if im := r.Image; im != nil {
+			out.Format, out.MimeType, out.ColorMode = im.Format, im.MimeType, im.ColorMode
+			out.Width, out.Height, out.DPI, out.Size, out.SHA256 = im.Width, im.Height, im.DPI, im.Size, im.SHA256
 		}
-		out.ElapsedMS = time.Since(started).Milliseconds()
-		return out, nil
+		if r.Cover == "generated" {
+			out.Cover = upload.CoverOutcome{Status: upload.CoverIncluded}
+		}
 	}
-	saved, err := s.save(saveJob{server: s.api.Server(), fid: fid, sid: pg.base, expected: expected, settings: st, steps: steps})
-	if err != nil {
-		return nil, err
-	}
-	out.EditSaveOutcome, out.Changed = *saved, true
 	out.ElapsedMS = time.Since(started).Milliseconds()
-	if out.Error != nil {
-		s.log.Info("修图上传失败", "file_id", fid, "status", out.Error.Status, "code", out.Error.Code)
-	} else {
-		s.log.Info("修图已保存", "file_id", fid, "format", out.Format, "bytes", out.Size, "ms", out.ElapsedMS)
-	}
+	s.log.Info("修图已保存（服务端生成）", "file_id", fid, "changed", r.Changed, "bytes", out.Size, "ms", out.ElapsedMS)
 	return out, nil
 }

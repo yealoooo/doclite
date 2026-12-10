@@ -1766,3 +1766,19 @@
   client、server、web 的检查；冒烟 image-edit 加"背景保留拖到 50%"（预览带 flatten 50、保存后参数 flatten 50）；真实扫描件 206 页
   （默认 30）没有出错，一页中位数约 0.9 秒；0、30、60、100 四档对比看过：复印底灰、阴影按强度变淡，夜景照片页不动（第一版把它洗白了，加了
   "大半不是纸不做"）。
+
+## M30 修图的正式生成在服务端（用户 2026-12-11："参数在客户端调，实际处理在服务端"；客户端只调参数、看缩小图的预览）
+
+计划：M30-1 单页保存（`POST /api/files/{fid}/edit-ops`，客户端 imageops_save 改调它）→ M30-2 批量（原位置）改成服务端后台任务（进度推送、
+暂停 / 继续 / 撤销，同文件夹自动处理那一套）→ M30-3 批量另存到项目里的文件夹也挪到服务端 → M30-4 一键处理的"背景保留"改成点之前就能设。
+本机图片（不在项目里）、批量另存到本机文件夹照旧在客户端。
+
+### [x] M30-1 server + client + web：单页保存在服务端生成（2026-12-11）
+- 结果：server `imageflow/edit.go`：`EditByOps` 读当前版本（edit_ops.settings 是合成的起点）和原图（base），图像接口 `Process`（等名额、
+  带封面）合成和生成，参数没变不存（200 changed false），否则经 `review.Service.Edit` 存（审核状态、件的标记、日志、事件都同原来）；
+  `EditHandler` 注册 `POST /api/files/{fid}/edit-ops`（菜单同保存修图），错误按图像接口的 `HTTPError`；`review.CheckEditable` 先查版本。
+  client `imageops_save` 改成发这个接口（结果的写法不变，界面不用改；本机生成、上传的 `save` 删了），进度只发一次 `processing`；
+  web 加这个阶段的说法"服务器正在处理"。CLAUDE.md 规则 11、requirements 规则 11 和接口清单、BRIDGE 同步。
+- 验证：API 测试 `TestEditOps`（右转出 v2、参数和处理记录是服务端合成的、带封面；在 v2 上再转是 180；没变 200；版本不对 409；ops 不对 400；
+  文件不在 404；一键处理带 flatten）；server、client、web 的检查；冒烟 image-edit（保存只发 processing、处理记录对得上）、review 通过。
+

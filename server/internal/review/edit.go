@@ -134,6 +134,12 @@ func (s *Service) checkEditable(ctx context.Context, projectID, fileID uuid.UUID
 	return checkVersion(f, want)
 }
 
+// CheckEditable 是修图之前的检查（同 POST /api/files/{fid}/edit 收图之前的：文件在不在、当前版本是不是 want；404、409 conflict）。
+// 服务端生成修图（M30-1，imageflow 的 EditByOps）在读原图、生成之前先查，不白做。
+func (s *Service) CheckEditable(ctx context.Context, projectID, fileID uuid.UUID, want int) error {
+	return s.checkEditable(ctx, projectID, fileID, want)
+}
+
 // Edit 把收好的修图结果追加为文件的新版本（edit 快照；项目授权已经查过）。ctx 要已经脱离请求的取消。
 func (s *Service) Edit(ctx context.Context, userID, projectID, fileID uuid.UUID, in EditForm, u *file.Upload) (*VersionResponse, error) {
 	detail := map[string]any{}

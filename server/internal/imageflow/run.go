@@ -105,14 +105,19 @@ func skipReason(st *runState) string {
 
 // fetch 把触发的那一版的原图从存储取到临时文件，返回路径（调用方删）。
 func (a *Auto) fetch(ctx context.Context, st *runState) (string, error) {
+	return a.fetchObject(ctx, st.StorageProfileID, st.StorageKey)
+}
+
+// fetchObject 把存储 profile 上的对象 key 取到临时文件，返回路径（调用方删）。
+func (a *Auto) fetchObject(ctx context.Context, profile uuid.UUID, key string) (string, error) {
 	if err := os.MkdirAll(a.tmpDir, 0o755); err != nil {
 		return "", fmt.Errorf("建处理流程的临时目录：%w", err)
 	}
-	c, err := a.storage.Client(ctx, st.StorageProfileID)
+	c, err := a.storage.Client(ctx, profile)
 	if err != nil {
 		return "", err
 	}
-	rc, err := c.Get(ctx, st.StorageKey)
+	rc, err := c.Get(ctx, key)
 	if err != nil {
 		return "", err
 	}
