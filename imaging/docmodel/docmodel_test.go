@@ -192,6 +192,45 @@ func TestOrient(t *testing.T) {
 	}
 }
 
+// 多看几块：宽页两头有字、中间空白（像图纸两头的说明）时中间一块没把握，多看几块后四个方向都测对、把握够。
+func TestOrientTiles(t *testing.T) {
+	m := models(t)
+	page := loadRaster(t, "scan-stamp.jpg")
+	if page.Ch != 3 {
+		t.Fatalf("样本应是 RGB，读出 %d 个通道", page.Ch)
+	}
+	wide := testkit.Plain(page.W*3, page.H, 245, 245, 245)
+	row := page.W * page.Ch
+	for y := range page.H {
+		src := page.Pix[y*row : (y+1)*row]
+		copy(wide.Pix[y*wide.W*wide.Ch:], src)
+		copy(wide.Pix[((y+1)*wide.W-page.W)*wide.Ch:], src)
+	}
+	for _, stored := range []int{0, 90, 180, 270} {
+		img := rotateCW(wide, stored)
+		w, h := orientScaled(img, orientShort)
+		if _, conf, err := m.orientVote(orientInput(img, w, h, (w-orientCrop)/2, (h-orientCrop)/2)); err != nil || conf >= orientSure {
+			t.Fatalf("转 %d°：中间一块的把握 %.3f（%v），这个样本应该没把握", stored, conf, err)
+		}
+		rot, conf, ok := m.Orient(img)
+		if want := (360 - stored) % 360; !ok || rot != want || conf < 0.85 {
+			t.Errorf("转 %d°：测出 %d（%.3f，%v），应为 %d", stored, rot, conf, ok, want)
+		}
+	}
+}
+
+// 铺块：一块放得下时一块；否则从 0 到 n − 224 均匀、两头对称。
+func TestOrientGrid(t *testing.T) {
+	for _, tc := range []struct {
+		n    int
+		want []int
+	}{{100, []int{0}}, {224, []int{0}}, {300, []int{0, 76}}, {512, []int{0, 144, 288}}, {724, []int{0, 166, 333, 500}}} {
+		if got := orientGrid(tc.n); !slices.Equal(got, tc.want) {
+			t.Errorf("%d：%v，应为 %v", tc.n, got, tc.want)
+		}
+	}
+}
+
 // 输入转 90°（四个方向一起看）：顺时针，左上角转到右上角、左下角转到左上角（每个通道一样）；转四次回到原样。
 func TestRotateCHW(t *testing.T) {
 	const s = orientCrop
