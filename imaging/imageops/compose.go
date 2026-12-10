@@ -496,6 +496,14 @@ func (g geoStep) crop(op Op) (imageedit.Settings, Result, *Error) {
 			return st, nothing(), nil
 		}
 		box = raster.Box{X: found.X, Y: found.Y, W: found.W, H: found.H}
+	} else if op.Whole != nil && *op.Whole { // 调整裁边：裁之前的整页上的框，替换原来的
+		gw, gh := imageedit.GeometrySize(g.w, g.h, st.Rotate)
+		box = raster.Box{X: *op.X, Y: *op.Y, W: *op.W, H: *op.H}
+		if box.W > gw || box.H > gh || box.X > gw-box.W || box.Y > gh-box.H {
+			return st, Result{}, invalid("裁剪框超出了图")
+		}
+		st.Crop = &imageedit.Crop{X: box.X, Y: box.Y, W: box.W, H: box.H, Mode: op.Mode}
+		return st, applied(), nil
 	} else {
 		var ok bool
 		if box, ok = toSettings(raster.Box{X: *op.X, Y: *op.Y, W: *op.W, H: *op.H}, view(st, g.w, g.h)); !ok {

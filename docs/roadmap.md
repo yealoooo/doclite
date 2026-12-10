@@ -1747,3 +1747,12 @@
   成绩单折角、图纸折痕都去掉，纸色不变；一页约 1 秒。
 - 遗留："背景保留"滑杆（整页的复印底灰、深浅不匀拉平多少，012 这类）下一步做；不靠文字检测模型（结果要各台电脑一样），很淡的铅笔字
   靠近纸边时可能被提亮一点。
+
+### [x] M29-2 web + client + imaging：操作栏改成一键处理 + 细调，调整裁边（2026-12-11）
+- 结果：操作栏（OpsPanel）从上到下：一键处理卡片（`doc`）、左转 / 右转 / 调整裁边、处理流程、细调（默认收起，名字块三列，点一项在下面出说明和调节，
+  `ops-panel-rules` 的 `FINE_GROUPS`、`fineRow`、`fineOn`）；"本次操作"列表只在改流程时出现（流程的步骤）。调整裁边：`useOpsEditor.startRecrop`
+  取停在裁之前的预览（`imageops_preview` 新加 `beforeCrop`，client `editsvc`），现在的裁剪框（`settings_after.crop`）画上去，`wholeOf` 按
+  `full_width × full_height` 换算，"好了"加 `{type: 'crop', whole: true}`（imaging `imageops`：框是裁之前整页上的，替换原来的，可以比原来的大）；
+  裁剪框加了四条边中点的把手。网页的操作种类加 `doc`（名字"一键处理"，流程里算校正的一步）。
+- 验证：web `npm run build`、`npm test`（新加细调、流程里的一键处理、整页坐标的单元测试）；imaging、client 的检查；冒烟 image-edit 改成细调的点法，
+  加一步"一键处理 → 调整裁边 → 完成"（预览带 beforeCrop、记录是 doc、crop 两步、参数里 edge 开着），截图看过。

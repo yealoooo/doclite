@@ -918,7 +918,7 @@ requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不
 | `imageops_pick_local` | `{mode: 'files' \| 'folder'}` | `LocalPick` |
 | `imageops_take_drop` | 无 | `LocalPick`（M17-10）：取走拖进图像处理页的文件、文件夹，登记成这一组本机图片；没有时 `cancelled: true` |
 | `imageops_local_clear` | 无 | `null` |
-| `imageops_preview` | `{source: Source, ops: Op[], fresh?: boolean}` | `OpsPreview` |
+| `imageops_preview` | `{source: Source, ops: Op[], fresh?: boolean, beforeCrop?: boolean}` | `OpsPreview`（beforeCrop：预览停在擦除、裁剪之前，调整裁边时看的整页，M29-2） |
 | `imageops_save` | `{fileId, expectedVersionNo, ops}` | `EditSaveOutcome`（见"修图"的"保存"），另带 `changed: boolean` |
 | `imageops_pick_output_dir` | 无 | `{cancelled: boolean, dir_token: string \| null, path: string \| null}` |
 | `imageops_batch_start` | `{projectId, label, sources: BatchSource[], ops, current: number \| null, dest: Dest}` | `BatchStatus` |
@@ -960,7 +960,9 @@ Op =
   | { type: 'deskew' }                                  // 自动纠斜
   | { type: 'deskew_by', angle: number }                // 角度滑杆：在原来的角度上再加，0.1 一档          【手动】
   | { type: 'crop_auto', mode: 'cut' | 'fill' }         // 去黑边
-  | { type: 'crop', x, y, w, h: number, mode: 'cut' | 'fill' }   // 裁剪框                                【手动】
+  | { type: 'crop', x, y, w, h: number, mode: 'cut' | 'fill', whole?: true }   // 裁剪框                  【手动】
+                                                        // whole（M29-2，调整裁边）：框是裁之前的整页上的（beforeCrop 的预览，full_width×full_height），
+                                                        // 替换原来的裁剪框（可以比原来的大）；不写时是现在看到的图上的，和原来的取交集
   | { type: 'dewarp' }                                  // 展平书页
   | { type: 'spine' }                                   // 去书脊阴影
   | { type: 'doc' }                                     // 一键处理（M29-1）：内置的一整套，合成时一次做完自动摆正、自动纠斜、去装订孔、

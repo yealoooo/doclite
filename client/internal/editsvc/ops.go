@@ -195,6 +195,8 @@ type OpsPreviewRequest struct {
 	Ops json.RawMessage `json:"ops"`
 	// Fresh：重读这一页的当前版本（界面自己调接口出了新版本之后的第一次预览）。
 	Fresh bool `json:"fresh"`
+	// BeforeCrop：画停在擦除、裁剪之前的整张（调整裁边时看的图，同 imageedit_preview 的 beforeCrop；M29-2）。
+	BeforeCrop bool `json:"beforeCrop"`
 }
 
 // OpsPreview 是 imageops_preview：合成 + 画预览（连续请求只保证最后一个）。
@@ -232,7 +234,7 @@ func (s *Service) opsPreview(ctx context.Context, r OpsPreviewRequest) (*OpsPrev
 	if pg.hasPrior {
 		res.SettingsBefore, _ = json.Marshal(pg.before)
 	}
-	if res.Preview, err = e.renderPreview(pg.pv, after, renderOptions{cached: pg.cached, stillLatest: stillLatest}); err != nil {
+	if res.Preview, err = e.renderPreview(pg.pv, after, renderOptions{beforeCrop: r.BeforeCrop, cached: pg.cached, stillLatest: stillLatest}); err != nil {
 		return nil, err
 	}
 	res.Boxes = versions.BoxesOn(after, pg.pv.Info.Width, pg.pv.Info.Height)

@@ -77,9 +77,9 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         label: '去黑边',
         op: { type: 'crop_auto', mode: 'cut' },
         what: '找到纸的边，去掉扫描仪留下的黑边。',
-        more: '在"本次操作"里可以选裁掉（图变小）或涂白（尺寸不变）。',
+        more: '加上后可以选裁掉（图变小）或涂白（尺寸不变）。',
       },
-      { key: 'crop', label: '裁剪…', frame: 'crop', what: '在图上拖框，只留框里的。', more: '在"本次操作"里可以选裁掉或框外涂白。' },
+      { key: 'crop', label: '裁剪…', frame: 'crop', what: '在图上拖框，只留框里的。', more: '加上后可以选裁掉或框外涂白。' },
       { key: 'dewarp', label: '展平书页', op: { type: 'dewarp' }, what: '书本扫描时弯成弧形的字行拉直。', caution: '测错了会把字拉变形，存之前看一眼' },
       { key: 'spine', label: '去书脊阴影', op: { type: 'spine' }, noBw: true, what: '书页靠装订那边的一道暗影提亮。' },
     ],
@@ -103,7 +103,7 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         label: '去噪',
         op: { type: 'despeckle', level: 'medium' },
         what: '去掉零星的小黑点、灰尘。',
-        more: '在"本次操作"里可以改轻 / 中 / 重，或者只框一块。',
+        more: '加上后可以改轻 / 中 / 重，或者只框一块。',
       },
       {
         key: 'whiten',
@@ -111,7 +111,7 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         op: { type: 'whiten', level: 'medium' },
         noBw: true,
         what: '发黄、发灰的纸底变白，字不动。',
-        more: '在"本次操作"里可以改轻 / 中 / 重。照片框里不变白。',
+        more: '加上后可以改轻 / 中 / 重。照片框里不变白。',
       },
     ],
   },
@@ -124,7 +124,7 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         label: '黑白',
         op: { type: 'binarize', threshold: 0 },
         what: '转成纯黑白，文件最小。',
-        more: '在"本次操作"里阈值可以选自动或手动填数。照片框里用网点。',
+        more: '加上后阈值可以选自动或手动填数。照片框里用网点。',
       },
       {
         key: 'sharpen',
@@ -132,7 +132,7 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         op: { type: 'sharpen', level: 'medium' },
         noBw: true,
         what: '字的边缘更清楚。',
-        more: '在"本次操作"里可以改轻 / 中 / 重，或者只框一块。',
+        more: '加上后可以改轻 / 中 / 重，或者只框一块。',
       },
       {
         key: 'seal',
@@ -141,7 +141,7 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         colorOnly: true,
         seals: true,
         what: '只加深找到的红章，别的不动。',
-        more: '在"本次操作"里可以改轻 / 中 / 重。章找错了用"章框…"改。',
+        more: '加上后可以改轻 / 中 / 重。章找错了用"章框…"改。',
       },
       {
         key: 'seal_boxes',
@@ -158,14 +158,63 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         noBw: true,
         model: true,
         what: '找到字，把淡的字迹加深。',
-        more: '在"本次操作"里可以改轻 / 中 / 重，或者只框一块。',
+        more: '加上后可以改轻 / 中 / 重，或者只框一块。',
       },
     ],
     slider: ['brightness', 'contrast'],
   },
 ]
 
-const ALL_ACTIONS = ACTION_GROUPS.flatMap((g) => g.actions)
+/**
+ * 一键处理（M29-2，操作 doc）：内置的一整套处理，操作栏最上面的一张卡片（不在细调的几组里）。点一下加上、再点去掉。
+ */
+export const DOC_ACTION: Action = {
+  key: 'doc',
+  label: '一键处理',
+  op: { type: 'doc' },
+  what: '找到纸边裁好，纸边外剩下的黑边补成纸的颜色；摆正、纠斜，去装订孔、书脊阴影，页边的脏淡掉。纸的颜色不变。',
+  more: '裁得不对时点"调整裁边"拖一下。',
+}
+
+const ALL_ACTIONS = [DOC_ACTION, ...ACTION_GROUPS.flatMap((g) => g.actions)]
+
+// ---------- 细调（M29-2）：默认只列名字，点一项在操作栏下面调 ----------
+
+/** 细调里的一项：一个动作按钮（左转、右转、裁剪不在这里：左转右转在上面一排，裁剪是"调整裁边"），或一个滑杆。 */
+export type FineItem = { kind: 'action'; a: Action } | { kind: 'slider'; k: SliderKind }
+
+const NOT_FINE = new Set(['rotate-left', 'rotate-right', 'crop'])
+
+export const FINE_GROUPS: { title: string; items: FineItem[] }[] = ACTION_GROUPS.map((g) => ({
+  title: g.title,
+  items: [
+    ...g.actions.filter((a) => !NOT_FINE.has(a.key)).map((a): FineItem => ({ kind: 'action', a })),
+    ...(g.slider ?? []).map((k): FineItem => ({ kind: 'slider', k })),
+  ],
+}))
+
+export function fineKey(it: FineItem): string {
+  return it.kind === 'action' ? it.a.key : `slider-${it.k}`
+}
+
+export function fineLabel(it: FineItem): string {
+  return it.kind === 'action' ? it.a.label.replace('…', '') : SLIDERS[it.k].label
+}
+
+/** 这一行是不是这一项的（下面调的时候列出来）：亮度、对比度的滑杆各管自己那一行，框选的亮度对比度两项都算。 */
+export function fineRow(it: FineItem, r: OpRow): boolean {
+  if (it.kind === 'slider') {
+    if (it.k === 'angle') return r.op.type === 'deskew_by'
+    return r.op.type === 'adjust' && (!r.slot || r.slot === it.k)
+  }
+  const type = it.a.op ? it.a.op.type : FRAME_TYPE[it.a.frame!]
+  return r.op.type === type
+}
+
+/** 这一项开着（细调里蓝的）：有它的行。 */
+export function fineOn(it: FineItem, rows: readonly OpRow[]): boolean {
+  return rows.some((r) => fineRow(it, r))
+}
 
 export const BW_REASON = '黑白图做不了'
 export const GRAY_REASON = '灰度图做不了'
@@ -216,13 +265,13 @@ export interface Bubble {
 
 const FRAME_TYPE: Record<NonNullable<Action['frame']>, OpType> = { crop: 'crop', erase: 'erase', photos: 'photo_boxes', seals: 'seal_boxes' }
 
-/** 按钮加上了（本次操作里有这一种的行）：按钮变蓝。左转、右转能点几次，不算。 */
+/** 按钮加上了（记下的行里有这一种）：按钮变蓝。左转、右转能点几次，不算。 */
 export function actionOn(a: Action, rows: readonly OpRow[]): boolean {
   const type = a.op ? a.op.type : FRAME_TYPE[a.frame!]
   return type !== 'rotate' && rows.some((r) => r.op.type === type)
 }
 
-export const ON_NOTE = '已经加上了；改参数、去掉在下面的"本次操作"里。'
+export const ON_NOTE = '已经加上了；在下面改参数、去掉。'
 
 /** 动作按钮的气泡：reason 是做不了的原因，on 是已经加上了。 */
 export function actionBubble(a: Action, reason: string | null, on: boolean): Bubble {
@@ -240,8 +289,8 @@ export function actionBubble(a: Action, reason: string | null, on: boolean): Bub
 
 const SLIDER_HELP: Record<SliderKind, { what: string; more?: string }> = {
   angle: { what: '手动转一个小角度，两头的 − / + 每次转 0.1°。', more: '自动纠斜不准时用。' },
-  brightness: { what: '整页调亮、调暗。', more: '在"本次操作"里可以改成只调一块。' },
-  contrast: { what: '整页调反差：字更黑、纸更白，或者反过来。', more: '在"本次操作"里可以改成只调一块。' },
+  brightness: { what: '整页调亮、调暗。', more: '调了以后可以改成只调一块。' },
+  contrast: { what: '整页调反差：字更黑、纸更白，或者反过来。', more: '调了以后可以改成只调一块。' },
 }
 
 export function sliderBubble(k: SliderKind): Bubble {

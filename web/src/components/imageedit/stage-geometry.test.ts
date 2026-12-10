@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { markCorners, toFull, toStage } from './stage-geometry'
+import { markCorners, toFull, toStage, wholeOf } from './stage-geometry'
 
 // 预览 200×100，看到的图 2000×1000（放大 10 倍）。
 const P = { width: 200, height: 100, output_width: 2000, output_height: 1000 }
@@ -39,5 +39,12 @@ describe('stage geometry', () => {
 
   it('has no corners for a box that was cropped away', () => {
     expect(markCorners(null, P)).toEqual({ corners: null, shape: 'box' })
+  })
+})
+
+describe('whole page frame', () => {
+  it('maps boxes on the uncropped page with full_width and full_height', () => {
+    const p = wholeOf({ width: 100, height: 200, output_width: 50, output_height: 50, full_width: 1000, full_height: 2000 })
+    expect(toFull({ x: 10, y: 20, w: 50, h: 100 }, p)).toEqual({ x: 100, y: 200, w: 500, h: 1000 })
   })
 })

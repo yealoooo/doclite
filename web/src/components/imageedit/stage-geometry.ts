@@ -58,3 +58,8 @@ export function markCorners(m: Mark | null, p: Size): Pick<StageMark, 'corners' 
   if (m?.shape === 'polygon' && m.points.length >= 3) return { corners: m.points.map(([x, y]) => [x * kx, y * ky]), shape: 'polygon' }
   return { corners: null, shape: 'box' }
 }
+
+/** 调整裁边时看的图（beforeCrop 的预览）：框的坐标系是裁之前的整页（full_width × full_height），按它换算（[toFull]、[toStage]）。 */
+export function wholeOf<T extends Size & Pick<EditPreview, 'full_width' | 'full_height'>>(p: T): T {
+  return { ...p, output_width: p.full_width, output_height: p.full_height }
+}

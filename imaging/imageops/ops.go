@@ -69,10 +69,13 @@ type Op struct {
 	// Mode：crop_auto、crop 的方式（cut、fill）。
 	Mode string `json:"mode,omitempty"`
 	// X、Y、W、H：crop 的框。
-	X *int `json:"x,omitempty"`
-	Y *int `json:"y,omitempty"`
-	W *int `json:"w,omitempty"`
-	H *int `json:"h,omitempty"`
+	// Whole：crop 的框是裁之前的整页上的（预览 beforeCrop 的图，旋转、纠斜之后的全尺寸），替换原来的裁剪框（可以比原来的大：
+	// 调整裁边，M29-2）；不写时框是现在看到的图上的，和原来的取交集。
+	Whole *bool `json:"whole,omitempty"`
+	X     *int  `json:"x,omitempty"`
+	Y     *int  `json:"y,omitempty"`
+	W     *int  `json:"w,omitempty"`
+	H     *int  `json:"h,omitempty"`
 	// Boxes：erase 的框；despeckle、text_enhance、sharpen、adjust 带它时是框选（只处理框里的）。
 	Boxes []raster.Box `json:"boxes,omitempty"`
 	// Add、Remove：photo_boxes、seal_boxes 这次画的框（看到的图上的像素）、要删的框（原图坐标，预览结果 boxes 里的 box 原样给）。
@@ -189,6 +192,8 @@ func checkKeys(op Op, keys map[string]json.RawMessage) *Error {
 		optional = []string{"boxes"}
 	case op.Type == TypePhotoBoxes || op.Type == TypeSealBoxes:
 		optional = []string{"add", "remove"}
+	case op.Type == TypeCrop:
+		optional = []string{"whole"}
 	}
 	extra := 0
 	for _, k := range optional {

@@ -149,7 +149,7 @@ watch(
       <span v-if="frameNote" class="max-w-[560px] text-muted-foreground" data-testid="frame-note">
         <span class="font-medium text-foreground">{{ frameNote.title }}</span>：{{ frameNote.hint }}
       </span>
-      <span v-else class="text-muted-foreground" data-testid="frame-note">{{ ed.frame.value === 'crop' ? '裁剪' : `擦除 ${ed.frameBoxes.value.length} 处` }}</span>
+      <span v-else class="text-muted-foreground" data-testid="frame-note">{{ ed.frame.value === 'crop' ? (ed.recrop.value ? '调整裁边：拖边、拖角，或重新拖一个框' : '裁剪') : `擦除 ${ed.frameBoxes.value.length} 处` }}</span>
       <Button variant="outline" size="sm" data-testid="frame-cancel" @click="ed.cancelFrame()">取消</Button>
       <Button size="sm" :disabled="!ed.frameReady.value" data-testid="frame-confirm" @click="ed.confirmFrame()">{{ frameNote ? '好了' : '确定' }}</Button>
     </div>

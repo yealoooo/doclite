@@ -282,11 +282,14 @@ function onMove(e: PointerEvent) {
     const y = Math.max(0, Math.min(props.height - d.rect.h, d.rect.y + p.y - d.oy))
     emit('update:crop', { ...d.rect, x, y })
   } else {
+    // 拖的那个角（或边）跟着鼠标，对面不动；拖边时另一个方向不变（M29-2 加了四条边的中点）。
     const c = d.rect
-    // 拖的那个角跟着鼠标，对角不动。
-    const fx = d.corner.includes('w') ? c.x + c.w : c.x
-    const fy = d.corner.includes('n') ? c.y + c.h : c.y
-    const r = rectOf(fx, fy, p.x, p.y)
+    let [x0, y0, x1, y1] = [c.x, c.y, c.x + c.w, c.y + c.h]
+    if (d.corner.includes('w')) x0 = p.x
+    if (d.corner.includes('e')) x1 = p.x
+    if (d.corner.includes('n')) y0 = p.y
+    if (d.corner.includes('s')) y1 = p.y
+    const r = rectOf(x0, y0, x1, y1)
     if (r.w >= MIN_BOX && r.h >= MIN_BOX) emit('update:crop', r)
   }
 }
@@ -387,15 +390,19 @@ const cropStyle = computed(() => {
   }
 })
 const CORNERS = ['nw', 'ne', 'sw', 'se'] as const
+/** 裁剪框的把手：四个角和四条边的中点。 */
+const CROP_HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'] as const
+const CURSOR: Record<string, string> = { nw: 'nwse-resize', se: 'nwse-resize', ne: 'nesw-resize', sw: 'nesw-resize', n: 'ns-resize', s: 'ns-resize', e: 'ew-resize', w: 'ew-resize' }
 function knobStyle(c: string) {
   const k = knob.value
-  return {
-    width: `${k}px`,
-    height: `${k}px`,
-    [c.includes('n') ? 'top' : 'bottom']: `${-k / 2}px`,
-    [c.includes('w') ? 'left' : 'right']: `${-k / 2}px`,
-    cursor: c === 'nw' || c === 'se' ? 'nwse-resize' : 'nesw-resize',
-  }
+  const pos: Record<string, string> = {}
+  if (c.includes('n')) pos.top = `${-k / 2}px`
+  else if (c.includes('s')) pos.bottom = `${-k / 2}px`
+  else pos.top = `calc(50% - ${k / 2}px)`
+  if (c.includes('w')) pos.left = `${-k / 2}px`
+  else if (c.includes('e')) pos.right = `${-k / 2}px`
+  else pos.left = `calc(50% - ${k / 2}px)`
+  return { width: `${k}px`, height: `${k}px`, ...pos, cursor: CURSOR[c] }
 }
 </script>
 
@@ -434,7 +441,7 @@ function knobStyle(c: string) {
         :data-h="Math.round(props.crop.h)"
       >
         <i
-          v-for="c in CORNERS"
+          v-for="c in CROP_HANDLES"
           :key="c"
           class="absolute rounded-[2px] bg-primary"
           :style="knobStyle(c)"

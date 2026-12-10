@@ -36,3 +36,20 @@ func TestComposeDoc(t *testing.T) {
 		t.Fatal("纸边不能直接给")
 	}
 }
+
+// 调整裁边：whole 的框是裁之前的整页上的，替换原来的裁剪框（可以比原来的大）；超出整页是错。
+func TestComposeWholeCrop(t *testing.T) {
+	d := &fakeDetector{crop: func(int, float64) *imageedit.Crop {
+		return &imageedit.Crop{X: 100, Y: 100, W: 500, H: 500, Mode: imageedit.CropCut, Auto: true}
+	}}
+	st, res := compose(t, imageedit.Settings{}, `[{"type":"doc"},{"type":"crop","whole":true,"x":10,"y":20,"w":900,"h":1200,"mode":"cut"}]`, true, imagehdr.ColorColor, d)
+	if c := st.Crop; c == nil || *c != (imageedit.Crop{X: 10, Y: 20, W: 900, H: 1200, Mode: imageedit.CropCut}) || res[1].Status != StatusApplied {
+		t.Fatalf("裁剪框：%+v %+v", st.Crop, res)
+	}
+	if _, _, err := Compose(imageedit.Settings{}, parse(t, `[{"type":"crop","whole":true,"x":0,"y":0,"w":1001,"h":10,"mode":"cut"}]`), true, w, h, imagehdr.ColorColor, d); err == nil {
+		t.Fatal("超出整页要报错")
+	}
+	if _, err := Parse([]byte(`[{"type":"crop","whole":null,"x":0,"y":0,"w":1,"h":1,"mode":"cut"}]`)); err == nil {
+		t.Fatal("whole 不能是 null")
+	}
+}

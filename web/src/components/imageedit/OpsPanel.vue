@@ -1,8 +1,13 @@
 <script setup lang="ts">
-// 编辑器右边的操作栏（requirements 5.12"编辑器"，Mockup doclite-image-review-redesign.html）：最上面是处理流程的按钮（
-// 服务器上显示为按钮的流程，预置的"清理背景"在第一个；取不到时只有内置的清理背景。一次加上几步，见 useOpsEditor 的
-// applyFlow；做不了的那几步按各自按钮的规则跳过，客户端太旧做不了的也跳过）、三组动作按钮（校正、清理、颜色）、
-// 三个滑杆（角度、亮度、对比度，两头有 − / + 微调）、"本次操作"（每行可以改参数、删掉）、底部"全部还原""历史版本"。没有开关，不显示以前做过什么。
+// 编辑器右边的操作栏（requirements 5.12"编辑器"，M29-2 起按 Mockup doclite-image-scan.html）：从上到下
+//   - 一键处理：一张卡片（操作 doc，内置的一整套处理；点一下加上、再点去掉，加上了打勾）；
+//   - 一排：左转、右转、调整裁边（中间换成裁之前的整页，拖边、拖角改裁的范围，useOpsEditor 的 startRecrop）；
+//   - 处理流程的按钮（服务器上显示为按钮的流程，预置的"清理背景"在第一个；取不到时只有内置的清理背景。一次加上几步，见
+//     useOpsEditor 的 applyFlow；做不了的那几步按各自按钮的规则跳过，客户端太旧做不了的也跳过）；
+//   - 细调（默认收起）：几何、清理、颜色三组，只列名字（三列小块，开着的是蓝的）；点一项，操作栏下面出它的说明（同说明气泡的
+//     内容）和调节：没加上时"加上"（要在图上画的是"在图上画"），加上了是它那几行（改参数、删掉），滑杆就是滑杆；一次一项。
+//     原来一直显示的"本次操作"列表没有了（改流程时下面是"流程的步骤"，全部列出）；
+//   - 底部"全部还原""历史版本"。不显示以前做过什么。
 // 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor；按钮、行上的字等规则在 ops-panel-rules，这一页的版本
 // （历史版本、恢复、保存的后果）在 useEditVersions。
 //
@@ -36,8 +41,8 @@
 // op-nothing（这一页没有 / 用不上）、op-caution；局部处理的 op-scope（data-scope：page、area；data-on）、op-area-count、op-area-edit、
 // op-adjust-value（data-kind）、op-photos、op-photos-edit、op-seals、op-seals-edit；ops-color-note；ops-after；ops-reset、ops-versions、
 // versions-back；历史版本里的见 EditVersions。
-import { ChevronLeftIcon, EllipsisIcon, GripVerticalIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef } from 'vue'
+import { CheckIcon, ChevronLeftIcon, ChevronRightIcon, EllipsisIcon, GripVerticalIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
+import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import type { ImageFlow } from '@/api/image-flows'
@@ -77,6 +82,7 @@ import {
   actionBubble,
   actionOffReason,
   actionOn,
+  DOC_ACTION,
   ADJUST_KINDS,
   type Bubble,
   clampThreshold,
@@ -84,6 +90,12 @@ import {
   colorNote as colorNoteOf,
   dropIndex,
   dropLine as dropLineOf,
+  FINE_GROUPS,
+  type FineItem,
+  fineKey,
+  fineLabel,
+  fineOn,
+  fineRow,
   flowBubble,
   flowStepsOf,
   flowWide as isFlowWide,
@@ -206,6 +218,33 @@ function run(a: Action) {
   else if (a.op) void ed.act({ ...a.op })
 }
 
+// ---------- 一键处理、细调（M29-2，Mockup doclite-image-scan.html） ----------
+
+/** 上面一排的左转、右转。 */
+const ROTATES = GROUPS[0]!.actions.filter((a) => a.op?.type === 'rotate')
+
+/** 一键处理那一行（加上了时）。卡片点一下加上、再点去掉。 */
+const docRow = computed(() => ed.rows.value.find((r) => r.op.type === 'doc') ?? null)
+function toggleDoc() {
+  if (docRow.value) ed.removeRow(docRow.value.key)
+  else run(DOC_ACTION)
+}
+
+/** 细调展开着（默认收起；改流程时展开）。 */
+const fineOpen = ref(false)
+/** 细调里选中的一项：在操作栏下面出它的说明和调节。 */
+const picked = shallowRef<FineItem | null>(null)
+function pick(it: FineItem) {
+  picked.value = picked.value && fineKey(picked.value) === fineKey(it) ? null : it
+}
+const fineCount = computed(() => FINE_GROUPS.flatMap((g) => g.items).filter((it) => fineOn(it, ed.rows.value)).length)
+
+const pickedBubble = computed<Bubble | null>(() => {
+  const it = picked.value
+  if (!it) return null
+  return it.kind === 'slider' ? sliderBubble(it.k) : actionBubble(it.a, offReason(it.a), false)
+})
+
 // ---------- 处理流程 ----------
 
 const flows = useImageFlowsStore()
@@ -252,8 +291,16 @@ const canEditFlow = computed(() => ed.ready.value && !ed.busy.value && !ed.frame
 
 // ---------- 改流程时的行：校正几步在前（能拖），清理和调颜色按固定顺序 ----------
 
-/** 要显示的行和它在 ed.rows 里的下标（预览的结果按下标对应）。 */
-const listRows = computed(() => listRowsOf(ed.rows.value, editing.value))
+/** 要显示的行和它在 ed.rows 里的下标（预览的结果按下标对应）：改流程时是全部（流程的步骤），平时是细调里选中的那一项的。 */
+const listRows = computed(() => {
+  const all = listRowsOf(ed.rows.value, editing.value)
+  if (editing.value) return all
+  const it = picked.value
+  return it ? all.filter(({ r }) => fineRow(it, r)) : []
+})
+watch(editing, (on) => {
+  if (on) fineOpen.value = true
+})
 
 const drag = reactive({ key: null as number | null, before: -1 })
 const listEl = ref<HTMLElement | null>(null)
@@ -445,9 +492,44 @@ const {
     :data-pane="pane"
     :data-busy="ed.busy.value ? 'true' : undefined"
     :data-flow-edit="ed.flowEdit.value?.flow_name"
+    :data-ops="ed.rows.value.map((r, i) => `${r.op.type}:${ed.rowStatus(i) ?? ''}`).join()"
   >
     <template v-if="pane === 'ops'">
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5" @scroll="hideBubble()">
+        <h4 class="mt-0!">一键处理</h4>
+        <button
+          type="button"
+          class="block w-full rounded-[10px] px-2.5 py-2 text-left shadow-[inset_0_0_0_1px_var(--border)] enabled:hover:bg-fill disabled:opacity-40"
+          :class="{ 'bg-primary/5 shadow-[inset_0_0_0_1.5px_var(--primary)]!': docRow }"
+          :disabled="off || editing"
+          data-testid="ops-doc"
+          :data-on="docRow ? 'true' : undefined"
+          @click="toggleDoc()"
+        >
+          <span class="flex items-center gap-1.5 font-semibold">{{ DOC_ACTION.label }}<CheckIcon v-if="docRow" class="ml-auto size-4 text-primary" /></span>
+          <span class="mt-0.5 block text-xs leading-snug text-muted-foreground">{{ DOC_ACTION.what }}</span>
+        </button>
+        <div class="mt-[5px] grid grid-cols-3 gap-[5px]">
+          <button
+            v-for="a in ROTATES"
+            :key="a.key"
+            type="button"
+            class="h-[27px] rounded-[7px] bg-fill enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
+            :disabled="off"
+            data-testid="op-btn"
+            :data-op="a.key"
+            @click="run(a)"
+          >{{ a.label }}</button>
+          <button
+            type="button"
+            class="h-[27px] rounded-[7px] bg-fill enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:opacity-40"
+            :disabled="off"
+            title="中间显示裁之前的整页，拖边、拖角改裁的范围"
+            data-testid="ops-recrop"
+            @click="ed.startRecrop()"
+          >调整裁边</button>
+        </div>
+        <h4>处理流程</h4>
         <div class="flex gap-[5px]">
           <div class="grid min-w-0 flex-1 grid-cols-2 gap-[5px]">
             <span
@@ -489,81 +571,118 @@ const {
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
-        <template v-for="g in GROUPS" :key="g.title">
-          <h4>{{ g.title }}</h4>
-          <div class="mb-1 grid grid-cols-2 gap-[5px]">
-            <span
-              v-for="a in g.actions"
-              :key="a.key"
-              class="flex min-w-0"
-              @pointerenter="enter({ kind: 'action', a }, $event)"
-              @pointerleave="leave()"
-              @focusin="enter({ kind: 'action', a }, $event, true)"
-              @focusout="leave()"
-            >
+        <button
+          type="button"
+          class="mt-3.5 flex h-7 w-full items-center gap-1.5 border-t pt-2 text-left"
+          data-testid="ops-fine"
+          :data-open="fineOpen ? 'true' : undefined"
+          @click="fineOpen = !fineOpen"
+        >
+          <span class="font-semibold">细调</span>
+          <span class="text-xs text-faint">{{ fineCount ? `${fineCount} 项` : '一项项基础处理' }}</span>
+          <span class="flex-1" />
+          <ChevronRightIcon class="size-4 text-faint transition-transform" :class="{ 'rotate-90': fineOpen }" />
+        </button>
+        <template v-if="fineOpen">
+          <template v-for="g in FINE_GROUPS" :key="g.title">
+            <h4>{{ g.title }}</h4>
+            <div class="grid grid-cols-3 gap-1">
               <button
+                v-for="it in g.items"
+                :key="fineKey(it)"
                 type="button"
-                class="h-[27px] w-full min-w-0 truncate rounded-[7px] px-1.5 enabled:active:bg-black/15 disabled:pointer-events-none disabled:opacity-40"
-                :class="isOn(a) ? 'bg-primary/10 font-medium text-primary enabled:hover:bg-primary/15' : 'bg-fill text-foreground enabled:hover:bg-fill-strong'"
-                :disabled="off || !!offReason(a)"
-                data-testid="op-btn"
-                :data-op="a.key"
-                :data-on="isOn(a) ? 'true' : undefined"
-                @click="run(a)"
-              >{{ a.label }}</button>
-            </span>
-          </div>
-          <div
-            v-for="k in g.slider ?? []"
-            :key="k"
-            class="flex min-h-[30px] items-center gap-1.5"
-            @pointerenter="enter({ kind: 'slider', k }, $event)"
-            @pointerleave="ed.endSlider(); leave()"
-            @focusin="enter({ kind: 'slider', k }, $event, true)"
-            @focusout="leave()"
-          >
-            <span class="w-12 shrink-0">{{ SLIDERS[k].label }}</span>
-            <button
-              type="button"
-              :class="NUDGE_CLASS"
-              :disabled="off || ed.sliderValue(k) <= -SLIDERS[k].max"
-              :aria-label="`${SLIDERS[k].label}减小`"
-              data-testid="slider-minus"
-              :data-kind="k"
-              @click="nudge(k, -1)"
-            ><MinusIcon class="size-3" /></button>
-            <input
-              type="range"
-              :aria-label="SLIDERS[k].label"
-              class="h-[3px] min-w-0 flex-1 accent-primary"
-              :min="-SLIDERS[k].max"
-              :max="SLIDERS[k].max"
-              :step="SLIDERS[k].step"
-              :value="ed.sliderValue(k)"
-              :disabled="off"
-              data-testid="op-slider"
-              :data-kind="k"
-              @input="ed.setSlider(k, Number(($event.target as HTMLInputElement).value))"
-              @change="ed.endSlider()"
-            />
-            <button
-              type="button"
-              :class="NUDGE_CLASS"
-              :disabled="off || ed.sliderValue(k) >= SLIDERS[k].max"
-              :aria-label="`${SLIDERS[k].label}增大`"
-              data-testid="slider-plus"
-              :data-kind="k"
-              @click="nudge(k, 1)"
-            ><PlusIcon class="size-3" /></button>
-            <span class="w-10 text-right text-xs text-muted-foreground tabular-nums" data-testid="slider-value" :data-kind="k">{{ sliderText(k) }}</span>
-          </div>
-        </template>
+                class="h-[26px] min-w-0 truncate rounded-[7px] px-1 text-xs"
+                :class="[
+                  fineOn(it, ed.rows.value) ? 'bg-primary/10 font-medium text-primary hover:bg-primary/15' : 'bg-fill hover:bg-fill-strong',
+                  { 'shadow-[inset_0_0_0_1.5px_var(--primary)]': picked && fineKey(picked) === fineKey(it), 'text-faint': it.kind === 'action' && !!offReason(it.a) },
+                ]"
+                data-testid="op-chip"
+                :data-op="fineKey(it)"
+                :data-on="fineOn(it, ed.rows.value) ? 'true' : undefined"
+                :data-selected="picked && fineKey(picked) === fineKey(it) ? 'true' : undefined"
+                @click="pick(it)"
+              >{{ fineLabel(it) }}</button>
+            </div>
+          </template>
         <p v-if="colorNote" class="mt-1 text-xs text-faint" data-testid="ops-color-note">{{ colorNote }}</p>
 
-        <h4>{{ editing ? '流程的步骤' : '本次操作' }}</h4>
+          <p v-if="!picked && !editing" class="mt-2.5 rounded-lg border border-dashed px-2 py-1.5 text-center text-xs text-faint">点一项，在下面调</p>
+        </template>
+      </div>
+      <div
+        v-if="editing || (fineOpen && picked)"
+        class="max-h-[55%] shrink-0 overflow-y-auto border-t px-4 py-2.5"
+        data-testid="ops-tool"
+        :data-op="!editing && picked ? fineKey(picked) : undefined"
+      >
+        <template v-if="!editing && picked && pickedBubble">
+          <div class="flex items-center gap-2">
+            <span class="text-[13px] font-semibold">{{ pickedBubble.title }}</span>
+            <span v-if="pickedBubble.tag" class="rounded bg-fill px-1.5 text-[10.5px] text-muted-foreground">{{ pickedBubble.tag }}</span>
+            <span class="flex-1" />
+            <button type="button" class="-mr-1 rounded p-1 text-faint hover:text-foreground" aria-label="收起" data-testid="ops-tool-close" @click="picked = null"><XIcon class="size-3.5" /></button>
+          </div>
+          <p class="mt-0.5 text-xs text-muted-foreground">{{ pickedBubble.what }}</p>
+          <p v-if="pickedBubble.more" class="mt-0.5 text-xs whitespace-pre-line text-faint">{{ pickedBubble.more }}</p>
+          <p v-if="pickedBubble.caution" class="mt-0.5 text-xs text-warn">{{ pickedBubble.caution }}</p>
+          <p v-if="pickedBubble.off" class="mt-0.5 text-xs text-destructive" data-testid="ops-tool-off">{{ pickedBubble.off }}</p>
+          <template v-if="picked.kind === 'slider'">
+              <div
+                v-for="k in [picked.k]"
+                :key="k"
+                class="flex min-h-[30px] items-center gap-1.5"
+                @pointerleave="ed.endSlider()"
+              >
+                <span class="w-12 shrink-0">{{ SLIDERS[k].label }}</span>
+                <button
+                  type="button"
+                  :class="NUDGE_CLASS"
+                  :disabled="off || ed.sliderValue(k) <= -SLIDERS[k].max"
+                  :aria-label="`${SLIDERS[k].label}减小`"
+                  data-testid="slider-minus"
+                  :data-kind="k"
+                  @click="nudge(k, -1)"
+                ><MinusIcon class="size-3" /></button>
+                <input
+                  type="range"
+                  :aria-label="SLIDERS[k].label"
+                  class="h-[3px] min-w-0 flex-1 accent-primary"
+                  :min="-SLIDERS[k].max"
+                  :max="SLIDERS[k].max"
+                  :step="SLIDERS[k].step"
+                  :value="ed.sliderValue(k)"
+                  :disabled="off"
+                  data-testid="op-slider"
+                  :data-kind="k"
+                  @input="ed.setSlider(k, Number(($event.target as HTMLInputElement).value))"
+                  @change="ed.endSlider()"
+                />
+                <button
+                  type="button"
+                  :class="NUDGE_CLASS"
+                  :disabled="off || ed.sliderValue(k) >= SLIDERS[k].max"
+                  :aria-label="`${SLIDERS[k].label}增大`"
+                  data-testid="slider-plus"
+                  :data-kind="k"
+                  @click="nudge(k, 1)"
+                ><PlusIcon class="size-3" /></button>
+                <span class="w-10 text-right text-xs text-muted-foreground tabular-nums" data-testid="slider-value" :data-kind="k">{{ sliderText(k) }}</span>
+              </div>
+          </template>
+          <button
+            v-else-if="!listRows.length || picked.a.frame"
+            type="button"
+            class="mt-2 h-[27px] w-full rounded-[7px] bg-primary/10 font-medium text-primary enabled:hover:bg-primary/15 disabled:opacity-40"
+            :disabled="off || !!offReason(picked.a)"
+            data-testid="op-btn"
+            :data-op="picked.a.key"
+            @click="run(picked.a)"
+          >{{ picked.a.frame ? '在图上画' : '加上' }}</button>
+        </template>
+        <h4 v-if="editing" class="mt-0!">流程的步骤</h4>
         <p v-if="editing" class="-mt-0.5 mb-1 text-xs text-faint" data-testid="flow-edit-note">校正几步按住 ⋮⋮ 拖动（或按 ↑ ↓）排先后；清理和调颜色按固定顺序做</p>
-        <div v-if="!ed.rows.value.length" class="py-1.5 text-faint" data-testid="ops-empty">还没有操作</div>
-        <div v-else ref="listEl" data-testid="ops-list">
+        <div v-if="editing && !listRows.length" class="py-1.5 text-faint" data-testid="ops-empty">还没有操作</div>
+        <div v-if="listRows.length" ref="listEl" class="mt-1" data-testid="ops-list">
           <div
             v-for="{ r, i } in listRows"
             :key="r.key"

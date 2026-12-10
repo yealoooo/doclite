@@ -5,6 +5,10 @@ import { type Op, OP_CAUTION, SEALS_LOCAL, signedText } from '@/lib/image-edit'
 
 import {
   ACTION_GROUPS,
+  DOC_ACTION,
+  FINE_GROUPS,
+  fineOn,
+  fineRow,
   type Action,
   type ActionContext,
   actionBubble,
@@ -174,5 +178,33 @@ describe('save consequences and versions', () => {
   it('find the version before', () => {
     expect(previousOf(list, 'c')?.snapshot_id).toBe('b')
     expect(previousOf(list, 'a')).toBeNull()
+  })
+})
+
+describe('one-click and fine adjust', () => {
+  it('fine adjust lists every button except rotating and cropping, plus the three sliders', () => {
+    const keys = FINE_GROUPS.flatMap((g) => g.items.map((it) => (it.kind === 'action' ? it.a.key : `slider-${it.k}`)))
+    expect(keys).not.toContain('rotate-left')
+    expect(keys).not.toContain('crop')
+    expect(keys).toEqual(expect.arrayContaining(['orient', 'whiten', 'erase', 'slider-angle', 'slider-brightness', 'slider-contrast']))
+  })
+
+  it('an item owns its rows: sliders their own slot, boxed adjust counts for both', () => {
+    const rows: OpRow[] = [
+      { key: 1, op: { type: 'adjust', brightness: 10, contrast: 0 }, slot: 'brightness' },
+      { key: 2, op: { type: 'adjust', brightness: 5, contrast: 5, boxes: [{ x: 0, y: 0, w: 1, h: 1 }] } },
+      { key: 3, op: { type: 'erase', boxes: [{ x: 0, y: 0, w: 1, h: 1 }] } },
+    ]
+    const items = FINE_GROUPS.flatMap((g) => g.items)
+    const item = (k: string) => items.find((it) => (it.kind === 'action' ? it.a.key : `slider-${it.k}`) === k)!
+    expect(rows.filter((r) => fineRow(item('slider-brightness'), r)).map((r) => r.key)).toEqual([1, 2])
+    expect(rows.filter((r) => fineRow(item('slider-contrast'), r)).map((r) => r.key)).toEqual([2])
+    expect(fineOn(item('erase'), rows)).toBe(true)
+    expect(fineOn(item('whiten'), rows)).toBe(false)
+  })
+
+  it('a flow may hold the one-click step', () => {
+    expect(flowStepsOf([DOC_ACTION.op!], () => null)[0]!.off).toBeNull()
+    expect(clientOldSteps([{ type: 'doc' }])).toEqual([])
   })
 })

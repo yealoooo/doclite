@@ -48,9 +48,10 @@ export type Op =
   | { type: 'deskew' }
   | { type: 'deskew_by'; angle: number }
   | { type: 'crop_auto'; mode: CropMode }
-  | ({ type: 'crop'; mode: CropMode } & Box)
+  | ({ type: 'crop'; mode: CropMode; whole?: true } & Box)
   | { type: 'dewarp' }
   | { type: 'spine' }
+  | { type: 'doc' }
   | { type: 'holes' }
   | { type: 'erase'; boxes: Box[] }
   | { type: LevelOpType; level: Level }
@@ -100,6 +101,8 @@ export function changesGeometry(op: Op): boolean {
     case 'deskew':
     case 'deskew_by':
     case 'dewarp':
+      return true
+    case 'doc':
       return true
     case 'crop':
     case 'crop_auto':
@@ -303,6 +306,7 @@ const OP_LABEL: Record<Exclude<OpType, 'rotate' | 'adjust'>, string> = {
   crop: '裁剪',
   dewarp: '展平书页',
   spine: '去书脊阴影',
+  doc: '一键处理',
   holes: '去装订孔',
   erase: '擦除',
   despeckle: '去噪',
@@ -347,6 +351,8 @@ export function nothingText(type: OpType, value: number | null): string {
       return '这一页没找到章'
     case 'spine':
       return '这一页没找到书脊阴影'
+    case 'doc':
+      return '这一页没有要处理的'
     default:
       return '没有可做的'
   }

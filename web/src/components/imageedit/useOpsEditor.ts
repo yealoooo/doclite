@@ -86,7 +86,7 @@ import {
   sliderValue as sliderValueOf,
   withSlider,
 } from './ops-rules'
-import { markCorners, type StageMark, type StageRect, toFull, toStage } from './stage-geometry'
+import { markCorners, type StageMark, type StageRect, toFull, toStage, wholeOf } from './stage-geometry'
 
 /** 参数变了停这么久再取预览（拖滑杆时只在停下后取）。 */
 const SETTLE_MS = 150
@@ -502,6 +502,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   /** 框选时看到的那一张（框的坐标系）：一般是最近的预览；框选的那一行后面有改几何的操作时是前面几行的预览。 */
   const frameBase = shallowRef<EditPreview | null>(null)
   const cropRect = shallowRef<StageRect | null>(null)
+  /** 调整裁边（M29-2）：框画在裁之前的整页上（frameBase 是 beforeCrop 的预览），确认后替换原来的裁剪框。 */
+  const recrop = ref(false)
   /** 框选里画的框（擦除、框选、新画的照片框和章框；预览图的像素）。 */
   const frameBoxes = shallowRef<StageRect[]>([])
   const selectedBox = ref<number | null>(null)
@@ -534,6 +536,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     versionView.value = null
     holding.value = false
     cropRect.value = null
+    recrop.value = false
     frameBoxes.value = []
     frameMarks.value = []
     selectedBox.value = null
@@ -593,6 +596,32 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     frame.value = 'area'
   }
 
+  /**
+   * 调整裁边：中间换成裁之前的整页（按现在这串操作、停在擦除和裁剪之前），现在的裁剪框（没有时是整页）画上去，拖边、拖角、拖中间
+   * 移动或重新拖一个框；"好了"加一个 whole 的裁剪（可以比原来的大）。
+   */
+  async function startRecrop() {
+    const src = source.value
+    if (!src || !beginFrame()) return
+    const my = gen
+    const list = rows.value
+    busy.value = true
+    try {
+      const p = await serial(() => previewOps(src, list.map((r) => r.op), false, true))
+      if (my !== gen || rows.value !== list) return
+      const base = wholeOf(p.preview)
+      const c = p.settings_after.crop as Box | undefined
+      frameBase.value = base
+      cropRect.value = c ? toStage(c, base) : { x: 0, y: 0, w: base.width, h: base.height }
+      recrop.value = true
+      frame.value = 'crop'
+    } catch (e) {
+      if (my === gen && shellErrorCode(e) !== 'superseded') toast.error(editShellErrorText(e), NOTE)
+    } finally {
+      if (my === gen) busy.value = false
+    }
+  }
+
   function cancelFrame() {
     frame.value = null
   }
@@ -606,7 +635,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     const drawn = frameBoxes.value.map((b) => toFull(b, p))
     frame.value = null
     if (mode === 'crop') {
-      await act({ type: 'crop', ...toFull(cropRect.value!, p), mode: 'cut' })
+      await act({ type: 'crop', ...toFull(cropRect.value!, p), mode: 'cut', ...(recrop.value ? { whole: true as const } : {}) })
     } else if (mode === 'erase') {
       await act({ type: 'erase', boxes: drawn })
     } else if (mode === 'area') {
@@ -759,6 +788,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     frame,
     frameBase,
     cropRect,
+    recrop,
+    startRecrop,
     frameBoxes,
     frameMarks,
     frameRoom,

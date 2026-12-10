@@ -24,7 +24,7 @@ import {
 } from '@/lib/image-edit'
 
 /** 校正几步：按存的先后合成，改流程时可以拖。 */
-const GEO_TYPES: readonly OpType[] = ['rotate', 'orient', 'deskew', 'dewarp', 'crop_auto', 'holes', 'spine']
+const GEO_TYPES: readonly OpType[] = ['doc', 'rotate', 'orient', 'deskew', 'dewarp', 'crop_auto', 'holes', 'spine']
 /** 清理和调颜色几步：引擎按这个固定顺序做。 */
 export const COLOR_ORDER: readonly OpType[] = ['despeckle', 'whiten', 'seal', 'text_enhance', 'adjust', 'grayscale', 'sharpen', 'binarize']
 

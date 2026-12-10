@@ -44,8 +44,8 @@ export function fetchSealsStatus(): Promise<SealsStatus> {
  * 预览。fresh：让壳重读这一页的当前版本（它平时把读到的留 10 秒）——界面自己调接口出了新版本（恢复旧版本）之后的第一次
  * 预览带上，不然看到的还是旧的那一版。
  */
-export function previewOps(source: Source, ops: Op[], fresh = false) {
-  return invoke<OpsPreview>('imageops_preview', fresh ? { source, ops, fresh: true } : { source, ops })
+export function previewOps(source: Source, ops: Op[], fresh = false, beforeCrop = false) {
+  return invoke<OpsPreview>('imageops_preview', { source, ops, ...(fresh ? { fresh: true } : {}), ...(beforeCrop ? { beforeCrop: true } : {}) })
 }
 
 /** 保存一页：壳生成、上传，期间的 `imageedit:progress` 转给 onProgress。命令本身失败时抛出 ShellError（带 code）。 */
