@@ -59,6 +59,10 @@ type Settings struct {
 	// （亮度低于阈值的算黑）。
 	Despeckle *string `json:"despeckle,omitempty"`
 	Whiten    *string `json:"whiten,omitempty"`
+	// Flatten 是背景平滑（M29-3，一键处理的"背景保留"滑杆；cleanup.go 的 [whitenRaster] 带 [flattenMix]）：整页的纸面按局部纸色归一、
+	// 走背景白化小档的曲线，再染回这一页的纸色（不刷白），和原图按强度（1～100，百分之几）混合——阴影、深浅不匀、复印的底灰往这页
+	// 纸的颜色拉平，字按同一比例。开了背景白化时不做（白化已经拉平了）；1 位黑白的原图、纸面太暗的图不做。
+	Flatten *int `json:"flatten,omitempty"`
 	// Seal 是印章增强（seal.go）：small / medium / large；只对彩色原图有效果。
 	Seal *string `json:"seal,omitempty"`
 	// TextEnhance 是文字增强（textenhance.go）：small / medium / large；要文字检测模型，1 位黑白的原图不做。
@@ -137,10 +141,11 @@ const (
 // MaxDeskew 是纠斜角度的上限（度）。
 const MaxDeskew = 15.0
 
-// MaxErase 是擦除框的个数上限；MaxAdjust 是亮度、对比度的绝对值上限。
+// MaxErase 是擦除框的个数上限；MaxAdjust 是亮度、对比度的绝对值上限；MaxFlatten 是背景平滑的强度上限。
 const (
-	MaxErase  = 30
-	MaxAdjust = 100
+	MaxErase   = 30
+	MaxAdjust  = 100
+	MaxFlatten = 100
 )
 
 // 错误码（Error.Code）。解码失败时是 imgdecode 的 Kind：unsupported_format、unsupported、corrupt、io。
@@ -237,6 +242,9 @@ func ParseSettings(raw json.RawMessage) (Settings, error) {
 		if v != nil && Level(*v).Rank() == 0 {
 			return Settings{}, invalid("去噪点、背景白化、印章增强、文字增强、锐化只能是 small、medium、large 或 null")
 		}
+	}
+	if f := st.Flatten; f != nil && (*f < 1 || *f > MaxFlatten) {
+		return Settings{}, invalid("背景平滑的强度要在 1 到 %d 之间", MaxFlatten)
 	}
 	if b := st.Binarize; b != nil && (b.Threshold < 0 || b.Threshold > 255) {
 		return Settings{}, invalid("二值化的阈值要在 0（自动）到 255 之间")

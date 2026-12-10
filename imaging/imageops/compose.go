@@ -92,6 +92,12 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 	switch op.Type {
 	case TypeEdge:
 		st.Edge = true
+	case TypeFlatten:
+		if bilevel {
+			return na, true
+		}
+		v := *op.Flatten
+		st.Flatten = &v
 	case TypeSpine:
 		if bilevel {
 			return na, true
@@ -224,18 +230,29 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 var docParts = []Op{{Type: TypeOrient}, {Type: TypeDeskew}, {Type: TypeHoles}, {Type: TypeSpine},
 	{Type: TypeCropAuto, Mode: imageedit.CropCut}, {Type: TypeEdge}}
 
-// expandDoc 把一键处理换成 [docParts]（别的操作原样）；没有一键处理时原样返回。
+// docPartsOf 是一个操作展开成的几步：一键处理是 [docParts] 加上背景平滑（强度不是 0 时），别的是它自己。
+func docPartsOf(op Op) []Op {
+	if op.Type != TypeDoc {
+		return []Op{op}
+	}
+	v := DocFlatten
+	if op.Flatten != nil {
+		v = *op.Flatten
+	}
+	if v == 0 {
+		return docParts
+	}
+	return append(slices.Clone(docParts), Op{Type: TypeFlatten, Flatten: &v})
+}
+
+// expandDoc 把一键处理换成它的几步（[docPartsOf]，别的操作原样）；没有一键处理时原样返回。
 func expandDoc(ops []Op) []Op {
 	if !slices.ContainsFunc(ops, func(op Op) bool { return op.Type == TypeDoc }) {
 		return ops
 	}
-	out := make([]Op, 0, len(ops)+len(docParts))
+	var out []Op
 	for _, op := range ops {
-		if op.Type == TypeDoc {
-			out = append(out, docParts...)
-		} else {
-			out = append(out, op)
-		}
+		out = append(out, docPartsOf(op)...)
 	}
 	return out
 }
@@ -244,11 +261,7 @@ func expandDoc(ops []Op) []Op {
 func docOwners(ops []Op) []int {
 	var owner []int
 	for i, op := range ops {
-		n := 1
-		if op.Type == TypeDoc {
-			n = len(docParts)
-		}
-		for range n {
+		for range docPartsOf(op) {
 			owner = append(owner, i)
 		}
 	}
@@ -324,7 +337,7 @@ func withLayout(cur, st imageedit.Settings, ops []Op, results []Result, edits []
 	editSeals := slices.ContainsFunc(edits, func(e boxEdit) bool { return e.seals })
 	want := raster.LayoutWant{
 		Seals:  (seal || text || editSeals) && st.Seals == nil && mode == imagehdr.ColorColor,
-		Photos: (recorded(TypeWhiten) || recorded(TypeBinarize) || editPhotos) && st.Photos == nil && mode != imagehdr.ColorBW,
+		Photos: (recorded(TypeWhiten) || recorded(TypeFlatten) || recorded(TypeBinarize) || editPhotos) && st.Photos == nil && mode != imagehdr.ColorBW,
 	}
 	var found imageedit.LayoutResult
 	if want.Seals || want.Photos {

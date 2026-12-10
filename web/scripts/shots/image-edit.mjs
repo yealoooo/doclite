@@ -4,7 +4,7 @@
 // 2. /files 右键 P_01 →"修图…"原地进编辑器 → 展开细调，点自动纠斜、去黑边，在下面"加上"，各记一行（两块变蓝）→ 完成：server 上出 v2
 //    （edit，参数是合成的），保存进度是壳发的事件；再打开是 v2、操作是空的；
 // 3. P_02 点"清理背景"（预置的流程按钮）：一次记下测得出的几步 → 完成：v2 的处理记录和记下的行一一对应；
-// 4. P_03 点"一键处理"（M29-2）→ 调整裁边（中间是裁之前的整页、现在的裁剪框）→ 好了 → 完成：处理记录是一键处理、裁剪两步。
+// 4. P_03 点"一键处理"（M29-2）→ 背景保留拖到 50%（M29-3）→ 调整裁边（中间是裁之前的整页、现在的裁剪框）→ 好了 → 完成：处理记录是一键处理、裁剪两步。
 
 import { ADMIN, assert, click, openFolder, opsCalls, skewedBytes, snapshotsOf, stamp, uploadPage } from '../lib/harness.mjs'
 import { resetDevshellBridge } from '../lib/wails-mock.mjs'
@@ -139,6 +139,17 @@ export default {
       const doc = await opRows(page)
       assert(doc.length === 1 && doc[0].type === 'doc' && doc[0].status === 'applied', `一键处理：${JSON.stringify(doc)}`)
       assert(await page.$('[data-testid=ops-doc][data-on=true]'), '一键处理的卡片要打勾')
+      // 背景保留拖到 50%（松手才改）：这一步的 flatten 是 50。
+      before = (await opsCalls(page, 'imageops_preview')).length
+      await page.$eval('[data-testid=ops-doc-keep-slider]', (el) => {
+        el.value = '50'
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        el.dispatchEvent(new Event('change', { bubbles: true }))
+      })
+      await waitPreview(page, before)
+      await waitEditor(page, files.p3)
+      const last = (await opsCalls(page, 'imageops_preview')).at(-1)
+      assert(last.args?.ops?.[0]?.flatten === 50, `背景保留：${JSON.stringify(last.args?.ops)}`)
       // 调整裁边：中间是裁之前的整页（预览带 beforeCrop），现在的裁剪框画在上面。
       before = (await opsCalls(page, 'imageops_preview')).length
       await click(page, '[data-testid=ops-recrop]')
@@ -147,13 +158,16 @@ export default {
       assert(calls.slice(before).some((c) => c.args?.beforeCrop === true), '调整裁边的预览要停在裁之前')
       await t.shot(page, 'recrop')
       before = calls.length
+      // 前面几步"已保存为新版本"的提示叠在顶上，会挡住框选条的按钮：先关掉。
+      await page.evaluate(() => document.querySelectorAll('[data-sonner-toast]').forEach((el) => el.remove()))
       await click(page, '[data-testid=frame-confirm]')
       await waitPreview(page, before)
       await waitEditor(page, files.p3)
       const rows = await opRows(page)
       assert(rows.map((r) => r.type).join() === 'doc,crop', `调整裁边后的行：${JSON.stringify(rows)}`)
       const v2 = await finish(page, scanner, files.p3, 2)
-      assert(v2.edit_ops?.steps?.map((x) => x.type).join() === 'doc,crop' && v2.edit_ops?.settings?.edge === true, `处理记录：${JSON.stringify(v2.edit_ops)}`)
+      const st = v2.edit_ops?.settings
+      assert(v2.edit_ops?.steps?.map((x) => x.type).join() === 'doc,crop' && st?.edge === true && st?.flatten === 50, `处理记录：${JSON.stringify(v2.edit_ops)}`)
     })
   },
 }

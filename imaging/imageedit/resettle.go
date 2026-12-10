@@ -157,11 +157,11 @@ func Same(a, b Settings) bool {
 		}
 		return *p
 	}
-	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && str(a.Seal) == str(b.Seal) &&
+	return str(a.Despeckle) == str(b.Despeckle) && str(a.Whiten) == str(b.Whiten) && intOf(a.Flatten) == intOf(b.Flatten) && str(a.Seal) == str(b.Seal) &&
 		str(a.TextEnhance) == str(b.TextEnhance) && adj(a.Adjust) == adj(b.Adjust) &&
 		a.Grayscale == b.Grayscale && str(a.Sharpen) == str(b.Sharpen) && bin(a.Binarize) == bin(b.Binarize) &&
 		(a.Seal == nil && !a.textOn() || sameBoxSet(a.Seals, b.Seals)) &&
-		(a.Whiten == nil && !a.despeckleOn() && a.Binarize == nil || samePhotos(a.Photos, b.Photos)) &&
+		(a.Whiten == nil && a.Flatten == nil && !a.despeckleOn() && a.Binarize == nil || samePhotos(a.Photos, b.Photos)) &&
 		sameAreas(a.Areas, b.Areas)
 }
 
@@ -193,6 +193,7 @@ func (st Settings) Clone() Settings {
 	out.Erase = slices.Clone(st.Erase)
 	out.Despeckle = clonePtr(st.Despeckle)
 	out.Whiten = clonePtr(st.Whiten)
+	out.Flatten = clonePtr(st.Flatten)
 	out.Seal = clonePtr(st.Seal)
 	out.TextEnhance = clonePtr(st.TextEnhance)
 	out.Seals = slices.Clone(st.Seals) // nil 还是 nil，空的还是空的
@@ -211,4 +212,12 @@ func clonePtr[T any](p *T) *T {
 	}
 	v := *p
 	return &v
+}
+
+// intOf 是可选的整数（nil 是 0）。
+func intOf(p *int) int {
+	if p == nil {
+		return 0
+	}
+	return *p
 }

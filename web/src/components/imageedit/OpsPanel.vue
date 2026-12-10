@@ -83,6 +83,7 @@ import {
   actionOffReason,
   actionOn,
   DOC_ACTION,
+  docKeep,
   ADJUST_KINDS,
   type Bubble,
   clampThreshold,
@@ -228,6 +229,13 @@ const docRow = computed(() => ed.rows.value.find((r) => r.op.type === 'doc') ?? 
 function toggleDoc() {
   if (docRow.value) ed.removeRow(docRow.value.key)
   else run(DOC_ACTION)
+}
+/** "背景保留"滑杆（M29-3）：拖的时候只改显示，松手才改这一行（一步撤销）。 */
+const keep = ref(docKeep(undefined))
+watch(docRow, (r) => (keep.value = docKeep(r?.op)), { immediate: true })
+function commitKeep() {
+  const r = docRow.value
+  if (r && docKeep(r.op) !== keep.value) ed.updateRow(r.key, { type: 'doc', flatten: 100 - keep.value }, true)
 }
 
 /** 细调展开着（默认收起；改流程时展开）。 */
@@ -509,6 +517,27 @@ const {
           <span class="flex items-center gap-1.5 font-semibold">{{ DOC_ACTION.label }}<CheckIcon v-if="docRow" class="ml-auto size-4 text-primary" /></span>
           <span class="mt-0.5 block text-xs leading-snug text-muted-foreground">{{ DOC_ACTION.what }}</span>
         </button>
+        <div
+          v-if="docRow"
+          class="mt-1.5 flex items-center gap-2 px-0.5 text-xs"
+          title="越往左，阴影、深浅不匀、复印的底灰越往这页纸的颜色拉平（不刷白）；100% 是原样"
+          data-testid="ops-doc-keep"
+        >
+          <span class="shrink-0 text-muted-foreground">背景保留</span>
+          <input
+            v-model.number="keep"
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            aria-label="背景保留"
+            class="h-[3px] min-w-0 flex-1 accent-primary"
+            :disabled="off || editing"
+            data-testid="ops-doc-keep-slider"
+            @change="commitKeep()"
+          />
+          <span class="w-9 text-right text-muted-foreground tabular-nums" data-testid="ops-doc-keep-value">{{ keep }}%</span>
+        </div>
         <div class="mt-[5px] grid grid-cols-3 gap-[5px]">
           <button
             v-for="a in ROTATES"

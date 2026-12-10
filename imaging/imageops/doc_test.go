@@ -53,3 +53,23 @@ func TestComposeWholeCrop(t *testing.T) {
 		t.Fatal("whole 不能是 null")
 	}
 }
+
+// 一键处理的背景平滑：不写是 DocFlatten，0 不平滑，写了按写的；超出 0～100 是错；1 位黑白的原图不写。
+func TestComposeDocFlatten(t *testing.T) {
+	st, _ := compose(t, imageedit.Settings{}, `[{"type":"doc"}]`, true, imagehdr.ColorColor, &fakeDetector{})
+	if st.Flatten == nil || *st.Flatten != DocFlatten {
+		t.Fatalf("不写：%v", st.Flatten)
+	}
+	if st, _ = compose(t, imageedit.Settings{}, `[{"type":"doc","flatten":0}]`, true, imagehdr.ColorColor, &fakeDetector{}); st.Flatten != nil {
+		t.Fatalf("0：%v", *st.Flatten)
+	}
+	if st, _ = compose(t, imageedit.Settings{}, `[{"type":"doc","flatten":80}]`, true, imagehdr.ColorColor, &fakeDetector{}); *st.Flatten != 80 {
+		t.Fatalf("80：%v", *st.Flatten)
+	}
+	if st, _ = compose(t, imageedit.Settings{}, `[{"type":"doc","flatten":80}]`, true, imagehdr.ColorBW, &fakeDetector{}); st.Flatten != nil {
+		t.Fatal("1 位黑白的原图不写")
+	}
+	if _, err := Parse([]byte(`[{"type":"doc","flatten":101}]`)); err == nil {
+		t.Fatal("超出 100 要报错")
+	}
+}

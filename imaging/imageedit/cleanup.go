@@ -163,7 +163,7 @@ func curveLUT(c curve) *[256]byte {
 // hasCleanup：开了去噪点、背景白化、印章增强、文字增强、亮度对比度、灰度、锐化、二值化中的哪一项
 // （裁剪之后的几步），或有局部处理的框。
 func (st Settings) hasCleanup() bool {
-	return st.Despeckle != nil || st.Whiten != nil || st.Seal != nil || st.TextEnhance != nil || st.Binarize != nil ||
+	return st.Despeckle != nil || st.Whiten != nil || st.Flatten != nil || st.Seal != nil || st.TextEnhance != nil || st.Binarize != nil ||
 		st.Adjust != nil || st.Grayscale || st.Sharpen != nil || st.Areas != nil
 }
 
@@ -204,13 +204,14 @@ func (e *Env) cleanup(r *raster.Raster, owned bool, st Settings, sg *stage) (*ra
 		boxes = *st.Areas
 	}
 	whiten := st.Whiten != nil && !bilevelSrc
+	flatten := st.Flatten != nil && !whiten && !bilevelSrc
 	seal := st.Seal != nil && r.Ch == 3
 	text := st.textOn() && !bilevelSrc
 	despeck := st.despeckleOn()
-	if !owned && (despeck || whiten || seal || text || st.adjustOn() || st.Binarize != nil) {
+	if !owned && (despeck || whiten || flatten || seal || text || st.adjustOn() || st.Binarize != nil) {
 		r, owned = r.Clone(), true
 	}
-	if despeck || whiten {
+	if despeck || whiten || flatten {
 		bg := estimatePaper(r, mm, false, photos)
 		if st.Despeckle != nil {
 			if why := despeckle(r, bg, despeckleMM[*st.Despeckle]*mm, mm, photos); why != "" && e.log != nil {
@@ -221,7 +222,11 @@ func (e *Env) cleanup(r *raster.Raster, owned bool, st Settings, sg *stage) (*ra
 			e.despeckleAreas(r, bg, st.Despeckle, boxes.Despeckle, sg)
 		}
 		if whiten {
-			whitenRaster(r, bg, *st.Whiten, seal, sg)
+			whitenRaster(r, bg, *st.Whiten, seal, sg, nil)
+		} else if flatten {
+			if fm := flattenOf(r, bg, *st.Flatten); fm != nil {
+				whitenRaster(r, bg, flattenLevel, seal, sg, fm)
+			}
 		}
 	}
 	if seal {
@@ -279,6 +284,57 @@ func toGray(r *raster.Raster) *raster.Raster {
 type background struct {
 	cell, gx, gy, nc int
 	v                []int32 // [(gy·gx + gx) · nc + c]
+	page             []int32 // 整页的纸色（×16，nc 个：灰度图是亮度，RGB 图是 R、G、B、亮度；[bgGrid.pagePaper]）
+}
+
+// 背景平滑（settings.flatten，M29-3）：按背景白化小档的曲线把纸面拉平，再染回整页的纸色，和原图按强度混合。
+const (
+	flattenLevel = "small"
+	// flattenDarkPage：整页的纸比这个暗（照片、夜景、深色的图）时不做。
+	flattenDarkPage = 140
+	// flattenPaperPct：亮度到整页的纸的 80% 的像素不到这个百分比（大半是照片、深色的图，不是纸）时不做。
+	flattenPaperPct = 50
+)
+
+// flattenMix 是背景平滑：白化的结果乘 tint/255（染回整页的纸色），再和原来的像素按 mix/256 混合。
+type flattenMix struct {
+	tint [3]int32
+	mix  int32
+}
+
+// flattenOf：r 上强度 strength（1～100）的背景平滑；纸面太暗、大半不是纸、不知道整页的纸色时是 nil（不做）。
+func flattenOf(r *raster.Raster, bg *background, strength int) *flattenMix {
+	if bg == nil || len(bg.page) == 0 || bg.page[len(bg.page)-1] < flattenDarkPage*16 {
+		return nil
+	}
+	gate := int(bg.page[len(bg.page)-1]) * 80 / 100 / 16
+	step := max(1, min(r.W, r.H)/300) // 隔几个像素数一个，几万个就够
+	paper, all := 0, 0
+	for y := step / 2; y < r.H; y += step {
+		for x := step / 2; x < r.W; x += step {
+			all++
+			if pixLuma(r, y*r.W+x) >= gate {
+				paper++
+			}
+		}
+	}
+	if paper*100 < all*flattenPaperPct {
+		return nil
+	}
+	f := &flattenMix{mix: int32(strength) * 256 / MaxFlatten}
+	for k := range 3 {
+		f.tint[k] = min(255, (bg.page[min(k, len(bg.page)-1)]+8)/16)
+	}
+	return f
+}
+
+// apply：通道 k 原来是 orig、白化成 white 时背景平滑的结果；f 为 nil 时就是 white（背景白化）。
+func (f *flattenMix) apply(orig, white byte, k int) byte {
+	if f == nil {
+		return white
+	}
+	t := int32(white) * f.tint[k] / 255
+	return byte(int32(orig) + (t-int32(orig))*f.mix/256)
 }
 
 // cellAt 是像素 (x, y) 所在格子的各通道（不插值）。
@@ -424,7 +480,7 @@ func estimatePaper(r *raster.Raster, mm float64, strict bool, photos *photoZones
 	}
 	g.fill(mx, slices.Clone(paper))
 	g.smooth(mx, plain)
-	return &background{cell: cell, gx: gx, gy: gy, nc: nc, v: mx}
+	return &background{cell: cell, gx: gx, gy: gy, nc: nc, v: mx, page: pageColor}
 }
 
 // bgGrid 是纸色格子（gx × gy 个，按 [gy][gx] 排，每格 nc 个值：灰度图是亮度，RGB 图是 R、G、B、亮度，都是 16 倍）上的几步。
@@ -832,7 +888,7 @@ func (br *bgRows) clone() *bgRows {
 // 印章增强加深；没开印章增强时和原来一样（淡章照旧会被拉白）。参数里有章框时只在框里（sg.seals）保住淡章，nil 时整张。
 // sg.photos 不为 nil 时照片框里只按纸色各通道归一（不走曲线、不按颜色另算），框外 photoFeatherMM 以内按 [photoZones.weights]
 // 和照常白化的结果混合；框里和纸一样亮的像素照常白化（[photoKeep]）。
-func whitenRaster(r *raster.Raster, bg *background, level string, keepSeal bool, sg *stage) {
+func whitenRaster(r *raster.Raster, bg *background, level string, keepSeal bool, sg *stage, fm *flattenMix) {
 	lut, white, zones, photos := whitenLUT[level], whitenCurve[level].white, sg.seals, sg.photos
 	base := bg.rows(r.W, r.H)
 	nc := bg.nc
@@ -850,10 +906,10 @@ func whitenRaster(r *raster.Raster, bg *background, level string, keepSeal bool,
 				for x, v := range row {
 					n := norm(v, b[x])
 					if inPhoto && pw[x] > 0 {
-						row[x] = photoBlend(lut[n], n, photoKeep(pw[x], int(n)))
+						row[x] = fm.apply(v, photoBlend(lut[n], n, photoKeep(pw[x], int(n))), 0)
 						continue
 					}
-					row[x] = lut[n]
+					row[x] = fm.apply(v, lut[n], 0)
 				}
 				continue
 			}
@@ -861,6 +917,7 @@ func whitenRaster(r *raster.Raster, bg *background, level string, keepSeal bool,
 			zc := zones.cursor(y)
 			for x := 0; x < r.W; x++ {
 				p := row[x*3 : x*3+3]
+				o := [3]byte{p[0], p[1], p[2]}
 				n0, n1, n2 := norm(p[0], b[x*nc]), norm(p[1], b[x*nc+1]), norm(p[2], b[x*nc+2])
 				c := int(max(n0, n1, n2)) - int(min(n0, n1, n2))
 				var a int // 0 = 走曲线，256 = 保持归一后的颜色
@@ -890,7 +947,7 @@ func whitenRaster(r *raster.Raster, bg *background, level string, keepSeal bool,
 					wp = photoKeep(pw[x], int(raster.Luma(n0, n1, n2)))
 				}
 				if a == 0 && keep == 0 && wp == 0 {
-					p[0], p[1], p[2] = lut[n0], lut[n1], lut[n2]
+					p[0], p[1], p[2] = fm.apply(o[0], lut[n0], 0), fm.apply(o[1], lut[n1], 1), fm.apply(o[2], lut[n2], 2)
 					continue
 				}
 				bl := b[x*nc+3]
@@ -900,7 +957,7 @@ func whitenRaster(r *raster.Raster, bg *background, level string, keepSeal bool,
 					if wp > 0 {
 						v = int(photoBlend(byte(v), n, wp))
 					}
-					p[k] = byte(v)
+					p[k] = fm.apply(o[k], byte(v), k)
 				}
 			}
 		}

@@ -51,7 +51,7 @@ export type Op =
   | ({ type: 'crop'; mode: CropMode; whole?: true } & Box)
   | { type: 'dewarp' }
   | { type: 'spine' }
-  | { type: 'doc' }
+  | { type: 'doc'; flatten?: number }
   | { type: 'holes' }
   | { type: 'erase'; boxes: Box[] }
   | { type: LevelOpType; level: Level }

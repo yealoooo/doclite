@@ -58,6 +58,7 @@ export const BUILTIN_FLOW: ImageFlow = {
 
 /** 一步后面写的参数：轻 / 中 / 重、裁掉 / 涂白、黑白的阈值、亮度对比度的值（没有的为空）。 */
 export function stepValue(op: Op): string {
+  if (op.type === 'doc') return op.flatten === undefined ? '' : `背景保留 ${100 - op.flatten}%`
   if ('level' in op) return LEVEL_LABEL[op.level as Level]
   if (op.type === 'crop_auto') return op.mode === 'fill' ? '涂白' : '裁掉'
   if (op.type === 'binarize') return op.threshold > 0 ? `阈值 ${op.threshold}` : '自动'

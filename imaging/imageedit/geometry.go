@@ -159,7 +159,7 @@ func (e *Env) Render(r *raster.Raster, st Settings, info imagehdr.Info, beforeCr
 	if st.Seal != nil || st.textOn() { // 没有 seals、没开印章增强和文字增强时不用（nil：按颜色）
 		sg.seals = st.sealZonesAt(info, r.W, r.H)
 	}
-	if st.Whiten != nil || st.despeckleOn() || st.Binarize != nil { // 没有照片框、没开背景白化、去噪点、二值化时不用（nil：照旧）
+	if st.Whiten != nil || st.Flatten != nil || st.despeckleOn() || st.Binarize != nil { // 没有照片框、没开背景白化、背景平滑、去噪点、二值化时不用（nil：照旧）
 		sg.photos = st.photoZonesAt(info, r.W, r.H, sg.mm)
 	}
 	if st.Areas != nil { // 局部处理的框；没有 areas 时是 nil（照原来的做）

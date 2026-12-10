@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"testing"
 
+	"doclite/imaging/imagehdr"
+	"doclite/imaging/internal/testkit"
 	"doclite/imaging/raster"
 )
 
@@ -113,5 +115,53 @@ func TestEdgeCleanLeavesDarkPagesAndBilevelMostlyAlone(t *testing.T) {
 	}
 	if out.Pix[150*200+3] != 255 {
 		t.Fatal("黑白的图上纸边外没补白")
+	}
+}
+
+// 背景平滑：一边亮一边暗的旧纸（左边 150、右边 225），强度 100 时纸面拉到整页的纸色附近、不刷白，字照样比纸暗；强度越小越接近原图；
+// 背景白化开着时不做。
+func TestFlattenEvensPaperToPageColor(t *testing.T) {
+	const w, h = 400, 300
+	src := raster.New(w, h, 3)
+	for y := range h {
+		for x := range w {
+			l := 150 + 75*x/(w-1)
+			i := (y*w + x) * 3
+			src.Pix[i], src.Pix[i+1], src.Pix[i+2] = byte(l), byte(l*95/100), byte(l*85/100)
+		}
+	}
+	for y := 140; y < 160; y++ { // 一道字（暗处、亮处各一段）
+		for x := 20; x < 380; x++ {
+			if x < 60 || x > 340 {
+				i := (y*w + x) * 3
+				src.Pix[i], src.Pix[i+1], src.Pix[i+2] = 40, 38, 34
+			}
+		}
+	}
+	info := imagehdr.Info{Width: w, Height: h, ColorMode: imagehdr.ColorColor, DPI: 100}
+	run := func(st Settings) *raster.Raster {
+		out, _, err := testEnv(nil, nil).Render(src.Clone(), st, info, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	full := run(Settings{Flatten: testkit.Ptr(100)})
+	dark, bright := px3(full, 100, 50), px3(full, 300, 50)
+	if d := int(dark[0]) - int(bright[0]); d < -12 || d > 12 {
+		t.Fatalf("纸面没拉平：暗处 %v 亮处 %v", dark, bright)
+	}
+	if bright[0] > 235 || bright[2] >= bright[0] {
+		t.Fatalf("不该刷白、要留纸的黄：%v", bright)
+	}
+	if ink := px3(full, 30, 150); ink[0] > 120 {
+		t.Fatalf("字被拉淡了：%v", ink)
+	}
+	half := run(Settings{Flatten: testkit.Ptr(30)})
+	if h := px3(half, 100, 50); h[0] <= px3(src, 100, 50)[0] || h[0] >= dark[0] {
+		t.Fatalf("强度 30 应在原图和拉满之间：%v（原 %v、满 %v）", h, px3(src, 100, 50), dark)
+	}
+	if w := run(Settings{Whiten: testkit.Ptr("small"), Flatten: testkit.Ptr(100)}); !bytes.Equal(w.Pix, run(Settings{Whiten: testkit.Ptr("small")}).Pix) {
+		t.Fatal("开了背景白化时背景平滑不做")
 	}
 }

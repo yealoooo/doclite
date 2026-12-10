@@ -54,6 +54,8 @@ const (
 	// TypeDoc 是一键处理（M29-1）：内置的一整套处理，合成时一次做完摆正、纠斜、去装订孔、去书脊阴影、去黑边和纸边
 	// （settings.edge）——不是用户的流程，记录里是一步（[docSteps]）。
 	TypeDoc = "doc"
+	// TypeFlatten 是一键处理里的背景平滑（settings.flatten，M29-3）：同 [TypeEdge]，只在展开时用。
+	TypeFlatten = "flatten"
 	// TypeEdge 是一键处理里的纸边那一步（settings.edge）：只在展开时用，界面不能直接给（[Parse] 不认）；处理记录按它分组。
 	TypeEdge = "edge"
 )
@@ -88,7 +90,12 @@ type Op struct {
 	// Brightness、Contrast：adjust 在原来的值上再加的量（框选的是框里的值，不是"再加"）。
 	Brightness *int `json:"brightness,omitempty"`
 	Contrast   *int `json:"contrast,omitempty"`
+	// Flatten：doc 的背景平滑强度（0～100，0 不平滑；不写是 [DocFlatten]，M29-3：界面上是"背景保留" = 100 − 它）。
+	Flatten *int `json:"flatten,omitempty"`
 }
+
+// DocFlatten 是一键处理不写 flatten 时的背景平滑强度（保留原貌优先：拉平三成）。
+const DocFlatten = 30
 
 // Manual：带【手动】的操作（手拖的角度、手画的裁剪框和擦除框；还有框选的四种、手画和删照片框、章框），批量里只对 current
 // 那一页生效。
@@ -155,6 +162,10 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 	switch op.Type {
 	case TypeRotate, TypeDeskewBy, TypeCropAuto, TypeCrop:
 		err = checkGeometry(op)
+	case TypeDoc:
+		if f := op.Flatten; f != nil && (*f < 0 || *f > imageedit.MaxFlatten) {
+			err = invalid("doc 的 flatten 要在 0 到 %d 之间", imageedit.MaxFlatten)
+		}
 	case TypeErase, TypePhotoBoxes, TypeSealBoxes:
 		err = checkBoxes(op)
 	case TypeDespeckle, TypeWhiten, TypeSeal, TypeTextEnhance, TypeSharpen, TypeBinarize, TypeAdjust:
@@ -194,6 +205,8 @@ func checkKeys(op Op, keys map[string]json.RawMessage) *Error {
 		optional = []string{"add", "remove"}
 	case op.Type == TypeCrop:
 		optional = []string{"whole"}
+	case op.Type == TypeDoc:
+		optional = []string{"flatten"}
 	}
 	extra := 0
 	for _, k := range optional {

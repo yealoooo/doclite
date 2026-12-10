@@ -6,6 +6,8 @@ import { type Op, OP_CAUTION, SEALS_LOCAL, signedText } from '@/lib/image-edit'
 import {
   ACTION_GROUPS,
   DOC_ACTION,
+  DOC_FLATTEN,
+  docKeep,
   FINE_GROUPS,
   fineOn,
   fineRow,
@@ -201,6 +203,13 @@ describe('one-click and fine adjust', () => {
     expect(rows.filter((r) => fineRow(item('slider-contrast'), r)).map((r) => r.key)).toEqual([2])
     expect(fineOn(item('erase'), rows)).toBe(true)
     expect(fineOn(item('whiten'), rows)).toBe(false)
+  })
+
+  it('background keep is 100 minus the flatten strength, default from the engine', () => {
+    expect(docKeep({ type: 'doc' })).toBe(100 - DOC_FLATTEN)
+    expect(docKeep({ type: 'doc', flatten: 0 })).toBe(100)
+    expect(docKeep({ type: 'doc', flatten: 80 })).toBe(20)
+    expect(docKeep(undefined)).toBe(100 - DOC_FLATTEN)
   })
 
   it('a flow may hold the one-click step', () => {

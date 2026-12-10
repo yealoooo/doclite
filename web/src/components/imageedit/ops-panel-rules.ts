@@ -172,8 +172,16 @@ export const DOC_ACTION: Action = {
   key: 'doc',
   label: '一键处理',
   op: { type: 'doc' },
-  what: '找到纸边裁好，纸边外剩下的黑边补成纸的颜色；摆正、纠斜，去装订孔、书脊阴影，页边的脏淡掉。纸的颜色不变。',
-  more: '裁得不对时点"调整裁边"拖一下。',
+  what: '找到纸边裁好，纸边外剩下的黑边补成纸的颜色；摆正、纠斜，去装订孔、书脊阴影，页边的脏淡掉；阴影、复印的底灰往这页纸的颜色拉平（不刷白）。',
+  more: '拉平多少看下面的"背景保留"（100% 是原样）；裁得不对时点"调整裁边"拖一下。',
+}
+
+/** 一键处理不写 flatten 时引擎用的背景平滑强度（imaging imageops.DocFlatten）；界面上"背景保留" = 100 − 它。 */
+export const DOC_FLATTEN = 30
+
+/** 一键处理这一步的"背景保留"（0～100，100 是原样）。 */
+export function docKeep(op: Op | undefined): number {
+  return 100 - (op?.type === 'doc' && op.flatten !== undefined ? op.flatten : DOC_FLATTEN)
 }
 
 const ALL_ACTIONS = [DOC_ACTION, ...ACTION_GROUPS.flatMap((g) => g.actions)]

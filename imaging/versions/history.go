@@ -106,7 +106,7 @@ const (
 )
 
 var groupOrder = []string{groupRotate, groupDeskew, imageops.TypeDewarp, imageops.TypeHoles, imageops.TypeErase, groupCrop, imageops.TypeSpine, imageops.TypeEdge, imageops.TypeDespeckle,
-	imageops.TypeWhiten, imageops.TypeSeal, imageops.TypeTextEnhance, imageops.TypeAdjust, imageops.TypeGrayscale, imageops.TypeSharpen, imageops.TypeBinarize}
+	imageops.TypeWhiten, imageops.TypeFlatten, imageops.TypeSeal, imageops.TypeTextEnhance, imageops.TypeAdjust, imageops.TypeGrayscale, imageops.TypeSharpen, imageops.TypeBinarize}
 
 func groupOf(typ string) string {
 	switch typ {
@@ -122,7 +122,7 @@ func groupOf(typ string) string {
 
 // pageTypes 是改整页的几种（StepInfo.Page）。
 var pageTypes = map[string]bool{imageops.TypeWhiten: true, imageops.TypeBinarize: true, imageops.TypeTextEnhance: true, imageops.TypeDespeckle: true,
-	imageops.TypeSharpen: true, imageops.TypeAdjust: true, imageops.TypeGrayscale: true, imageops.TypeSpine: true, imageops.TypeEdge: true}
+	imageops.TypeSharpen: true, imageops.TypeAdjust: true, imageops.TypeGrayscale: true, imageops.TypeSpine: true, imageops.TypeEdge: true, imageops.TypeFlatten: true}
 
 // History 是这一页每一版做了哪几步（imageops_history），按版本号从小到大。参数读不了（这个客户端不认识的写法）时返回
 // *imageedit.Error（invalid_settings）。
@@ -324,7 +324,7 @@ func (pv *pageVersions) stepsOf(v *verInfo, depth int) (inferred bool, steps []s
 }
 
 // docGroups 是一键处理改到的几种参数：这一版记了一键处理时，它们的变化算在它上面（之后又记了同一种的，算在后面那一步上）。
-var docGroups = []string{groupRotate, groupDeskew, imageops.TypeHoles, groupCrop, imageops.TypeSpine, imageops.TypeEdge}
+var docGroups = []string{groupRotate, groupDeskew, imageops.TypeHoles, groupCrop, imageops.TypeSpine, imageops.TypeEdge, imageops.TypeFlatten}
 
 // docStep 是一键处理那一步（第 i 步）：算在它上面的几种参数里有变化的就是 changed，位置是它们的位置合起来。
 func docStep(diffOf func(string) groupResult, last map[string]int, i int, status *string) stepCalc {
@@ -457,6 +457,8 @@ func compareGroup(g string, prev, cur frame, own boxOwners) groupResult {
 		r.change = changeOf(p.Spine, c.Spine, p.Spine != c.Spine)
 	case imageops.TypeEdge:
 		r.change = changeOf(p.Edge, c.Edge, p.Edge != c.Edge)
+	case imageops.TypeFlatten:
+		r.change = changeOf(p.Flatten != nil, c.Flatten != nil, (p.Flatten == nil) != (c.Flatten == nil) || p.Flatten != nil && *p.Flatten != *c.Flatten)
 	case imageops.TypeGrayscale:
 		r.change = changeOf(p.Grayscale, c.Grayscale, p.Grayscale != c.Grayscale)
 	case imageops.TypeDespeckle, imageops.TypeTextEnhance, imageops.TypeSharpen:

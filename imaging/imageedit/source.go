@@ -81,7 +81,7 @@ func (s *Source) estimate(out imgencode.Output, st Settings) int64 {
 			model = textModelMem
 		}
 		// 锐化读上一步的图写新图：彩色另有一份亮度；灰度的新图就是"自己的一份"，前面几项已经复制过一份时另算。
-		if st.Sharpen != nil && !isBilevelSource(s.Info) && (work > px || st.Despeckle != nil || st.Whiten != nil ||
+		if st.Sharpen != nil && !isBilevelSource(s.Info) && (work > px || st.Despeckle != nil || st.Whiten != nil || st.Flatten != nil ||
 			st.Seal != nil || text || st.Adjust != nil || st.Binarize != nil) {
 			clean += px
 		}
@@ -101,7 +101,7 @@ func (s *Source) estimate(out imgencode.Output, st Settings) int64 {
 			lines = max(lines, sharpenBuffers(gw, gh, a.Level, s.Info.DPI))
 		}
 	}
-	if st.despeckleOn() || st.Whiten != nil || st.Seal != nil || st.textOn() || st.Binarize != nil {
+	if st.despeckleOn() || st.Whiten != nil || st.Flatten != nil || st.Seal != nil || st.textOn() || st.Binarize != nil {
 		lines = max(lines, paperRowBuffers(gw, gh, st.Binarize != nil))
 	}
 	return max(s.src.DecodeMemory()+2*work, 2*max(geo, encode, clean)+16<<20+model+imgdecode.BeyondSlack(2*lines))
