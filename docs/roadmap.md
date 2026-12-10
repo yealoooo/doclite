@@ -1683,10 +1683,16 @@
 
 ## M27 双层 PDF（用户 2026-12-10：导出双层 PDF 时才识别；requirements 5.11"双层 PDF"、5.14；设计 `docs/design-models-ocr.md` 第 6 节）
 
-### [ ] M27-1 imaging：识别管线 `imaging/ocr`，实测速度并提速
+### [x] M27-1 imaging：识别管线 `imaging/ocr`，实测速度并提速（2026-12-10，082dcfe）
 - 设计 6.1、6.2：PP-OCRv6 medium 检测 + medium 识别、方向兜底、去章（调用方给版面检测）、每行四个角和每个字的位置，坐标是存着的图按 EXIF 转正后的全尺寸。
 - 模型放 `server/models/`（不提交，README 写来源、revision、SHA-256）。
 - 用户觉得"8 秒一页"太慢：先在本机实测，再试提速（检测分辨率、批大小、线程、并行几页、量化等），每种量准确率和耗时，给出推荐。
+- 结果（M3 Pro，实测表在设计 6.1）：A4 打字页 4 线程 6.0 秒（原配置 6.6 秒；"8 秒"是机器忙时量的），8 线程 3.9 秒，12 核跑满吞吐 3.4 秒/页；
+  用户的 206 页真实件 3 页 × 4 线程吞吐 4.2 秒/页，最慢的 1.5 亿像素图纸约 100 秒。97% 在推理，换 small 识别快一倍多但真错多（A3 一致率 95.8%），默认 medium。
+  提速：检测按 A4 比例缩到 1600、大图分块；不用内存池；线程不空转（`infer.SessionOptions.NoSpin`）。官方没有量化的 ONNX。
+- API：`ocr.Open(rt, Paths, Options{Threads, Orient, Layout, Memory, MaxPixels, Log})`、`RecognizeFile`、`Recognize`、`Version()`（`pp-ocrv6-medium/1`）、`Memory`/`FileMemory`；
+  结果每行 Quad、Text、Score、Bounds（千分位字边界）、Vertical。DB 前后处理挪到 `imaging/internal/textdb`，逐字节核对 1955 行不变。
+- 遗留：识别一页估 A4 1.4 GB、A3 2.7 GB，超过 imageapi 默认预算，M27-2 另定；方向兜底只在同一批真实件上调过，真实竖排、手写、繁体、蓝章没样本；大图纸上相邻的尺寸数字有时认成一串；Linux x86 上的速度要在目标机器上测（粗估单核慢 1.3～2 倍）。
 
 ### [ ] M27-2 server：导出双层 PDF（设计 6.5、6.7）
 - 迁移：删掉预留的 `ocr_results` 重建；导出任务对 `pdf_ocr` 逐页取或识别、存结果，写文字层（GlyphLessFont、分段的 ToUnicode），`清单.csv` 加"文字层"列；能力查询加识别；改硬性规则 11（已写进 requirements）。

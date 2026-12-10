@@ -104,7 +104,8 @@ imaging/                Go 模块 doclite/imaging，共用的纯库（M19-1；se
   infer/                  推理层（purego 调 ONNX Runtime；lib/ 是嵌入的推理库：macOS arm64、Windows x64、Linux x64）
   docmodel/               修图用的模型（方向、文字检测）和前后处理（models/ 是嵌入的模型文件）
   layout/                 服务端的版面模型（找印章、照片）：从调用方给的路径加载（不嵌入），只有 server 引用
-  internal/               parallel（并行、接住协程的 panic）、tifftag（TIFF 常量）、testkit（测试助手）
+  ocr/                    文字识别（M27-1，双层 PDF 用）：PP-OCRv6 medium 检测 + 识别，模型从调用方给的路径加载（不嵌入），只有 server 引用
+  internal/               parallel（并行、接住协程的 panic）、tifftag（TIFF 常量）、textdb（文字检测的 DB 前后处理，docmodel、ocr 共用）、testkit（测试助手）
   testdata/samples/       imaging 测试的样本（server/testdata/samples 的完整副本）
 deploy/                 （M8 打包交付时再建：compose、.env 示例、install.ps1、backup.ps1）
 docs/
