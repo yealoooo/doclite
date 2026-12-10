@@ -80,6 +80,8 @@ type Options struct {
 	PartSize int64
 	// OCR 是导出双层 PDF 用的文字识别（imageapi.Service）；nil 时双层 PDF 建不了任务。
 	OCR Recognizer
+	// OCRCacheBytes 是识别结果缓存（TMP_DIR/ocr-cache）的上限（OCR_CACHE_MB）；<= 0 时不缓存，每次导出都重认。
+	OCRCacheBytes int64
 }
 
 // Service 是导出的业务规则。
@@ -96,10 +98,12 @@ type Service struct {
 	// taskOfJob 缓存 job id → 任务 id（发事件时不用每次解析 payload）。
 	taskOfJob sync.Map
 
-	// ocr 是文字识别（双层 PDF）；ocrBusy 是正在认的内容（版本/sha256 → 认完时关的 channel，同一内容同时只认一次），ocrMu 管它。
-	ocr     Recognizer
-	ocrMu   sync.Mutex
-	ocrBusy map[string]chan struct{}
+	// ocr 是文字识别（双层 PDF），ocrCache 是识别结果的磁盘缓存；ocrBusy 是正在认的内容（版本/sha256 → 认的结果，同一内容同时只认
+	// 一次），ocrMu 管它。
+	ocr      Recognizer
+	ocrCache *ocrCache
+	ocrMu    sync.Mutex
+	ocrBusy  map[string]*ocrRun
 	// stages 是执行中的任务现在的阶段（任务 id → stageOCR；只在这个进程里，见 ocr.go）。
 	stages sync.Map
 }
@@ -107,7 +111,8 @@ type Service struct {
 // NewService 建 Service。jobs 可以是还没启动的执行器（JOB_CONCURRENCY=0 时任务一直排队）。
 func NewService(pool *pgxpool.Pool, bus *events.Bus, storageSvc *storage.Service, executor *jobs.Executor, opts Options, log *slog.Logger) *Service {
 	return &Service{pool: pool, events: bus, storage: storageSvc, jobs: executor, tmpDir: TmpDir(opts.TmpDir), partSize: opts.PartSize,
-		log: log, now: time.Now, ocr: opts.OCR, ocrBusy: map[string]chan struct{}{}}
+		log: log, now: time.Now, ocr: opts.OCR, ocrBusy: map[string]*ocrRun{},
+		ocrCache: &ocrCache{dir: OCRCacheDir(opts.TmpDir), max: opts.OCRCacheBytes, log: log}}
 }
 
 // ProjectOfTask 是任务所在的项目；任务不存在 404（项目已删除由 auth.InProject 按 404 处理）。

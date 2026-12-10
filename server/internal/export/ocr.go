@@ -24,14 +24,14 @@ import (
 )
 
 // 双层 PDF 的识别（requirements 5.11"双层 PDF"、5.14，docs/design-models-ocr.md 6.5、6.7）：导出任务逐页按（内容 sha256，识别版本）
-// 查 ocr_results，没有（或上次识别失败）才识别、存下，同样内容的页以后再导出不重认。
+// 查本机磁盘上的缓存（ocr_cache.go），没有才识别、存进缓存；缓存只留最近用到的（OCR_CACHE_MB），重复导出时命中的不重认。
 //
-//   - 开始生成之前查一次哪些内容还没有结果，按页序在后台识别它们（几个并行 = OCR_CONCURRENCY；整个 server 同时识别几页、内存预算由
-//     图像接口管）：S3 流式读到临时文件、边读边核对大小和 sha256 → imageapi.Service.Recognize → 存表。写 PDF 时到了哪页就等哪页的结果，
-//     后面的页在写 PDF 的同时接着认；
-//   - 同一内容同时只认一次（几个导出要同一页时，后来的等先认的那个，进程内的锁；规则 16）；
-//   - 认不了的页（解码不了、太大、推理出错）记成识别失败，照常写图、不带文字层，不算导出失败；读原图失败（可以重试）、取消、退出时不存，
-//     已经存下的留着；原图和快照对不上时不认（写 PDF 时整个导出照常按原图有问题失败）；
+//   - 开始生成之前看一次哪些内容缓存里没有，按页序在后台识别它们（几个并行 = OCR_CONCURRENCY；整个 server 同时识别几页、内存预算由
+//     图像接口管）：S3 流式读到临时文件、边读边核对大小和 sha256 → imageapi.Service.Recognize → 存缓存。写 PDF 时到了哪页就等哪页的
+//     结果，后面的页在写 PDF 的同时接着认；
+//   - 同一内容同时只认一次（几个导出要同一页时，后来的用先认的那个的结果，进程内的锁；规则 16）；
+//   - 认不了的页（解码不了、太大、推理出错）记成识别失败（不存，下次导出重认），照常写图、不带文字层，不算导出失败；读原图失败（可以
+//     重试）、取消、退出时不存，已经存下的留着；原图和快照对不上时不认（写 PDF 时整个导出照常按原图有问题失败）；
 //   - 进度照常按页（写进 PDF 的页数）；还有页在认的时候任务的 progress_stage 是 "ocr"（界面写"识别文字 n/m"），认完了变回 null。
 //     阶段只在这个进程的内存里（单 server 进程，规则 16），变的时候发 export.changed。
 
@@ -89,16 +89,18 @@ func (s *Service) runOCRVersion(ctx context.Context) (string, error) {
 	return "", err
 }
 
-// ocrWait 是一个要识别的内容：认完（或出错、取消）时关 done，err 是读原图失败这类要整个导出重试的错误。
+// ocrWait 是一个要识别的内容：认完（或出错、取消）时关 done；text 是结果（含识别失败），err 是读原图失败这类要整个导出重试的错误。
 type ocrWait struct {
 	page bundle.Page
 	done chan struct{}
+	text bundle.PageText
 	err  error
 }
 
-// textLayers 是一次执行的 bundle.TextLayers：后台按页序识别没有结果的内容，Text 等到这一页的结果后从表里读。
+// textLayers 是一次执行的 bundle.TextLayers：后台按页序识别缓存里没有的内容，Text 等到这一页的结果。
 type textLayers struct {
 	s       *Service
+	src     bundle.PageSource
 	version string
 	pending map[[32]byte]*ocrWait
 	stop    context.CancelFunc
@@ -108,38 +110,29 @@ type textLayers struct {
 
 var _ bundle.TextLayers = (*textLayers)(nil)
 
-// startOCR 查哪些内容还没有结果、开始在后台识别它们。用完调 close（停下后台的识别、等它们退出）。stage 在开始认、认完时各调一次。
-// since 是导出任务建的时间：这之后存下的识别失败也算有结果（同一个任务重试、几个导出同时要同一页时不反复重认，下一次导出再认）。
-func (s *Service) startOCR(ctx context.Context, j *bundle.Job, src bundle.PageSource, version string, since time.Time,
-	stage func(on bool)) (*textLayers, error) {
-	var order []*ocrWait
-	seen := map[[32]byte]bool{}
-	var shas [][]byte
+// startOCR 看哪些内容缓存里没有、开始在后台识别它们（有的记成刚用到）。用完调 close（停下后台的识别、等它们退出、缓存降到上限以下）。
+// stage 在开始认、认完时各调一次。
+func (s *Service) startOCR(ctx context.Context, j *bundle.Job, src bundle.PageSource, version string, stage func(on bool)) *textLayers {
+	t := &textLayers{s: s, src: src, version: version, pending: map[[32]byte]*ocrWait{}}
+	var todo []*ocrWait
 	for _, it := range j.Items {
 		for _, p := range it.Pages {
-			if !seen[p.SHA256] {
-				seen[p.SHA256] = true
-				shas = append(shas, p.SHA256[:])
-				order = append(order, &ocrWait{page: p, done: make(chan struct{})})
+			if _, seen := t.pending[p.SHA256]; seen {
+				continue
 			}
-		}
-	}
-	known, err := ocrKnown(ctx, s.pool, version, shas, since)
-	if err != nil {
-		return nil, retryDB(ctx, "读识别结果", err)
-	}
-	t := &textLayers{s: s, version: version, pending: map[[32]byte]*ocrWait{}}
-	var todo []*ocrWait
-	for _, w := range order {
-		if !known[w.page.SHA256] {
+			if s.ocrCache.touch(version, p.SHA256) {
+				t.pending[p.SHA256] = nil
+				continue
+			}
+			w := &ocrWait{page: p, done: make(chan struct{})}
+			t.pending[p.SHA256] = w
 			todo = append(todo, w)
-			t.pending[w.page.SHA256] = w
 		}
 	}
 	wctx, cancel := context.WithCancel(ctx)
 	t.stop = cancel
 	if len(todo) == 0 {
-		return t, nil
+		return t
 	}
 	stage(true)
 	next := make(chan *ocrWait)
@@ -162,7 +155,7 @@ func (s *Service) startOCR(ctx context.Context, j *bundle.Job, src bundle.PageSo
 			defer t.wg.Done()
 			defer left.Done()
 			for w := range next {
-				w.err = s.recognizeSafe(wctx, version, since, w.page, src)
+				w.text, w.err = s.recognizeSafe(wctx, version, w.page, src)
 				close(w.done)
 			}
 		}()
@@ -173,18 +166,19 @@ func (s *Service) startOCR(ctx context.Context, j *bundle.Job, src bundle.PageSo
 		left.Wait()
 		stage(false)
 	}()
-	return t, nil
+	return t
 }
 
-// close 停下后台的识别（还没认的不认了）、等它们退出（阶段也清了）。可以调几次。
+// close 停下后台的识别（还没认的不认了）、等它们退出（阶段也清了），再把缓存降到上限以下。可以调几次。
 func (t *textLayers) close() {
 	t.closed.Do(func() {
 		t.stop()
 		t.wg.Wait()
+		t.s.ocrCache.trim()
 	})
 }
 
-// Text 等这一页的识别结果、从表里读。
+// Text 是这一页的文字层：在认的等它认完；开始时缓存里有的从缓存读，读不到（这期间被删了）就现在认。
 func (t *textLayers) Text(ctx context.Context, p bundle.Page) (bundle.PageText, error) {
 	if w := t.pending[p.SHA256]; w != nil {
 		select {
@@ -192,87 +186,99 @@ func (t *textLayers) Text(ctx context.Context, p bundle.Page) (bundle.PageText, 
 		case <-ctx.Done():
 			return bundle.PageText{}, ctx.Err()
 		}
-		if w.err != nil {
-			return bundle.PageText{}, w.err
-		}
+		return w.text, w.err
 	}
-	pt, ok, err := ocrPageText(ctx, t.s.pool, p.SHA256, t.version)
-	if err != nil {
-		return bundle.PageText{}, err
+	if pt, ok := t.s.ocrCache.get(t.version, p.SHA256); ok {
+		return pt, nil
 	}
-	if !ok { // 原图和快照对不上没认（写图时整个导出会失败）
-		return bundle.PageText{Status: bundle.TextFailed}, nil
-	}
-	return pt, nil
+	return t.s.recognizeSafe(ctx, t.version, p, t.src)
 }
 
-// recognizeSafe 是 [Service.recognizeOnce]，识别时 panic（一页图让识别库出了内部错误）不让整个 server 崩：这一页记成识别失败
-// （原因"内部错误"），Error 日志带堆栈。
-func (s *Service) recognizeSafe(ctx context.Context, version string, since time.Time, p bundle.Page, src bundle.PageSource) (err error) {
+// recognizeSafe 是 [Service.recognizeOnce]，识别时 panic（一页图让识别库出了内部错误）不让整个 server 崩：这一页记成识别失败，
+// Error 日志带堆栈。
+func (s *Service) recognizeSafe(ctx context.Context, version string, p bundle.Page, src bundle.PageSource) (pt bundle.PageText, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			s.log.Error("导出：识别这一页时出错（内部错误），记成识别失败", "file_id", p.FileID, "snapshot_id", p.SnapshotID,
 				"panic", r, "stack", string(debug.Stack()))
-			err = saveOCR(ctx, s.pool, &ocrRecord{SHA256: p.SHA256, Engine: version, Status: bundle.TextFailed,
-				Error: fmt.Sprintf("内部错误：%v", r)})
+			pt, err = bundle.PageText{Status: bundle.TextFailed}, nil
 		}
 	}()
-	return s.recognizeOnce(ctx, version, since, p, src)
+	return s.recognizeOnce(ctx, version, p, src)
 }
 
-// recognizeOnce 认一页（同一内容同时只认一次）并存下；已经有结果的（含 since 之后存的识别失败）不认。返回的错误是读原图、读写库
-// 失败（可以重试）或取消。
-func (s *Service) recognizeOnce(ctx context.Context, version string, since time.Time, p bundle.Page, src bundle.PageSource) error {
+// ocrRun 是正在认的一个内容：认完时关 done，text、err 同 ocrWait。
+type ocrRun struct {
+	done chan struct{}
+	text bundle.PageText
+	err  error
+}
+
+// recognizeOnce 认一页（同一内容同时只认一次：别的导出正在认的等它的结果）并存进缓存（识别失败的不存）。返回的错误是读原图失败
+// （可以重试）或取消。
+func (s *Service) recognizeOnce(ctx context.Context, version string, p bundle.Page, src bundle.PageSource) (bundle.PageText, error) {
 	key := version + "/" + hex.EncodeToString(p.SHA256[:])
-	var mine chan struct{}
+	var mine *ocrRun
 	for mine == nil {
 		s.ocrMu.Lock()
-		busy, ok := s.ocrBusy[key]
-		if !ok {
-			mine = make(chan struct{})
+		other, busy := s.ocrBusy[key]
+		if !busy {
+			mine = &ocrRun{done: make(chan struct{}), text: bundle.PageText{Status: bundle.TextFailed}} // panic 时等的人拿到识别失败
 			s.ocrBusy[key] = mine
-			s.ocrMu.Unlock()
-			break
 		}
 		s.ocrMu.Unlock()
-		select { // 别的导出正在认这个内容：等它认完再看表
-		case <-busy:
+		if !busy {
+			break
+		}
+		select { // 别的导出正在认这个内容：用它的结果（它出错、取消了就自己认）
+		case <-other.done:
+			if other.err == nil {
+				return other.text, nil
+			}
 		case <-ctx.Done():
-			return ctx.Err()
+			return bundle.PageText{}, ctx.Err()
 		}
 	}
 	defer func() {
 		s.ocrMu.Lock()
 		delete(s.ocrBusy, key)
 		s.ocrMu.Unlock()
-		close(mine)
+		close(mine.done)
 	}()
-	known, err := ocrKnown(ctx, s.pool, version, [][]byte{p.SHA256[:]}, since)
-	if err != nil || known[p.SHA256] {
-		return err
+	if pt, ok := s.ocrCache.get(version, p.SHA256); ok {
+		mine.text = pt
+		return pt, nil
 	}
+	mine.text, mine.err = s.recognizeFetched(ctx, version, p, src)
+	return mine.text, mine.err
+}
+
+// recognizeFetched 读原图、认、存缓存。
+func (s *Service) recognizeFetched(ctx context.Context, version string, p bundle.Page, src bundle.PageSource) (bundle.PageText, error) {
+	failed := bundle.PageText{Status: bundle.TextFailed}
 	path, ok, err := s.fetchForOCR(ctx, p, src)
-	if err != nil || !ok {
-		return err
+	if err != nil {
+		return failed, err
+	}
+	if !ok { // 原图和快照对不上：不认（写图时整个导出会失败）
+		return failed, nil
 	}
 	defer os.Remove(path)
-	start := time.Now()
 	res, err := s.ocr.Recognize(ctx, path)
 	if ctx.Err() != nil {
-		return ctx.Err()
+		return failed, ctx.Err()
 	}
-	rec := &ocrRecord{SHA256: p.SHA256, Engine: version, Duration: time.Since(start)}
 	if err != nil {
 		var ue *imageapi.OCRUnavailableError
 		if errors.As(err, &ue) && ue.Loading {
-			return jobs.Retry(err)
+			return failed, jobs.Retry(err)
 		}
 		s.log.Warn("导出：这一页识别失败，不带文字层", "file_id", p.FileID, "snapshot_id", p.SnapshotID, "error", err)
-		rec.Status, rec.Error = bundle.TextFailed, err.Error()
-	} else {
-		rec.Status, rec.Result = statusOf(res), res
+		return failed, nil
 	}
-	return saveOCR(ctx, s.pool, rec)
+	page := pageOf(res)
+	s.ocrCache.put(version, p.SHA256, page)
+	return page.text(), nil
 }
 
 // fetchForOCR 把原图读到临时文件（导出的临时目录下），边读边核对大小和 sha256；对不上时 ok 为 false（不认）。

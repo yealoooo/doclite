@@ -61,6 +61,8 @@ type Options struct {
 	StorageMigrate storage.MigrateOptions
 	// ImageAPI 是图像接口的配置：零值不加载推理库和模型（测试默认如此，各项能力不可用）。
 	ImageAPI imageapi.Options
+	// OCRCacheBytes 是导出双层 PDF 的识别结果缓存的上限（OCR_CACHE_MB）；零值不缓存。
+	OCRCacheBytes int64
 }
 
 // App 是组装好的 server。
@@ -141,7 +143,7 @@ func (a *App) wire(pool *pgxpool.Pool, opts Options) error {
 	a.ImageAPI = imageapi.NewService(opts.ImageAPI, log)
 	a.ImageAPI.Start()
 	a.Exports = export.NewService(pool, a.Events, a.Storage, a.Jobs, export.Options{TmpDir: tmp, PartSize: opts.ExportPartSize,
-		OCR: a.ImageAPI}, log)
+		OCR: a.ImageAPI, OCRCacheBytes: opts.OCRCacheBytes}, log)
 	a.Jobs.Register(export.JobType, a.Exports.JobHandler())
 	// 后台任务的临时目录由执行后台任务的进程在启动时清。
 	a.Jobs.ClearDirOnStart(export.TmpDir(tmp))

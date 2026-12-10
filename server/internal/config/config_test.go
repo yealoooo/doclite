@@ -34,7 +34,7 @@ func TestFromLookupDefaults(t *testing.T) {
 		c.JobConcurrency != DefaultJobConcurrency || c.Imaging.LayoutModelPath != "" ||
 		c.Imaging.RuntimeDir != filepath.Join(c.TmpDir, "runtime") || c.Imaging.MemoryBytes != DefaultImagingMemoryMB<<20 ||
 		c.Imaging.Concurrency < 1 || c.Imaging.OCR != (OCR{Threads: DefaultOCRThreads, Concurrency: DefaultOCRConcurrency,
-		MemoryBytes: DefaultOCRMemoryMB << 20}) {
+		MemoryBytes: DefaultOCRMemoryMB << 20, CacheBytes: DefaultOCRCacheMB << 20}) {
 		t.Errorf("默认值：%+v", c)
 	}
 }
@@ -45,7 +45,7 @@ func TestFromLookupValues(t *testing.T) {
 		"INIT_ADMIN_USERNAME": " root ", "INIT_ADMIN_PASSWORD": " p w ", "MIN_CLIENT_VERSION": "1.2.0",
 		"CLIENT_LATEST_VERSION": "1.3.0", "S3_ENDPOINT": "http://s3", "S3_BUCKET": "b", "S3_ACCESS_KEY": "a",
 		"S3_SECRET_KEY": "s", "S3_FORCE_PATH_STYLE": "off", "S3_URL_EXPIRE_HOURS": "48", "JOB_CONCURRENCY": "0",
-		"IMAGING_MEMORY_MB": "256", "OCR_THREADS": "8", "OCR_CONCURRENCY": "2", "OCR_MEMORY_MB": "2048", "OCR_REC_MODEL_PATH": "/m/r.onnx",
+		"IMAGING_MEMORY_MB": "256", "OCR_THREADS": "8", "OCR_CONCURRENCY": "2", "OCR_MEMORY_MB": "2048", "OCR_CACHE_MB": "0", "OCR_REC_MODEL_PATH": "/m/r.onnx",
 	})))
 	if err != nil {
 		t.Fatal(err)

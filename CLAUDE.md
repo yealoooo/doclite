@@ -12,7 +12,7 @@
 |---|---|
 | `docs/requirements.md` | **需求说明，开发的主要依据**：硬性规则、数据模型、权限、各模块的规则、客户端、实时事件、接口清单、用户的全部决定。按任务读相关章节 |
 | `docs/roadmap.md` | 里程碑、任务、依赖、完成标志、遗留问题 |
-| `server/migrations/000N_*.sql` | 建表 SQL（28 张表，含菜单、内置角色、预置处理流程的初始数据）。表和字段的注释就是字段说明。开发阶段的 0001–0011 在首次发布前合成了一个 `0001_init.sql`（2026-12-10）；以后新迁移按 `000N` 顺序追加，不改已有的 |
+| `server/migrations/000N_*.sql` | 建表 SQL（27 张表，含菜单、内置角色、预置处理流程的初始数据）。表和字段的注释就是字段说明。开发阶段的 0001–0011 在首次发布前合成了一个 `0001_init.sql`（2026-12-10）；以后新迁移按 `000N` 顺序追加，不改已有的 |
 | `docs/sql/key-queries.sql` | 上一版关键操作的参考 SQL（查重、path_code 分配、移动、分配审核、通过、软删除、导出预检……）。注释里的 Rust 写法、advisory lock 编号只作参考 |
 | `../bak/doclite-v3/docs/design.md` | 上一版的设计文档（约 26 万字）。只在 requirements.md 不够细时按章节查，**不要整份读** |
 | `../bak/doclite-v3/docs/plan.html` | 原始方案和界面 Mockup，约 190 KB。需要看某个界面时 grep `id="p-…"`，**不要整份读** |
@@ -70,7 +70,7 @@ server/                 Go 模块 doclite/server（只提供 /api）
     folder/ file/         文件目录、上传、重扫、快照、图片信息、日志
     review/               审核分配和审核
     catalog/              归类树、档号、条目、挂接、归类信息、看板
-    export/               预检、导出任务、交付后变更、执行、生成（pdf、zip、xlsx、csv）；双层 PDF（M27-2）：识别没认过的页、存 ocr_results（ocr.go）、
+    export/               预检、导出任务、交付后变更、执行、生成（pdf、zip、xlsx、csv）；双层 PDF（M27-2）：识别没认过的页（ocr.go）、结果缓存在本机磁盘（ocr_cache.go，M27-4）、
                             文字层（bundle/text.go）
     imageapi/             图像接口（M19-2 起，handler、service，不碰表；不叫 imaging，免得和共用模块同名）：后台加载推理库和模型、引擎的运行环境、能力、
                             同时处理的个数和内存预算；能力查询、检测（找印章，M19-4）、处理（按操作列表生成，M19-5）；
@@ -170,7 +170,7 @@ docs/
 8. **树用 `parent_id` + `path_code`**：每层 5 位数字加一个点，按字节序比较（`COLLATE "C"`），编码由父节点 `last_child_no` 原子分配，不回收。
 9. **软删除。** 只写 `deleted_at`；文件的操作写 `file_logs`，其他变更写 `audit_logs`。
 10. **权限只到菜单级。** 每个接口声明自己需要的菜单码，中间件统一校验，无权 403；能进哪些项目由项目授权决定，admin 能进所有项目。
-11. **server 只在图像接口里处理图片。** 别的地方只读文件头，不解码、不修改；封面由客户端生成，server 只校验。可以解码、检测、处理图片的只有图像接口（`internal/imageapi`，M19-2 起；以后还有识别），图像接口只返回结果，**不改存着的版本**、不存图。例外（M20-2，用户 2026-12-08）：处理流程的后台任务（`internal/imageflow`）调图像接口的 service 按流程生成新版本和封面（`imaging/cover`），经保存修图同一条路存（`review.Service.Edit`）。另一个例外（用户决定 2026-10-15）：导出 PDF 时放不进 PDF 的图片由 server 无损转换，只在 `internal/export` 里做。还有一个例外（M27，用户 2026-12-10）：导出双层 PDF 时导出任务调图像接口的 service 识别没认过的页（识别前可以临时转正），结果按内容存进 `ocr_results`，不改存着的版本；别的时候不识别。
+11. **server 只在图像接口里处理图片。** 别的地方只读文件头，不解码、不修改；封面由客户端生成，server 只校验。可以解码、检测、处理图片的只有图像接口（`internal/imageapi`，M19-2 起；以后还有识别），图像接口只返回结果，**不改存着的版本**、不存图。例外（M20-2，用户 2026-12-08）：处理流程的后台任务（`internal/imageflow`）调图像接口的 service 按流程生成新版本和封面（`imaging/cover`），经保存修图同一条路存（`review.Service.Edit`）。另一个例外（用户决定 2026-10-15）：导出 PDF 时放不进 PDF 的图片由 server 无损转换，只在 `internal/export` 里做。还有一个例外（M27，用户 2026-12-10）：导出双层 PDF 时导出任务调图像接口的 service 识别没认过的页（识别前可以临时转正），结果按内容缓存在 server 本机磁盘（`TMP_DIR/ocr-cache`，上限 `OCR_CACHE_MB`），不改存着的版本；别的时候不识别。
 12. **server 不缓存图片。** 工作站用预签名 URL 直连 S3，签名时间按天取整（UTC+8）；本机缓存由客户端负责。
 13. **后台任务在 server 进程内运行**，`background_jobs` + `FOR UPDATE SKIP LOCKED` 领取，有导出、存储迁移（M7-2）和按流程处理（`image_flow`，文件夹自动处理，M20-2）。文字识别不另建任务类型，在导出双层 PDF 的任务里做（M27-2）。
 14. **大文件流式处理。** 上传边写临时文件边算 sha256，不把请求体读进内存；导出边生成边上传。

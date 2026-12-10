@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +19,7 @@ import (
 
 	"doclite/imaging/ocr"
 	"doclite/server/internal/app"
+	"doclite/server/internal/export"
 	"doclite/server/internal/imageapi"
 )
 
@@ -81,14 +84,19 @@ type imagingCapsOCR struct {
 }
 
 // TestExportPDFOCR：双层 PDF（假的识别器）。能力查询报能用 → 导出：认没认过的页（认的时候任务的 progress_stage 是 "ocr"），
-// 存进 ocr_results；认失败的页照常导出、不带文字层，清单.csv 的"文字层"写"识别失败" → 同样内容再导出：认过的不重认，上次失败的重认、
-// 成功了覆盖。
+// 存进识别结果缓存（本机磁盘）；认失败的页照常导出、不带文字层，清单.csv 的"文字层"写"识别失败"、不进缓存 → 同样内容再导出：缓存里有的
+// 不重认，上次失败的重认。
 func TestExportPDFOCR(t *testing.T) {
 	t.Parallel()
 	gate := make(chan struct{})
 	fake := &fakeOCR{calls: map[string]int{}, failOnce: map[string]bool{}, panics: map[string]bool{}, gate: gate}
+	var cacheDir string
 	e := newExportEnv(t, "EXO", func(o *exportOpts) {
-		o.app = func(a *app.Options) { a.ImageAPI = imageapi.Options{Recognizer: fake} }
+		o.app = func(a *app.Options) {
+			a.ImageAPI = imageapi.Options{Recognizer: fake}
+			a.OCRCacheBytes = 1 << 20
+			cacheDir = export.OCRCacheDir(a.Upload.TmpDir)
+		}
 	})
 	caps := Decode[imagingCapsOCR](e.mgr.Get("/api/imaging/capabilities").Expect(http.StatusOK))
 	if !caps.OCR.Available || caps.OCR.Version != "fake-ocr/1" {
@@ -122,8 +130,8 @@ func TestExportPDFOCR(t *testing.T) {
 		if !bytes.Contains(pdf, []byte("/Identity-H")) || !bytes.Contains(pdf, []byte("/FontFile2")) {
 			t.Fatal("PDF 里没有文字层的字体")
 		}
-		if got := e.ocrStatuses(rows); got != "text,text,failed" {
-			t.Fatalf("ocr_results：%s", got)
+		if got := ocrCached(cacheDir, rows); got != "有,有,没有" {
+			t.Fatalf("缓存：%s", got)
 		}
 	})
 
@@ -136,13 +144,25 @@ func TestExportPDFOCR(t *testing.T) {
 		if manifest[3][9] != "有" {
 			t.Fatalf("清单：%v", manifest)
 		}
-		if got := e.ocrStatuses(rows); got != "text,text,text" {
-			t.Fatalf("ocr_results：%s", got)
+		if got := ocrCached(cacheDir, rows); got != "有,有,有" {
+			t.Fatalf("缓存：%s", got)
+		}
+	})
+
+	e.Step(t, "缓存被删了", func(t *testing.T) {
+		// 缓存只是缓存：删了（或被挤掉了）再导出就重认，结果一样。
+		if err := os.RemoveAll(cacheDir); err != nil {
+			t.Fatal(err)
+		}
+		third := e.waitDone(e.createTask(body).ID)
+		manifest, _ := e.downloadOCR(third, it)
+		if fake.total() != 7 || manifest[1][9] != "有" || manifest[3][9] != "有" || ocrCached(cacheDir, rows) != "有,有,有" {
+			t.Fatalf("认了 %d 次，清单 %v", fake.total(), manifest)
 		}
 	})
 
 	e.Step(t, "识别时 panic", func(t *testing.T) {
-		// 识别库出了内部错误（panic）：server 不崩，这一页记成识别失败（原因"内部错误"），导出照常完成。
+		// 识别库出了内部错误（panic）：server 不崩，这一页记成识别失败（不进缓存），导出照常完成。
 		id := e.approvedPages(1, "boom")[0]
 		sha := QueryValue[string](e.Env, `SELECT encode(content_sha256, 'hex') FROM file_snapshots WHERE file_id = $1`, id)
 		fake.mu.Lock()
@@ -151,9 +171,8 @@ func TestExportPDFOCR(t *testing.T) {
 		boom := e.lockedItem(e.org.ID, "出错", id)
 		tk := e.waitDone(e.createTask(map[string]any{"scope_type": "item", "scope_ids": []uuid.UUID{boom.ID}, "export_format": "pdf_ocr"}).ID)
 		manifest, _ := e.downloadOCR(tk, boom)
-		msg := QueryValue[string](e.Env, `SELECT error_message FROM ocr_results WHERE content_sha256 = decode($1, 'hex')`, sha)
-		if manifest[1][9] != "识别失败" || !strings.Contains(msg, "内部错误") {
-			t.Fatalf("清单 %v，原因 %q", manifest, msg)
+		if manifest[1][9] != "识别失败" || ocrCached(cacheDir, []taskFile{{ContentSHA256: sha}}) != "没有" {
+			t.Fatalf("清单 %v", manifest)
 		}
 	})
 }
@@ -170,13 +189,12 @@ func (e *exportEnv) downloadOCR(tk exportTask, it itemView) ([][]string, []byte)
 	return manifestRows(e.t, entries["清单.csv"]), entries[str(it.ArchiveNo)+".pdf"]
 }
 
-// ocrStatuses 是这些页的内容在 ocr_results 里的状态（按页序，逗号连起来）。
-func (e *exportEnv) ocrStatuses(rows []taskFile) string {
-	e.t.Helper()
+// ocrCached 是这些页的内容在识别结果缓存里有没有（按页序，逗号连起来）。
+func ocrCached(dir string, rows []taskFile) string {
 	var out []string
 	for _, r := range rows {
-		sha, _ := hex.DecodeString(r.ContentSHA256)
-		out = append(out, QueryValue[string](e.Env, `SELECT status FROM ocr_results WHERE content_sha256 = $1 AND ocr_engine = 'fake-ocr/1'`, sha))
+		_, err := os.Stat(filepath.Join(dir, url.PathEscape("fake-ocr/1"), r.ContentSHA256[:2], r.ContentSHA256+".json.gz"))
+		out = append(out, map[bool]string{true: "有", false: "没有"}[err == nil])
 	}
 	return strings.Join(out, ",")
 }

@@ -118,6 +118,7 @@ func prepare(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config, imagin
 		Jobs:           jobs.Options{Concurrency: cfg.JobConcurrency},
 		License:        license.Options{PublicKey: licenseKey},
 		ImageAPI:       imaging,
+		OCRCacheBytes:  cfg.Imaging.OCR.CacheBytes,
 	}, log)
 	if err != nil {
 		return nil, err

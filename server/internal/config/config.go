@@ -32,6 +32,7 @@ const (
 	DefaultOCRThreads      = 4
 	DefaultOCRConcurrency  = 1
 	DefaultOCRMemoryMB     = 4096
+	DefaultOCRCacheMB      = 500
 )
 
 // Config 是 server 的全部配置。
@@ -84,7 +85,7 @@ type Imaging struct {
 	OCR OCR
 }
 
-// OCR 是文字识别的配置（OCR_DET_MODEL_PATH、OCR_REC_MODEL_PATH、OCR_THREADS、OCR_CONCURRENCY、OCR_MEMORY_MB；推理库同图像接口的
+// OCR 是文字识别的配置（OCR_DET_MODEL_PATH、OCR_REC_MODEL_PATH、OCR_THREADS、OCR_CONCURRENCY、OCR_MEMORY_MB、OCR_CACHE_MB；推理库同图像接口的
 // RUNTIME_DIR，像素上限用 MAX_IMAGE_PIXELS）。模型不在、不对时只记日志，识别不可用（不能导出双层 PDF），照常启动。
 type OCR struct {
 	// DetModelPath、RecModelPath 是检测、识别模型文件（没设时为空，由 app 换成默认位置：server/models 下的
@@ -97,6 +98,9 @@ type OCR struct {
 	// MemoryBytes 是识别的内存预算（OCR_MEMORY_MB，512–65536 MB，默认 4096 MB；一页估 A4 约 1.4 GB、A3 约 2.7 GB，
 	// 有版面模型时每页另加去章的约 0.5 GB；要的超过整个预算的页识别失败、不带文字层）。不含常驻的模型（约 0.7 GB）。
 	MemoryBytes int64
+	// CacheBytes 是识别结果缓存（TMP_DIR/ocr-cache，一页一个文件）的上限（OCR_CACHE_MB，0–1048576 MB，默认 500 MB；0 为不缓存，
+	// 每次导出都重认）。超过时导出完从最久没用到的删起。
+	CacheBytes int64
 }
 
 // InitAdmin 是初始管理员。
@@ -284,7 +288,12 @@ func readOCR(get func(string) string) (OCR, error) {
 		return o, err
 	}
 	mb, err := intInRange("OCR_MEMORY_MB", get("OCR_MEMORY_MB"), DefaultOCRMemoryMB, 512, 65536)
+	if err != nil {
+		return o, err
+	}
 	o.MemoryBytes = int64(mb) << 20
+	mb, err = intInRange("OCR_CACHE_MB", get("OCR_CACHE_MB"), DefaultOCRCacheMB, 0, 1<<20)
+	o.CacheBytes = int64(mb) << 20
 	return o, err
 }
 

@@ -233,10 +233,7 @@ func (s *Service) generateUpload(ctx context.Context, t *taskRow, run *jobs.Run,
 		if err != nil {
 			return 0, err
 		}
-		text, err = s.startOCR(ctx, bjob, src, version, t.CreatedAt, func(on bool) { s.setStage(t.ProjectID, t.ID, on) })
-		if err != nil {
-			return 0, err
-		}
+		text = s.startOCR(ctx, bjob, src, version, func(on bool) { s.setStage(t.ProjectID, t.ID, on) })
 		defer text.close()
 		opts.Text = text
 	}
