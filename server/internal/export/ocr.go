@@ -178,7 +178,8 @@ func (t *textLayers) close() {
 	})
 }
 
-// Text 是这一页的文字层：在认的等它认完；开始时缓存里有的从缓存读，读不到（这期间被删了）就现在认。
+// Text 是这一页的文字层：在认的等它认完（拿到以后就不留着了，免得几万页的结果都在内存里；同样内容再出现时照下面从缓存读）；
+// 开始时缓存里有的从缓存读，读不到（这期间被别的导出挤掉了）就现在认（不显示识别阶段）。只在写 PDF 的那个协程里调。
 func (t *textLayers) Text(ctx context.Context, p bundle.Page) (bundle.PageText, error) {
 	if w := t.pending[p.SHA256]; w != nil {
 		select {
@@ -186,6 +187,7 @@ func (t *textLayers) Text(ctx context.Context, p bundle.Page) (bundle.PageText, 
 		case <-ctx.Done():
 			return bundle.PageText{}, ctx.Err()
 		}
+		delete(t.pending, p.SHA256)
 		return w.text, w.err
 	}
 	if pt, ok := t.s.ocrCache.get(t.version, p.SHA256); ok {

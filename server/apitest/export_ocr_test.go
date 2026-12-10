@@ -177,6 +177,36 @@ func TestExportPDFOCR(t *testing.T) {
 	})
 }
 
+// TestExportPDFOCRShared：两个导出同时要同一页（还没进缓存）：只认一次，后来的等先认的结果，两个导出都带文字层。
+func TestExportPDFOCRShared(t *testing.T) {
+	t.Parallel()
+	gate := make(chan struct{})
+	fake := &fakeOCR{calls: map[string]int{}, failOnce: map[string]bool{}, panics: map[string]bool{}, gate: gate}
+	e := newExportEnv(t, "EXS", func(o *exportOpts) {
+		o.app = func(a *app.Options) {
+			a.ImageAPI = imageapi.Options{Recognizer: fake}
+			a.OCRCacheBytes = 1 << 20
+		}
+	})
+	it := e.lockedItem(e.org.ID, "同一页", e.approvedPages(1, "shared")...)
+	body := map[string]any{"scope_type": "item", "scope_ids": []uuid.UUID{it.ID}, "export_format": "pdf_ocr"}
+	a, b := e.createTask(body), e.createTask(body)
+	e.start()
+	inOCR := func(t exportTask) bool { return t.ProgressStage != nil && *t.ProgressStage == "ocr" }
+	e.waitTask(a.ID, 30*time.Second, "进入识别文字", inOCR)
+	e.waitTask(b.ID, 30*time.Second, "进入识别文字", inOCR)
+	close(gate)
+	for _, tk := range []exportTask{e.waitDone(a.ID), e.waitDone(b.ID)} {
+		manifest, _ := e.downloadOCR(tk, it)
+		if manifest[1][9] != "有" {
+			t.Fatalf("清单：%v", manifest)
+		}
+	}
+	if n := fake.total(); n != 1 {
+		t.Fatalf("同一页认了 %d 次", n)
+	}
+}
+
 // downloadOCR 下载导出物，返回清单.csv 的行和这一件的 PDF。
 func (e *exportEnv) downloadOCR(tk exportTask, it itemView) ([][]string, []byte) {
 	e.t.Helper()

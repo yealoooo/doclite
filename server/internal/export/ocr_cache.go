@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"io/fs"
 	"log/slog"
 	"math"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"doclite/imaging/ocr"
@@ -24,7 +26,7 @@ import (
 //   - 位置：TMP_DIR/ocr-cache/<识别版本>/<sha256 前两位>/<sha256>.json.gz，一页内容一个文件，只存有字、没字的结果（识别失败的不存，
 //     下次导出重认）；
 //   - 用到（导出时命中）就把文件的修改时间改成现在；每次双层 PDF 导出完把总大小降到上限（OCR_CACHE_MB，默认 500）以下，
-//     从最久没用到的删起；上限为 0 时不缓存；
+//     从最久没用到的删起（按占的磁盘块算；这个进程从启动起没存过新的就不用看）；上限为 0 时不缓存，启动时删掉已有的；
 //   - 缓存丢了、删了、换了版本只是下次导出重认，结果一样。
 
 // OCRCacheDir 是 TMP_DIR 下识别结果缓存的目录（启动时不清）。
@@ -32,10 +34,23 @@ func OCRCacheDir(tmpRoot string) string { return filepath.Join(tmpRoot, "ocr-cac
 
 // ocrCache 是识别结果的磁盘缓存。
 type ocrCache struct {
-	dir string
-	max int64 // 字节；<= 0 时不缓存
-	log *slog.Logger
-	mu  sync.Mutex // trim 一次一个
+	dir     string
+	max     int64 // 字节；<= 0 时不缓存
+	log     *slog.Logger
+	mu      sync.Mutex  // trim 一次一个
+	changed atomic.Bool // 上次 trim 以后存过新的（启动时为 true：上限可能调小了）
+}
+
+// newOCRCache 建缓存；上限为 0（不缓存）时删掉以前留下的。
+func newOCRCache(dir string, max int64, log *slog.Logger) *ocrCache {
+	c := &ocrCache{dir: dir, max: max, log: log}
+	c.changed.Store(true)
+	if max <= 0 {
+		if err := os.RemoveAll(dir); err != nil {
+			log.Warn("导出：不缓存识别结果，删以前的缓存失败", "dir", dir, "error", err)
+		}
+	}
+	return c
 }
 
 // ocrLine 是缓存文件里的一行。
@@ -123,7 +138,10 @@ func (c *ocrCache) get(engine string, sha [32]byte) (bundle.PageText, bool) {
 	var p ocrPage
 	zr, err := gzip.NewReader(f)
 	if err == nil {
-		err = json.NewDecoder(zr).Decode(&p)
+		var data []byte
+		if data, err = io.ReadAll(zr); err == nil { // 读到底才核对 gzip 的校验和
+			err = json.Unmarshal(data, &p)
+		}
 	}
 	if err != nil || (p.Status != bundle.TextOK && p.Status != bundle.TextEmpty) || p.Width <= 0 || p.Height <= 0 {
 		c.log.Warn("导出：识别结果缓存文件坏了，删掉重认", "path", path, "error", err)
@@ -141,14 +159,16 @@ func (c *ocrCache) put(engine string, sha [32]byte, p *ocrPage) {
 	path := c.path(engine, sha)
 	if err := writeGzipJSON(path, p); err != nil {
 		c.log.Warn("导出：存识别结果缓存失败（下次导出重认）", "path", path, "error", err)
+		return
 	}
+	c.changed.Store(true)
 }
 
 func writeGzipJSON(path string, v any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	f, err := os.CreateTemp(filepath.Dir(path), tmpPrefix+"*")
 	if err != nil {
 		return err
 	}
@@ -169,9 +189,19 @@ func writeGzipJSON(path string, v any) error {
 	return err
 }
 
-// trim 把缓存的总大小降到上限以下，从最久没用到（修改时间最早）的删起。
+// tmpPrefix 是还在写的缓存文件（写完改名）；staleTmp 以后还在的是进程被强杀留下的。
+const (
+	tmpPrefix = ".tmp-"
+	staleTmp  = time.Hour
+)
+
+// diskSize 是文件占的磁盘大小（按 4 KiB 的块取整：小文件也占一整块）。
+func diskSize(n int64) int64 { return (n + 4095) &^ 4095 }
+
+// trim 把缓存的总大小降到上限以下，从最久没用到（修改时间最早）的删起；上次 trim 以后没存过新的不用看。
+// 还在写的临时文件不算、不删，留下超过 staleTmp 的删掉。
 func (c *ocrCache) trim() {
-	if c.max <= 0 {
+	if c.max <= 0 || !c.changed.Swap(false) {
 		return
 	}
 	c.mu.Lock()
@@ -187,10 +217,18 @@ func (c *ocrCache) trim() {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if info, err := d.Info(); err == nil {
-			all = append(all, entry{path, info.Size(), info.ModTime()})
-			total += info.Size()
+		info, err := d.Info()
+		if err != nil {
+			return nil
 		}
+		if strings.HasPrefix(d.Name(), tmpPrefix) {
+			if time.Since(info.ModTime()) > staleTmp {
+				_ = os.Remove(path)
+			}
+			return nil
+		}
+		all = append(all, entry{path, diskSize(info.Size()), info.ModTime()})
+		total += diskSize(info.Size())
 		return nil
 	})
 	if total <= c.max {
@@ -207,5 +245,5 @@ func (c *ocrCache) trim() {
 			removed++
 		}
 	}
-	c.log.Info("导出：识别结果缓存超过上限，删掉最久没用到的", "removed", removed, "size_mb", total>>20, "max_mb", c.max>>20)
+	c.log.Info("导出：识别结果缓存超过上限，删掉最久没用到的", "removed", removed, "size_kb", total>>10, "max_mb", c.max>>20)
 }

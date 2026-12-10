@@ -714,8 +714,8 @@ CREATE INDEX ix_background_jobs_ready_type ON background_jobs (job_type, priorit
   模型装好后版本变了、降级认的页重认。
 - **M27-4 改成磁盘缓存**【用户 2026-12-10：重复导出不多，不进数据库，只留热数据，缓存窗口 500 MB】：`0004_drop_ocr_results.sql` 删掉这张表；
   结果放 server 本机的 `TMP_DIR/ocr-cache/<识别版本>/<sha256 前两位>/<sha256>.json.gz`，一页一个文件（内容同上面的 `lines` 加尺寸、方向、
-  有字 / 没字），识别失败的不存（原因记日志）。命中时改修改时间；每次双层 PDF 导出完降到 `OCR_CACHE_MB`（默认 500）以下，从最久没用到的删起；
-  0 为不缓存。实测开发库里 243 字的页约 2 KB、满页 A4 估 8–10 KB，500 MB 约几万页。缓存丢了只是重认（`server/internal/export/ocr_cache.go`）。
+  有字 / 没字），识别失败的不存（原因记日志）。命中时改修改时间；每次双层 PDF 导出完（存过新的才看）降到 `OCR_CACHE_MB`（默认 500，按占的磁盘块算）以下，从最久没用到的删起；
+  0 为不缓存，启动时删掉已有的。实测开发库里 243 字的页约 2 KB、满页 A4 估 8–10 KB，500 MB 约几万页。缓存丢了只是重认（`server/internal/export/ocr_cache.go`）。
 - 大小：100 万页时数据库多约 6～15 GB（文字、框、检索索引），备份跟着变大。
 
 ### 6.6 全文检索【用户 2026-11-24：两个字的先逐页扫，pg_bigm 放到 M8】

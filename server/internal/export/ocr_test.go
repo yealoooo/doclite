@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,10 +37,10 @@ func TestOCRPage(t *testing.T) {
 }
 
 func testCache(t *testing.T, max int64) *ocrCache {
-	return &ocrCache{dir: t.TempDir(), max: max, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	return newOCRCache(t.TempDir(), max, slog.New(slog.NewTextHandler(io.Discard, nil)))
 }
 
-// 存了能读回来；坏文件当没有并删掉；上限为 0 时不存。
+// 存了能读回来；坏文件当没有并删掉；上限为 0 时不存，以前留下的删掉。
 func TestOCRCacheGetPut(t *testing.T) {
 	c := testCache(t, 1<<20)
 	sha := [32]byte{1}
@@ -63,14 +65,19 @@ func TestOCRCacheGetPut(t *testing.T) {
 	if _, err := os.Stat(c.path("v/1", sha)); !os.IsNotExist(err) {
 		t.Fatal("坏文件该删掉")
 	}
-	off := testCache(t, 0)
+	c.put("v/1", sha, pageOf(res))
+	off := newOCRCache(c.dir, 0, c.log)
+	if _, err := os.Stat(c.dir); !os.IsNotExist(err) {
+		t.Fatal("上限为 0 时以前的缓存该删掉")
+	}
 	off.put("v/1", sha, pageOf(res))
 	if _, ok := off.get("v/1", sha); ok {
 		t.Fatal("上限为 0 时不缓存")
 	}
 }
 
-// 超过上限时从最久没用到的删起，降到上限以下；刚用到的（touch）留着。
+// 超过上限时从最久没用到的删起（按占的磁盘块算），降到上限以下；刚用到的（touch）留着；还在写的临时文件不算不删，
+// 留下很久的删掉；没存过新的不用看。
 func TestOCRCacheTrim(t *testing.T) {
 	c := testCache(t, 1<<40)
 	page := &ocrPage{Status: bundle.TextEmpty, Width: 1, Height: 1, Lines: []ocrLine{}}
@@ -84,19 +91,36 @@ func TestOCRCacheTrim(t *testing.T) {
 			t.Fatal(err)
 		}
 		st, _ := os.Stat(c.path("v", sha))
-		size = st.Size()
+		size = diskSize(st.Size())
 	}
+	writing, stale := filepath.Join(c.dir, tmpPrefix+"writing"), filepath.Join(c.dir, tmpPrefix+"stale")
+	for _, f := range []string{writing, stale} {
+		if err := os.WriteFile(f, make([]byte, 3*size), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := time.Now().Add(-2 * staleTmp)
+	_ = os.Chtimes(stale, long, long)
 	c.touch("v", [32]byte{0}) // 最早存的刚用到
 	c.max = 2 * size
 	c.trim()
-	var left []string
-	_ = filepath.WalkDir(c.dir, func(p string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() {
-			left = append(left, filepath.Base(p)[:2])
-		}
-		return nil
-	})
-	if len(left) != 2 || !c.touch("v", [32]byte{0}) || !c.touch("v", [32]byte{4}) {
-		t.Fatalf("留下的：%v", left)
+	left := func() string {
+		var names []string
+		_ = filepath.WalkDir(c.dir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				names = append(names, filepath.Base(p)[:7]) // 名字都比 7 长
+			}
+			return nil
+		})
+		slices.Sort(names)
+		return strings.Join(names, ",")
+	}
+	if got := left(); got != ".tmp-wr,0000000,0400000" {
+		t.Fatalf("留下的：%s", got)
+	}
+	c.max = size
+	c.trim()
+	if got := left(); got != ".tmp-wr,0000000,0400000" {
+		t.Fatalf("没存过新的不该删：%s", got)
 	}
 }

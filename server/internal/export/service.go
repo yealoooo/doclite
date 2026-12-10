@@ -112,7 +112,7 @@ type Service struct {
 func NewService(pool *pgxpool.Pool, bus *events.Bus, storageSvc *storage.Service, executor *jobs.Executor, opts Options, log *slog.Logger) *Service {
 	return &Service{pool: pool, events: bus, storage: storageSvc, jobs: executor, tmpDir: TmpDir(opts.TmpDir), partSize: opts.PartSize,
 		log: log, now: time.Now, ocr: opts.OCR, ocrBusy: map[string]*ocrRun{},
-		ocrCache: &ocrCache{dir: OCRCacheDir(opts.TmpDir), max: opts.OCRCacheBytes, log: log}}
+		ocrCache: newOCRCache(OCRCacheDir(opts.TmpDir), opts.OCRCacheBytes, log)}
 }
 
 // ProjectOfTask 是任务所在的项目；任务不存在 404（项目已删除由 auth.InProject 按 404 处理）。
