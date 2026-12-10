@@ -32,8 +32,9 @@ export function rowWants(
   return { release, want, labels }
 }
 
+/** 任务的格式（重新导出、补交沿用它；认不得的当 PDF）。 */
 function formatOf(t: ExportTask): ExportFormat {
-  return t.export_format === 'images' ? 'images' : 'pdf'
+  return t.export_format === 'images' || t.export_format === 'pdf_ocr' ? t.export_format : 'pdf'
 }
 
 /**

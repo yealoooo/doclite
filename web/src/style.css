@@ -194,7 +194,7 @@
  */
 @layer components {
   /* 分段控件：容器写 class="ui-seg"（小一号加 sm），里面是 <button>；选中的那一格带 aria-checked="true"、
-     aria-selected="true"、data-on="true" 或 class="on" 之一。组件版是 components/ui/segmented。 */
+     aria-selected="true"、data-on="true" 或 class="on" 之一；置灰带说明气泡的一格外面可以包一层 span。组件版是 components/ui/segmented。 */
   .ui-seg {
     display: inline-flex;
     flex-shrink: 0;
@@ -203,7 +203,8 @@
     border-radius: 8px;
     background: var(--fill);
   }
-  .ui-seg > button {
+  .ui-seg > button,
+  .ui-seg > span > button {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -224,7 +225,8 @@
     background: #fff;
     box-shadow: var(--shadow-seg);
   }
-  .ui-seg > button:disabled {
+  .ui-seg > button:disabled,
+  .ui-seg > span > button:disabled {
     cursor: not-allowed;
     opacity: 0.45;
   }

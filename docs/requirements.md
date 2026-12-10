@@ -395,7 +395,7 @@
   - **配置**：`OCR_DET_MODEL_PATH`、`OCR_REC_MODEL_PATH`（默认 `models/PP-OCRv6_medium_det.onnx`、`models/PP-OCRv6_medium_rec.onnx`）、`OCR_THREADS`（1–64，默认 4）、`OCR_CONCURRENCY`（1–16，默认 1）、`OCR_MEMORY_MB`（512–65536，默认 4096：一页估 A4 约 1.4 GB、A3 约 2.7 GB）；模型缺了、对不上只记日志，识别不可用，server 照常起。识别一页在 `OCR_MEMORY_MB` 里占的是 imaging/ocr 的估算（含解码）加上去章跑一次版面模型的约 0.5 GB（有版面模型时；ocr 的估算不含推理库里版面模型的这部分）。方向模型、版面模型用不了时识别降级（不转正只靠兜底、不去章），识别版本加后缀 `+noorient`、`+noseal`（如 `pp-ocrv6-medium/1+noseal`），模型装好后版本变了、这些页会重认。
   - 手工验证（M3 Pro，真模型，4 线程、一次一页）：样本 4 页 + 合成 1 页约 21 秒，同样内容再导出 0.2 秒；poppler（`pdftotext`）和 PDFKit（macOS 预览用的）都读得出字、搜得到，搜到的框和图上的字对齐（转 90°、180° 存的页也对）。
 
-**权限和界面**：要 export + 能进项目。/export：任务列表（进度、下载、明细、"交付后有 n 件变更"、取消）；新建（从归类树选范围、格式（PDF、双层 PDF、原图包）、"只导出审核通过的"、预检问题清单、"只导出就绪的 n 件"；OFD 标"以后的版本"）；补交。/catalog 的节点和条目上有"导出"入口。交付后变更的刷新要节流【总控】。
+**权限和界面**：要 export + 能进项目。/export：任务列表（进度、下载、明细、"交付后有 n 件变更"、取消）；新建（从归类树选范围、格式（PDF、双层 PDF、原图包）、"只导出审核通过的"、预检问题清单、"只导出就绪的 n 件"；OFD 标"以后的版本"；双层 PDF 打开面板时问一次能力查询的 `ocr`，还没问到、服务器不能识别文字、问不到时置灰，说明气泡写原因，带进来的格式是双层 PDF 而用不了时改成 PDF，M27-3）；生成中的进度在识别阶段写"识别文字 n / m 页"（M27-3）；补交。/catalog 的节点和条目上有"导出"入口。交付后变更的刷新要节流【总控】。
 
 ### 5.12 修图（M12、M13、M14；界面 M17 改版；用户 2026-10-30、11-01、11-03、11-16；Mockup `doclite-project/doclite-image-review-redesign.html` v2，取代 `doclite-image-editor.html` v1 的界面）
 

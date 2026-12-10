@@ -52,18 +52,18 @@ export function progressPercent(task: Pick<ExportTask, 'progress_done' | 'progre
 // ---------- 格式 ----------
 
 export interface FormatOption {
-  value: ExportFormat | 'pdf_ocr' | 'ofd'
+  value: ExportFormat | 'ofd'
   label: string
   description: string
   /** 以后的版本才有（只显示，不能选）。 */
   future?: boolean
 }
 
-/** 格式选项（用户决定 Q1、Q2）；双层 PDF、OFD 只显示为"以后的版本"。 */
+/** 格式选项（用户决定 Q1、Q2；双层 PDF M27）；OFD 只显示为"以后的版本"。 */
 export const FORMAT_OPTIONS: FormatOption[] = [
   { value: 'pdf', label: 'PDF', description: '每件一个 PDF，原图原样嵌入（不重新压缩）' },
+  { value: 'pdf_ocr', label: '双层 PDF', description: '每件一个 PDF，每页叠一层识别出的文字，能选中、搜索' },
   { value: 'images', label: '原图包', description: '每件一个文件夹，原图原样，按页号命名' },
-  { value: 'pdf_ocr', label: '双层 PDF', description: '带 OCR 文字层，可检索', future: true },
   { value: 'ofd', label: 'OFD', description: '国标版式文件', future: true },
 ]
 
@@ -141,7 +141,7 @@ export function scopeTitle(task: ExportTask, firstItem?: string | null): string 
 // /export?new=category&ids=<id>,<id>     范围是这些归类节点（/catalog 的节点入口）
 // /export?new=item&ids=<id>              范围是这些条目（/catalog 的条目入口）
 // /export?resubmit=<任务 id>              补交那个任务的交付后变更
-// 另可带 &format=pdf|images、&approved=0（"只导出审核通过的"不勾）。
+// 另可带 &format=pdf|pdf_ocr|images、&approved=0（"只导出审核通过的"不勾）。
 
 export interface NewExportDraft {
   mode: 'category' | 'item' | 'resubmit'
@@ -159,7 +159,8 @@ function str(v: unknown): string | null {
 
 /** 地址栏 → 新建导出的初始值；不是新建导出时返回 null。 */
 export function parseNewExportQuery(query: Record<string, unknown>): NewExportDraft | null {
-  const format: ExportFormat = str(query.format) === 'images' ? 'images' : 'pdf'
+  const f = str(query.format)
+  const format: ExportFormat = f === 'images' || f === 'pdf_ocr' ? f : 'pdf'
   const onlyApproved = str(query.approved) !== '0'
   const resubmit = str(query.resubmit)
   if (resubmit && UUID.test(resubmit)) return { mode: 'resubmit', ids: [], resubmitOf: resubmit, format, onlyApproved }
@@ -181,4 +182,33 @@ export function newExportQuery(draft: Partial<NewExportDraft> & Pick<NewExportDr
   if (draft.format && draft.format !== 'pdf') q.format = draft.format
   if (draft.onlyApproved === false) q.approved = '0'
   return q
+}
+
+// ---------- 双层 PDF ----------
+
+/** 服务器能不能识别文字（能力查询的 `ocr`）：还在问、问到了（旧服务端没有这一项时 `available` 是 false）、问不了。 */
+export type OcrCapability =
+  | { state: 'loading' }
+  | { state: 'ready'; available: boolean; reason?: string }
+  | { state: 'error'; message: string }
+
+/** "双层 PDF"不能选的原因（说明气泡里写）；能选、还在问时 null（还在问时能选，导出按钮等问完，见 [OCR_CHECKING]）。 */
+export function ocrBlockedReason(c: OcrCapability): string | null {
+  switch (c.state) {
+    case 'loading':
+      return null
+    case 'error':
+      return `问不到服务器能不能识别文字：${c.message}`
+  }
+  if (c.available) return null
+  return `服务器上的文字识别用不了：${c.reason || '服务器版本太旧'}`
+}
+
+/** 选了双层 PDF、还在问服务器能不能识别文字时导出按钮上的字（状态，不是操作说明）。 */
+export const OCR_CHECKING = '正在确认服务器能否识别文字…'
+
+/** 执行中的进度文字："12 / 30 页"，双层 PDF 还有页在识别时"识别文字 12 / 30 页"。 */
+export function progressText(task: Pick<ExportTask, 'progress_done' | 'progress_total' | 'progress_stage'>): string {
+  const n = `${task.progress_done.toLocaleString()} / ${task.progress_total.toLocaleString()} 页`
+  return task.progress_stage === 'ocr' ? `识别文字 ${n}` : n
 }

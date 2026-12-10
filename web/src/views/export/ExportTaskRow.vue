@@ -3,7 +3,7 @@
 // 点一行看明细；"交付后有 n 件变更"是行里可点的字；明细、交付后变更、按原来的范围重新导出、取消在行尾的"…"菜单里
 // （生成中、排队中的另有一个"取消"按钮）。发起人、"只导出审核通过的"、"按条目"在灰字的提示和"…"菜单的第一行。
 //
-// - 状态：排队中（失败过的显示"等待重试"和原因）；生成中（进度条，progress_done/progress_total 页）；完成（大小、保留到
+// - 状态：排队中（失败过的显示"等待重试"和原因）；生成中（进度条，progress_done/progress_total 页，双层 PDF 还有页在识别时前面写"识别文字"）；完成（大小、保留到
 //   哪天；过期后"已过期"，可以按原来的范围重新导出）；失败（error_message，可能有几十行，可以展开）；已取消（清理中
 //   显示"正在清理"）。
 // - 行进入可视区时告诉页面（`visible`）：done 的任务这时才取"交付后变更 n"，条目范围的任务这时才取第一件的档号。
@@ -33,6 +33,7 @@ import {
   isExpired,
   isWaitingRetry,
   progressPercent,
+  progressText,
   scopeTitle,
   taskStatusOf,
 } from '@/lib/export'
@@ -159,8 +160,8 @@ const byLine = computed(() =>
       <!-- 状态：进度、交付后变更，或一个灰字 -->
       <div class="flex shrink-0 items-center gap-3 text-xs" data-testid="export-task-status">
         <template v-if="t.status === 'running'">
-          <span class="text-muted-foreground tabular-nums">
-            {{ t.progress_done.toLocaleString() }} / {{ t.progress_total.toLocaleString() }} 页<template v-if="t.attempts > 1"> · 第 {{ t.attempts }} 次执行</template>
+          <span class="text-muted-foreground tabular-nums" data-testid="export-task-progress" :data-stage="t.progress_stage ?? undefined">
+            {{ progressText(t) }}<template v-if="t.attempts > 1"> · 第 {{ t.attempts }} 次执行</template>
           </span>
           <div class="ui-bar w-[110px]" role="progressbar" :aria-valuenow="percent" aria-valuemin="0" aria-valuemax="100">
             <i class="transition-[width] duration-500" :style="{ width: `${percent}%` }" />

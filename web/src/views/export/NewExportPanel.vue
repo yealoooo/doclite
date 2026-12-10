@@ -8,7 +8,9 @@
 //   - 补交（`resubmit_of`）：范围由 server 按那个任务的交付后变更算（有变更、没删除的条目），不把 id 列表传进
 //     `scope_ids`（不受 5000 个的限制）；可以改为手选范围。
 //   - 选范围要用归类树（catalog 菜单）；没有这个菜单的人只能用带进来的范围（任务的"重新导出"、补交）。
-// - **格式**：PDF、原图包；双层 PDF、OFD 只显示为"以后的版本"。"只导出审核通过的"默认勾选（用户决定 Q7）。
+// - **格式**：PDF、双层 PDF（M27-3）、原图包；OFD 只显示为"以后的版本"。双层 PDF 要服务器能识别文字：打开面板时问一次能力查询
+//   （`imaging/capabilities` 的 `ocr`），用不了、问不到时置灰，说明气泡写原因；带进来的格式是双层 PDF 而用不了时改成 PDF；
+//   还在问时照常能选、选着时导出按钮写"正在确认服务器能否识别文字…"、等问完。"只导出审核通过的"默认勾选（用户决定 Q7）。
 // - **预检**：范围、格式、选项一变就重新预检（去抖 250 ms，旧的响应作废）；页面收到 `files.changed`、`catalog.changed`
 //   时（`refreshToken` 加一）静默重跑（两次之间至少 20 秒，标签页在后台时不跑、回到前台补跑一次；期间保留上一次的
 //   结果、按钮照常可用，审查第 1 轮）。输入变了而预检没跑完、和现在的输入对不上时不能建任务。
@@ -19,9 +21,10 @@
 //   （建任务之前别人改了数据）；其他错误在按钮上方显示。
 import { LoaderCircleIcon, RefreshCwIcon, XIcon } from '@lucide/vue'
 import { useDocumentVisibility } from '@vueuse/core'
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 
 import { probeArchiveItem } from '@/api/catalog'
+import { fetchImagingCapabilities } from '@/api/imaging'
 import { createExportTask, precheckExport } from '@/api/export'
 import { ApiError, errorMessage, HANDLE_ALL, isApiError } from '@/api/http'
 import type { ExportFormat, ExportTask } from '@/api/types'
@@ -29,8 +32,9 @@ import CategoryPicker, { type PickedCategory } from '@/components/catalog/Catego
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useCategoryTree } from '@/composables/useCategoryTree'
-import { FORMAT_OPTIONS, itemName, type NewExportDraft } from '@/lib/export'
+import { FORMAT_OPTIONS, itemName, type NewExportDraft, OCR_CHECKING, type OcrCapability, ocrBlockedReason } from '@/lib/export'
 import { latestOnly } from '@/lib/latest-only'
 
 import ExportItemPicker, { type PickedItem } from './ExportItemPicker.vue'
@@ -229,9 +233,36 @@ const shownIssues = computed(() => {
   return showAll.value ? list : list.slice(0, 3)
 })
 
+// ---------- 双层 PDF：服务器能不能识别文字（打开面板时问一次） ----------
+
+const ocr = ref<OcrCapability>({ state: 'loading' })
+const ocrBlocked = computed(() => ocrBlockedReason(ocr.value))
+/** 这个格式不能选的原因（只有双层 PDF 可能不能选）。 */
+function formatBlocked(f: string): string | null {
+  return f === 'pdf_ocr' ? ocrBlocked.value : null
+}
+
+onMounted(async () => {
+  try {
+    const caps = await fetchImagingCapabilities()
+    if (!alive) return
+    ocr.value = { state: 'ready', available: caps.ocr?.available === true, reason: caps.ocr?.reason }
+  } catch (e) {
+    if (!alive) return
+    ocr.value = { state: 'error', message: errorMessage(e) }
+  }
+  if (format.value === 'pdf_ocr' && ocrBlocked.value) format.value = 'pdf'
+})
+
 // ---------- 建任务 ----------
 
-const submit = computed(() => submitState(precheck.value, fresh.value, precheckState.value === 'loading'))
+const submit = computed(() => {
+  const s = submitState(precheck.value, fresh.value, precheckState.value === 'loading')
+  if (format.value !== 'pdf_ocr') return s
+  // 双层 PDF：还在问时按钮写状态、等问完；用不了时禁用（格式会改回 PDF，格子置灰写原因）。
+  if (ocr.value.state === 'loading') return { ...s, disabled: true, label: OCR_CHECKING }
+  return ocrBlocked.value ? { ...s, disabled: true } : s
+})
 
 async function create() {
   const b = body.value
@@ -357,17 +388,35 @@ const formatNote = computed(() => FORMAT_OPTIONS.find((f) => f.value === format.
         <section>
           <div class="flex items-center gap-3">
             <div class="ui-seg" role="radiogroup" aria-label="格式">
-              <button
-                v-for="f in realFormats"
-                :key="f.value"
-                type="button"
-                role="radio"
-                :aria-checked="format === f.value"
-                data-testid="export-format"
-                :data-value="f.value"
-                :data-selected="format === f.value ? 'true' : undefined"
-                @click="format = f.value as ExportFormat"
-              >{{ f.label }}</button>
+              <template v-for="f in realFormats" :key="f.value">
+                <!-- 不能选的（双层 PDF：服务器不能识别文字）：置灰，说明气泡写原因（禁用的按钮收不到鼠标事件，外面包一层 span）。 -->
+                <Tooltip v-if="formatBlocked(f.value)">
+                  <TooltipTrigger as-child>
+                    <span tabindex="0" class="inline-flex cursor-not-allowed" :data-blocked="formatBlocked(f.value)">
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked="false"
+                        disabled
+                        data-testid="export-format"
+                        :data-value="f.value"
+                        data-disabled="true"
+                      >{{ f.label }}</button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">{{ formatBlocked(f.value) }}</TooltipContent>
+                </Tooltip>
+                <button
+                  v-else
+                  type="button"
+                  role="radio"
+                  :aria-checked="format === f.value"
+                  data-testid="export-format"
+                  :data-value="f.value"
+                  :data-selected="format === f.value ? 'true' : undefined"
+                  @click="format = f.value as ExportFormat"
+                >{{ f.label }}</button>
+              </template>
             </div>
             <span class="min-w-0 truncate text-xs text-faint">
               <template v-for="(f, i) in futureFormats" :key="f.value"><template v-if="i">、</template><span data-testid="export-format" :data-value="f.value" data-future="true" :title="f.description">{{ f.label }}</span></template>：以后的版本

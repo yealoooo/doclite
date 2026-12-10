@@ -47,6 +47,12 @@ describe('reexportDraft', () => {
   })
 })
 
+it('keeps the double-layer pdf format when exporting again or resubmitting', () => {
+  const t = task('t', { scope_type: 'item', export_format: 'pdf_ocr' })
+  expect(reexportDraft(t)).toMatchObject({ draft: { format: 'pdf_ocr' } })
+  expect(resubmitDraft(t).format).toBe('pdf_ocr')
+})
+
 it('resubmits with the source options', () => {
   expect(resubmitDraft(task('t', { export_format: 'images', only_approved: false }))).toEqual({
     mode: 'resubmit',

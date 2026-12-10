@@ -104,6 +104,7 @@ describe('describe', () => {
     ['reseal', log('archive_item', 'reseal', { before: { page_count: 3 }, after: { page_count: 4 }, added: [1], removed: [], moved: [1, 2] }), '3 页 → 4 页（新增 1、去掉 0、调序 2）'],
     ['plain delete says nothing', log('role', 'delete', { before: { role_name: 'x' } }), ''],
     ['flow reorder', log('image_flow', 'reorder', { flow_name: 'Y', before: { position: 3 }, after: { position: 1 } }), '按钮的先后：第 3 个 → 第 1 个'],
+    ['double-layer pdf export', log('export_task', 'create', { after: { export_format: 'pdf_ocr', item_count: 2, page_count: 9 } }), '双层 PDF，2 件 9 页'],
   ])('%s', (_n, l, text) => {
     expect(describeLog(l)).toBe(text)
   })

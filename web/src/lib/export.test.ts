@@ -2,7 +2,17 @@ import { describe, expect, it } from 'vitest'
 
 import type { ExportTask } from '@/api/types'
 
-import { isExpired, isWaitingRetry, type NewExportDraft, newExportQuery, parseNewExportQuery, progressPercent, scopeTitle } from './export'
+import {
+  isExpired,
+  isWaitingRetry,
+  type NewExportDraft,
+  newExportQuery,
+  ocrBlockedReason,
+  parseNewExportQuery,
+  progressPercent,
+  progressText,
+  scopeTitle,
+} from './export'
 
 const ID1 = '11111111-2222-3333-4444-555555555555'
 const ID2 = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
@@ -81,6 +91,7 @@ describe('new export query', () => {
   it.each<NewExportDraft>([
     { mode: 'category', ids: [ID1, ID2], resubmitOf: null, format: 'images', onlyApproved: false },
     { mode: 'item', ids: [ID1], resubmitOf: null, format: 'pdf', onlyApproved: true },
+    { mode: 'item', ids: [ID1], resubmitOf: null, format: 'pdf_ocr', onlyApproved: true },
     { mode: 'resubmit', ids: [], resubmitOf: ID1, format: 'pdf', onlyApproved: true },
   ])('round-trips %j', (draft) => {
     expect(parseNewExportQuery(newExportQuery(draft))).toEqual(draft)
@@ -89,5 +100,21 @@ describe('new export query', () => {
   it('an empty draft is new=1 and parses as an empty category scope', () => {
     expect(newExportQuery({ mode: 'category' })).toEqual({ new: '1' })
     expect(parseNewExportQuery({ new: '1' })).toMatchObject({ mode: 'category', ids: [] })
+  })
+})
+
+describe('double-layer pdf', () => {
+  it('can be picked only when the server says it can recognize text', () => {
+    expect(ocrBlockedReason({ state: 'ready', available: true })).toBeNull()
+    expect(ocrBlockedReason({ state: 'ready', available: false, reason: '没有文字识别模型文件' })).toContain('没有文字识别模型文件')
+    expect(ocrBlockedReason({ state: 'ready', available: false })).toContain('版本太旧')
+    expect(ocrBlockedReason({ state: 'loading' })).toBeNull()
+    expect(ocrBlockedReason({ state: 'error', message: '网络断了' })).toContain('网络断了')
+  })
+
+  it('shows the recognizing stage in front of the page progress', () => {
+    expect(progressText({ progress_done: 3, progress_total: 10, progress_stage: 'ocr' })).toBe('识别文字 3 / 10 页')
+    expect(progressText({ progress_done: 3, progress_total: 10, progress_stage: null })).toBe('3 / 10 页')
+    expect(progressText({ progress_done: 3, progress_total: 10 })).toBe('3 / 10 页')
   })
 })

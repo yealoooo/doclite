@@ -5,8 +5,8 @@ import type { ReviewStatus } from './files'
 
 // ---------- 导出 ----------
 
-/** 导出格式：v1 只有 PDF（每件一个 PDF）和原图包（每件一个文件夹）；双层 PDF、OFD 以后的版本才有。 */
-export type ExportFormat = 'pdf' | 'images'
+/** 导出格式：PDF（每件一个 PDF）、双层 PDF（同 PDF，每页叠一层识别出的文字，M27）和原图包（每件一个文件夹）；OFD 以后的版本才有。 */
+export type ExportFormat = 'pdf' | 'pdf_ocr' | 'images'
 
 /** 导出任务的状态（`export_tasks.status`）。 */
 export type ExportTaskStatus = 'queued' | 'running' | 'done' | 'failed' | 'canceled'
@@ -134,6 +134,8 @@ export interface ExportTask {
   skipped_item_count: number
   progress_done: number
   progress_total: number
+  /** 执行中的阶段：`ocr` 是双层 PDF 还有页在识别文字（M27-2；旧服务端没有这个字段）。 */
+  progress_stage?: 'ocr' | null
   attempts: number
   max_attempts: number
   /** 失败的原因；排队重试时是"第 n 次执行失败，x 后自动重试：……"。可能有几十行（问题页清单）。 */

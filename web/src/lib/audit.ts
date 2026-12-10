@@ -7,6 +7,7 @@
 import type { AuditLog } from '@/api/types'
 import { ARCHIVE_STATE, CATEGORY_TYPE_LABEL } from '@/lib/catalog'
 import type { StatusStyle } from '@/lib/status-style'
+import { formatLabel } from '@/lib/export'
 import { formatDateTime } from '@/lib/format'
 import type { Op } from '@/lib/image-edit'
 import { stepLabel, stepValue } from '@/lib/image-flow'
@@ -499,7 +500,7 @@ export function describe(log: AuditLog): string {
     case 'image_flow/reorder':
       return `按钮的先后：第 ${Number(b.position ?? 0)} 个 → 第 ${Number(a.position ?? 0)} 个`
     case 'export_task/create': {
-      const fmt = a.export_format === 'pdf' ? 'PDF' : a.export_format === 'images' ? '原图包' : String(a.export_format ?? '')
+      const fmt = formatLabel(String(a.export_format ?? ''))
       return `${fmt}，${Number(a.item_count ?? 0)} 件 ${Number(a.page_count ?? 0)} 页`
     }
     case 'export_task/download':
