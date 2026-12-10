@@ -49,6 +49,10 @@ const props = defineProps<{
   fullHeight?: number
   /** 顶上留出这么多屏幕像素（框选时的说明条盖在上面，图和框上的标签放在它下面）。 */
   topInset?: number
+  /** 对比（M31-4）：处理前的图（盖在左边 split 那么宽，缩放、平移跟着大图），null 不对比。 */
+  under?: string | null
+  /** 对比的分界（0～1，图的宽度的比例）。 */
+  split?: number
 }>()
 
 const emit = defineEmits<{
@@ -67,7 +71,22 @@ const emit = defineEmits<{
   'resize-fixed': [index: number, rect: StageRect]
   /** 缩放比例（屏幕像素 / 预览图像素）。 */
   scale: [s: number]
+  /** 拖了对比的分界线。 */
+  'update:split': [v: number]
 }>()
+
+const wrap = ref<HTMLElement | null>(null)
+/** 拖对比的分界线（按住线上的圆钮）。 */
+function splitDown(e: PointerEvent) {
+  if (e.button !== 0) return
+  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
+}
+function splitMove(e: PointerEvent) {
+  const el = e.currentTarget as HTMLElement
+  if (!el.hasPointerCapture(e.pointerId) || !wrap.value) return
+  const b = wrap.value.getBoundingClientRect()
+  if (b.width > 0) emit('update:split', Math.max(0, Math.min(1, (e.clientX - b.left) / b.width)))
+}
 
 const box = ref<HTMLElement | null>(null)
 const s = ref(1)
@@ -422,7 +441,7 @@ function knobStyle(c: string) {
     @pointerup="onUp"
     @pointercancel="onUp"
   >
-    <div v-if="props.src" class="absolute top-0 left-0 origin-top-left" :style="wrapStyle">
+    <div v-if="props.src" ref="wrap" class="absolute top-0 left-0 origin-top-left" :style="wrapStyle">
       <img
         :src="props.src"
         alt=""
@@ -430,6 +449,31 @@ function knobStyle(c: string) {
         class="block size-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.1),0_10px_30px_rgba(0,0,0,0.1)]"
         data-testid="edit-preview-img"
       />
+      <template v-if="props.under">
+        <img
+          :src="props.under"
+          alt=""
+          draggable="false"
+          class="absolute inset-0 size-full bg-muted object-contain"
+          :style="{ clipPath: `inset(0 ${(1 - (props.split ?? 0.5)) * 100}% 0 0)` }"
+          data-testid="edit-compare-under"
+        />
+        <div
+          class="absolute top-0 bottom-0 bg-primary"
+          :style="{ left: `${(props.split ?? 0.5) * 100}%`, width: `${2 / s}px`, marginLeft: `${-1 / s}px` }"
+          data-testid="edit-compare-divider"
+          :data-split="(props.split ?? 0.5).toFixed(2)"
+        >
+          <span
+            class="absolute top-1/2 left-1/2 flex -translate-1/2 cursor-ew-resize items-center justify-center rounded-full border-2 border-primary bg-white font-semibold text-primary"
+            :style="{ width: `${28 / s}px`, height: `${28 / s}px`, fontSize: `${12 / s}px` }"
+            data-testid="edit-compare-handle"
+            @pointerdown.stop="splitDown"
+            @pointermove.stop="splitMove"
+            @pointerup.stop
+          >⇆</span>
+        </div>
+      </template>
       <div
         v-if="props.cropping && props.crop"
         class="absolute border-dashed border-primary"

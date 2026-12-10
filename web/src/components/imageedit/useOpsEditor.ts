@@ -16,7 +16,10 @@
 //   原来的操作、撤销重做先收起来；reorderRows 拖校正几步的先后（按新的这一串再取预览）；endFlowEdit 回到原来的操作。
 //   换页（switchSource）时还在改；重新打开（open）、clearOps 就不改了（收起来的也不要了）。
 // - 滑杆（角度、亮度、对比度）：各自只记一行，值变回 0 这一行消失；一次拖动只算一步撤销。
-// - 改一行上的参数（轻中重、裁掉涂白、阈值）、删一行、全部还原、撤销、重做：改完按新的这一串取预览（停一小会儿再取，只取最新的）。
+// - 改参数手动应用（M31-4，用户 2026-12-11"不要自动算，手动确认"）：改一行上的参数（轻中重、裁掉涂白、阈值、一键处理关掉其中一步、
+//   背景保留）、删一行、拖滑杆、全部还原、撤销、重做、改流程时排先后，都只记下来（pending：改了几处还没应用），图上还是上次应用的；
+//   apply()（"应用"、回车）按现在这一串取预览，discard()（"放弃"）回到上次应用的那一串（也是一步，撤销得回来）。点按钮加一步
+//   （act、applyFlow，要先算才知道记不记）、框选"好了"、打开、换页、进出改流程是确认动作，照旧马上算（连同还没应用的改动）。
 //   这一页上测不出东西的自动行（前面的行删了，或 /image 换了一页）留着，行上标"这一页没有"（rowStatus）；框对不上现在的图
 //   （invalid_ops）就退回上一步。
 // - 预览请求一个接一个发（壳只保证最后一个，这里不让它们互相顶掉）。
@@ -48,6 +51,7 @@ import {
   isManualOp,
   MAX_OPS,
   type Op,
+  type OpResult,
   opLabel,
   type OpsPreview,
   shellErrorCode,
@@ -88,9 +92,6 @@ import {
 } from './ops-rules'
 import { markCorners, type StageMark, type StageRect, toFull, toStage, wholeOf } from './stage-geometry'
 
-/** 参数变了停这么久再取预览（拖滑杆时只在停下后取）。 */
-const SETTLE_MS = 150
-
 export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   const keepNothing = !!opts.keepNothing
   const source = shallowRef<Source | null>(null)
@@ -105,6 +106,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   /** 最近到的预览和它对应的那一串操作。 */
   const shown = shallowRef<OpsPreview | null>(null)
   const shownKey = ref('[]')
+  /** shown 对应的那一串（上次应用的）。 */
+  const shownRows = shallowRef<OpRow[]>([])
+  /** 改了几处还没应用（只在和上次应用的不一样时算，见 pending）。 */
+  const pendingCount = ref(0)
   const previewError = ref<string | null>(null)
   /** 动作按钮正在测、正在算。 */
   const busy = ref(false)
@@ -139,6 +144,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   /** 有没保存的东西：有操作，或者正在改流程（一行都没有也算，收起来的操作还在）。 */
   const dirty = computed(() => rows.value.length > 0 || !!flowEdit.value)
   const stale = computed(() => ready.value && keyOf(rows.value) !== shownKey.value)
+  /** 改了参数还没应用（图上还是上次应用的）。 */
+  const pending = computed(() => stale.value && pendingCount.value > 0)
   const canUndo = computed(() => past.value.length > 0)
   const canRedo = computed(() => future.value.length > 0)
   const ops = computed(() => rows.value.map((r) => r.op))
@@ -156,6 +163,11 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     if (!o || o.preview.color_mode === 'color' || o.settings_before.binarize) return false
     return !o.settings_before.grayscale
   })
+  /** 上次应用的预览里 type 这一种操作（第一个）的结果：一键处理的清单用。 */
+  function shownResult(type: Op['type']): OpResult | null {
+    const i = shownRows.value.findIndex((r) => r.op.type === type)
+    return i < 0 ? null : (shown.value?.results[i] ?? null)
+  }
   /** 这一行在眼前这张图上的结果（预览还没到时为 null）。 */
   function rowStatus(index: number) {
     return stale.value ? null : (shown.value?.results[index]?.status ?? null)
@@ -198,6 +210,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
           if (keyOf(rows.value) !== key) continue
           shown.value = p
           shownKey.value = key
+          shownRows.value = list
           previewError.value = null
         } catch (e) {
           if (my !== gen) break
@@ -218,15 +231,29 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     }
   }
 
-  function schedule(settle: boolean) {
+  /** 按现在这一串取预览（下一轮）：改了的都算应用了。 */
+  function schedule() {
+    pendingCount.value = 0
     if (timer) clearTimeout(timer)
-    timer = setTimeout(
-      () => {
-        timer = null
-        void pump()
-      },
-      settle ? SETTLE_MS : 0,
-    )
+    timer = setTimeout(() => {
+      timer = null
+      void pump()
+    }, 0)
+  }
+
+  /** "应用"（回车）：按现在这一串取预览。 */
+  function apply() {
+    if (!ready.value || busy.value || !stale.value) return
+    sliderSession = null
+    schedule()
+  }
+
+  /** "放弃"：回到上次应用的那一串（一步，撤销得回来）。 */
+  function discard() {
+    if (!ready.value || busy.value || !pending.value) return
+    setHistory(pushStep(history(), shownRows.value, false))
+    sliderSession = null
+    pendingCount.value = 0
   }
 
   // ---------- 打开 ----------
@@ -261,6 +288,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     original.value = null
     shown.value = null
     shownKey.value = '[]'
+    shownRows.value = []
+    pendingCount.value = 0
     error.value = null
     if (!src) {
       state.value = 'idle'
@@ -274,8 +303,9 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
         return res
       })
       if (my !== gen) return
-      original.value = p
       shown.value = p
+      original.value = await pinned(p)
+      if (my !== gen) return
       state.value = 'ready'
     } catch (e) {
       if (my !== gen) return
@@ -285,24 +315,47 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     }
   }
 
+  /**
+   * 打开时的样子（"原图"、对比的左边）留在页面里：壳只留最近 4 张预览图，应用几次以后原来的地址就取不到了。取成 Blob 地址（上一张的
+   * 放掉）；取不到时照用原来的地址。
+   */
+  let pinnedUrl: string | null = null
+  async function pinned(p: OpsPreview): Promise<OpsPreview> {
+    if (pinnedUrl) URL.revokeObjectURL(pinnedUrl)
+    pinnedUrl = null
+    try {
+      const res = await fetch(p.preview.url)
+      if (!res.ok) return p
+      pinnedUrl = URL.createObjectURL(await res.blob())
+      return { ...p, preview: { ...p.preview, url: pinnedUrl } }
+    } catch {
+      return p
+    }
+  }
+
   function reload(o: { fresh?: boolean } = {}) {
     return open(source.value, o)
   }
 
   // ---------- 改这一串操作 ----------
 
-  function commit(next: OpRow[], o: { settle?: boolean; session?: SliderKind } = {}) {
-    setHistory(pushStep(history(), next, !!o.session && o.session === sliderSession))
+  /** 记一步。now：确认动作，马上算；不然只记下（pending，等"应用"）。同一次拖滑杆算一处。 */
+  function commit(next: OpRow[], o: { session?: SliderKind; now?: boolean } = {}) {
+    const same = !!o.session && o.session === sliderSession
+    setHistory(pushStep(history(), next, same))
     sliderSession = o.session ?? null
     versionView.value = null
-    schedule(!!o.settle)
+    if (o.now) schedule()
+    else if (!same) pendingCount.value++
   }
 
   /** 加了几行、预览已经取回来了：记下，预览就是这一张。 */
   function commitShown(next: OpRow[], kept: OpRow[], p: OpsPreview) {
     commit(kept)
+    pendingCount.value = 0
     shown.value = p
     shownKey.value = keyOf(next)
+    shownRows.value = next
     previewError.value = null
   }
 
@@ -324,7 +377,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     } finally {
       if (my === gen) {
         busy.value = false
-        if (stale.value) schedule(false)
+        if (stale.value && !pendingCount.value) schedule()
       }
     }
   }
@@ -387,7 +440,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     if (!ready.value || busy.value) return
     const v = clampSlider(kind, raw)
     if (v === sliderValue(kind)) return
-    commit(withSlider(rows.value, kind, v, newKey), { settle: true, session: kind })
+    commit(withSlider(rows.value, kind, v, newKey), { session: kind })
   }
 
   /** 滑杆松手：下一次拖是新的一步。 */
@@ -395,13 +448,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     sliderSession = null
   }
 
-  /** 改一行上的参数。 */
-  function updateRow(key: number, op: Op, settle = false) {
+  /** 改一行上的参数（只记下，等"应用"）。 */
+  function updateRow(key: number, op: Op) {
     if (!ready.value || busy.value) return
-    commit(
-      rows.value.map((r) => (r.key === key ? { ...r, op } : r)),
-      { settle },
-    )
+    commit(rows.value.map((r) => (r.key === key ? { ...r, op } : r)))
   }
 
   function removeRow(key: number) {
@@ -421,7 +471,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     setHistory(h)
     sliderSession = null
     versionView.value = null
-    schedule(false)
+    pendingCount.value++
   }
 
   function undo() {
@@ -455,7 +505,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       flowSaved = keep.saved
     }
     await p
-    if (source.value === src && ready.value && stale.value) schedule(false)
+    if (source.value === src && ready.value && stale.value) schedule()
   }
 
   // ---------- 改流程 ----------
@@ -473,7 +523,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     setHistory({ rows: list.map((x) => ({ key: newKey(), op: { ...x.op }, ...(x.slot ? { slot: x.slot } : {}) })), past: [], future: [] })
     sliderSession = null
     versionView.value = null
-    schedule(false)
+    schedule()
     return true
   }
 
@@ -486,7 +536,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     frame.value = null
     setHistory(saved ?? { rows: [], past: [], future: [] })
     sliderSession = null
-    if (ready.value) schedule(false)
+    if (ready.value) schedule()
   }
 
   /** 按 keys 的先后重排这几行（拖动；没列的行不动）。顺序变了就是新的一步（撤销得回来），按新的这一串取预览。 */
@@ -532,6 +582,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
 
   /** 进框选之前的检查；能进时清掉上一次的框。 */
   function beginFrame(): boolean {
+    if (pending.value) {
+      toast.info('改的参数还没应用：先点"应用"，在新的效果上画', NOTE)
+      return false
+    }
     if (!ready.value || busy.value || stale.value || !shown.value) return false
     versionView.value = null
     holding.value = false
@@ -644,7 +698,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       if (!row || !ready.value || busy.value) return
       const op = areaOpOf(t, row.op, drawn)
       // 滑杆的那一行不再是滑杆的（slot 去掉）：整页的滑杆回到 0。
-      commit(rows.value.map((r) => (r.key === t.key ? { key: r.key, op } : r)))
+      commit(
+        rows.value.map((r) => (r.key === t.key ? { key: r.key, op } : r)),
+        { now: true },
+      )
     } else {
       const op = marksEditOp(
         mode,
@@ -692,7 +749,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       toast.info('框选的亮度、对比度不能都是 0', NOTE)
       return false
     }
-    if (brightness !== cur.brightness || contrast !== cur.contrast) updateRow(key, { ...cur, brightness, contrast }, true)
+    if (brightness !== cur.brightness || contrast !== cur.contrast) updateRow(key, { ...cur, brightness, contrast })
     return true
   }
 
@@ -737,6 +794,11 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
         return
       }
       if (isEditable(e.target) || mod || e.altKey) return
+      if (e.key === 'Enter' && !frame.value && pending.value) {
+        e.preventDefault()
+        apply()
+        return
+      }
       if (e.code === 'Space') {
         e.preventDefault()
         if (!e.repeat) hold(true)
@@ -769,6 +831,11 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     ops,
     dirty,
     stale,
+    pending,
+    pendingCount,
+    apply,
+    discard,
+    shownResult,
     busy,
     canUndo,
     canRedo,

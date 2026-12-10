@@ -51,7 +51,7 @@ export type Op =
   | ({ type: 'crop'; mode: CropMode; whole?: true } & Box)
   | { type: 'dewarp' }
   | { type: 'spine' }
-  | { type: 'doc'; flatten?: number }
+  | { type: 'doc'; flatten?: number; skip?: string[] }
   | { type: 'holes' }
   | { type: 'erase'; boxes: Box[] }
   | { type: LevelOpType; level: Level }
@@ -155,6 +155,8 @@ export interface OpResult {
   status: OpStatus
   value: number | null
   reason?: string
+  /** 一键处理（doc）做的每一步各自的结果（按先后，关掉的不在里面）。 */
+  parts?: { name: string; status: OpStatus; value: number | null }[]
 }
 
 /** `imageops_preview` 的结果。 */

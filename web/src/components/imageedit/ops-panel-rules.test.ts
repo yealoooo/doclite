@@ -8,9 +8,10 @@ import {
   DOC_ACTION,
   DOC_FLATTEN,
   docKeep,
-  FINE_GROUPS,
-  fineOn,
-  fineRow,
+  cropText,
+  docPartText,
+  withDocKeep,
+  withDocPart,
   type Action,
   type ActionContext,
   actionBubble,
@@ -184,25 +185,31 @@ describe('save consequences and versions', () => {
 })
 
 describe('one-click and fine adjust', () => {
-  it('fine adjust lists every button except rotating and cropping, plus the three sliders', () => {
-    const keys = FINE_GROUPS.flatMap((g) => g.items.map((it) => (it.kind === 'action' ? it.a.key : `slider-${it.k}`)))
-    expect(keys).not.toContain('rotate-left')
-    expect(keys).not.toContain('crop')
-    expect(keys).toEqual(expect.arrayContaining(['orient', 'whiten', 'erase', 'slider-angle', 'slider-brightness', 'slider-contrast']))
+  it('turning a one-click step off and on keeps the skip list in checklist order', () => {
+    let op: Op = { type: 'doc', flatten: 30 }
+    op = withDocPart(op, 'crop', false)
+    op = withDocPart(op, 'orient', false)
+    expect(op).toEqual({ type: 'doc', flatten: 30, skip: ['orient', 'crop'] })
+    op = withDocPart(withDocPart(op, 'orient', true), 'crop', true)
+    expect(op).toEqual({ type: 'doc', flatten: 30 })
+    expect(withDocKeep(op, 70)).toEqual({ type: 'doc', flatten: 30 })
+    expect(withDocKeep(op, 100)).toEqual({ type: 'doc', flatten: 0 })
   })
 
-  it('an item owns its rows: sliders their own slot, boxed adjust counts for both', () => {
-    const rows: OpRow[] = [
-      { key: 1, op: { type: 'adjust', brightness: 10, contrast: 0 }, slot: 'brightness' },
-      { key: 2, op: { type: 'adjust', brightness: 5, contrast: 5, boxes: [{ x: 0, y: 0, w: 1, h: 1 }] } },
-      { key: 3, op: { type: 'erase', boxes: [{ x: 0, y: 0, w: 1, h: 1 }] } },
-    ]
-    const items = FINE_GROUPS.flatMap((g) => g.items)
-    const item = (k: string) => items.find((it) => (it.kind === 'action' ? it.a.key : `slider-${it.k}`) === k)!
-    expect(rows.filter((r) => fineRow(item('slider-brightness'), r)).map((r) => r.key)).toEqual([1, 2])
-    expect(rows.filter((r) => fineRow(item('slider-contrast'), r)).map((r) => r.key)).toEqual([2])
-    expect(fineOn(item('erase'), rows)).toBe(true)
-    expect(fineOn(item('whiten'), rows)).toBe(false)
+  it('says how much was cropped in mm when the image has a DPI, else pixels', () => {
+    const p = { full_width: 2480, full_height: 3508, dpi: 300 } as Parameters<typeof cropText>[1]
+    expect(cropText({ x: 106, y: 35, w: 2480 - 106 - 71, h: 3508 - 35 }, p)).toBe('裁掉上 3、左 9、右 6 mm')
+    expect(cropText({ x: 10, y: 0, w: 2470, h: 3508 }, { ...p, dpi: null })).toBe('裁掉左 10 像素')
+    expect(cropText({ x: 0, y: 0, w: 2480, h: 3508 }, p)).toBe('纸边就是图边，没裁')
+  })
+
+  it('writes what each one-click step did, greyed when it found nothing', () => {
+    const crop = () => '裁掉上 3 mm'
+    expect(docPartText('orient', { name: 'orient', status: 'applied', value: 90 }, crop)).toEqual({ text: '转了 90°', none: false })
+    expect(docPartText('orient', { name: 'orient', status: 'nothing', value: null }, crop).none).toBe(true)
+    expect(docPartText('deskew', { name: 'deskew', status: 'applied', value: -1.24 }, crop).text).toBe('纠了 1.2°')
+    expect(docPartText('crop', { name: 'crop', status: 'applied', value: null }, crop).text).toBe('裁掉上 3 mm')
+    expect(docPartText('holes', undefined, crop)).toEqual({ text: '点"应用"后显示', none: true })
   })
 
   it('background keep is 100 minus the flatten strength, default from the engine', () => {

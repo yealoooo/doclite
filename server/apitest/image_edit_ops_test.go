@@ -112,7 +112,7 @@ func TestToFolder(t *testing.T) {
 type previewOutcome struct {
 	VersionNo     *int    `json:"version_no"`
 	SnapshotID    *string `json:"snapshot_id"`
-	Changed       bool `json:"changed"`
+	Changed       bool    `json:"changed"`
 	SettingsAfter struct {
 		Rotate int  `json:"rotate"`
 		Edge   bool `json:"edge"`

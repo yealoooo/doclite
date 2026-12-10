@@ -120,16 +120,35 @@ describe('sliders', () => {
     expect(ed.rows.value).toEqual([])
   })
 
-  it('wait for the drag to settle before asking for a preview', async () => {
+  it('only record a change until it is applied; one drag counts as one change', async () => {
     const ed = await opened()
     const before = shell.calls.length
     ed.setSlider('angle', 1.23)
-    expect(ed.sliderValue('angle')).toBe(1.2)
-    await vi.advanceTimersByTimeAsync(100)
+    ed.setSlider('angle', 1.5)
+    expect(ed.sliderValue('angle')).toBe(1.5)
+    await settle()
     expect(shell.calls.length).toBe(before)
+    expect(ed.pending.value).toBe(true)
+    expect(ed.pendingCount.value).toBe(1)
+    ed.apply()
     await settle()
     expect(shell.calls.length).toBe(before + 1)
     expect(ed.stale.value).toBe(false)
+    expect(ed.pending.value).toBe(false)
+  })
+
+  it('discard goes back to what was applied last', async () => {
+    const ed = await opened()
+    await ed.act(GRAY)
+    ed.removeRow(ed.rows.value[0]!.key)
+    ed.setSlider('brightness', 10)
+    expect(ed.pendingCount.value).toBe(2)
+    ed.discard()
+    expect(types(ed)).toEqual(['grayscale'])
+    expect(ed.pending.value).toBe(false)
+    expect(ed.stale.value).toBe(false)
+    ed.undo()
+    expect(ed.sliderValue('brightness')).toBe(10)
   })
 })
 
@@ -146,6 +165,7 @@ describe('undo and redo', () => {
     ed.removeRow(ed.rows.value[0]!.key)
     expect(ed.rows.value).toEqual([])
     expect(ed.canRedo.value).toBe(false)
+    ed.apply()
     await settle()
     expect(lastPreviewTypes()).toEqual([])
   })

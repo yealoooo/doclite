@@ -5,6 +5,9 @@ import type { CatalogPlacement, SnapshotItem } from '@/api/types'
 import {
   ADJUST_MAX,
   angleText,
+  type Box,
+  type EditPreview,
+  type OpResult,
   type CropMode,
   DESKEW_MAX,
   DESKEW_STEP,
@@ -186,42 +189,93 @@ export function docKeep(op: Op | undefined): number {
 
 const ALL_ACTIONS = [DOC_ACTION, ...ACTION_GROUPS.flatMap((g) => g.actions)]
 
-// ---------- 细调（M29-2）：默认只列名字，点一项在操作栏下面调 ----------
+// ---------- 一键处理的清单（M31-4，Mockup doclite-image-oneclick.html） ----------
 
-/** 细调里的一项：一个动作按钮（左转、右转、裁剪不在这里：左转右转在上面一排，裁剪是"调整裁边"），或一个滑杆。 */
-export type FineItem = { kind: 'action'; a: Action } | { kind: 'slider'; k: SliderKind }
+/** 一键处理里能单独关掉的几步（imaging imageops.DocPartNames 的名字），清单上的先后。背景平滑不在这里：用"背景保留"调。 */
+export const DOC_PARTS = [
+  { name: 'orient', label: '摆正' },
+  { name: 'deskew', label: '纠斜' },
+  { name: 'crop', label: '裁边' },
+  { name: 'edge', label: '纸边外补纸色、页边清理' },
+  { name: 'holes', label: '去装订孔' },
+  { name: 'spine', label: '去书脊阴影' },
+] as const
 
-const NOT_FINE = new Set(['rotate-left', 'rotate-right', 'crop'])
+export type DocPartName = (typeof DOC_PARTS)[number]['name']
 
-export const FINE_GROUPS: { title: string; items: FineItem[] }[] = ACTION_GROUPS.map((g) => ({
-  title: g.title,
-  items: [
-    ...g.actions.filter((a) => !NOT_FINE.has(a.key)).map((a): FineItem => ({ kind: 'action', a })),
-    ...(g.slider ?? []).map((k): FineItem => ({ kind: 'slider', k })),
-  ],
-}))
+/** "背景保留"的四档（100 是原样）。 */
+export const KEEP_PRESETS = [
+  { label: '原样', keep: 100 },
+  { label: '轻', keep: 70 },
+  { label: '中', keep: 40 },
+  { label: '重', keep: 10 },
+] as const
 
-export function fineKey(it: FineItem): string {
-  return it.kind === 'action' ? it.a.key : `slider-${it.k}`
+/** 一键处理关掉的几步。 */
+export function docSkip(op: Op | undefined): string[] {
+  return op?.type === 'doc' ? (op.skip ?? []) : []
 }
 
-export function fineLabel(it: FineItem): string {
-  return it.kind === 'action' ? it.a.label.replace('…', '') : SLIDERS[it.k].label
+/** 一键处理开、关其中一步（skip 按清单的先后、不重复；都开着时不写 skip）。 */
+export function withDocPart(op: Op, name: DocPartName, on: boolean): Op {
+  if (op.type !== 'doc') return op
+  const skip = new Set(docSkip(op))
+  if (on) skip.delete(name)
+  else skip.add(name)
+  const list = DOC_PARTS.map((p) => p.name).filter((n) => skip.has(n))
+  const { skip: _old, ...rest } = op
+  return list.length ? { ...rest, skip: list } : rest
 }
 
-/** 这一行是不是这一项的（下面调的时候列出来）：亮度、对比度的滑杆各管自己那一行，框选的亮度对比度两项都算。 */
-export function fineRow(it: FineItem, r: OpRow): boolean {
-  if (it.kind === 'slider') {
-    if (it.k === 'angle') return r.op.type === 'deskew_by'
-    return r.op.type === 'adjust' && (!r.slot || r.slot === it.k)
+/** 一键处理的"背景保留"改成 keep（0～100）。 */
+export function withDocKeep(op: Op, keep: number): Op {
+  return op.type === 'doc' ? { ...op, flatten: 100 - keep } : op
+}
+
+/** 一步的结果（预览 results 里一键处理那一项的 parts）。 */
+export type DocPart = NonNullable<OpResult['parts']>[number]
+
+/** 裁掉了多少：settings_after.crop 在"旋转、纠斜之后的全尺寸"（full_width × full_height）上，有 DPI 写毫米，没有写像素。 */
+export function cropText(crop: Box | undefined, p: EditPreview): string {
+  if (!crop || !p.full_width || !p.full_height) return '裁好了'
+  const sides: [string, number][] = [
+    ['上', crop.y],
+    ['下', p.full_height - crop.y - crop.h],
+    ['左', crop.x],
+    ['右', p.full_width - crop.x - crop.w],
+  ]
+  const unit = p.dpi ? (v: number) => Math.round((v * 25.4) / p.dpi!) : (v: number) => Math.round(v)
+  const parts = sides.map(([n, v]) => [n, unit(v)] as const).filter(([, v]) => v > 0)
+  if (!parts.length) return '纸边就是图边，没裁'
+  return `裁掉${parts.map(([n, v]) => `${n} ${v}`).join('、')} ${p.dpi ? 'mm' : '像素'}`
+}
+
+/** 清单上一步写的字：做了什么、没测出东西是"没有"（none：灰色）。part 是这次应用的结果（没有：还没算过）。 */
+export function docPartText(name: DocPartName, part: DocPart | undefined, crop: () => string): { text: string; none: boolean } {
+  if (!part) return { text: '点"应用"后显示', none: true }
+  if (part.status === 'unavailable') return { text: '这次测不了', none: true }
+  const done = part.status === 'applied'
+  switch (name) {
+    case 'orient':
+      return done && part.value ? { text: `转了 ${Math.round(part.value)}°`, none: false } : { text: '已经是正的', none: true }
+    case 'deskew':
+      return done && part.value ? { text: `纠了 ${Math.abs(part.value).toFixed(1)}°`, none: false } : { text: '没有歪', none: true }
+    case 'crop':
+      return done ? { text: crop(), none: false } : { text: '没找到纸边，没裁', none: true }
+    case 'edge':
+      return done ? { text: '补了纸边外的黑边，淡掉了页边的脏', none: false } : { text: '没有要补的', none: true }
+    case 'holes':
+      return done ? { text: '补上了装订孔', none: false } : { text: '没有', none: true }
+    case 'spine':
+      return done ? { text: '找到了，已提亮', none: false } : { text: '没有', none: true }
   }
-  const type = it.a.op ? it.a.op.type : FRAME_TYPE[it.a.frame!]
-  return r.op.type === type
 }
 
-/** 这一项开着（细调里蓝的）：有它的行。 */
-export function fineOn(it: FineItem, rows: readonly OpRow[]): boolean {
-  return rows.some((r) => fineRow(it, r))
+/** 背景平滑这次做没做（part：一键处理结果里的 flatten）。 */
+export function flattenText(keep: number, part: DocPart | undefined): string {
+  if (keep >= 100) return '原样，不拉平'
+  if (!part) return ''
+  return part.status === 'applied' ? '' : '这一页底色太深或照片多，没有拉平'
 }
 
 export const BW_REASON = '黑白图做不了'

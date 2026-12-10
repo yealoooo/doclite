@@ -8,6 +8,9 @@
 // 插槽 overlay：盖在图上的（/image 改流程时顶上的一条）。
 // 局部处理：框选、改照片框、改章框时顶上一条说明（"文字增强 · 框选：在图上拖出范围…"）加"取消""好了"。
 // 编辑器的提示（"清理背景：做了 4 步"等）出在这块区域的底部中间、缩放条上面（lib/edit-note）：在的时候把自己的位置写进 editNoteSpot。
+// 对比（M31-4，Mockup doclite-image-oneclick.html）：左上角"处理后 / 对比"，对比时处理前的图（打开时的样子）盖在左边，拖中间的竖线
+// 看任意位置；按住空格照旧看整张原图。改了参数还没应用时顶上一条提示（ed.pending）。
+// 截图脚本另用：edit-view（data-view：single、split）、edit-view-btn（data-view）、edit-pending-note。
 import { LoaderCircleIcon, MinusIcon, PlusIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
@@ -80,6 +83,14 @@ const zoomText = computed(() => {
   return `${Math.max(1, Math.round(((scale.value * p.width) / p.output_width) * 100))}%`
 })
 const showing = computed(() => (ed.versionView.value ? 'version' : ed.holding.value ? 'original' : 'ops'))
+
+/** 处理后 / 对比。 */
+const view = ref<'single' | 'split'>('single')
+const split = ref(0.5)
+/** 对比时盖在左边的处理前的图：只在看处理后的结果时（不框选、不看历史版本、不按着空格）。 */
+const under = computed(() =>
+  view.value === 'split' && showing.value === 'ops' && !ed.frame.value ? (ed.original.value?.preview.url ?? null) : null,
+)
 const previewState = computed(() => (ed.previewError.value ? 'error' : ed.stale.value || ed.busy.value ? 'loading' : 'ready'))
 
 // 放大到一处：全尺寸的像素换成预览图的像素。
@@ -121,6 +132,8 @@ watch(
       :full-width="ed.display.value?.output_width ?? 0"
       :full-height="ed.display.value?.output_height ?? 0"
       :top-inset="ed.frame.value ? FRAME_BAR_INSET : 0"
+      :under="under"
+      :split="split"
       @update:crop="(r) => (ed.cropRect.value = r)"
       @add-box="ed.addBox"
       @update-box="ed.updateBox"
@@ -129,7 +142,26 @@ watch(
       @resize-fixed="ed.resizeMark"
       @select="(i) => (ed.selectedBox.value = i)"
       @scale="(s) => (scale = s)"
+      @update:split="(v) => (split = v)"
     />
+
+    <div
+      v-if="ed.ready.value && !ed.frame.value && !ed.versionView.value"
+      class="absolute top-3 left-3 flex items-center gap-2"
+      data-testid="edit-view"
+      :data-view="view"
+    >
+      <span class="ui-seg sm bg-background/90 backdrop-blur">
+        <button type="button" :class="{ on: view === 'single' }" data-testid="edit-view-btn" data-view="single" @click="view = 'single'">处理后</button>
+        <button type="button" :class="{ on: view === 'split' }" data-testid="edit-view-btn" data-view="split" @click="view = 'split'">对比</button>
+      </span>
+      <span v-if="under" class="rounded-md bg-background/90 px-1.5 text-xs text-muted-foreground">左边处理前、右边处理后，拖中间的竖线</span>
+    </div>
+    <div
+      v-if="ed.pending.value && !ed.frame.value"
+      class="absolute top-3 left-1/2 -translate-x-1/2 rounded-[8px] bg-warn-soft px-2.5 py-1 text-xs text-warn shadow-[0_0_0_0.5px_rgba(0,0,0,0.1)]"
+      data-testid="edit-pending-note"
+    >图上还是改之前的效果，点"应用"（或回车）看新的</div>
 
     <div v-if="ed.state.value === 'loading'" class="pointer-events-none absolute inset-0 flex items-center justify-center text-muted-foreground">
       <LoaderCircleIcon class="size-5 animate-spin" />

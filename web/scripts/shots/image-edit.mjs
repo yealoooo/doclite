@@ -84,18 +84,17 @@ export default {
       await click(page, '[data-testid=ops-fine]')
       for (const op of ['deskew', 'crop_auto']) {
         const before = (await opsCalls(page, 'imageops_preview')).length
-        await click(page, `[data-testid=op-chip][data-op=${op}]`)
-        await click(page, `[data-testid=ops-tool] [data-testid=op-btn][data-op=${op}]`)
+        await click(page, `[data-testid=op-btn][data-op=${op}]`)
         await waitPreview(page, before)
         await waitEditor(page, files.p1)
       }
       const rows = await opRows(page)
       assert(rows.map((r) => r.type).join() === 'deskew,crop_auto' && rows.every((r) => r.status === 'applied'), `记下的行：${JSON.stringify(rows)}`)
-      // 加上了的块变蓝；下面是选中的那一项（去黑边）的说明和它那一行。
-      const on = await page.$$eval('[data-testid=op-chip][data-on=true]', (els) => els.map((el) => el.dataset.op).join())
-      assert(on === 'deskew,crop_auto', `变蓝的块：${on}`)
-      const tool = await page.$eval('[data-testid=ops-tool]', (el) => ({ op: el.dataset.op, rows: el.querySelectorAll('[data-testid=op-row]').length }))
-      assert(tool.op === 'crop_auto' && tool.rows === 1, `下面调的：${JSON.stringify(tool)}`)
+      // 加上了的按钮变蓝；下面的处理列表按先后是这两行。
+      const on = await page.$$eval('[data-testid=op-btn][data-on=true]', (els) => els.map((el) => el.dataset.op).join())
+      assert(on === 'deskew,crop_auto', `变蓝的按钮：${on}`)
+      const list = await page.$$eval('[data-testid=ops-list] [data-testid=op-row]', (els) => els.map((el) => el.dataset.type).join())
+      assert(list === 'deskew,crop_auto', `处理列表：${list}`)
       await t.shot(page, 'editor')
       const v2 = await finish(page, scanner, files.p1, 2)
       const s = v2.edit_ops?.settings
@@ -130,7 +129,7 @@ export default {
       assert(v2.edit_ops?.steps?.map((x) => x.type).join() === types.join(), `处理记录：${JSON.stringify(v2.edit_ops?.steps)}（行 ${types}）`)
     })
 
-    await t.step('一键处理 → 调整裁边 → 完成，处理记录是两步', async () => {
+    await t.step('一键处理 → 关掉纠斜、应用 → 对比 → 调整裁边 → 完成，处理记录是两步', async () => {
       await openEditor(page, files.p3)
       // 背景保留先拖到 50%（M30-4：点一键处理之前就能设），再点一键处理：这一步的 flatten 是 50。
       await page.$eval('[data-testid=ops-doc-keep-slider]', (el) => {
@@ -144,9 +143,29 @@ export default {
       await waitEditor(page, files.p3)
       const doc = await opRows(page)
       assert(doc.length === 1 && doc[0].type === 'doc' && doc[0].status === 'applied', `一键处理：${JSON.stringify(doc)}`)
-      assert(await page.$('[data-testid=ops-doc][data-on=true]'), '一键处理的卡片要打勾')
+      // 点了以后展开成清单：每一步写做了什么。
+      const parts = await page.$$eval('[data-testid=doc-part]', (els) => els.map((el) => `${el.dataset.name}:${el.querySelector('[data-testid=doc-part-text]').textContent}`))
+      assert(parts.length === 6 && !parts.some((x) => x.includes('点"应用"后显示')), `清单：${parts}`)
       const last = (await opsCalls(page, 'imageops_preview')).at(-1)
       assert(last.args?.ops?.[0]?.flatten === 50, `背景保留：${JSON.stringify(last.args?.ops)}`)
+      // 关掉纠斜：只记下（底部"改了 1 处"、图上提示），不取预览；点"应用"才取，ops 带 skip。
+      before = (await opsCalls(page, 'imageops_preview')).length
+      await click(page, '[data-testid=doc-part-switch][data-name=deskew]')
+      await page.waitForSelector('[data-testid=ops-pending][data-count="1"]', { timeout: 5000 })
+      assert(await page.$('[data-testid=edit-pending-note]'), '图上要提示还没应用')
+      await new Promise((r) => setTimeout(r, 300))
+      assert((await opsCalls(page, 'imageops_preview')).length === before, '没点应用不该取预览')
+      await t.shot(page, 'pending')
+      await click(page, '[data-testid=ops-apply]')
+      await waitPreview(page, before)
+      await waitEditor(page, files.p3)
+      const applied = (await opsCalls(page, 'imageops_preview')).at(-1)
+      assert(applied.args?.ops?.[0]?.skip?.join() === 'deskew' && !(await page.$('[data-testid=ops-pending]')), `应用：${JSON.stringify(applied.args?.ops)}`)
+      // 对比：处理前的图盖在左边，中间一条竖线。
+      await click(page, '[data-testid=edit-view-btn][data-view=split]')
+      await page.waitForSelector('[data-testid=edit-compare-under]', { timeout: 5000 })
+      await t.shot(page, 'compare')
+      await click(page, '[data-testid=edit-view-btn][data-view=single]')
       // 调整裁边：中间是裁之前的整页（预览带 beforeCrop），现在的裁剪框画在上面。
       before = (await opsCalls(page, 'imageops_preview')).length
       await click(page, '[data-testid=ops-recrop]')
@@ -164,7 +183,7 @@ export default {
       assert(rows.map((r) => r.type).join() === 'doc,crop', `调整裁边后的行：${JSON.stringify(rows)}`)
       const v2 = await finish(page, scanner, files.p3, 2)
       const st = v2.edit_ops?.settings
-      assert(v2.edit_ops?.steps?.map((x) => x.type).join() === 'doc,crop' && st?.edge === true && st?.flatten === 50, `处理记录：${JSON.stringify(v2.edit_ops)}`)
+      assert(v2.edit_ops?.steps?.map((x) => x.type).join() === 'doc,crop' && st?.edge === true && st?.flatten === 50 && !st?.deskew, `处理记录：${JSON.stringify(v2.edit_ops)}`)
     })
   },
 }
