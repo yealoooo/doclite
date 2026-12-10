@@ -22,7 +22,7 @@ func TestParseRequestRejects(t *testing.T) {
 		`{"scope_ids":["` + id + `"],"export_format":"pdf"}`,
 		`{"scope_type":"folder","scope_ids":["` + id + `"],"export_format":"pdf"}`,
 		`{"scope_type":"category","scope_ids":["` + id + `"]}`,
-		`{"scope_type":"category","scope_ids":["` + id + `"],"export_format":"pdf_ocr"}`,
+		`{"scope_type":"category","scope_ids":["` + id + `"],"export_format":"ofd"}`,
 		`{"scope_type":"category","scope_ids":["` + id + `"],"export_format":"zip"}`,
 		`{"scope_type":"category","resubmit_of":"` + id + `","export_format":"pdf"}`,
 		`{"scope_type":"item","scope_ids":` + many + `,"export_format":"pdf"}`,

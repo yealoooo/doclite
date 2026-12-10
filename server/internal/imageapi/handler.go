@@ -19,7 +19,7 @@ import (
 	"doclite/server/internal/platform/httpx"
 )
 
-// Handler 是图像接口（requirements 5.14、第 8 节）。都要登录，菜单 image、files、scan、review 任一（同修图）；
+// Handler 是图像接口（requirements 5.14、第 8 节）。都要登录，菜单 image、files、scan、review 任一（同修图；能力查询另给 export）；
 // 不分项目、不写库、不存图、不记审计。
 //
 //	GET  /api/imaging/capabilities  → 200 capabilitiesResponse（后台还在加载时最多等 loadWait）
@@ -37,7 +37,9 @@ func NewHandler(svc *Service, files *file.Service) *Handler { return &Handler{sv
 // Routes 注册路由。
 func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	editors := g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview)
-	r.Handle("GET /api/imaging/capabilities", editors, h.capabilities)
+	// 能力查询另给导出（/export 新建导出时看"双层 PDF"能不能选，M27-3）。
+	r.Handle("GET /api/imaging/capabilities", g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview, auth.MenuExport),
+		h.capabilities)
 	// 检测、处理：同上传，最外层是 UploadBody（出错时先读完请求体、请求体空闲超时），鉴权的错误也会先读完再返回。
 	r.Handle("POST /api/imaging/detect", editors.WrappedBy(h.files.UploadBody()), h.detect)
 	r.Handle("POST /api/imaging/process", editors.WrappedBy(h.files.UploadBody()), h.process)
@@ -58,6 +60,8 @@ type capabilitiesResponse struct {
 	EditModels availability `json:"edit_models"`
 	// Detectors 是检测接口能做的检测（按 Detectors 的顺序）。
 	Detectors []Capability `json:"detectors"`
+	// OCR 是文字识别（导出双层 PDF 用，M27-2）：能不能用、不能的原因、识别版本。
+	OCR ocrAvailability `json:"ocr"`
 }
 
 func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request) error {
@@ -75,6 +79,7 @@ func (h *Handler) capabilities(w http.ResponseWriter, r *http.Request) error {
 		c.Name = name
 		res.Detectors = append(res.Detectors, c)
 	}
+	res.OCR = h.svc.ocrCapability(ctx)
 	httpx.WriteJSON(w, http.StatusOK, res)
 	return nil
 }

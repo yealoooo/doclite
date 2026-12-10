@@ -11,7 +11,7 @@ import (
 )
 
 // storage 的 SQL：storage_profiles。
-// 跨模块的只读查询：file_snapshots、ocr_results、export_tasks（存储有没有被引用，决定能不能停用、删除）。
+// 跨模块的只读查询：file_snapshots、export_tasks（存储有没有被引用，决定能不能停用、删除）。
 
 // row 是 storage_profiles 的一行（含密文），只在包内用。
 type row struct {
@@ -36,7 +36,7 @@ type row struct {
 
 // usage 是存储被引用的情况。
 type usage struct {
-	// HasContents：有文件存在里面（file_snapshots 或 ocr_results 引用）：不能停用。
+	// HasContents：有文件存在里面（file_snapshots 引用）：不能停用。
 	HasContents bool
 	// HasReferences：被任何数据引用（HasContents，或 export_tasks 引用）：不能删除。
 	HasReferences bool
@@ -47,8 +47,7 @@ const rowColumns = `p.id, p.profile_name, p.storage_type, p.endpoint, p.public_e
   p.created_at, p.updated_at`
 
 const usageColumns = `
-  EXISTS (SELECT 1 FROM file_snapshots s WHERE s.storage_profile_id = p.id)
-    OR EXISTS (SELECT 1 FROM ocr_results o WHERE o.storage_profile_id = p.id),
+  EXISTS (SELECT 1 FROM file_snapshots s WHERE s.storage_profile_id = p.id),
   EXISTS (SELECT 1 FROM export_tasks t WHERE t.storage_profile_id = p.id)`
 
 func scanRow(sc pgx.Row, extra ...any) (*row, error) {

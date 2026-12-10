@@ -33,7 +33,8 @@ func TestFromLookupDefaults(t *testing.T) {
 		c.ClientVersions.MinVersion != nil || c.MaxUploadBytes != DefaultMaxUploadBytes || c.MaxImagePixels != DefaultMaxImagePixels ||
 		c.JobConcurrency != DefaultJobConcurrency || c.Imaging.LayoutModelPath != "" ||
 		c.Imaging.RuntimeDir != filepath.Join(c.TmpDir, "runtime") || c.Imaging.MemoryBytes != DefaultImagingMemoryMB<<20 ||
-		c.Imaging.Concurrency < 1 {
+		c.Imaging.Concurrency < 1 || c.Imaging.OCR != (OCR{Threads: DefaultOCRThreads, Concurrency: DefaultOCRConcurrency,
+		MemoryBytes: DefaultOCRMemoryMB << 20}) {
 		t.Errorf("默认值：%+v", c)
 	}
 }
@@ -44,7 +45,7 @@ func TestFromLookupValues(t *testing.T) {
 		"INIT_ADMIN_USERNAME": " root ", "INIT_ADMIN_PASSWORD": " p w ", "MIN_CLIENT_VERSION": "1.2.0",
 		"CLIENT_LATEST_VERSION": "1.3.0", "S3_ENDPOINT": "http://s3", "S3_BUCKET": "b", "S3_ACCESS_KEY": "a",
 		"S3_SECRET_KEY": "s", "S3_FORCE_PATH_STYLE": "off", "S3_URL_EXPIRE_HOURS": "48", "JOB_CONCURRENCY": "0",
-		"IMAGING_MEMORY_MB": "256",
+		"IMAGING_MEMORY_MB": "256", "OCR_THREADS": "8", "OCR_CONCURRENCY": "2", "OCR_MEMORY_MB": "2048", "OCR_REC_MODEL_PATH": "/m/r.onnx",
 	})))
 	if err != nil {
 		t.Fatal(err)
@@ -53,7 +54,8 @@ func TestFromLookupValues(t *testing.T) {
 		!c.CookieSecure || c.InitAdmin == nil || c.InitAdmin.Username != "root" || c.InitAdmin.Password != " p w " ||
 		c.InitAdmin.DisplayName != DefaultAdminName || c.ClientVersions.MinVersion.String() != "1.2.0" ||
 		c.InitialStorage == nil || *c.InitialStorage.ForcePathStyle || *c.InitialStorage.URLExpireHours != 48 ||
-		c.JobConcurrency != 0 || c.Imaging.MemoryBytes != 256<<20 {
+		c.JobConcurrency != 0 || c.Imaging.MemoryBytes != 256<<20 ||
+		c.Imaging.OCR != (OCR{RecModelPath: "/m/r.onnx", Threads: 8, Concurrency: 2, MemoryBytes: 2048 << 20}) {
 		t.Errorf("各项：%+v %+v %+v", c, c.InitAdmin, c.InitialStorage)
 	}
 }
@@ -79,6 +81,7 @@ func TestFromLookupErrors(t *testing.T) {
 		{"最新版本低于最低版本", minimal(map[string]string{"MIN_CLIENT_VERSION": "2.0.0", "CLIENT_LATEST_VERSION": "1.0.0"}), "不能低于"},
 		{"JOB_CONCURRENCY 超范围", minimal(map[string]string{"JOB_CONCURRENCY": "17"}), "JOB_CONCURRENCY"},
 		{"IMAGING_MEMORY_MB 太小", minimal(map[string]string{"IMAGING_MEMORY_MB": "100"}), "IMAGING_MEMORY_MB"},
+		{"OCR_CONCURRENCY 超范围", minimal(map[string]string{"OCR_CONCURRENCY": "0"}), "OCR_CONCURRENCY"},
 		{"MAX_UPLOAD_BYTES 不是数", minimal(map[string]string{"MAX_UPLOAD_BYTES": "1G"}), "MAX_UPLOAD_BYTES"},
 	} {
 		_, err := fromLookup(lookupOf(c.env))

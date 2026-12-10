@@ -78,6 +78,8 @@ type Options struct {
 	// PartSize 是分片上传每片的大小；<= 0 时按导出物的预计大小算（s3.PartSizeFor，至少 8 MiB）。只给测试调小
 	// （让小导出物也走分片上传；真实的 S3 要求除最后一片外每片至少 5 MiB）。
 	PartSize int64
+	// OCR 是导出双层 PDF 用的文字识别（imageapi.Service）；nil 时双层 PDF 建不了任务。
+	OCR Recognizer
 }
 
 // Service 是导出的业务规则。
@@ -93,12 +95,19 @@ type Service struct {
 
 	// taskOfJob 缓存 job id → 任务 id（发事件时不用每次解析 payload）。
 	taskOfJob sync.Map
+
+	// ocr 是文字识别（双层 PDF）；ocrBusy 是正在认的内容（版本/sha256 → 认完时关的 channel，同一内容同时只认一次），ocrMu 管它。
+	ocr     Recognizer
+	ocrMu   sync.Mutex
+	ocrBusy map[string]chan struct{}
+	// stages 是执行中的任务现在的阶段（任务 id → stageOCR；只在这个进程里，见 ocr.go）。
+	stages sync.Map
 }
 
 // NewService 建 Service。jobs 可以是还没启动的执行器（JOB_CONCURRENCY=0 时任务一直排队）。
 func NewService(pool *pgxpool.Pool, bus *events.Bus, storageSvc *storage.Service, executor *jobs.Executor, opts Options, log *slog.Logger) *Service {
 	return &Service{pool: pool, events: bus, storage: storageSvc, jobs: executor, tmpDir: TmpDir(opts.TmpDir), partSize: opts.PartSize,
-		log: log, now: time.Now}
+		log: log, now: time.Now, ocr: opts.OCR, ocrBusy: map[string]chan struct{}{}}
 }
 
 // ProjectOfTask 是任务所在的项目；任务不存在 404（项目已删除由 auth.InProject 按 404 处理）。
@@ -127,23 +136,25 @@ type Task struct {
 	RequireLockedItem bool            `json:"require_locked_item"`
 	Status            string          `json:"status"`
 	// CleaningUp：任务已取消、执行器还在停下和清理（job 还在 running）。
-	CleaningUp       bool       `json:"cleaning_up"`
-	ItemCount        int        `json:"item_count"`
-	PageCount        int        `json:"page_count"`
-	SkippedItemCount int        `json:"skipped_item_count"`
-	ProgressDone     int        `json:"progress_done"`
-	ProgressTotal    int        `json:"progress_total"`
-	Attempts         int        `json:"attempts"`
-	MaxAttempts      int        `json:"max_attempts"`
-	ErrorMessage     *string    `json:"error_message"`
-	OutputSize       *int64     `json:"output_size"`
-	ExpiresAt        *time.Time `json:"expires_at"`
-	Expired          bool       `json:"expired"`
-	CreatedBy        uuid.UUID  `json:"created_by"`
-	CreatedByName    *string    `json:"created_by_name"`
-	CreatedAt        time.Time  `json:"created_at"`
-	StartedAt        *time.Time `json:"started_at"`
-	FinishedAt       *time.Time `json:"finished_at"`
+	CleaningUp       bool `json:"cleaning_up"`
+	ItemCount        int  `json:"item_count"`
+	PageCount        int  `json:"page_count"`
+	SkippedItemCount int  `json:"skipped_item_count"`
+	ProgressDone     int  `json:"progress_done"`
+	ProgressTotal    int  `json:"progress_total"`
+	// ProgressStage 是执行中的阶段："ocr"（双层 PDF 还有页在识别文字，界面写"识别文字 n/m"），别的时候 null。
+	ProgressStage *string    `json:"progress_stage"`
+	Attempts      int        `json:"attempts"`
+	MaxAttempts   int        `json:"max_attempts"`
+	ErrorMessage  *string    `json:"error_message"`
+	OutputSize    *int64     `json:"output_size"`
+	ExpiresAt     *time.Time `json:"expires_at"`
+	Expired       bool       `json:"expired"`
+	CreatedBy     uuid.UUID  `json:"created_by"`
+	CreatedByName *string    `json:"created_by_name"`
+	CreatedAt     time.Time  `json:"created_at"`
+	StartedAt     *time.Time `json:"started_at"`
+	FinishedAt    *time.Time `json:"finished_at"`
 }
 
 func (r *taskRow) view() Task {
@@ -178,6 +189,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Task, error) {
 		return nil, errTaskNotFound
 	}
 	t := r.view()
+	t.ProgressStage = s.stageOf(t.ID)
 	return &t, nil
 }
 
@@ -211,7 +223,9 @@ func (s *Service) List(ctx context.Context, projectID uuid.UUID, limit int, curs
 			out.NextCursor = &c
 			break
 		}
-		out.Items = append(out.Items, r.view())
+		t := r.view()
+		t.ProgressStage = s.stageOf(t.ID)
+		out.Items = append(out.Items, t)
 	}
 	return out, nil
 }

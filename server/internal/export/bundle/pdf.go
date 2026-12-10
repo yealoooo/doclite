@@ -41,6 +41,7 @@ type pdfWriter struct {
 	pages    []int
 	palettes map[string]int // 调色板（Indexed 的查找表）→ 对象编号；同一个 PDF 里一样的调色板只写一次
 	id       hash.Hash      // trailer 的 ID：档号和各页的 snapshot_id、sha256
+	font     *textFont      // 双层 PDF 的文字层字体（第一页有字时建，最后写）
 }
 
 func newPDFWriter(w io.Writer, item *Item, now time.Time) *pdfWriter {
@@ -98,8 +99,8 @@ type piece struct {
 	col0, row0, cols, rows int
 }
 
-// addPage 按 plan 写一页：图像对象、内容流、Page 对象。
-func (p *pdfWriter) addPage(ctx context.Context, plan *pagePlan, ra io.ReaderAt, page *Page, buf []byte) error {
+// addPage 按 plan 写一页：图像对象、内容流、Page 对象；text 不为 nil 时另写一个文字层的内容流（双层 PDF，text.go）。
+func (p *pdfWriter) addPage(ctx context.Context, plan *pagePlan, ra io.ReaderAt, page *Page, text *PageText, buf []byte) error {
 	var pieces []piece
 	if plan.convert != nil {
 		r, err := plan.convert.decode(ctx)
@@ -142,10 +143,14 @@ func (p *pdfWriter) addPage(ctx context.Context, plan *pagePlan, ra io.ReaderAt,
 	if err := p.printf("<< /Length %d >>\nstream\n%s\nendstream\nendobj\n", content.Len(), content.String()); err != nil {
 		return err
 	}
+	contents, fonts, err := p.addText(text, plan.pageW, plan.pageH, contentObj)
+	if err != nil {
+		return err
+	}
 	pageObj := p.alloc()
-	err := p.writeObj(pageObj, fmt.Sprintf(
-		"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /XObject << %s>> >> /Contents %d 0 R >>",
-		objPages, num(plan.pageW), num(plan.pageH), xobjects.String(), contentObj))
+	err = p.writeObj(pageObj, fmt.Sprintf(
+		"<< /Type /Page /Parent %d 0 R /MediaBox [0 0 %s %s] /Resources << /XObject << %s>>%s >> /Contents %s >>",
+		objPages, num(plan.pageW), num(plan.pageH), xobjects.String(), fonts, contents))
 	if err != nil {
 		return err
 	}
@@ -399,6 +404,11 @@ func packSamples(dst []byte, vals []uint32, bpc int) {
 }
 
 func (p *pdfWriter) finish() error {
+	if p.font != nil && p.font.obj != 0 {
+		if err := p.writeFont(p.font); err != nil {
+			return err
+		}
+	}
 	var kids strings.Builder
 	for _, n := range p.pages {
 		fmt.Fprintf(&kids, "%d 0 R ", n)

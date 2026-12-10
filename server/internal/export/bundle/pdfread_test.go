@@ -132,6 +132,9 @@ type pdfPlaced struct {
 type pdfPage struct {
 	mediaBox [4]float64
 	images   []pdfPlaced
+	// text 是文字层的内容流（解压后；双层 PDF 有字的页 /Contents 是 [图 文字] 两个流），fonts 是 /Resources 的 /Font。
+	text  []byte
+	fonts pdfDict
 }
 
 var doRE = regexp.MustCompile(`q ([-\d. ]+) cm /(Im\d+) Do Q`)
@@ -152,7 +155,15 @@ func (d *pdfDoc) pages() []pdfPage {
 			p.mediaBox[i] = v.(float64)
 		}
 		xobj := d.dict(d.dict(pg["Resources"])["XObject"])
-		content := d.resolve(pg["Contents"]).(*pdfStream)
+		var content *pdfStream
+		switch c := pg["Contents"].(type) {
+		case []any:
+			content = d.resolve(c[0]).(*pdfStream)
+			p.text = inflate(d.t, d.resolve(c[1]).(*pdfStream).data)
+			p.fonts = d.dict(d.dict(pg["Resources"])["Font"])
+		default:
+			content = d.resolve(c).(*pdfStream)
+		}
 		for _, m := range doRE.FindAllStringSubmatch(string(content.data), -1) {
 			var pl pdfPlaced
 			for i, f := range strings.Fields(m[1]) {

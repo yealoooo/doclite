@@ -69,7 +69,7 @@ const routeRules = `
 	PUT    /api/image-flows/order                            image.flows
 	PATCH  /api/image-flows/{id}                             image.flows
 	DELETE /api/image-flows/{id}                             image.flows
-	GET    /api/imaging/capabilities                         image|files|scan|review
+	GET    /api/imaging/capabilities                         image|files|scan|review|export
 	POST   /api/imaging/detect                               image|files|scan|review
 	POST   /api/imaging/process                              image|files|scan|review
 	GET    /api/me                                           login

@@ -8,6 +8,8 @@ PDF 用的**文字识别模型**（检测、识别，`imaging/ocr`；docs/design
 server 启动时在后台按 `LAYOUT_MODEL_PATH`（默认 `models/PP-DocLayoutV3.onnx`，相对运行目录；开发时在 `server/` 下运行，就是这个
 目录）读模型，核对大小和 SHA-256 后加载（不嵌进可执行文件）。文件不在、对不上时只记一行日志（`图像接口：版面模型不可用`），
 印章检测不可用，server 照常启动、别的功能不受影响。
+识别模型同样在后台加载：路径是 `OCR_DET_MODEL_PATH`、`OCR_REC_MODEL_PATH`（默认 `models/PP-OCRv6_medium_det.onnx`、
+`models/PP-OCRv6_medium_rec.onnx`），不在、对不上时只记一行日志（`图像接口：文字识别模型不可用`），不能导出双层 PDF（M27-2）。
 
 ## 文件
 

@@ -37,7 +37,12 @@ type Format string
 const (
 	FormatPDF    Format = "pdf"
 	FormatImages Format = "images"
+	// FormatPDFOCR 是双层 PDF：同 PDF，每页图上另叠一层看不见的文字（text.go；文字由 Options.Text 给）。
+	FormatPDFOCR Format = "pdf_ocr"
 )
+
+// IsPDF：PDF 或双层 PDF（每件一个 `<名字>.pdf`）。
+func (f Format) IsPDF() bool { return f == FormatPDF || f == FormatPDFOCR }
 
 // Job 是一次导出：建任务时冻结的条目和页。
 type Job struct {
@@ -100,6 +105,8 @@ type Options struct {
 	Now time.Time
 	// ConvertMemoryLimit 是转换一页时解码像素用的内存上限（字节），<= 0 用 defaultConvertMemoryLimit。超过报 KindTooLarge。
 	ConvertMemoryLimit int64
+	// Text 给双层 PDF（FormatPDFOCR）每页认出的字；双层 PDF 必须给，别的格式不用。
+	Text TextLayers
 
 	// forceConvert 只给测试用：能转换的页一律转换（核对转换的像素）。
 	forceConvert bool
@@ -134,6 +141,9 @@ const (
 func Generate(ctx context.Context, job *Job, src PageSource, w io.Writer, opts Options, progress func(pagesDone int)) error {
 	if err := validateJob(job); err != nil {
 		return err
+	}
+	if job.Format == FormatPDFOCR && opts.Text == nil {
+		return invalidInput("双层 PDF 没有给文字层")
 	}
 	opts = opts.withDefaults()
 	tmp, err := os.MkdirTemp(opts.TmpDir, "export-*")
@@ -172,6 +182,8 @@ type generator struct {
 	progress  func(pagesDone int)
 	pagesDone int
 	buf       []byte
+	// text 是双层 PDF 每页的文字层（下标同 job.Items、Pages；清单.csv 用）。
+	text [][]TextStatus
 }
 
 func (g *generator) run() error {
@@ -180,7 +192,7 @@ func (g *generator) run() error {
 			return classify(g.ctx, err, KindTemp)
 		}
 		var err error
-		if g.job.Format == FormatPDF {
+		if g.job.Format.IsPDF() {
 			err = g.pdfItem(i)
 		} else {
 			err = g.imagesItem(i)
@@ -231,11 +243,10 @@ func (g *generator) pdfItem(i int) error {
 		return classify(g.ctx, err, KindOutput).atPage(i, item, -1, nil)
 	}
 	for j := range item.Pages {
-		page := &item.Pages[j]
 		if err := g.ctx.Err(); err != nil {
 			return g.pageErr(err, i, j)
 		}
-		if err := g.pdfPage(pw, page); err != nil {
+		if err := g.pdfPage(pw, i, j); err != nil {
 			return g.pageErr(err, i, j)
 		}
 		g.pagesDone++
@@ -247,8 +258,18 @@ func (g *generator) pdfItem(i int) error {
 	return nil
 }
 
-// pdfPage 把一页读到临时文件、核对，再写进 PDF。
-func (g *generator) pdfPage(pw *pdfWriter, page *Page) (err error) {
+// pdfPage 把第 i 件第 j 页读到临时文件、核对，再写进 PDF；双层 PDF 先等这一页认出的字（Options.Text），一起写进去。
+func (g *generator) pdfPage(pw *pdfWriter, i, j int) (err error) {
+	page := &g.job.Items[i].Pages[j]
+	var text *PageText
+	if g.job.Format == FormatPDFOCR {
+		pt, err := g.opts.Text.Text(g.ctx, *page)
+		if err != nil {
+			return sourceErr("取识别结果失败", err)
+		}
+		g.textStatus(i, j, pt.Status)
+		text = &pt
+	}
 	f, err := g.fetch(page)
 	if err != nil {
 		return err
@@ -268,7 +289,7 @@ func (g *generator) pdfPage(pw *pdfWriter, page *Page) (err error) {
 	if err != nil {
 		return err
 	}
-	return pw.addPage(g.ctx, plan, ra, page, g.buf)
+	return pw.addPage(g.ctx, plan, ra, page, text, g.buf)
 }
 
 // fetch 把原图读到临时文件，边读边核对大小和 sha256。
@@ -433,4 +454,15 @@ func (t tempFile) ReadAt(p []byte, off int64) (int, error) {
 		return n, tempErr("读临时文件失败", err)
 	}
 	return n, err
+}
+
+// textStatus 记下第 i 件第 j 页的文字层（清单.csv 用）。
+func (g *generator) textStatus(i, j int, s TextStatus) {
+	if g.text == nil {
+		g.text = make([][]TextStatus, len(g.job.Items))
+	}
+	if g.text[i] == nil {
+		g.text[i] = make([]TextStatus, len(g.job.Items[i].Pages))
+	}
+	g.text[i][j] = s
 }

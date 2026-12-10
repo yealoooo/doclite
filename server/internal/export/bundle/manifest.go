@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,6 +15,9 @@ import (
 
 // 清单.csv：每页一行，是每页能反查的依据。UTF-8 带 BOM、CRLF 换行。
 var manifestHeader = []string{"档号", "页号", "zip 内文件名", "file_id", "snapshot_id", "版本号", "sha256", "原文件名", "审核状态"}
+
+// manifestTextHeader 是双层 PDF 另加的一列：这一页的文字层（有 / 没字 / 识别失败，[TextLabels]）。
+const manifestTextHeader = "文字层"
 
 func (g *generator) writeManifest() error {
 	fw, err := g.create(manifestName)
@@ -26,14 +30,18 @@ func (g *generator) writeManifest() error {
 	}
 	cw := csv.NewWriter(bw)
 	cw.UseCRLF = true
-	if err := cw.Write(manifestHeader); err != nil {
+	header := manifestHeader
+	if g.job.Format == FormatPDFOCR {
+		header = append(slices.Clip(header), manifestTextHeader)
+	}
+	if err := cw.Write(header); err != nil {
 		return err
 	}
 	for i := range g.job.Items {
 		item := &g.job.Items[i]
 		for j := range item.Pages {
 			p := &item.Pages[j]
-			if err := cw.Write([]string{
+			row := []string{
 				item.ArchiveNo,
 				strconv.Itoa(p.PageNo),
 				g.zipNameOfPage(i, p),
@@ -43,7 +51,11 @@ func (g *generator) writeManifest() error {
 				hex.EncodeToString(p.SHA256[:]),
 				defuseFormula(p.UploadName),
 				ReviewLabels[p.ReviewStatus],
-			}); err != nil {
+			}
+			if g.job.Format == FormatPDFOCR {
+				row = append(row, TextLabels[g.textOf(i, j)])
+			}
+			if err := cw.Write(row); err != nil {
 				return err
 			}
 		}
@@ -57,7 +69,7 @@ func (g *generator) writeManifest() error {
 
 // zipNameOfPage 是这一页在 zip 里的文件名：PDF 是所在的 `<名字>.pdf`，原图包是 `<名字>/0001.jpg`。
 func (g *generator) zipNameOfPage(i int, p *Page) string {
-	if g.job.Format == FormatPDF {
+	if g.job.Format.IsPDF() {
 		return g.names[i] + ".pdf"
 	}
 	return g.names[i] + "/" + pageFileName(p.PageNo, formatOfMIME(p.MIME).Ext())
@@ -169,4 +181,12 @@ func cells(values []string, style int) []any {
 		out[i] = excelize.Cell{StyleID: style, Value: v}
 	}
 	return out
+}
+
+// textOf 是第 i 件第 j 页的文字层（没记下的按识别失败）。
+func (g *generator) textOf(i, j int) TextStatus {
+	if i < len(g.text) && j < len(g.text[i]) && g.text[i][j] != "" {
+		return g.text[i][j]
+	}
+	return TextFailed
 }

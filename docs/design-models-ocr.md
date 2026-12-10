@@ -651,6 +651,8 @@
   M27-1 加了兜底（见上），那 2 例这类页没有拿来调（样本在 2026-11-24 调研的临时目录里，没留下）。
 - 和官方不逐字节一致（缩小、分块的写法不同），按准确率验收。
 - 版本号 `ocr_engine`：模型加前后处理，比如 `pp-ocrv6-medium/1`；换模型或改算法就换（`imaging/ocr/model.go` 的 `algoVersion`）。M27 起结果按内容和版本号存，导出时没有当前版本号的结果才识别。
+  M27-2（审查 2026-12-10，总控定）：服务端存的版本是这个再加降级的后缀：方向模型用不了 `+noorient`、版面模型用不了（不去章）`+noseal`，
+  比如 `pp-ocrv6-medium/1+noseal`；模型装好后版本变了，降级认的页再导出时重认，不被永久沿用。
 
 ### 6.3 识别在哪个进程跑【用户 2026-11-24：服务端都放在一个 server 里，不另起进程】
 
@@ -707,6 +709,9 @@ CREATE INDEX ix_background_jobs_ready_type ON background_jobs (job_type, priorit
 
 - `lines` 里 `s` 是行的把握 × 100，`c` 是字的边界，`v` 是竖排。每页平均约 14 KB，入库自动压缩后约 5 KB。
 - 排队：`INSERT … ON CONFLICT DO NOTHING`，真插进去了才建任务，两个事务同时排同一个内容也只有一个任务。
+- **M27 的实际写法**（`server/migrations/0003_ocr_results.sql`，上面的表作废）：主键是（内容 sha256，识别版本），状态 text / empty / failed，
+  没有排队、检索的列和索引。识别版本是 `ocr_engine` 加降级的后缀（方向模型用不了 `+noorient`、版面模型用不了 `+noseal`，审查 2026-12-10），
+  模型装好后版本变了、降级认的页重认。
 - 大小：100 万页时数据库多约 6～15 GB（文字、框、检索索引），备份跟着变大。
 
 ### 6.6 全文检索【用户 2026-11-24：两个字的先逐页扫，pg_bigm 放到 M8】
@@ -729,9 +734,12 @@ CREATE INDEX ix_background_jobs_ready_type ON background_jobs (job_type, priorit
 - 字体：嵌一个只有一个空字形的字体（GlyphLessFont，同 OCRmyPDF、Tesseract 的做法；Tesseract 的 `pdf.ttf` 572 字节，Apache 2.0，或自己生成），
   Type0、`Identity-H`、`CIDToGIDMap` 全指向空字形，带 `ToUnicode`。
   - **坑**：`ToUnicode` 的 bfrange 不能跨高字节，写成一大段时 macOS 预览一个字都读不出；按高字节分段或只列用到的字就好了。
+  - **坑**（M27-2 实测）：字体的下沿（FontDescriptor 的 `/Descent`）是 0 时 macOS（CoreGraphics："Failed to determine ascent and decent"）一个字都读不出；
+    改成上 0.8、下 0.2 em，基线放在行框下边往上 0.2 个行高，选中的框正好是行框。M27-2 的写法：只列用到的字（bfchar，每段 ≤ 100），
+    字体自己生成（`server/internal/export/bundle/text.go`，不用 Tesseract 的文件）。
   - 实测：poppler、macOS 预览都能读、能搜，搜到的位置和图上的字对齐；渲染出来的图和没文字层的逐字节一样。每页多约 2 KB。
   - 没实测：Chrome（PDFium）、Edge、Adobe Reader；基本平面以外的生僻字（分配私用区的码、ToUnicode 映射到代理对）。
-- 导出用建任务时冻结的快照。没识别完的页：预检里列出页数，用户选"等识别完再导出"或"这些页不带文字层"；`清单.csv` 每页加一列"文字层：有 / 没有 / 没字"。导出任务自己不调模型、不解码图片。
+- **已作废（2026-12-10）**：~~导出用建任务时冻结的快照。没识别完的页：预检里列出页数，用户选"等识别完再导出"或"这些页不带文字层"；`清单.csv` 每页加一列"文字层：有 / 没有 / 没字"。导出任务自己不调模型、不解码图片。~~（现在导出任务里识别没认过的页，见 requirements 5.11"双层 PDF"；清单的列是"有 / 没字 / 识别失败"）
 - 表不用改（`export_tasks.export_format` 的 CHECK 本来就有 `pdf_ocr`）；web 打开已有的"双层 PDF"选项（现在标着 `future`）。
 
 ### 6.8 接口和界面（草案，M19-7 各步给出正式约定）
@@ -766,6 +774,8 @@ CREATE INDEX ix_background_jobs_ready_type ON background_jobs (job_type, priorit
 - Linux 上真的加载推理库、跑模型还没验证（M8）；显卡没验证。
 - 字少、只在页面一角的页方向容易判错。M27-1 的兜底（6.2）是拿 12 页真实件转三个方向、21 页正的调的，真正的竖排页、手写页没试过。
 - 双层 PDF 只在 poppler 和 macOS 预览上验证过。
+- 取消、优雅退出时正在认的一页停不下来：识别库只在两批之间看取消，去章等版面模型的锁也不看；大图一批可能十几秒，优雅退出超过 8 秒时
+  server 被强制结束，这个导出任务下次启动时算一次尝试（M27-2 审查，不改 imaging；`LayoutDetector` 没有 ctx，server 这边改不了锁）。
 - 两个字的检索随库变大变慢（10 万页约 0.5 秒），到 M8 装了 pg_bigm 才快。
 
 ## 7. 处理流程（M20，动手前先出细化方案）

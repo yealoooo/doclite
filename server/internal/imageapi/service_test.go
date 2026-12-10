@@ -5,8 +5,10 @@ import (
 	"errors"
 	"image"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -14,6 +16,7 @@ import (
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imageops"
 	"doclite/imaging/layout"
+	"doclite/imaging/ocr"
 	"doclite/imaging/raster"
 )
 
@@ -116,6 +119,9 @@ func TestCapabilitiesNoRuntime(t *testing.T) {
 			t.Errorf("%+v", c)
 		}
 	}
+	if o := s.ocrCapability(context.Background()); o.Available || o.Reason != reasonNoRuntimeDir {
+		t.Errorf("识别：%+v", o)
+	}
 	if s.env == nil {
 		t.Fatal("没有 Env")
 	}
@@ -129,10 +135,11 @@ func TestCapabilitiesNoRuntime(t *testing.T) {
 	}
 }
 
-// 有推理库、没有版面模型文件：修图模型能用，印章检测不可用（原因不带路径）。没加载完时报"还在加载"。
+// 有推理库、没有版面模型、识别模型文件：修图模型能用，印章检测、识别不可用（原因不带路径）。没加载完时报"还在加载"。
 func TestCapabilitiesNoLayoutModel(t *testing.T) {
 	dir := t.TempDir()
-	s := NewService(Options{RuntimeDir: filepath.Join(dir, "runtime"), LayoutModel: filepath.Join(dir, "none.onnx")}, discardLog)
+	s := NewService(Options{RuntimeDir: filepath.Join(dir, "runtime"), LayoutModel: filepath.Join(dir, "none.onnx"),
+		OCR: OCROptions{DetModel: filepath.Join(dir, "det.onnx"), RecModel: filepath.Join(dir, "rec.onnx")}}, discardLog)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if caps := s.Capabilities(ctx); caps[0].Available || caps[0].Reason != reasonLoading {
@@ -152,6 +159,9 @@ func TestCapabilitiesNoLayoutModel(t *testing.T) {
 		if c.Available || c.Reason != reasonLayoutMissing || c.Model != layout.ModelName {
 			t.Fatalf("印章、照片检测：%+v", c)
 		}
+	}
+	if o := s.ocrCapability(ctx2); o.Available || o.Reason != reasonOCRMissing {
+		t.Fatalf("识别：%+v", o)
 	}
 }
 
@@ -260,4 +270,94 @@ func TestProcessLayoutWaitsSmall(t *testing.T) {
 		t.Fatalf("做完之后预约都还回来：%v", err)
 	}
 	l.Release()
+}
+
+// fakeRecognizer 记同时在认几页。
+type fakeRecognizer struct {
+	mu        sync.Mutex
+	now, peak int
+	release   chan struct{}
+	entered   chan struct{}
+}
+
+func (f *fakeRecognizer) Version() string { return "fake/1" }
+
+func (f *fakeRecognizer) RecognizeFile(ctx context.Context, path string) (*ocr.Result, error) {
+	f.mu.Lock()
+	f.now++
+	f.peak = max(f.peak, f.now)
+	f.mu.Unlock()
+	f.entered <- struct{}{}
+	<-f.release
+	f.mu.Lock()
+	f.now--
+	f.mu.Unlock()
+	return &ocr.Result{Engine: "fake/1", Width: 1, Height: 1}, nil
+}
+
+// 识别：能力查询报能用和版本；同时只认 OCR.Concurrency 页，排队的可以取消。没开始加载时报还在加载（可以重试）。
+func TestRecognizeConcurrency(t *testing.T) {
+	fake := &fakeRecognizer{release: make(chan struct{}), entered: make(chan struct{}, 2)}
+	s := NewService(Options{Recognizer: fake, OCR: OCROptions{Concurrency: 1}}, discardLog)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var ue *OCRUnavailableError
+	if _, err := s.OCRVersion(ctx); !errors.As(err, &ue) || !ue.Loading {
+		t.Fatalf("没开始加载：%v", err)
+	}
+	s.Start()
+	if o := s.ocrCapability(context.Background()); !o.Available || o.Version != "fake/1" || s.OCRConcurrency() != 1 {
+		t.Fatalf("能力：%+v", o)
+	}
+	done := make(chan error, 2)
+	recognize := func() { _, err := s.Recognize(context.Background(), "x"); done <- err }
+	go recognize()
+	<-fake.entered // 第一页占着唯一的名额
+	waitCtx, cancelWait := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancelWait()
+	if _, err := s.Recognize(waitCtx, "y"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("排队的取消：%v", err)
+	}
+	go recognize()
+	close(fake.release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fake.peak != 1 {
+		t.Fatalf("同时认了 %d 页", fake.peak)
+	}
+}
+
+// 降级时识别版本带后缀、识别一页占识别的预算：没有版面模型（不去章）时是 "+noseal"，模型装好后版本变了、这些页会重认。要真的识别模型
+// （OCR_MODELS_DIR 指向放模型的目录，没设时跳过）。
+func TestOCRVersionSuffix(t *testing.T) {
+	dir := os.Getenv("OCR_MODELS_DIR")
+	if dir == "" {
+		t.Skip("没设 OCR_MODELS_DIR（识别模型不在仓库里）")
+	}
+	s := NewService(Options{RuntimeDir: filepath.Join(t.TempDir(), "runtime"), OCR: OCROptions{
+		DetModel: filepath.Join(dir, "PP-OCRv6_medium_det.onnx"), RecModel: filepath.Join(dir, "PP-OCRv6_medium_rec.onnx")}}, discardLog)
+	s.Start()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	v, err := s.OCRVersion(ctx)
+	if err != nil {
+		if strings.Contains(err.Error(), "没有这个系统") {
+			t.Skip(err)
+		}
+		t.Fatal(err)
+	}
+	if v != "pp-ocrv6-medium/1"+suffixNoSeal {
+		t.Fatalf("版本 %q", v)
+	}
+	// 识别一页：按估算在识别的预算里占，认完还回去。
+	res, err := s.Recognize(ctx, filepath.Join("..", "..", "testdata", "samples", "scans", "scan-stamp.jpg"))
+	if err != nil || res.Chars() < 100 {
+		t.Fatalf("识别：%v", err)
+	}
+	if !s.ocrBudget.TryAcquire(s.ocrBudget.Limit()) {
+		t.Fatal("识别完预算没还回去")
+	}
 }

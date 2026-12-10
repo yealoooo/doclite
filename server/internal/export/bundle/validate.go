@@ -22,7 +22,7 @@ func validateJob(job *Job) *Error {
 	if job == nil {
 		return invalidInput("没有导出内容")
 	}
-	if job.Format != FormatPDF && job.Format != FormatImages {
+	if !job.Format.IsPDF() && job.Format != FormatImages {
 		return invalidInput("导出格式 %q 不认识", job.Format)
 	}
 	if len(job.Items) == 0 {

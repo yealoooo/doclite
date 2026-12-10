@@ -25,7 +25,7 @@ func Inspect(ctx context.Context, src PageSource, format Format, item Item, page
 		return invalidInput("文件大小 %d 不对", page.Size).atPage(-1, &item, -1, &page)
 	}
 	ra := &rangeReader{ctx: ctx, src: src, page: page, blocks: map[int64][]byte{}}
-	if format != FormatPDF {
+	if !format.IsPDF() {
 		head := make([]byte, min(page.Size, 12))
 		if err := readFull(ra, head, 0); err != nil {
 			return wrap(err)

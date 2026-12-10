@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"doclite/server/internal/audit"
+	"doclite/server/internal/export/bundle"
 	"doclite/server/internal/file"
 	"doclite/server/internal/platform/db"
 	"doclite/server/internal/platform/events"
@@ -31,6 +32,11 @@ func (s *Service) Create(ctx context.Context, userID, projectID uuid.UUID, body 
 	req, err := parseRequest(body)
 	if err != nil {
 		return nil, err
+	}
+	if req.Format == bundle.FormatPDFOCR {
+		if err := s.checkOCR(ctx); err != nil {
+			return nil, err
+		}
 	}
 	var taskID uuid.UUID
 	for attempt := 1; ; attempt++ {

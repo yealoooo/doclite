@@ -150,6 +150,7 @@ type exportTask struct {
 	SkippedItemCount  int        `json:"skipped_item_count"`
 	ProgressDone      int        `json:"progress_done"`
 	ProgressTotal     int        `json:"progress_total"`
+	ProgressStage     *string    `json:"progress_stage"`
 	Attempts          int        `json:"attempts"`
 	MaxAttempts       int        `json:"max_attempts"`
 	ErrorMessage      *string    `json:"error_message"`

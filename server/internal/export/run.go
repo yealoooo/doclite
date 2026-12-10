@@ -35,6 +35,7 @@ import (
 //  3. 导出物写到执行时的默认存储，key `<path_prefix>exports/<project_code>/<task_id>/export-<第几次执行>.zip`；开始前
 //     在一个短事务里记到任务上（上次执行留下的另一个 key 提交后删掉）；
 //  4. bundle.Generate 边生成边分片上传；进度每页报给执行器（它每秒最多写一次库、发一次事件）；
+//     双层 PDF 先在后台识别没认过的页（ocr.go），写 PDF 时等到每页的结果；
 //  5. 成功：一个事务里先写每页一条 file_logs `export`（不锁 job 行和任务行），再锁 job 行 → 任务行，任务 done（带
 //     `WHERE status = 'running'`）、job done；任务已经取消就整个回滚、删掉刚传完的导出物；
 //  6. 失败、取消：中止分片上传（不留对象），bundle 自己删临时文件。原图有问题时用 bundle.Inspect 把剩下的页查一遍，
@@ -150,7 +151,11 @@ func (s *Service) run(ctx context.Context, job *jobs.Job, run *jobs.Run) error {
 	if err := os.MkdirAll(s.tmpDir, 0o755); err != nil {
 		return jobs.Retry(fmt.Errorf("建临时目录失败：%w", err))
 	}
-	if err := checkTmpSpace(s.tmpDir, bjob, job.Attempt); err != nil {
+	ocrFiles := 0
+	if bjob.Format == bundle.FormatPDFOCR && s.ocr != nil {
+		ocrFiles = s.ocr.OCRConcurrency()
+	}
+	if err := checkTmpSpace(s.tmpDir, bjob, job.Attempt, ocrFiles); err != nil {
 		return err
 	}
 
@@ -158,7 +163,7 @@ func (s *Service) run(ctx context.Context, job *jobs.Job, run *jobs.Run) error {
 	if err != nil {
 		return err
 	}
-	size, err := s.generateUpload(ctx, run, bjob, target, key)
+	size, err := s.generateUpload(ctx, t, run, bjob, target, key)
 	if err != nil {
 		return err
 	}
@@ -200,7 +205,8 @@ func (s *Service) prepareOutput(ctx context.Context, job *jobs.Job, t *taskRow) 
 }
 
 // generateUpload 边生成边分片上传导出物，返回大小。没传完（出错、取消、panic）就中止上传，不留对象和没完成的分片。
-func (s *Service) generateUpload(ctx context.Context, run *jobs.Run, bjob *bundle.Job, target *storage.Target, key string) (int64, error) {
+func (s *Service) generateUpload(ctx context.Context, t *taskRow, run *jobs.Run, bjob *bundle.Job, target *storage.Target,
+	key string) (int64, error) {
 	var total int64
 	for _, it := range bjob.Items {
 		for _, p := range it.Pages {
@@ -221,8 +227,24 @@ func (s *Service) generateUpload(ctx context.Context, run *jobs.Run, bjob *bundl
 		}
 	}()
 	opts := bundle.Options{TmpDir: s.tmpDir, Now: s.now().In(tz.UTC8)}
+	var text *textLayers
+	if bjob.Format == bundle.FormatPDFOCR {
+		version, err := s.runOCRVersion(ctx)
+		if err != nil {
+			return 0, err
+		}
+		text, err = s.startOCR(ctx, bjob, src, version, t.CreatedAt, func(on bool) { s.setStage(t.ProjectID, t.ID, on) })
+		if err != nil {
+			return 0, err
+		}
+		defer text.close()
+		opts.Text = text
+	}
 	if err := bundle.Generate(ctx, bjob, src, up, opts, run.Progress); err != nil {
 		_ = up.Abort()
+		if text != nil {
+			text.close() // 要失败了：后台的识别先停下、阶段清掉，再查剩下的页
+		}
 		if ctx.Err() != nil {
 			return 0, context.Cause(ctx)
 		}
@@ -305,13 +327,13 @@ func fieldText(v any) string {
 }
 
 // checkTmpSpace：临时盘够不够（要多少、不够时怎么办见文件头第 2 点，另加每页 1 KiB；第 1 次重试是因为可能正被别的
-// 导出、上传占着）。查不了剩余空间时不查。
-func checkTmpSpace(dir string, j *bundle.Job, attempt int) error {
+// 导出、上传占着）。双层 PDF 另要同时在识别的 ocrFiles 页（按最大的一页算）。查不了剩余空间时不查。
+func checkTmpSpace(dir string, j *bundle.Job, attempt, ocrFiles int) error {
 	free, ok := freeSpace(dir)
 	if !ok {
 		return nil
 	}
-	var largest int64
+	var largest, largestPage int64
 	var largestWhat string
 	pages := 0
 	for _, it := range j.Items {
@@ -319,15 +341,16 @@ func checkTmpSpace(dir string, j *bundle.Job, attempt int) error {
 		for i, p := range it.Pages {
 			pages++
 			sum += p.Size
+			largestPage = max(largestPage, p.Size)
 			if j.Format == bundle.FormatImages && p.Size > largest {
 				largest, largestWhat = p.Size, fmt.Sprintf("最大的一页（档号 %s 第 %d 页，%s）", it.ArchiveNo, i+1, file.HumanBytes(p.Size))
 			}
 		}
-		if j.Format == bundle.FormatPDF && sum > largest {
+		if j.Format.IsPDF() && sum > largest {
 			largest, largestWhat = sum, fmt.Sprintf("最大的一件（档号 %s，%d 页，原图共 %s）", it.ArchiveNo, len(it.Pages), file.HumanBytes(sum))
 		}
 	}
-	need := largest*6/5 + tmpReserve + int64(pages)<<10
+	need := largest*6/5 + tmpReserve + int64(pages)<<10 + int64(ocrFiles)*largestPage
 	if free >= need {
 		return nil
 	}

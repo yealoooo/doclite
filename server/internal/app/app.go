@@ -137,7 +137,11 @@ func (a *App) wire(pool *pgxpool.Pool, opts Options) error {
 	a.Files = file.NewService(pool, a.Events, a.Auth, a.Storage, a.Folders, opts.Upload)
 	a.Reviews = review.NewService(pool, a.Events, a.Auth, a.Folders, a.Files)
 	a.Jobs = jobs.New(pool, opts.Jobs, log)
-	a.Exports = export.NewService(pool, a.Events, a.Storage, a.Jobs, export.Options{TmpDir: tmp, PartSize: opts.ExportPartSize}, log)
+	// 图像接口：推理库和模型（含文字识别）在后台加载，加载不了只记日志、那一项不可用。导出双层 PDF 用它识别。
+	a.ImageAPI = imageapi.NewService(opts.ImageAPI, log)
+	a.ImageAPI.Start()
+	a.Exports = export.NewService(pool, a.Events, a.Storage, a.Jobs, export.Options{TmpDir: tmp, PartSize: opts.ExportPartSize,
+		OCR: a.ImageAPI}, log)
 	a.Jobs.Register(export.JobType, a.Exports.JobHandler())
 	// 后台任务的临时目录由执行后台任务的进程在启动时清。
 	a.Jobs.ClearDirOnStart(export.TmpDir(tmp))
@@ -149,9 +153,6 @@ func (a *App) wire(pool *pgxpool.Pool, opts Options) error {
 	a.Migrations = storage.NewMigrator(a.Storage, a.Jobs, migrateOpts, log)
 	a.Jobs.Register(storage.MigrateJobType, a.Migrations.JobHandler())
 	a.Jobs.ClearDirOnStart(storage.MigrateTmpDir(tmp))
-	// 图像接口：推理库和模型在后台加载，加载不了只记日志、那一项不可用。
-	a.ImageAPI = imageapi.NewService(opts.ImageAPI, log)
-	a.ImageAPI.Start()
 	// 文件夹自动处理：上传、重扫入库时建后台任务 image_flow，调图像接口按流程生成、经保存修图存成新版本。
 	auto := imageflow.NewAuto(imageflow.AutoDeps{Pool: pool, Bus: a.Events, Jobs: a.Jobs, Storage: a.Storage, Files: a.Files,
 		Reviews: a.Reviews, ImageAPI: a.ImageAPI, TmpDir: tmp, Log: log})

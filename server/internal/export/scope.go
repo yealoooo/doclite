@@ -79,15 +79,15 @@ func parseRequest(b *RequestBody) (*request, error) {
 		r.ScopeIDs = xslices.Unique(b.ScopeIDs)
 	}
 	if b.ExportFormat == nil || *b.ExportFormat == "" {
-		return nil, httpx.Invalid("缺少 export_format（pdf 或 images）")
+		return nil, httpx.Invalid("缺少 export_format（pdf、pdf_ocr 或 images）")
 	}
 	switch f := *b.ExportFormat; f {
-	case string(bundle.FormatPDF), string(bundle.FormatImages):
+	case string(bundle.FormatPDF), string(bundle.FormatPDFOCR), string(bundle.FormatImages):
 		r.Format = bundle.Format(f)
-	case "pdf_ocr", "ofd":
-		return nil, httpx.Invalid("导出格式 %s 以后的版本才支持，现在只能是 pdf 或 images", f)
+	case "ofd":
+		return nil, httpx.Invalid("导出格式 %s 以后的版本才支持，现在只能是 pdf、pdf_ocr 或 images", f)
 	default:
-		return nil, httpx.Invalid("export_format 只能是 pdf 或 images，收到的是 %q", f)
+		return nil, httpx.Invalid("export_format 只能是 pdf、pdf_ocr 或 images，收到的是 %q", f)
 	}
 	return r, nil
 }

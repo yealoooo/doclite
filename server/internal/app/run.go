@@ -29,6 +29,12 @@ const shutdownTimeout = 15 * time.Second
 // defaultLayoutModelPath 是没设 LAYOUT_MODEL_PATH 时版面模型文件的位置（相对运行目录，开发时是 server/；server/models/README.md）。
 const defaultLayoutModelPath = "models/" + layout.ModelName + ".onnx"
 
+// 没设 OCR_DET_MODEL_PATH、OCR_REC_MODEL_PATH 时文字识别模型文件的位置（同版面模型）。
+const (
+	defaultOCRDetModelPath = "models/PP-OCRv6_medium_det.onnx"
+	defaultOCRRecModelPath = "models/PP-OCRv6_medium_rec.onnx"
+)
+
 // jobsStopTimeout：退出时最多等多久让执行中的导出停下、放回队列（docker stop 默认 10 秒后强制结束）。
 const jobsStopTimeout = 8 * time.Second
 
@@ -40,8 +46,13 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	log.Info("doclite server 启动", "version", Version, "listen", cfg.ListenAddr,
 		"master_key_id", cfg.MasterKey.KeyID(), "session_ttl", cfg.SessionTTL.String())
 	layoutModel := cmp.Or(cfg.Imaging.LayoutModelPath, defaultLayoutModelPath)
+	ocrOpts := imageapi.OCROptions{DetModel: cmp.Or(cfg.Imaging.OCR.DetModelPath, defaultOCRDetModelPath),
+		RecModel: cmp.Or(cfg.Imaging.OCR.RecModelPath, defaultOCRRecModelPath), Threads: cfg.Imaging.OCR.Threads,
+		Concurrency: cfg.Imaging.OCR.Concurrency, MemoryBytes: cfg.Imaging.OCR.MemoryBytes}
 	log.Info("图像接口的配置", "runtime_dir", cfg.Imaging.RuntimeDir, "layout_model", layoutModel,
-		"concurrency", cfg.Imaging.Concurrency, "memory_mb", cfg.Imaging.MemoryBytes>>20)
+		"concurrency", cfg.Imaging.Concurrency, "memory_mb", cfg.Imaging.MemoryBytes>>20, "ocr_det_model", ocrOpts.DetModel,
+		"ocr_rec_model", ocrOpts.RecModel, "ocr_threads", ocrOpts.Threads, "ocr_concurrency", ocrOpts.Concurrency,
+		"ocr_memory_mb", ocrOpts.MemoryBytes>>20)
 
 	// 编进程序的许可证公钥：值不对时不启动；没有时是开发构建，不检查许可证。
 	licenseKey, err := license.BuiltinPublicKey()
@@ -60,7 +71,9 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	if _, err := db.Migrate(ctx, pool, migrations.FS, log); err != nil {
 		return err
 	}
-	a, err := prepare(ctx, pool, cfg, layoutModel, licenseKey, log)
+	a, err := prepare(ctx, pool, cfg, imageapi.Options{RuntimeDir: cfg.Imaging.RuntimeDir, LayoutModel: layoutModel,
+		Concurrency: cfg.Imaging.Concurrency, MemoryBytes: cfg.Imaging.MemoryBytes, MaxPixels: cfg.MaxImagePixels, OCR: ocrOpts},
+		licenseKey, log)
 	if err != nil {
 		return err
 	}
@@ -94,7 +107,7 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 }
 
 // prepare 组装 App，建初始管理员、登记默认存储、读许可证。
-func prepare(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config, layoutModel string, licenseKey ed25519.PublicKey,
+func prepare(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config, imaging imageapi.Options, licenseKey ed25519.PublicKey,
 	log *slog.Logger) (*App, error) {
 	a, err := New(pool, Options{
 		SessionTTL:     cfg.SessionTTL,
@@ -104,8 +117,7 @@ func prepare(ctx context.Context, pool *pgxpool.Pool, cfg *config.Config, layout
 		Upload:         file.Options{TmpDir: cfg.TmpDir, MaxUploadBytes: cfg.MaxUploadBytes, MaxImagePixels: cfg.MaxImagePixels},
 		Jobs:           jobs.Options{Concurrency: cfg.JobConcurrency},
 		License:        license.Options{PublicKey: licenseKey},
-		ImageAPI: imageapi.Options{RuntimeDir: cfg.Imaging.RuntimeDir, LayoutModel: layoutModel,
-			Concurrency: cfg.Imaging.Concurrency, MemoryBytes: cfg.Imaging.MemoryBytes, MaxPixels: cfg.MaxImagePixels},
+		ImageAPI:       imaging,
 	}, log)
 	if err != nil {
 		return nil, err

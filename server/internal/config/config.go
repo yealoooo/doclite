@@ -29,6 +29,9 @@ const (
 	DefaultMaxImagePixels  = imagehdr.DefaultMaxPixels
 	DefaultJobConcurrency  = 2
 	DefaultImagingMemoryMB = 1536
+	DefaultOCRThreads      = 4
+	DefaultOCRConcurrency  = 1
+	DefaultOCRMemoryMB     = 4096
 )
 
 // Config 是 server 的全部配置。
@@ -76,6 +79,23 @@ type Imaging struct {
 	// Concurrency 是同时处理几张图（IMAGING_CONCURRENCY，1–64，默认 CPU 核数的一半、至少 1），排不上的返回 503 busy。
 	Concurrency int
 	// MemoryBytes 是处理图片的内存预算（IMAGING_MEMORY_MB，256–65536 MB，默认 1536 MB），预留不到返回 503 busy。
+	MemoryBytes int64
+	// OCR 是文字识别（导出双层 PDF 用，M27-2；docs/design-models-ocr.md 6.1）的配置。
+	OCR OCR
+}
+
+// OCR 是文字识别的配置（OCR_DET_MODEL_PATH、OCR_REC_MODEL_PATH、OCR_THREADS、OCR_CONCURRENCY、OCR_MEMORY_MB；推理库同图像接口的
+// RUNTIME_DIR，像素上限用 MAX_IMAGE_PIXELS）。模型不在、不对时只记日志，识别不可用（不能导出双层 PDF），照常启动。
+type OCR struct {
+	// DetModelPath、RecModelPath 是检测、识别模型文件（没设时为空，由 app 换成默认位置：server/models 下的
+	// PP-OCRv6_medium_det.onnx、PP-OCRv6_medium_rec.onnx）。
+	DetModelPath, RecModelPath string
+	// Threads 是识别一页时推理用几个线程（OCR_THREADS，1–64，默认 4）。
+	Threads int
+	// Concurrency 是整个 server 同时识别几页（OCR_CONCURRENCY，1–16，默认 1；每多一页多约 1 GB 内存）。
+	Concurrency int
+	// MemoryBytes 是识别的内存预算（OCR_MEMORY_MB，512–65536 MB，默认 4096 MB；一页估 A4 约 1.4 GB、A3 约 2.7 GB，
+	// 有版面模型时每页另加去章的约 0.5 GB；要的超过整个预算的页识别失败、不带文字层）。不含常驻的模型（约 0.7 GB）。
 	MemoryBytes int64
 }
 
@@ -246,7 +266,26 @@ func imaging(get func(string) string, tmpDir string) (Imaging, error) {
 	}
 	mb, err := intInRange("IMAGING_MEMORY_MB", get("IMAGING_MEMORY_MB"), DefaultImagingMemoryMB, 256, 65536)
 	im.MemoryBytes = int64(mb) << 20
+	if err != nil {
+		return im, err
+	}
+	im.OCR, err = readOCR(get)
 	return im, err
+}
+
+// readOCR 读文字识别的配置。
+func readOCR(get func(string) string) (OCR, error) {
+	o := OCR{DetModelPath: get("OCR_DET_MODEL_PATH"), RecModelPath: get("OCR_REC_MODEL_PATH")}
+	var err error
+	if o.Threads, err = intInRange("OCR_THREADS", get("OCR_THREADS"), DefaultOCRThreads, 1, 64); err != nil {
+		return o, err
+	}
+	if o.Concurrency, err = intInRange("OCR_CONCURRENCY", get("OCR_CONCURRENCY"), DefaultOCRConcurrency, 1, 16); err != nil {
+		return o, err
+	}
+	mb, err := intInRange("OCR_MEMORY_MB", get("OCR_MEMORY_MB"), DefaultOCRMemoryMB, 512, 65536)
+	o.MemoryBytes = int64(mb) << 20
+	return o, err
 }
 
 func parseLogLevel(v string) (slog.Level, error) {

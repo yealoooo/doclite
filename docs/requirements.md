@@ -59,10 +59,10 @@
 11. **server 只在图像接口里处理图片。** 上传、重扫、看图、审核、归类等别的地方只读文件头，不解码、不修改、不 OCR、不分析；封面由客户端生成（长边 400 的 JPEG），server 只校验。只约束 server，壳可以解码；客户端的修图（5.12）在壳里做，server 只收修好的图，照常只读文件头。
     - **图像接口**【用户 2026-11-23，M19-2 起；5.14、`docs/design-models-ocr.md` 第 5 节】：server 可以解码、检测、处理图片，只在图像接口（检测、处理两套，`internal/imageapi`；以后还有文字识别）里做。图像接口只返回结果（数据或处理好的图），**不改存着的版本**、不建版本、不存图，规则 12 照旧。
     - **处理流程**【用户 2026-12-08，M20-2；5.14"文件夹自动处理"】：例外：处理流程的后台任务（`internal/imageflow`）调图像接口的 service 按流程生成新版本和封面（封面规则同客户端，共用模块 `imaging/cover`），经保存修图同一条路存（edit 快照）。
-    - **双层 PDF 的识别**【用户 2026-12-10，M27；5.11"双层 PDF"】：例外：导出双层 PDF 时，导出任务解码要导出的页、识别文字（识别前可以临时转正），结果按内容存进 `ocr_results`；只读，不改存着的版本。别的时候不识别。
+    - **双层 PDF 的识别**【用户 2026-12-10，M27；5.11"双层 PDF"】：例外：导出双层 PDF 时，导出任务解码要导出的页、识别文字（识别前可以临时转正），结果按内容存进 `ocr_results`；只读，不改存着的版本。别的时候不识别。识别调图像接口的 service（`imageapi.Service.Recognize`，模型、同时识别几页、内存预算在那里），存结果、写文字层在 `internal/export`（M27-2）。
     - **导出**【用户 2026-10-15】：导出 PDF 时，能原样嵌入的页原样嵌入；放不进的（带透明的 PNG、隔行 PNG、TIFF 分平面、少见压缩，BMP、GIF、WebP 全部）由 server 无损转换，像素不变。只在导出模块。
 12. **server 不缓存图片。** 工作站用预签名 URL 直连 S3，签名时间按天取整；本机缓存由壳按 file_id + snapshot_id 存。
-13. **后台任务在 server 进程内**，background_jobs + `FOR UPDATE SKIP LOCKED` 领取；有导出、存储迁移（M7-2，用户 2026-10-16）和按流程处理（`image_flow`，文件夹自动处理，M20-2，用户 2026-12-08）。
+13. **后台任务在 server 进程内**，background_jobs + `FOR UPDATE SKIP LOCKED` 领取；有导出、存储迁移（M7-2，用户 2026-10-16）和按流程处理（`image_flow`，文件夹自动处理，M20-2，用户 2026-12-08）。文字识别不另建任务类型，在导出双层 PDF 的任务里做（M27，用户 2026-12-10）。
 14. **大文件流式。** 上传边写临时文件边算 sha256，不把请求体读进内存。
 15. **命名**：表名英文复数、关联表两实体拼接；主键 id、外键 `单数表名_id`；名称带前缀（folder_name）；`status`、`xxx_type`、`xxx_no`、`xxx_at`。
 16. **改设计先问用户**（改表、改接口约定、冲突本节规则、装软件）。改表只新增迁移 `000N_xxx.sql`。
@@ -97,7 +97,7 @@
 | archive_item_files | 挂接：条目、file_id（唯一）、页号 |
 | export_tasks / export_task_files | 导出任务；每页当时的快照和页号 |
 | background_jobs | 任务队列：payload、状态、尝试、心跳、进度 |
-| ocr_results | 双层 PDF 的识别结果（M27）：按内容（sha256）和识别版本存，每行的位置和文字；导出时没有才识别 |
+| ocr_results | 双层 PDF 的识别结果（M27-2，`0003_ocr_results.sql`）：按内容（sha256）和识别版本（主键），状态 text 有字 / empty 没字 / failed 识别失败，坐标系的宽高、方向、行数字数把握，每行的四个角、文字、把握、每个字的边界、竖排（`lines` jsonb）；导出时没有（或上次识别失败）才识别 |
 | image_flows | 处理流程（M20-1，见 5.14"处理流程"）：名字、步骤、显示为按钮、是否预置、先后（`sort_no`，M26-2）；软删除 |
 | folder_image_flows / image_flow_runs | 文件夹自动处理的设置（M20-2，见 5.14"文件夹自动处理"）；按流程处理一页的记录 |
 | file_logs / audit_logs | 文件日志；其他变更审计 |
@@ -384,6 +384,16 @@
 **交付后变更**【Q6】：只对 done 的任务，按件列出：new_version、pages_removed、pages_moved、pages_reordered、pages_added、not_approved（勾了只导出通过时）、item_changed（题名、档号、著录）、item_deleted；只换节点而档号不变、节点改名不算；≤ 500 件。"只补交有变更的 n 件"：建任务传 `resubmit_of`，server 同一快照算条目，不受 5000 限制【总控】。
 
 **双层 PDF**【用户 2026-12-10，M27】：格式 `pdf_ocr`，同 PDF，每页图上另叠一层看不见的文字（能选中、复制、在阅读器里搜），位置和图对齐。文字**只在导出双层 PDF 时识别**：导出任务逐页看 `ocr_results` 里有没有这一页内容（sha256）在当前识别版本下的结果，没有才识别、存下来，同样内容的页以后再导出不重认；上传、修图、归类时都不识别。识别不了、没有字的页照常导出、不带文字层，不算导出失败；`清单.csv` 多一列"文字层"（有 / 没字 / 识别失败）。进度按页，识别中的写"识别文字"。服务器上没有识别模型时这个格式不能选（能力查询告诉界面）。不做按内容搜文件：文件搜索只按文件名【用户 2026-12-10】。
+
+- **已做（M27-2）**：
+  - **能力**：`GET imaging/capabilities` 加 `ocr: {available, reason?, version?}`（`version` 是识别版本，如 `pp-ocrv6-medium/1`；不可用时 `reason` 给人看、不带路径：没有配置推理库目录 / 推理库不可用 / 没有配置文字识别模型 / 没有文字识别模型文件 / 文字识别模型文件不对 / 加载不了 / 模型还在加载）；这个接口另给 export 菜单（/export 用它判断"双层 PDF"能不能选）。
+  - **建任务**：`export_format` 认 `pdf_ocr`；服务器上的识别用不了时 503 `model_unavailable`（"服务器上的文字识别用不了（原因），不能导出双层 PDF"；还在加载时最多等 30 秒），在参数检查之后、范围检查之前。
+  - **执行**：开始生成之前查一次哪些页的内容在当前识别版本下还没有结果（`ocr_results` 里没有、或上次是识别失败），按页序在后台识别它们（几个并行 = `OCR_CONCURRENCY`，整个 server 同时识别几页、识别的内存预算 `OCR_MEMORY_MB` 由图像接口管，几个导出共用）：S3 流式读到导出的临时目录、边读边核对大小和 sha256 → 识别 → 存表；写 PDF 时到了哪页就等哪页的结果，后面的页同时接着认。同一内容同时只认一次（几个导出要同一页时，后来的等先认的，进程内的锁）。识别失败（解码不了、要的内存超过整个识别预算、推理出错，识别时 panic 也算，原因"内部错误"、Error 日志带堆栈，server 不崩）存成 `failed`（带原因），这一页照常写图、不带文字层；导出任务建了以后存下的 `failed` 在这个任务里算有结果（同一任务重试、几个导出同时要同一页时不反复重认），下一次导出（建任务在它之后的）重认，成功了覆盖。读原图失败照导出的规则重试；页有问题要整个失败时先停下后台的识别（阶段清掉）再查剩下的页。取消、优雅退出时正在认的不存，已经存下的留着；**代价**：识别库只在两批之间看取消，去章等版面模型时也不看，正在认的一页要认完这一批（大图一批可能十几秒）才停，优雅退出超过 8 秒时 server 被强制结束，这个任务下次启动时照"被杀后重启"处理、算一次尝试（不改 imaging，审查 2026-12-10）；原图和快照对不上时不认（写 PDF 时整个导出照常按原图有问题失败）。服务器上的识别用不了时（建任务之后模型没了）任务失败、不重试；还在加载时可以重试。临时盘另要同时在认的页数 × 最大一页。
+  - **进度**：`progress_done / progress_total` 照常按页（写进 PDF 的页数）；任务另有 `progress_stage`：还有页在识别时是 `"ocr"`（界面写"识别文字 n/m"，n/m 就是 progress_done/progress_total），认完了、别的格式、没在执行时是 `null`。阶段只记在 server 进程的内存里（规则 16），变的时候发 `export.changed`。同样内容都认过的页不进这个阶段。
+  - **文字层**（`docs/design-models-ocr.md` 6.7）：有字的页另写一个 Flate 压缩的内容流（render mode 3，看不见），每行按四个角定位：Tm 转到行的方向，字号 = 行高，Tz 把整行拉到字占的宽度（按每个字的边界，去掉检测框两头放宽的部分），坐标从识别的坐标系（存着的图按 EXIF 转正后的全尺寸）横纵各自换到页面。字体是自己生成的只有空字形的 TrueType（GlyphLessFont：上 0.8、下 0.2 em，下沿不能是 0，不然 macOS 预览读不出字），Type0、Identity-H，CIDToGIDMap 全指向空字形，ToUnicode 只列用到的字（每段最多 100 个；基本平面以外的字分到私用区的 CID，映射回原来的字），每个 PDF 一份。没字、识别失败的页和普通 PDF 一样。
+  - **清单.csv**：双层 PDF 在最后多一列"文字层"（有 / 没字 / 识别失败）；PDF、原图包不变。
+  - **配置**：`OCR_DET_MODEL_PATH`、`OCR_REC_MODEL_PATH`（默认 `models/PP-OCRv6_medium_det.onnx`、`models/PP-OCRv6_medium_rec.onnx`）、`OCR_THREADS`（1–64，默认 4）、`OCR_CONCURRENCY`（1–16，默认 1）、`OCR_MEMORY_MB`（512–65536，默认 4096：一页估 A4 约 1.4 GB、A3 约 2.7 GB）；模型缺了、对不上只记日志，识别不可用，server 照常起。识别一页在 `OCR_MEMORY_MB` 里占的是 imaging/ocr 的估算（含解码）加上去章跑一次版面模型的约 0.5 GB（有版面模型时；ocr 的估算不含推理库里版面模型的这部分）。方向模型、版面模型用不了时识别降级（不转正只靠兜底、不去章），识别版本加后缀 `+noorient`、`+noseal`（如 `pp-ocrv6-medium/1+noseal`），模型装好后版本变了、这些页会重认。
+  - 手工验证（M3 Pro，真模型，4 线程、一次一页）：样本 4 页 + 合成 1 页约 21 秒，同样内容再导出 0.2 秒；poppler（`pdftotext`）和 PDFKit（macOS 预览用的）都读得出字、搜得到，搜到的框和图上的字对齐（转 90°、180° 存的页也对）。
 
 **权限和界面**：要 export + 能进项目。/export：任务列表（进度、下载、明细、"交付后有 n 件变更"、取消）；新建（从归类树选范围、格式（PDF、双层 PDF、原图包）、"只导出审核通过的"、预检问题清单、"只导出就绪的 n 件"；OFD 标"以后的版本"）；补交。/catalog 的节点和条目上有"导出"入口。交付后变更的刷新要节流【总控】。
 
@@ -672,6 +682,7 @@
 - 模型：PP-OCRv6 检测加识别的 medium 档（带字典）、文档方向模型（识别前临时转正；**存着的图不动**）。服务端不放展平模型（文字位置要和存着的图对齐）。
 - **只为双层 PDF 识别**【用户 2026-12-10，取代 2026-11-24 的"入库就识别、做全文检索"】：导出双层 PDF 时在导出任务里识别没认过的页（见 5.11"双层 PDF"），不另建识别任务、不入库就识别、不做按内容搜文件（文件搜索只按文件名）。识别在 server 进程里跑，限同时识别的页数和推理线程数。有显卡时用显卡，没有用 CPU。
 - 结果存 `ocr_results`（M27 删掉预留的表重建）：按内容（sha256）和识别版本，每页的尺寸、每行的位置（四个角）、文字、每个字的位置和把握。
+- **已做（M27-2）**：识别模型由图像接口（`internal/imageapi`）和推理库、版面模型（去章）、方向模型（识别前临时转正）一起在后台加载，加载不了只记日志、识别不可用（能力查询的 `ocr`）；导出任务调 `imageapi.Service.Recognize`：同时识别 `OCR_CONCURRENCY` 页（默认 1），每页推理 `OCR_THREADS` 个线程（默认 4），识别的内存预算 `OCR_MEMORY_MB`（默认 4096，和检测、处理接口的预算分开；常驻的模型另约 0.7 GB），一页要的超过整个预算的记识别失败。一页在预算里占 ocr 的估算加去章的版面模型约 0.5 GB；方向、版面模型用不了时版本号加 `+noorient`、`+noseal`（降级的结果不被永久沿用）。表 `0003_ocr_results.sql`（删掉 0001 预留的重建）。细节见 5.11"双层 PDF"。
 - 以后可能做的（没排期）：倒置、认不出字的页在审核里提示；印章上的单位名；著录辅助（题名、文号、日期，人核对）；表格还原。
 
 **处理流程（M20；用户 2026-12-08 定，Mockup `doclite-project/doclite-image-flows.html` v2）**
@@ -740,7 +751,7 @@
 | folders.changed | folder_ids | 文件夹建、改名、改备注、移动、删除、归档状态变（归档、解除封存、重新归档、撤销归档、锁定、解锁）；项目改名时是根 |
 | files.changed | folder_ids, file_ids? | 上传、重扫、修图、恢复旧版本、改名、移动、复制、删除、文件夹内调序、审核状态变、挂上移出（只换页号不算）；> 500 个只带 folder_ids |
 | catalog.changed | category_ids?, item_ids | 归类节点或条目变化 |
-| export.changed | task_ids | 任务建立、取消、开始、进度（≤ 1 次/秒）、完成、失败、重试、清理完 |
+| export.changed | task_ids | 任务建立、取消、开始、进度（≤ 1 次/秒）、完成、失败、重试、清理完；双层 PDF 进出"识别文字"阶段（M27-2） |
 | image_flows.changed | — | 处理流程增、删、改、排序（全局的，发给所有项目的通道，M26-2）；客户端重取流程列表 |
 | resync | — | 整体刷新 |
 
@@ -766,7 +777,7 @@
 | POST folders/{id}/files · files:check · files/{fid}/rescan · GET projects/{pid}/rescans | scan 或 files | 上传、预检、重扫、待重扫 |
 | POST files/{fid}/edit · files/{fid}/restore（M12） | image、files、scan、review 任一 | 修图出新版本、恢复旧版本（5.12） |
 | POST files/batch · GET files/{fid}/snapshots | 登录 | 图片、版本（M12 加字段，见 5.12；batch 每项的 `edited` 是 M12-4c 加的） |
-| GET imaging/capabilities · POST imaging/detect（M19-4）· POST imaging/process（M19-5） | image、files、scan、review 任一（不分项目） | 服务端图像接口：能力、检测、处理（5.14） |
+| GET imaging/capabilities（M27-2 起另给 export，看"双层 PDF"能不能选）· POST imaging/detect（M19-4）· POST imaging/process（M19-5） | 能力查询 image、files、scan、review、export 任一，检测、处理 image、files、scan、review 任一（不分项目） | 服务端图像接口：能力、检测、处理（5.14） |
 | GET image-flows（M20-1） | 登录 | 处理流程（5.14） |
 | POST image-flows · PATCH/DELETE image-flows/{id}（M20-1）· PUT image-flows/order（M26-2，`{flow_ids}` → `{items}`） | image.flows | 存、改、删、排序处理流程（5.14） |
 | GET projects/{pid}/folder-image-flows · folders/{id}/image-flow-runs（M20-2） | image（能进项目） | 文件夹的自动处理设置、处理结果（5.14） |
@@ -779,9 +790,9 @@
 | projects/{pid}/archive-categories（GET/POST）· {id}（PATCH/DELETE） | catalog | 节点 |
 | GET archive-categories/{id}/items · POST archive-categories/{id}/items:from-folders · archive-items/{id}（GET/PATCH/DELETE）· {id}/lock · {id}/unlock · {id}/unseal · GET {id}/reseal-preview · POST {id}/reseal · GET projects/{pid}/archive-items:modifying · projects/{pid}/archive-items:lock · :renumber | catalog | 条目、归档、封存、锁定解锁（2026-10-19 去掉 POST items、mark-done、back-to-draft、PUT files；解锁不再要 review_assign） |
 | GET projects/{pid}/catalog-summary | dashboard | 看板（5.10）：`folder_id`（不传是根文件夹）、`folder_name`、`parent_id`、`require_locked_item`；`counts`（整棵子树）、`direct_counts`（直接放在里面的）各是 `{total, review{unassigned,pending,approved,rejected,total}, catalog{uncataloged,unlocked,locked,cataloged,total}, items{total,locked,modifying,exportable,exportable_pages}}`——total、review、catalog 是页数，items 是件数（2026-10-19 加：未删除的件，按来源文件夹归组，子树算来源文件夹在子树里的、direct 算来源文件夹就是它自己的；exportable 同预检勾"只导出审核通过的"时的就绪）；`children[]` 是 `{folder_id, folder_name, folder_count, archive, counts}`（folder_count、archive 和文件目录 children 里文件夹的相同，2026-10-19 加）。原来的 `matrix`、按文件数的 `exportable` 2026-10-19 去掉 |
-| POST projects/{pid}/export-tasks:precheck · export-tasks（POST/GET）· export-tasks/{id} · /files · /changes · /download · /cancel | export | 导出 |
+| POST projects/{pid}/export-tasks:precheck · export-tasks（POST/GET）· export-tasks/{id} · /files · /changes · /download · /cancel | export | 导出（`export_format` pdf、pdf_ocr（M27-2）、images；任务另有 `progress_stage`，见 5.11"双层 PDF"） |
 
-**错误码**：400 `invalid_license`、`license_mismatch`、`license_file_expired`（M7-1 导入）；400 `invalid_input`（参数、名称、格式、著录 `details.fields`、批量跨项目、空列表或 > 500）、`invalid_client_version`、`checksum_mismatch`、`invalid_image`、`invalid_cover`；401 `unauthorized`、`invalid_credentials`；403 `forbidden`、`admin_required`、`user_disabled`、`not_assignee`、`license_missing`、`license_expired`、`license_seats_full`（M7-1）；404 `not_found`（批量 details.ids：文件目录批量是 folder_files id，审核和挂接是 file_id，批量定稿是条目 id，导出是节点或条目 id）；405 `method_not_allowed`；409 `conflict`（唯一冲突、版本过期、件号占用、显式改件号撞号、审的不是当前快照）、`invalid_state`（状态不允许、定稿前置、导出不就绪）、`tree_cycle`、`tree_full`、`root_folder_locked`、`file_cataloged`、`folder_archived`（文件夹已封存，2026-10-19）、`duplicate_content`、`storage_changed`、`storage_unavailable`、`storage_not_active`、`storage_is_default`、`storage_in_use`、`project_not_empty`、`item_locked`、`category_not_empty`、`last_admin`、`cannot_disable_self`、`builtin_role`、`admin_menus_locked`；413 `payload_too_large`；415 `unsupported_media_type`；426 `client_upgrade_required`；500 `internal`、`secret_unreadable`；503 `busy`、`model_unavailable`（图像处理接口，M19-5）。
+**错误码**：400 `invalid_license`、`license_mismatch`、`license_file_expired`（M7-1 导入）；400 `invalid_input`（参数、名称、格式、著录 `details.fields`、批量跨项目、空列表或 > 500）、`invalid_client_version`、`checksum_mismatch`、`invalid_image`、`invalid_cover`；401 `unauthorized`、`invalid_credentials`；403 `forbidden`、`admin_required`、`user_disabled`、`not_assignee`、`license_missing`、`license_expired`、`license_seats_full`（M7-1）；404 `not_found`（批量 details.ids：文件目录批量是 folder_files id，审核和挂接是 file_id，批量定稿是条目 id，导出是节点或条目 id）；405 `method_not_allowed`；409 `conflict`（唯一冲突、版本过期、件号占用、显式改件号撞号、审的不是当前快照）、`invalid_state`（状态不允许、定稿前置、导出不就绪）、`tree_cycle`、`tree_full`、`root_folder_locked`、`file_cataloged`、`folder_archived`（文件夹已封存，2026-10-19）、`duplicate_content`、`storage_changed`、`storage_unavailable`、`storage_not_active`、`storage_is_default`、`storage_in_use`、`project_not_empty`、`item_locked`、`category_not_empty`、`last_admin`、`cannot_disable_self`、`builtin_role`、`admin_menus_locked`；413 `payload_too_large`；415 `unsupported_media_type`；426 `client_upgrade_required`；500 `internal`、`secret_unreadable`；503 `busy`、`model_unavailable`（图像处理接口，M19-5；建双层 PDF 导出任务时服务器上的文字识别用不了，M27-2）。
 
 ## 9. 用户决定汇总（按时间）
 

@@ -5,7 +5,8 @@
 // tiny，和客户端同一组）、版面模型（imaging/layout，找印章、照片；文件不在仓库里，路径是 LAYOUT_MODEL_PATH），建引擎的运行环境
 // （像素上限、内存预算来自配置，版面检测器是版面模型）；报每项能力能不能用（[Service.Capabilities]）；同时处理
 // 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy；处理流程的后台任务等着占，[Service.AcquireWait]）；检测（[Service.Detect]，印章、照片）；
-// 按操作列表生成（[Service.Process]）。加载不了只记日志，那一项不可用，server 照常启动。
+// 按操作列表生成（[Service.Process]）；文字识别（M27-2，ocr.go：导出双层 PDF 调 [Service.Recognize]，同时识别几页、识别的内存预算另算）。
+// 加载不了只记日志，那一项不可用，server 照常启动。
 //
 // 图像上的事（解码、转正、缩小、调检测器、框换回全尺寸）都在共用模块 imaging 里；这里只管接口、权限、上限、准入、临时文件
 // （设计 5.0）。
@@ -51,6 +52,10 @@ type Options struct {
 	// Layout 只给测试用（nil：版面模型）：装上它就不加载版面模型，印章、照片检测直接调它，能力查询报能用（model 照样写版面模型的
 	// 名字）。接口的测试用假的检测器测检测接口"找到了"的响应、数跑了几次，不用 130 MB 的模型。
 	Layout imageedit.LayoutDetector
+	// OCR 是文字识别（导出双层 PDF 用）的配置。
+	OCR OCROptions
+	// Recognizer 只给测试用（nil：按 OCR 加载识别模型）：装上它就不加载识别模型，识别直接调它，能力查询报能用。
+	Recognizer Recognizer
 }
 
 // defaultWriteIdle 是 [Options.WriteIdle] 的默认值（同上传的请求体空闲超时）。
@@ -141,6 +146,15 @@ type Service struct {
 	editReason, layoutReason string
 	// layoutMu：版面模型一次只跑一个（跑一次另占约 0.5 GB，推理库内部多线程）。
 	layoutMu sync.Mutex
+
+	// ocr 是文字识别（后台加载结束后才读；用不了时是 nil，原因在 ocrReason）。ocrSlots 限同时识别几页，ocrBudget 是识别的内存预算
+	// （ocr 按每页的估算在里面等着占）。
+	ocr       Recognizer
+	ocrReason string
+	ocrSlots  chan struct{}
+	ocrBudget *membudget.Budget
+	// ocrSuffix 是降级时识别版本的后缀（[suffixNoOrient]、[suffixNoSeal]）。
+	ocrSuffix string
 }
 
 // NewService 建 service（不加载：[Service.Start] 在后台加载，app 建好就调）。
@@ -158,11 +172,16 @@ func NewService(opts Options, log *slog.Logger) *Service {
 		opts.ProcessTimeout = defaultProcessTimeout
 	}
 	s := &Service{
-		opts:   opts,
-		log:    log,
-		budget: membudget.New(opts.MemoryBytes),
-		slots:  make(chan struct{}, opts.Concurrency),
-		loaded: make(chan struct{}),
+		opts:      opts,
+		log:       log,
+		budget:    membudget.New(opts.MemoryBytes),
+		slots:     make(chan struct{}, opts.Concurrency),
+		loaded:    make(chan struct{}),
+		ocrSlots:  make(chan struct{}, max(1, opts.OCR.Concurrency)),
+		ocrBudget: newOCRBudget(opts.OCR),
+	}
+	if opts.OCR.Threads <= 0 {
+		s.opts.OCR.Threads = 4
 	}
 	cfg := imageedit.EnvConfig{Layout: layoutDetector{s}, Log: log, Memory: membudget.New(opts.MemoryBytes), MaxPixels: opts.MaxPixels}
 	if opts.RuntimeDir != "" {
@@ -186,7 +205,8 @@ func (s *Service) load() {
 		if s.opts.Layout != nil {
 			s.layoutReason = ""
 		}
-		s.log.Warn("图像接口：没有配置推理库目录，修图模型、印章和照片检测都不可用")
+		s.loadOCR(nil, reasonNoRuntimeDir)
+		s.log.Warn("图像接口：没有配置推理库目录，修图模型、印章和照片检测、文字识别都不可用")
 		return
 	}
 	// 修图模型：docmodel 自己加载推理库（一个进程只加载一次）、记日志。
@@ -194,14 +214,18 @@ func (s *Service) load() {
 		s.editReason = reason
 	}
 	rt, err := infer.Open(s.opts.RuntimeDir)
+	rtReason := ""
+	if err != nil {
+		var ie *infer.Error
+		rtReason = reasonLayoutNoRuntime
+		if errors.As(err, &ie) {
+			rtReason = ie.Reason
+		}
+	}
 	switch {
 	case s.opts.Layout != nil: // 测试装的检测器：不加载版面模型
 	case err != nil:
-		var ie *infer.Error
-		s.layoutReason = reasonLayoutNoRuntime
-		if errors.As(err, &ie) {
-			s.layoutReason = ie.Reason
-		}
+		s.layoutReason = rtReason
 	case s.opts.LayoutModel == "":
 		s.layoutReason = reasonNoLayout
 		s.log.Warn("图像接口：没有配置版面模型（LAYOUT_MODEL_PATH），印章、照片检测不可用")
@@ -216,8 +240,11 @@ func (s *Service) load() {
 		s.layout = det
 		s.log.Info("图像接口：版面模型已加载", "model", layout.ModelName, "path", s.opts.LayoutModel)
 	}
+	// 文字识别在版面模型之后加载（去章要用它）。
+	s.loadOCR(rt, rtReason)
 	s.log.Info("图像接口：加载完", "edit_models", s.editReason == "", "edit_models_reason", s.editReason,
-		"layout", s.layoutReason == "", "layout_reason", s.layoutReason, "ms", time.Since(t).Milliseconds())
+		"layout", s.layoutReason == "", "layout_reason", s.layoutReason, "ocr", s.ocr != nil, "ocr_reason", s.ocrReason,
+		"ms", time.Since(t).Milliseconds())
 }
 
 // wait 等后台加载结束（或 ctx 结束）：结束了返回 true。没调过 [Service.Start] 时不会结束。

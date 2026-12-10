@@ -356,8 +356,8 @@ func taskProject(ctx context.Context, q db.Querier, id uuid.UUID) (uuid.UUID, er
 // runTask 是执行时要的任务字段（id、项目、创建人、导出格式；不读 job 和别的表）；没有为 nil。
 func runTask(ctx context.Context, q db.Querier, id uuid.UUID) (*taskRow, error) {
 	t := taskRow{ID: id}
-	err := q.QueryRow(ctx, `SELECT project_id, created_by, export_format FROM export_tasks WHERE id = $1`, id).
-		Scan(&t.ProjectID, &t.CreatedBy, &t.Format)
+	err := q.QueryRow(ctx, `SELECT project_id, created_by, export_format, created_at FROM export_tasks WHERE id = $1`, id).
+		Scan(&t.ProjectID, &t.CreatedBy, &t.Format, &t.CreatedAt)
 	if db.IsNoRows(err) {
 		return nil, nil
 	}

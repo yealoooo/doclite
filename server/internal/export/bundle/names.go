@@ -33,7 +33,7 @@ func safeName(archiveNo string) string {
 // 或和 `目录.xlsx`、`清单.csv` 重名时加 ` (2)`、` (3)`……（加完再查一遍，直到不重）。
 func itemNames(items []Item, format Format) []string {
 	ext := ""
-	if format == FormatPDF {
+	if format.IsPDF() {
 		ext = ".pdf"
 	}
 	taken := map[string]bool{foldName(catalogName): true, foldName(manifestName): true}
