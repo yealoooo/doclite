@@ -1,0 +1,117 @@
+package imageedit
+
+import (
+	"bytes"
+	"testing"
+
+	"doclite/imaging/raster"
+)
+
+// 一页旧纸（偏黄）：左上角一个斜的黑三角（纸边裁歪剩下的）、左边贴着纸边一条细灰道（复印的碳粉道）、中间和页边各几块"字"。
+func edgePage(paper [3]byte) *raster.Raster {
+	const w, h = 600, 800
+	r := raster.New(w, h, 3)
+	set := func(x, y int, c [3]byte) { copy(r.Pix[(y*w+x)*3:], c[:]) }
+	for y := range h {
+		for x := range w {
+			set(x, y, paper)
+		}
+	}
+	for x := range w / 2 { // 黑三角：左边深 30、到中间收成 0
+		for y := 0; y < 30-x*30/(w/2); y++ {
+			set(x, y, [3]byte{20, 20, 20})
+		}
+	}
+	for y := 100; y < 700; y++ { // 碳粉道：离纸边 6～8 像素
+		for x := 6; x < 9; x++ {
+			set(x, y, [3]byte{90, 90, 90})
+		}
+	}
+	glyph := func(x0, y0 int) {
+		for y := y0; y < y0+14; y++ {
+			for x := x0; x < x0+10; x++ {
+				set(x, y, [3]byte{30, 30, 30})
+			}
+		}
+	}
+	for y := 200; y < 600; y += 40 {
+		for x := 150; x < 450; x += 20 {
+			glyph(x, y)
+		}
+	}
+	glyph(30, 400) // 页边上的页码
+	return r
+}
+
+func px3(r *raster.Raster, x, y int) [3]byte {
+	i := (y*r.W + x) * 3
+	return [3]byte{r.Pix[i], r.Pix[i+1], r.Pix[i+2]}
+}
+
+func near(a, b [3]byte, tol int) bool {
+	for k := range 3 {
+		if d := int(a[k]) - int(b[k]); d > tol || d < -tol {
+			return false
+		}
+	}
+	return true
+}
+
+func TestEdgeCleanFillsOutsideWithPaperColorAndKeepsInk(t *testing.T) {
+	paper := [3]byte{232, 222, 196}
+	src := edgePage(paper)
+	orig := src.Clone()
+	out := edgeClean(src, false, false)
+	if !bytes.Equal(src.Pix, orig.Pix) {
+		t.Fatal("不是自己的图不能就地改")
+	}
+	if c := px3(out, 5, 5); !near(c, paper, 12) {
+		t.Fatalf("黑三角没补成纸色：%v", c)
+	}
+	if c := px3(out, 7, 400); !near(c, paper, 12) {
+		t.Fatalf("碳粉道没去掉：%v", c)
+	}
+	if c := px3(out, 35, 405); c[0] > 60 {
+		t.Fatalf("页边的字（页码）不该动：%v", c)
+	}
+	if c := px3(out, 300, 300); c != px3(orig, 300, 300) {
+		t.Fatalf("中间的纸不该动：%v", c)
+	}
+	if c := px3(out, 155, 205); c != px3(orig, 155, 205) {
+		t.Fatalf("中间的字不该动：%v", c)
+	}
+	again := edgeClean(orig.Clone(), true, false)
+	if !bytes.Equal(again.Pix, out.Pix) {
+		t.Fatal("同一张图两次结果要一样")
+	}
+}
+
+func TestEdgeCleanLeavesDarkPagesAndBilevelMostlyAlone(t *testing.T) {
+	dark := edgePage([3]byte{100, 95, 90}) // 照片、深色的图：只补纯黑
+	out := edgeClean(dark.Clone(), true, false)
+	if c := px3(out, 7, 400); c != px3(dark, 7, 400) {
+		t.Fatalf("深色的图上不该提亮：%v", c)
+	}
+	if c := px3(out, 5, 5); c[0] < 50 {
+		t.Fatalf("深色的图上纯黑的纸边外照样补：%v", c)
+	}
+	// 1 位黑白的：只补纸边外，补成白，不出现灰。
+	bw := raster.New(200, 300, 1)
+	for i := range bw.Pix {
+		bw.Pix[i] = 255
+	}
+	for y := range 300 {
+		for x := range 12 {
+			bw.Pix[y*200+x] = 0
+		}
+	}
+	out = edgeClean(bw, true, true)
+	for _, v := range out.Pix {
+		if v != 0 && v != 255 {
+			t.Fatalf("黑白的图上出现了灰：%d", v)
+		}
+	}
+	if out.Pix[150*200+3] != 255 {
+		t.Fatal("黑白的图上纸边外没补白")
+	}
+}

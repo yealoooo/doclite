@@ -67,7 +67,7 @@ func intersect(a, b raster.Box) (raster.Box, bool) {
 // 按框的大小估，[Compose] 的结果里 areas 的组和它一样或者少）。不改 cur。
 func Prelim(cur imageedit.Settings, ops []Op) imageedit.Settings {
 	st := cur.Clone()
-	for _, op := range ops {
+	for _, op := range expandDoc(ops) {
 		if op.boxed() {
 			st.Areas = addAreas(st.Areas, op, op.Boxes)
 			continue
@@ -90,6 +90,8 @@ func tone(st *imageedit.Settings, op Op, mode imagehdr.ColorMode) (res Result, o
 		}
 	}
 	switch op.Type {
+	case TypeEdge:
+		st.Edge = true
 	case TypeSpine:
 		if bilevel {
 			return na, true
@@ -158,6 +160,8 @@ func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode image
 // 带【手动】的操作，[Job] 另跳过模型用不了时的文字增强。
 func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.ColorMode, d imageedit.AutoDetector,
 	skip func(Op) (Result, bool)) (imageedit.Settings, []Result, error) {
+	outer, owner := ops, docOwners(ops)
+	ops = expandDoc(ops)
 	st := cur.Clone()
 	results := make([]Result, len(ops))
 	var edits []boxEdit // 手画、删照片框和章框：坐标按做这一步时的参数换好，叠完、找完之后再按先后做
@@ -213,7 +217,64 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 	if err := st.Check(w, h); err != nil {
 		return imageedit.Settings{}, nil, invalid("%v", err)
 	}
-	return st, results, nil
+	return st, foldDoc(outer, owner, results), nil
+}
+
+// docParts 是一键处理（[TypeDoc]）展开成的几步，按这个先后叠：摆正、纠斜、去装订孔、去书脊阴影、去黑边（裁掉）、纸边。
+var docParts = []Op{{Type: TypeOrient}, {Type: TypeDeskew}, {Type: TypeHoles}, {Type: TypeSpine},
+	{Type: TypeCropAuto, Mode: imageedit.CropCut}, {Type: TypeEdge}}
+
+// expandDoc 把一键处理换成 [docParts]（别的操作原样）；没有一键处理时原样返回。
+func expandDoc(ops []Op) []Op {
+	if !slices.ContainsFunc(ops, func(op Op) bool { return op.Type == TypeDoc }) {
+		return ops
+	}
+	out := make([]Op, 0, len(ops)+len(docParts))
+	for _, op := range ops {
+		if op.Type == TypeDoc {
+			out = append(out, docParts...)
+		} else {
+			out = append(out, op)
+		}
+	}
+	return out
+}
+
+// docOwners 是展开后每一步属于原来的第几个操作（[expandDoc] 的先后）。
+func docOwners(ops []Op) []int {
+	var owner []int
+	for i, op := range ops {
+		n := 1
+		if op.Type == TypeDoc {
+			n = len(docParts)
+		}
+		for range n {
+			owner = append(owner, i)
+		}
+	}
+	return owner
+}
+
+// foldDoc 把展开后各步的结果合回原来的操作：一键处理有一步做了（applied）就是 applied，都没做是 nothing（不带值）。
+func foldDoc(ops []Op, owner []int, results []Result) []Result {
+	if len(owner) == len(ops) {
+		return results
+	}
+	out := make([]Result, len(ops))
+	for i, op := range ops {
+		if op.Type == TypeDoc {
+			out[i] = nothing()
+		}
+	}
+	for j, r := range results {
+		i := owner[j]
+		if ops[i].Type != TypeDoc {
+			out[i] = r
+		} else if r.Status == StatusApplied {
+			out[i] = applied()
+		}
+	}
+	return out
 }
 
 // withSpine 收尾书脊阴影（BRIDGE.md"合成"）：记下了（applied）书脊阴影时，在预览上按最后的参数生成到书脊阴影这一步的

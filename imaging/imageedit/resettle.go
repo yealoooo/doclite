@@ -123,7 +123,7 @@ func WithHoles(erase, found []EraseBox) []EraseBox {
 // 批量里一样的页跳过（参数没有变化）。
 func Same(a, b Settings) bool {
 	if a.Rotate != b.Rotate || a.Deskew.Degrees() != b.Deskew.Degrees() || !a.Dewarp.Equal(b.Dewarp) ||
-		a.Spine != b.Spine {
+		a.Spine != b.Spine || a.Edge != b.Edge {
 		return false
 	}
 	if (a.Crop == nil) != (b.Crop == nil) {

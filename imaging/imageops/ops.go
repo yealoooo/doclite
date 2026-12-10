@@ -51,6 +51,11 @@ const (
 	TypeAdjust      = "adjust"
 	TypePhotoBoxes  = "photo_boxes" // 手画、删照片框
 	TypeSealBoxes   = "seal_boxes"  // 手画、删章框
+	// TypeDoc 是一键处理（M29-1）：内置的一整套处理，合成时一次做完摆正、纠斜、去装订孔、去书脊阴影、去黑边和纸边
+	// （settings.edge）——不是用户的流程，记录里是一步（[docSteps]）。
+	TypeDoc = "doc"
+	// TypeEdge 是一键处理里的纸边那一步（settings.edge）：只在展开时用，界面不能直接给（[Parse] 不认）；处理记录按它分组。
+	TypeEdge = "edge"
 )
 
 // Op 是一个操作（BRIDGE.md 的 Op）。各种操作用到的字段不一样，用不到的是 nil / 空（JSON 里不写）。框（raster.Box）都是做这个
@@ -102,6 +107,7 @@ var fields = map[string][]string{
 	TypeDespeckle: {"level"}, TypeWhiten: {"level"}, TypeSeal: {"level"}, TypeTextEnhance: {"level"},
 	TypeSharpen: {"level"}, TypeGrayscale: {}, TypeBinarize: {"threshold"}, TypeAdjust: {"brightness", "contrast"},
 	TypePhotoBoxes: {}, TypeSealBoxes: {}, // add、remove 可选（至少一个框），见 parseOp
+	TypeDoc: {},
 }
 
 // Parse 解析、校验页面给的 ops（JSON 数组，可以是空的）：不认识的操作和键、缺字段、取值不对、超过 [MaxOps] 个是

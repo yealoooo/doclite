@@ -53,6 +53,8 @@ type Settings struct {
 	Crop *Crop `json:"crop,omitempty"`
 	// Spine：书脊阴影（spine.go）；false 不写。
 	Spine bool `json:"spine,omitempty"`
+	// Edge：纸边（edge.go，一键处理用）：纸边外剩下的补成纸色、页边往纸色提亮；false 不写。
+	Edge bool `json:"edge,omitempty"`
 	// 清理（cleanup.go）：despeckle、whiten 是 small / medium / large，binarize.threshold 0 = 自动、1–255 手动
 	// （亮度低于阈值的算黑）。
 	Despeckle *string `json:"despeckle,omitempty"`

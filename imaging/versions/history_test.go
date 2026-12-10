@@ -353,3 +353,24 @@ func TestHistoryAreas(t *testing.T) {
 		t.Errorf("删掉的照片框里的差异：%+v", r)
 	}
 }
+
+// 一键处理是一步：它改到的摆正、纠斜、去装订孔、去黑边、书脊阴影、纸边都算在它上面，不另推出几步；之后又记的同一种算在后面那一步。
+func TestHistoryDocIsOneStep(t *testing.T) {
+	st := json.RawMessage(`{"engine":"doclite-client/3","settings":{"rotate":90,"deskew":{"angle":1,"auto":true},` +
+		`"erase":[{"x":10,"y":10,"w":20,"h":20,"auto":true}],"crop":{"x":5,"y":5,"w":1300,"h":900,"mode":"cut","auto":true},` +
+		`"spine":true,"edge":true,"despeckle":"small"},"steps":[{"type":"doc","status":"applied"},{"type":"despeckle","status":"applied"}]}`)
+	h, err := History([]Version{
+		{SnapshotID: "a", VersionNo: 1, Type: SnapshotOriginal, Width: 1000, Height: 1400},
+		{SnapshotID: "b", VersionNo: 2, Type: SnapshotEdit, Base: "a", Parent: "a", Width: 1300, Height: 900, EditOps: st},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, s := range h.Versions[1].Steps {
+		got = append(got, s.Type+":"+s.Change)
+	}
+	if !slices.Equal(got, []string{"doc:changed", "despeckle:added"}) {
+		t.Fatalf("几步：%v", got)
+	}
+}

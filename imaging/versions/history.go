@@ -105,7 +105,7 @@ const (
 	groupCrop   = "crop"   // crop、crop_auto
 )
 
-var groupOrder = []string{groupRotate, groupDeskew, imageops.TypeDewarp, imageops.TypeHoles, imageops.TypeErase, groupCrop, imageops.TypeSpine, imageops.TypeDespeckle,
+var groupOrder = []string{groupRotate, groupDeskew, imageops.TypeDewarp, imageops.TypeHoles, imageops.TypeErase, groupCrop, imageops.TypeSpine, imageops.TypeEdge, imageops.TypeDespeckle,
 	imageops.TypeWhiten, imageops.TypeSeal, imageops.TypeTextEnhance, imageops.TypeAdjust, imageops.TypeGrayscale, imageops.TypeSharpen, imageops.TypeBinarize}
 
 func groupOf(typ string) string {
@@ -122,7 +122,7 @@ func groupOf(typ string) string {
 
 // pageTypes 是改整页的几种（StepInfo.Page）。
 var pageTypes = map[string]bool{imageops.TypeWhiten: true, imageops.TypeBinarize: true, imageops.TypeTextEnhance: true, imageops.TypeDespeckle: true,
-	imageops.TypeSharpen: true, imageops.TypeAdjust: true, imageops.TypeGrayscale: true, imageops.TypeSpine: true}
+	imageops.TypeSharpen: true, imageops.TypeAdjust: true, imageops.TypeGrayscale: true, imageops.TypeSpine: true, imageops.TypeEdge: true}
 
 // History 是这一页每一版做了哪几步（imageops_history），按版本号从小到大。参数读不了（这个客户端不认识的写法）时返回
 // *imageedit.Error（invalid_settings）。
@@ -290,15 +290,22 @@ func (pv *pageVersions) stepsOf(v *verInfo, depth int) (inferred bool, steps []s
 		}
 		return true, steps
 	}
-	last := map[string]int{} // 每种参数记下的最后一步
+	last := map[string]int{} // 每种参数记下的最后一步（一键处理算它改到的那几种）
 	for i, s := range v.steps {
+		if s.Type == imageops.TypeDoc {
+			for _, g := range docGroups {
+				last[g] = i
+			}
+		}
 		last[groupOf(s.Type)] = i
 	}
 	for i, s := range v.steps {
 		status := s.Status
 		g := groupOf(s.Type)
 		var sc stepCalc
-		if !imageops.KnownType(s.Type) || last[g] != i {
+		if s.Type == imageops.TypeDoc {
+			sc = docStep(diffOf, last, i, &status)
+		} else if !imageops.KnownType(s.Type) || last[g] != i {
 			sc = stepCalc{StepInfo: StepInfo{Type: s.Type, Status: &status, Change: ChangeNone, Page: pageTypes[s.Type]}}
 		} else {
 			sc = diffOf(g).step(s.Type, &status, false)
@@ -314,6 +321,24 @@ func (pv *pageVersions) stepsOf(v *verInfo, depth int) (inferred bool, steps []s
 		}
 	}
 	return false, steps
+}
+
+// docGroups 是一键处理改到的几种参数：这一版记了一键处理时，它们的变化算在它上面（之后又记了同一种的，算在后面那一步上）。
+var docGroups = []string{groupRotate, groupDeskew, imageops.TypeHoles, groupCrop, imageops.TypeSpine, imageops.TypeEdge}
+
+// docStep 是一键处理那一步（第 i 步）：算在它上面的几种参数里有变化的就是 changed，位置是它们的位置合起来。
+func docStep(diffOf func(string) groupResult, last map[string]int, i int, status *string) stepCalc {
+	sc := stepCalc{StepInfo: StepInfo{Type: imageops.TypeDoc, Status: status, Change: ChangeNone}}
+	for _, g := range docGroups {
+		if last[g] != i {
+			continue
+		}
+		if r := diffOf(g); r.change != ChangeNone {
+			sc.Change = ChangeChanged
+			sc.marks = append(sc.marks, r.marks...)
+		}
+	}
+	return sc
 }
 
 // typeFor 是按参数推出的一步（inferred、extra）用哪种操作写：纠斜、裁剪按 auto 分自动的和手动的（去掉了的看上一版的）。
@@ -430,6 +455,8 @@ func compareGroup(g string, prev, cur frame, own boxOwners) groupResult {
 		}
 	case imageops.TypeSpine:
 		r.change = changeOf(p.Spine, c.Spine, p.Spine != c.Spine)
+	case imageops.TypeEdge:
+		r.change = changeOf(p.Edge, c.Edge, p.Edge != c.Edge)
 	case imageops.TypeGrayscale:
 		r.change = changeOf(p.Grayscale, c.Grayscale, p.Grayscale != c.Grayscale)
 	case imageops.TypeDespeckle, imageops.TypeTextEnhance, imageops.TypeSharpen:

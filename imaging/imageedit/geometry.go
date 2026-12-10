@@ -169,6 +169,9 @@ func (e *Env) Render(r *raster.Raster, st Settings, info imagehdr.Info, beforeCr
 	if st.Spine && !isBilevelSource(info) {
 		step(spineShadow(r, owned, sg.mm))
 	}
+	if st.Edge {
+		step(edgeClean(r, owned, isBilevelSource(info)))
+	}
 	if !st.hasCleanup() {
 		return r, 0, nil
 	}
