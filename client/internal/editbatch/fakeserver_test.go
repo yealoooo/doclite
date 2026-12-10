@@ -120,9 +120,11 @@ type fakeServer struct {
 	restores     int
 	// current 是壳里配置的服务器（测试里可以换成别的，模拟换服务器地址）。
 	current atomic.Value
-	// folderRules、uploaded：存成新文件（ops_test.go）时按文件名定预检、上传怎么回；uploaded 是收下的文件名。
+	// folderRules、uploaded：存成新文件（ops_test.go）时按文件名定预检、上传怎么回；uploaded 是收下的文件名，received 是收下的
+	// 表单（按文件名；file 是内容）。
 	folderRules map[string]*folderRule
 	uploaded    []string
+	received    map[string]formFields
 }
 
 // folderRule 是一个文件名在预检、上传时的表现。
@@ -354,6 +356,10 @@ func (f *fakeServer) serveFolder(w http.ResponseWriter, r *http.Request, action 
 			apiErr(w, http.StatusBadRequest, "invalid_input")
 		default:
 			f.uploaded = append(f.uploaded, name)
+			if f.received == nil {
+				f.received = map[string]formFields{}
+			}
+			f.received[name] = form
 			reply(w, http.StatusCreated, map[string]any{"file_id": f.newID(), "file_name": name})
 		}
 	default:
@@ -403,7 +409,7 @@ func newExecutor(t *testing.T, f *fakeServer, dir string, emit func(Event), opts
 	api := serverapi.New(sess)
 	api.SetRetryWait(0, 0) // 存成新文件时上传的重试不真等
 	cfg := Config{Dir: dir, Log: log, API: api, Images: images, Server: f.server, Env: editenv.NewEnv(mem, nil, log),
-		Emit: emit}
+		Memory: mem, Emit: emit}
 	for _, o := range opts {
 		o(&cfg)
 	}

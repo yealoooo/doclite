@@ -3,6 +3,7 @@ package editbatch
 import (
 	"bytes"
 	"doclite/client/internal/bridge"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -14,6 +15,8 @@ import (
 	"slices"
 	"sync"
 	"testing"
+
+	"golang.org/x/image/bmp"
 )
 
 // 本机来源的一批写到本机文件夹：每页自己测（自动纠斜），带【手动】的操作只对 current 那一页；文件名是原名换成输出格式的扩展名，
@@ -297,6 +300,148 @@ func TestBatchToFolderKeepsSourceOrder(t *testing.T) {
 	if st.Counts.Done != 8 || !slices.Equal(got, append(want, "p4.jpg")) {
 		t.Fatalf("重试之后：%+v，收到的顺序 %v", st.Counts, got)
 	}
+}
+
+// 存成新文件、写到本机时没有有效操作的页（这里：正的页做自动纠斜）不重新编码，原样拷贝这一页当前版本的文件（本机图片是
+// 原文件），扩展名按文件的格式；有操作的页照旧生成。
+func TestBatchCopiesUnchangedPages(t *testing.T) {
+	t.Parallel()
+	ops := `[{"type":"deskew"}]`
+	t.Run("本机到本机", func(t *testing.T) {
+		t.Parallel()
+		src, out := t.TempDir(), t.TempDir()
+		gray, err := jpeg.Decode(bytes.NewReader(page(0, 2)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var bmpData bytes.Buffer
+		if err := bmp.Encode(&bmpData, gray); err != nil {
+			t.Fatal(err)
+		}
+		files := map[string][]byte{"a.jpeg": page(0, 1), "s.bmp": bmpData.Bytes(), "b.jpg": page(3, 3)}
+		var sources []Source
+		for _, name := range []string{"a.jpeg", "s.bmp", "b.jpg"} {
+			p := filepath.Join(src, name)
+			if err := os.WriteFile(p, files[name], 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sources = append(sources, Source{LocalID: name, Name: name, LocalPath: p})
+		}
+		e := newExecutor(t, newFakeServer(t), t.TempDir(), nil)
+		defer e.Shutdown()
+		if _, err := e.Start(StartRequest{Label: "本机", Sources: sources, Ops: opList(t, ops),
+			Dest: DestInput{Type: DestLocal, Path: out}}); err != nil {
+			t.Fatal(err)
+		}
+		st := wait(t, e)
+		want := map[string]string{"a.jpeg": "a.jpg", "s.bmp": "s.bmp", "b.jpg": "b.jpg"}
+		for _, p := range st.Pages {
+			if p.State != PageDone || p.Output == nil || p.Output.Path == nil || p.Settings == nil {
+				t.Fatalf("%s：%+v", *p.Name, p)
+			}
+			if got := filepath.Base(*p.Output.Path); got != want[*p.Name] {
+				t.Errorf("%s 写成了 %s，要 %s", *p.Name, got, want[*p.Name])
+			}
+			data, _ := os.ReadFile(*p.Output.Path)
+			if same := bytes.Equal(data, files[*p.Name]); same != (*p.Name != "b.jpg") {
+				t.Errorf("%s：和原文件一样 %v（只有斜的那页要重新生成）", *p.Name, same)
+			}
+		}
+	})
+	t.Run("本机到文件夹", func(t *testing.T) {
+		t.Parallel()
+		f := newFakeServer(t)
+		src := t.TempDir()
+		files := map[string][]byte{"ok.jpg": page(0, 1), "odd.tif": predictorTIFF()}
+		var sources []Source
+		for _, name := range []string{"ok.jpg", "odd.tif"} {
+			p := filepath.Join(src, name)
+			if err := os.WriteFile(p, files[name], 0o644); err != nil {
+				t.Fatal(err)
+			}
+			sources = append(sources, Source{LocalID: name, Name: name, LocalPath: p})
+		}
+		e := newExecutor(t, f, t.TempDir(), nil)
+		defer e.Shutdown()
+		if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "本机 → 文件夹", Sources: sources,
+			Ops: opList(t, ops), Dest: DestInput{Type: DestFolder, FolderID: bridge.ParseID(fileID(900))}}); err != nil {
+			t.Fatal(err)
+		}
+		if st := wait(t, e); st.Counts.Done != 2 {
+			t.Fatalf("做完：%+v %+v", st.Counts, st.Pages)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.received["ok.jpg"]["file"] != string(files["ok.jpg"]) {
+			t.Error("能上传的本机图片应当原样传")
+		}
+		// server 会拒收的写法（预测器 3 的 TIFF）不原样传，照旧生成。
+		if got := f.received["odd.tif"]["file"]; got == "" || got == string(files["odd.tif"]) {
+			t.Error("server 会拒收的本机图片应当重新生成")
+		}
+	})
+	t.Run("项目到文件夹", func(t *testing.T) {
+		t.Parallel()
+		f := newFakeServer(t)
+		plain, edited, skewed := fileID(1), fileID(2), fileID(3)
+		f.add(plain, page(0, 1))
+		f.add(edited, page(0, 2))
+		f.add(skewed, page(3, 3))
+		edit := f.addEdit(edited, `{"engine":"doclite-client/1","settings":{"rotate":0,"whiten":"small"}}`)
+		edit.data = page(0, 9) // 当前版本的图和原图不同：要拷的是当前版本的
+		e := newExecutor(t, f, t.TempDir(), nil)
+		defer e.Shutdown()
+		var sources []Source
+		for i, fid := range []string{plain, edited, skewed} {
+			sources = append(sources, Source{FileID: bridge.ParseID(fid), Name: fmt.Sprintf("p%d.jpg", i)})
+		}
+		if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "项目 → 文件夹", Sources: sources,
+			Ops: opList(t, ops), Dest: DestInput{Type: DestFolder, FolderID: bridge.ParseID(fileID(900))}}); err != nil {
+			t.Fatal(err)
+		}
+		st := wait(t, e)
+		if st.Counts.Done != 3 {
+			t.Fatalf("做完：%+v %+v", st.Counts, st.Pages)
+		}
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		for name, want := range map[string][]byte{"p0.jpg": f.files[plain].snaps[0].data, "p1.jpg": edit.data} {
+			if got := f.received[name]; got["file"] != string(want) || got["cover"] == "" {
+				t.Errorf("%s 应当原样拷贝当前版本的图、带封面", name)
+			}
+		}
+		if got := f.received["p2.jpg"]["file"]; got == "" || got == string(f.files[skewed].snaps[0].data) {
+			t.Error("斜的那页应当重新生成")
+		}
+	})
+}
+
+// predictorTIFF 是一张全白的 64×64、8 位灰度、无压缩的 TIFF，带浮点预测器（Predictor=3）：上传的检查拒收（导出不了），
+// 解码照常（解码器只认差分预测器，别的不管）。
+func predictorTIFF() []byte {
+	const w, h, dataOff = 64, 64, 8
+	rowBytes := w
+	var b bytes.Buffer
+	b.WriteString("II*\x00")
+	le := binary.LittleEndian
+	b.Write(le.AppendUint32(nil, uint32(dataOff+rowBytes*h)))
+	b.Write(bytes.Repeat([]byte{0xFF}, rowBytes*h)) // BlackIsZero：255 是白
+	tags := [][3]uint32{{256, 3, w}, {257, 3, h}, {258, 3, 8}, {259, 3, 1}, {262, 3, 1}, {273, 4, dataOff}, {277, 3, 1},
+		{278, 3, h}, {279, 4, uint32(rowBytes * h)}, {317, 3, 3}}
+	b.Write(le.AppendUint16(nil, uint16(len(tags))))
+	for _, t := range tags {
+		b.Write(le.AppendUint16(nil, uint16(t[0])))
+		b.Write(le.AppendUint16(nil, uint16(t[1])))
+		b.Write(le.AppendUint32(nil, 1))
+		if t[1] == 3 {
+			b.Write(le.AppendUint16(nil, uint16(t[2])))
+			b.Write([]byte{0, 0})
+		} else {
+			b.Write(le.AppendUint32(nil, t[2]))
+		}
+	}
+	b.Write(le.AppendUint32(nil, 0))
+	return b.Bytes()
 }
 
 // 用操作列表开的原位置的批：每页 edit 新版本（带处理记录和 batch_id）、没有变化的跳过、存盘、能撤销。

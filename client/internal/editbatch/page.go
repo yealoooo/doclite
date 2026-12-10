@@ -152,8 +152,10 @@ type pageJob struct {
 	verify bool
 	// opList 是这一批的操作列表（manual：带【手动】的操作对这一页生效）；dest 是去向；来源是本机图片时 fileID 为空，localID、
 	// localPath 是它的编号和路径；name 是这一页的文件名。
-	opList             []imageops.Op
-	manual             bool
+	opList []imageops.Op
+	manual bool
+	// regenerate：没有有效操作也照样生成（本机图片传进项目文件夹、原文件是 server 会拒收的写法时，不原样传）。
+	regenerate         bool
 	dest               Dest
 	localID, localPath string
 	name               string
@@ -182,6 +184,9 @@ type outcome struct {
 	recovered    *outcome
 	notAttempted bool
 	requeue      bool
+	// copy：存成新文件、写到本机时这一页没有有效操作（合成后的参数 settings 和原来的一样）：不生成，由调用方把这一页当前版本的
+	// 文件（本机图片是原文件）原样交出去（[Executor.deliverCopy]）。
+	copy bool
 }
 
 func failed(code, msg string) outcome {
@@ -202,7 +207,7 @@ func ownDone(edit, parent *Snapshot, before *Version) outcome {
 	return out
 }
 
-// errUnchanged：合成、自动测之后参数和原来一样（跳过）。
+// errUnchanged：合成、自动测之后参数和原来一样（原位置跳过；存成新文件、写到本机原样拷贝）。
 var errUnchanged = errors.New("参数没有变化")
 
 // requestFailed 把 snapshots、restore 的错误换成结果（处理、撤销都用）：服务器换了、401 → 暂停；404 → 跳过（deleted）；
@@ -230,7 +235,12 @@ func (e *Executor) requestFailed(err error) outcome {
 // processPage 处理一页：取当前版本 → 合成参数、自动测 → 生成 → 上传。
 func (e *Executor) processPage(j pageJob) outcome {
 	if j.localPath != "" {
-		return e.generateAndDeliver(j, nil, imageedit.Settings{}, j.localPath)
+		j.regenerate = j.dest.Type == DestFolder && !uploadable(j.localPath)
+		out := e.generateAndDeliver(j, nil, imageedit.Settings{}, j.localPath)
+		if out.copy {
+			out = e.deliverCopy(j, j.localPath, out)
+		}
+		return out
 	}
 	snaps, err := e.snapshots(e.ctx, j.server, j.fileID)
 	if err != nil {
@@ -254,12 +264,15 @@ func (e *Executor) processPage(j pageJob) outcome {
 		out.before = before
 		return out
 	}
-	orig, fail := e.fetchOriginal(j, snaps, cur)
+	orig, fail := e.fetchOriginal(j, snaps, cur.Base())
 	if fail != nil {
 		fail.before = before
 		return *fail
 	}
 	out := e.generateAndDeliver(j, cur, cur0, orig.Path)
+	if out.copy {
+		out = e.copyCurrent(j, snaps, cur, orig.Path, out)
+	}
 	orig.Release()
 	if out.before == nil {
 		out.before = before
@@ -267,16 +280,30 @@ func (e *Executor) processPage(j pageJob) outcome {
 	return out
 }
 
-// fetchOriginal 取这一页的原图（当前版本的 base）；取不到时返回结果。
-func (e *Executor) fetchOriginal(j pageJob, snaps *Snapshots, cur *Snapshot) (*imagecache.Original, *outcome) {
+// copyCurrent 把这一页当前版本 cur 的文件原样交出去（out.copy 时）：当前版本就是原图时用已经取到的 basePath，否则另取它自己的
+// 文件（edit、restore 的图）。
+func (e *Executor) copyCurrent(j pageJob, snaps *Snapshots, cur *Snapshot, basePath string, out outcome) outcome {
+	if cur.SnapshotID == cur.Base() {
+		return e.deliverCopy(j, basePath, out)
+	}
+	file, fail := e.fetchOriginal(j, snaps, cur.SnapshotID)
+	if fail != nil {
+		return *fail
+	}
+	defer file.Release()
+	return e.deliverCopy(j, file.Path, out)
+}
+
+// fetchOriginal 取这一页的一个版本的图（snapshotID：处理时是当前版本的 base，原样拷贝时是当前版本自己）；取不到时返回结果。
+func (e *Executor) fetchOriginal(j pageJob, snaps *Snapshots, snapshotID string) (*imagecache.Original, *outcome) {
 	ret := func(o outcome) (*imagecache.Original, *outcome) { return nil, &o }
-	orig, ok, err := e.cfg.Images.FetchOriginal(e.ctx, j.fileID, cur.Base())
+	orig, ok, err := e.cfg.Images.FetchOriginal(e.ctx, j.fileID, snapshotID)
 	if !ok {
-		// 不在来源记录里：原图本身没有地址（存储停用等）才算取不到；取 snapshots 之后换了服务器、退出或重新登录（记录清空了）
+		// 不在来源记录里：这一版本身没有地址（存储停用等）才算取不到；取 snapshots 之后换了服务器、退出或重新登录（记录清空了）
 		// 时按约定暂停或算失败（可以重试）。
-		base := snaps.byID(cur.Base())
+		sn := snaps.byID(snapshotID)
 		switch {
-		case base == nil || base.OriginalURL == nil || *base.OriginalURL == "":
+		case sn == nil || sn.OriginalURL == nil || *sn.OriginalURL == "":
 			return ret(skipped(ReasonSourceUnavailable))
 		case e.ctx.Err() != nil:
 			return ret(outcome{pause: PauseClosed})
@@ -315,12 +342,13 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 	// steps：这一页的处理记录，存到原位置时写进 edit_ops。
 	var unavailable []OpNote
 	var steps []imageedit.Step
-	// 按操作列表合成（imaging/imageops，和单页预览同一份）。存成新文件、写到本机时没有变化也照样生成。
+	var composed imageedit.Settings
+	// 按操作列表合成（imaging/imageops，和单页预览同一份）。参数没有变化时不生成：原位置跳过，存成新文件、写到本机原样拷贝。
 	prepare := func(pv *imageedit.Preview) (imageedit.Settings, error) {
 		st, results, err := imageops.Compose(cur0, j.opList, j.manual, pv.Info.Width, pv.Info.Height, pv.Info.ColorMode,
 			detector(key, pv.Detector()))
-		unavailable, steps = unavailableOps(j.opList, results), imageops.Steps(j.opList, results)
-		if err == nil && j.dest.Type == DestInplace && imageedit.Same(st, cur0) {
+		unavailable, steps, composed = unavailableOps(j.opList, results), imageops.Steps(j.opList, results), st
+		if err == nil && !j.regenerate && imageedit.Same(st, cur0) {
 			err = errUnchanged
 		}
 		return st, err
@@ -337,12 +365,15 @@ func (e *Executor) generateAndDeliver(j pageJob, cur *Snapshot, cur0 imageedit.S
 	p, err := e.cfg.Env.Generate(ctx, path, imageops.Prelim(cur0, j.opList), opt)
 	cancel()
 	var out outcome
-	if err != nil {
+	switch {
+	case errors.Is(err, errUnchanged) && j.dest.Type != DestInplace:
+		out = outcome{copy: true, settings: &composed}
+	case err != nil:
 		out = e.generateFailed(j, cur, err)
-	} else {
+	default:
 		out = e.deliver(j, cur, p, coverData, steps)
 	}
-	if out.state == PageDone || out.state == PageSkipped {
+	if out.state == PageDone || out.state == PageSkipped || out.copy {
 		out.unavailable = unavailable
 	}
 	return out
@@ -395,9 +426,9 @@ func (e *Executor) generateFailed(j pageJob, cur *Snapshot, err error) outcome {
 func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, cover []byte, steps []imageedit.Step) outcome {
 	switch j.dest.Type {
 	case DestFolder:
-		return e.deliverFolder(j, p, cover)
+		return e.deliverFolder(j, p.Data, p.Output.Format.Ext(), p.Settings, cover)
 	case DestLocal:
-		return e.deliverLocal(j, p)
+		return e.deliverLocal(j, p.Data, p.Output.Format.Ext(), p.Settings)
 	}
 	return e.deliverEdit(j, cur, p, cover, steps)
 }

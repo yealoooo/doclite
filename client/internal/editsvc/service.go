@@ -80,7 +80,7 @@ func New(cfg Config) *Service {
 	}
 	s.batch, s.batchErr = editbatch.New(editbatch.Config{
 		Dir: batchesDir(cfg.DataDir), Log: s.log, API: s.api, Images: s.images, Server: s.api.Server,
-		Detect: s.ops.detect, Changed: s.ops.forgetCurrent, Env: s.env,
+		Detect: s.ops.detect, Changed: s.ops.forgetCurrent, Env: s.env, Memory: s.memory,
 		Emit: func(ev editbatch.Event) { s.emit("imageedit:batch", ev) },
 	})
 	if s.batchErr != nil {

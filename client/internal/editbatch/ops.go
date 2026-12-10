@@ -4,6 +4,7 @@ package editbatch
 // 新版本）、当新文件传到一个文件夹、写到本机文件夹。后两种不存盘、不能撤销。
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -17,7 +18,9 @@ import (
 
 	"doclite/client/internal/bridge"
 	"doclite/client/internal/serverapi"
+	"doclite/client/internal/upload"
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imagehdr"
 	"doclite/imaging/imageops"
 )
 
@@ -149,19 +152,67 @@ func sourcePages(sources []Source, dest Dest) ([]*Page, error) {
 	return pages, nil
 }
 
-// deliverFolder 把生成的图当新文件传进去向的文件夹（走普通上传的接口，不进上传队列）：先预检（内容重复、已经传过 →
-// skipped duplicate），再上传。文件名是原文件名换成输出格式的扩展名；不合规的名字由 server 拒绝（failed，带它的 code）。
+// deliverCopy 把 path（这一页当前版本的文件，本机图片是原文件）原样交给去向（out.copy：存成新文件、写到本机时这一页没有
+// 有效操作，不生成、不重新编码）。扩展名按文件的格式，文件名规则、查重同生成的图；传进文件夹时封面从这个文件生成（生成不了
+// 就不带）。
+func (e *Executor) deliverCopy(j pageJob, path string, out outcome) outcome {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if j.fileID == "" {
+			return failed("io", "读不了这张本机图片（可能被移走或改动了）")
+		}
+		e.cfg.Log.Warn("批量修图：读当前版本的图出错", "file_id", j.fileID, "err", err)
+		return failed("io", "读原图时本机读写出错")
+	}
+	info, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
+	if err != nil {
+		return skipped(ReasonUnsupported)
+	}
+	ext := info.Format.Ext()
+	var res outcome
+	if j.dest.Type == DestFolder {
+		var cover []byte
+		if e.cfg.Memory != nil {
+			cover = upload.MakeCover(e.ctx, e.cfg.Memory, path).Data
+		}
+		res = e.deliverFolder(j, data, ext, *out.settings, cover)
+	} else {
+		res = e.deliverLocal(j, data, ext, *out.settings)
+	}
+	if res.state == PageDone || res.state == PageSkipped {
+		res.unavailable = out.unavailable
+	}
+	return res
+}
+
+// uploadable：本机图片 path 能原样传进项目（文件头过得了上传的检查，同 server 拒收用的 imagehdr.ParseUpload）。读不了时也
+// 算不能（照旧生成，读不了由生成报）。
+func uploadable(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	_, err = imagehdr.ParseUpload(f, st.Size(), 0)
+	return err == nil
+}
+
+// deliverFolder 把图 data（扩展名 ext，参数 st）当新文件传进去向的文件夹（走普通上传的接口，不进上传队列）：先预检（内容
+// 重复、已经传过 → skipped duplicate），再上传。文件名是原文件名换成 ext；不合规的名字由 server 拒绝（failed，带它的 code）。
 // 预检和上传按来源的顺序一页一页来（uploadTurn）：文件夹里的页序和来源一致。
-func (e *Executor) deliverFolder(j pageJob, p *imageedit.Product, cover []byte) outcome {
+func (e *Executor) deliverFolder(j pageJob, data []byte, ext string, st imageedit.Settings, cover []byte) outcome {
 	if j.uploadTurn != nil && !j.uploadTurn() {
 		return outcome{requeue: true}
 	}
-	name := outputName(j.name, p.Output.Format.Ext())
-	sum := sha256.Sum256(p.Data)
+	name := outputName(j.name, ext)
+	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
-	st := p.Settings
 	ctx, cancel := context.WithTimeout(e.ctx, requestTimeout)
-	chk, err := e.cfg.API.Check(ctx, j.server, j.dest.FolderID, name, sha, int64(len(p.Data)))
+	chk, err := e.cfg.API.Check(ctx, j.server, j.dest.FolderID, name, sha, int64(len(data)))
 	cancel()
 	if err != nil {
 		return e.destFailed(err)
@@ -174,7 +225,7 @@ func (e *Executor) deliverFolder(j pageJob, p *imageedit.Product, cover []byte) 
 		return skipped(ReasonDuplicate)
 	}
 	ing, err := e.cfg.API.UploadData(e.ctx, serverapi.NewFile{Expect: j.server, FolderID: j.dest.FolderID, FileName: name,
-		SHA256: sha, Cover: cover, Data: p.Data})
+		SHA256: sha, Cover: cover, Data: data})
 	// 先看上传成功没有：server 收下了就是做完了，哪怕同时在退出。
 	if err == nil {
 		if ing.FileID == "" {
@@ -198,14 +249,13 @@ func (e *Executor) destFailed(err error) outcome {
 	return e.requestFailed(err)
 }
 
-// deliverLocal 把生成的图写进本机的输出文件夹（[writeLocal]）：文件名是原文件名换成输出格式的扩展名。
-func (e *Executor) deliverLocal(j pageJob, p *imageedit.Product) outcome {
-	path, err := writeLocal(j.dest.Path, outputName(j.name, p.Output.Format.Ext()), p.Data)
+// deliverLocal 把图 data（扩展名 ext，参数 st）写进本机的输出文件夹（[writeLocal]）：文件名是原文件名换成 ext。
+func (e *Executor) deliverLocal(j pageJob, data []byte, ext string, st imageedit.Settings) outcome {
+	path, err := writeLocal(j.dest.Path, outputName(j.name, ext), data)
 	if err != nil {
 		e.cfg.Log.Warn("批量修图：写本机文件失败", "dir", j.dest.Path, "err", err)
 		return failed("io", "写不了选的本机文件夹（文件夹不在了、没有权限或磁盘满了）")
 	}
-	st := p.Settings
 	return outcome{state: PageDone, settings: &st, output: &Output{Path: &path}}
 }
 

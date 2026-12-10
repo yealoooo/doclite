@@ -22,6 +22,7 @@ import (
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/serverapi"
 	"doclite/imaging/imageedit"
+	"doclite/imaging/membudget"
 )
 
 const (
@@ -64,6 +65,8 @@ type Config struct {
 	Detect *detectcache.Cache
 	// Env 是修图引擎的环境（和单页预览、保存共用进程的那一个：模型、内存预算）。
 	Env *imageedit.Env
+	// Memory 是 Env 的那个内存预算：存成新文件时原样拷贝的页从文件生成封面用（可为 nil：不带封面）。
+	Memory *membudget.Budget
 }
 
 // Executor 是批量修图的执行器。
