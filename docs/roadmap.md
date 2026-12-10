@@ -1801,3 +1801,8 @@
   client 批量测试的假 server 加 `files:from-ops`（真引擎生成，按 folderRules 回），存成新文件的各种结果、原样拷贝都过；只测客户端检测的两个测试
   （项目页的照片框缓存、取原图失败）删掉或只留本机图片的部分；集成测试连真 server 四种去向都过；完整 server 测试、冒烟 image-edit、review 通过。
 
+### [x] M30-4 web："背景保留"点一键处理之前就能设（2026-12-11）
+- 结果：滑杆一直显示在一键处理卡片下面；点一键处理时发 `{type: 'doc', flatten: 100 − 背景保留}`；记住上次设的（localStorage `doclite.image.docKeep`，
+  换页、下次打开照旧）；已经加上了时松手才改那一行，显示跟着那一行的值。
+- 验证：`npm run build`、`npm test`；冒烟 image-edit 改成"先拖到 50% 再点一键处理"（预览带 flatten 50、保存后参数 flatten 50），截图看过（没点之前就显示 70%）。
+

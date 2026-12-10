@@ -4,7 +4,7 @@
 // 2. /files 右键 P_01 →"修图…"原地进编辑器 → 展开细调，点自动纠斜、去黑边，在下面"加上"，各记一行（两块变蓝）→ 完成：server 生成、
 //    存出 v2（edit，参数是服务端合成的，M30-1），保存进度是壳发的事件；再打开是 v2、操作是空的；
 // 3. P_02 点"清理背景"（预置的流程按钮）：一次记下测得出的几步 → 完成：v2 的处理记录和记下的行一一对应；
-// 4. P_03 点"一键处理"（M29-2）→ 背景保留拖到 50%（M29-3）→ 调整裁边（中间是裁之前的整页、现在的裁剪框）→ 好了 → 完成：处理记录是一键处理、裁剪两步。
+// 4. P_03 背景保留先拖到 50%（M30-4）→ 点"一键处理"（M29-2）→ 调整裁边（中间是裁之前的整页、现在的裁剪框）→ 好了 → 完成：处理记录是一键处理、裁剪两步。
 
 import { ADMIN, assert, click, openFolder, opsCalls, skewedBytes, snapshotsOf, stamp, uploadPage } from '../lib/harness.mjs'
 import { resetDevshellBridge } from '../lib/wails-mock.mjs'
@@ -132,6 +132,12 @@ export default {
 
     await t.step('一键处理 → 调整裁边 → 完成，处理记录是两步', async () => {
       await openEditor(page, files.p3)
+      // 背景保留先拖到 50%（M30-4：点一键处理之前就能设），再点一键处理：这一步的 flatten 是 50。
+      await page.$eval('[data-testid=ops-doc-keep-slider]', (el) => {
+        el.value = '50'
+        el.dispatchEvent(new Event('input', { bubbles: true }))
+        el.dispatchEvent(new Event('change', { bubbles: true }))
+      })
       let before = (await opsCalls(page, 'imageops_preview')).length
       await click(page, '[data-testid=ops-doc]')
       await waitPreview(page, before)
@@ -139,15 +145,6 @@ export default {
       const doc = await opRows(page)
       assert(doc.length === 1 && doc[0].type === 'doc' && doc[0].status === 'applied', `一键处理：${JSON.stringify(doc)}`)
       assert(await page.$('[data-testid=ops-doc][data-on=true]'), '一键处理的卡片要打勾')
-      // 背景保留拖到 50%（松手才改）：这一步的 flatten 是 50。
-      before = (await opsCalls(page, 'imageops_preview')).length
-      await page.$eval('[data-testid=ops-doc-keep-slider]', (el) => {
-        el.value = '50'
-        el.dispatchEvent(new Event('input', { bubbles: true }))
-        el.dispatchEvent(new Event('change', { bubbles: true }))
-      })
-      await waitPreview(page, before)
-      await waitEditor(page, files.p3)
       const last = (await opsCalls(page, 'imageops_preview')).at(-1)
       assert(last.args?.ops?.[0]?.flatten === 50, `背景保留：${JSON.stringify(last.args?.ops)}`)
       // 调整裁边：中间是裁之前的整页（预览带 beforeCrop），现在的裁剪框画在上面。

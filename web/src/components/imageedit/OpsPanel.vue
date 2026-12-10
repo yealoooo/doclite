@@ -228,12 +228,24 @@ const ROTATES = GROUPS[0]!.actions.filter((a) => a.op?.type === 'rotate')
 const docRow = computed(() => ed.rows.value.find((r) => r.op.type === 'doc') ?? null)
 function toggleDoc() {
   if (docRow.value) ed.removeRow(docRow.value.key)
-  else run(DOC_ACTION)
+  else void ed.act({ type: 'doc', flatten: 100 - keep.value })
 }
-/** "背景保留"滑杆（M29-3）：拖的时候只改显示，松手才改这一行（一步撤销）。 */
-const keep = ref(docKeep(undefined))
-watch(docRow, (r) => (keep.value = docKeep(r?.op)), { immediate: true })
+/**
+ * "背景保留"滑杆（M29-3；M30-4 起点一键处理之前就能设）：一直显示在卡片下面，点一键处理时按它；记住上次设的（换页、下次打开照旧，
+ * 存在本机 localStorage）。已经加上了一键处理时，拖的时候只改显示，松手才改这一行（一步撤销）；那一行的值跟着显示。
+ */
+const KEEP_KEY = 'doclite.image.docKeep'
+const keep = ref(savedKeep())
+function savedKeep(): number {
+  const raw = localStorage.getItem(KEEP_KEY)
+  const v = Number(raw)
+  return raw !== null && Number.isInteger(v) && v >= 0 && v <= 100 ? v : docKeep(undefined)
+}
+watch(docRow, (r) => {
+  if (r) keep.value = docKeep(r.op)
+})
 function commitKeep() {
+  localStorage.setItem(KEEP_KEY, String(keep.value))
   const r = docRow.value
   if (r && docKeep(r.op) !== keep.value) ed.updateRow(r.key, { type: 'doc', flatten: 100 - keep.value }, true)
 }
@@ -518,9 +530,8 @@ const {
           <span class="mt-0.5 block text-xs leading-snug text-muted-foreground">{{ DOC_ACTION.what }}</span>
         </button>
         <div
-          v-if="docRow"
           class="mt-1.5 flex items-center gap-2 px-0.5 text-xs"
-          title="越往左，阴影、深浅不匀、复印的底灰越往这页纸的颜色拉平（不刷白）；100% 是原样"
+          title="点一键处理之前先设好也行：越往左，阴影、深浅不匀、复印的底灰越往这页纸的颜色拉平（不刷白）；100% 是原样。记住上次设的"
           data-testid="ops-doc-keep"
         >
           <span class="shrink-0 text-muted-foreground">背景保留</span>
