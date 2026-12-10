@@ -1,6 +1,7 @@
 package imageops
 
 import (
+	"strings"
 	"testing"
 
 	"doclite/imaging/imageedit"
@@ -71,5 +72,33 @@ func TestComposeDocFlatten(t *testing.T) {
 	}
 	if _, err := Parse([]byte(`[{"type":"doc","flatten":101}]`)); err == nil {
 		t.Fatal("超出 100 要报错")
+	}
+}
+
+// 一键处理能单独关掉几步（skip），结果里带每一步做了什么（parts，按先后，关掉的不在里面）；skip 里只能是认识的名字、不重复。
+func TestComposeDocSkipAndParts(t *testing.T) {
+	d := &fakeDetector{orient: 90, orientOK: true, skew: 1.5, skewOK: true}
+	st, res := compose(t, imageedit.Settings{}, `[{"type":"doc","skip":["deskew","crop"],"flatten":0}]`, true, imagehdr.ColorColor, d)
+	if st.Rotate != 90 || st.Deskew != nil || st.Crop != nil || !st.Edge || st.Flatten != nil {
+		t.Fatalf("参数：%+v", st)
+	}
+	var names []string
+	for _, p := range res[0].Parts {
+		names = append(names, p.Name+":"+p.Status)
+	}
+	if got := strings.Join(names, ","); got != "orient:applied,holes:nothing,spine:applied,edge:applied" {
+		t.Fatalf("parts：%s", got)
+	}
+	if v := res[0].Parts[0].Value; v == nil || *v != 90 {
+		t.Fatal("摆正要带转的角度")
+	}
+	_, res = compose(t, imageedit.Settings{}, `[{"type":"doc"}]`, true, imagehdr.ColorColor, &fakeDetector{skew: 2, skewOK: true})
+	if n := len(res[0].Parts); n != 7 || res[0].Parts[1].Name != "deskew" || *res[0].Parts[1].Value != 2 {
+		t.Fatalf("不关的话七步都在：%+v", res[0].Parts)
+	}
+	for _, bad := range []string{`["nope"]`, `["crop","crop"]`} {
+		if _, err := Parse([]byte(`[{"type":"doc","skip":` + bad + `}]`)); err == nil {
+			t.Fatalf("skip %s 应当报错", bad)
+		}
 	}
 }

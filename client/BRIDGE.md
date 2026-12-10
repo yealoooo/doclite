@@ -970,7 +970,9 @@ Op =
                                                         // 替换原来的裁剪框（可以比原来的大）；不写时是现在看到的图上的，和原来的取交集
   | { type: 'dewarp' }                                  // 展平书页
   | { type: 'spine' }                                   // 去书脊阴影
-  | { type: 'doc', flatten?: number }                  // 一键处理（M29-1；flatten：背景平滑的强度 0–100，0 不平滑，不写是 30，M29-3）：内置的一整套，合成时一次做完自动摆正、自动纠斜、去装订孔、
+  | { type: 'doc', flatten?: number, skip?: string[] }  // 一键处理（M29-1；flatten：背景平滑的强度 0–100，0 不平滑，不写是 30，M29-3；
+                                                        // skip：单独关掉的几步，orient、deskew、holes、spine、crop、edge 里的，M31-1。结果里多一个
+                                                        // parts: {name, status, value}[]，做了的每一步各自的结果，按先后，关掉的不在里面）：内置的一整套，合成时一次做完自动摆正、自动纠斜、去装订孔、
                                                         // 去书脊阴影、去黑边（裁掉）和纸边（settings.edge）；结果是一条（有一步做了就是
                                                         // applied），处理记录里是一步。之后的操作在它的结果上接着做（调整裁边就是再加一个 crop）
   | { type: 'holes' }                                   // 去装订孔

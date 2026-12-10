@@ -25,6 +25,15 @@ type Result struct {
 	Status string   `json:"status"`
 	Value  *float64 `json:"value"`
 	Reason string   `json:"reason,omitempty"`
+	// Parts 只有一键处理（doc）有（M31-1）：它做的每一步（[DocPartNames] 的名字，按先后；skip 掉的不在里面）各自的结果，界面写"做了什么"。
+	Parts []Part `json:"parts,omitempty"`
+}
+
+// Part 是一键处理里一步的结果：Value 同 [Result]（摆正、纠斜是角度）。
+type Part struct {
+	Name   string   `json:"name"`
+	Status string   `json:"status"`
+	Value  *float64 `json:"value"`
 }
 
 func applied() Result { return Result{Status: StatusApplied} }
@@ -226,9 +235,25 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 	return st, foldDoc(outer, owner, results), nil
 }
 
-// docParts 是一键处理（[TypeDoc]）展开成的几步，按这个先后叠：摆正、纠斜、去装订孔、去书脊阴影、去黑边（裁掉）、纸边。
+// docParts 是一键处理（[TypeDoc]）展开成的几步，按这个先后叠：摆正、纠斜、去装订孔、去书脊阴影、去黑边（裁掉）、纸边；
+// DocPartNames 是它们（加上背景平滑）在 skip、Result.Parts 里的名字，同样的先后。
 var docParts = []Op{{Type: TypeOrient}, {Type: TypeDeskew}, {Type: TypeHoles}, {Type: TypeSpine},
 	{Type: TypeCropAuto, Mode: imageedit.CropCut}, {Type: TypeEdge}}
+
+// DocPartNames：orient 摆正、deskew 纠斜、holes 去装订孔、spine 去书脊阴影、crop 裁边（去黑边）、edge 纸边外补纸色和页边清理、
+// flatten 背景平滑（背景保留；它用 flatten 字段关，不在 skip 里）。
+var DocPartNames = []string{"orient", "deskew", "holes", "spine", "crop", "edge", "flatten"}
+
+// partName 是展开后的一步在 DocPartNames 里的名字。
+func partName(typ string) string {
+	switch typ {
+	case TypeCropAuto:
+		return "crop"
+	case TypeEdge:
+		return "edge"
+	}
+	return typ
+}
 
 // docPartsOf 是一个操作展开成的几步：一键处理是 [docParts] 加上背景平滑（强度不是 0 时），别的是它自己。
 func docPartsOf(op Op) []Op {
@@ -239,10 +264,11 @@ func docPartsOf(op Op) []Op {
 	if op.Flatten != nil {
 		v = *op.Flatten
 	}
+	parts := slices.DeleteFunc(slices.Clone(docParts), func(p Op) bool { return slices.Contains(op.Skip, partName(p.Type)) })
 	if v == 0 {
-		return docParts
+		return parts
 	}
-	return append(slices.Clone(docParts), Op{Type: TypeFlatten, Flatten: &v})
+	return append(parts, Op{Type: TypeFlatten, Flatten: &v})
 }
 
 // expandDoc 把一键处理换成它的几步（[docPartsOf]，别的操作原样）；没有一键处理时原样返回。
@@ -279,13 +305,17 @@ func foldDoc(ops []Op, owner []int, results []Result) []Result {
 			out[i] = nothing()
 		}
 	}
+	expanded := expandDoc(ops)
 	for j, r := range results {
 		i := owner[j]
 		if ops[i].Type != TypeDoc {
 			out[i] = r
-		} else if r.Status == StatusApplied {
-			out[i] = applied()
+			continue
 		}
+		if r.Status == StatusApplied {
+			out[i].Status = StatusApplied
+		}
+		out[i].Parts = append(out[i].Parts, Part{Name: partName(expanded[j].Type), Status: r.Status, Value: r.Value})
 	}
 	return out
 }

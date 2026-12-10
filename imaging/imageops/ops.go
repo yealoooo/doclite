@@ -11,6 +11,7 @@ import (
 	"io"
 	"math"
 	"slices"
+	"strings"
 
 	"doclite/imaging/imageedit"
 	"doclite/imaging/raster"
@@ -92,6 +93,8 @@ type Op struct {
 	Contrast   *int `json:"contrast,omitempty"`
 	// Flatten：doc 的背景平滑强度（0～100，0 不平滑；不写是 [DocFlatten]，M29-3：界面上是"背景保留" = 100 − 它）。
 	Flatten *int `json:"flatten,omitempty"`
+	// Skip：doc 里不做的几步（M31-1，界面上单独关掉的；[DocPartNames] 里的名字，不重复）。
+	Skip []string `json:"skip,omitempty"`
 }
 
 // DocFlatten 是一键处理不写 flatten 时的背景平滑强度（保留原貌优先：拉平三成）。
@@ -166,6 +169,11 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 		if f := op.Flatten; f != nil && (*f < 0 || *f > imageedit.MaxFlatten) {
 			err = invalid("doc 的 flatten 要在 0 到 %d 之间", imageedit.MaxFlatten)
 		}
+		for i, name := range op.Skip {
+			if !slices.Contains(DocPartNames, name) || slices.Index(op.Skip, name) != i {
+				err = invalid("doc 的 skip 只能是 %s 里的、不重复", strings.Join(DocPartNames, "、"))
+			}
+		}
 	case TypeErase, TypePhotoBoxes, TypeSealBoxes:
 		err = checkBoxes(op)
 	case TypeDespeckle, TypeWhiten, TypeSeal, TypeTextEnhance, TypeSharpen, TypeBinarize, TypeAdjust:
@@ -206,7 +214,7 @@ func checkKeys(op Op, keys map[string]json.RawMessage) *Error {
 	case op.Type == TypeCrop:
 		optional = []string{"whole"}
 	case op.Type == TypeDoc:
-		optional = []string{"flatten"}
+		optional = []string{"flatten", "skip"}
 	}
 	extra := 0
 	for _, k := range optional {
