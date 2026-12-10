@@ -1792,3 +1792,12 @@
   暂停都过（连跑 3 次）；客户端检测（印章测不了、照片框缓存）、取原图失败的测试改用存成新文件的去向；集成测试连真 server（冒烟环境）四种去向都过；
   完整 server 测试、冒烟 image-edit、review 通过。
 
+### [x] M30-3 server + client：批量存成新文件由服务端生成（2026-12-11）
+- 结果：server `imageflow/tofolder.go`：`POST /api/folders/{id}/files:from-ops`（菜单同上传）读来源当前版本和原图、合成生成，没有有效操作时原样用
+  当前版本的文件和封面，文件名换成输出格式的扩展名，经 `file.Service.Ingest` 放进文件夹（查重、同名同内容已在都同上传）。client 批量执行器项目里的页
+  存成新文件改发它（仍按来源顺序一页一页，uploadTurn；发之前服务器换了就暂停）；项目里的页不再在本机取原图、生成（`copyCurrent`、`fetchOriginal`
+  删了），客户端只给本机图片生成。
+- 验证：API 测试 `TestToFolder`（右转存成新文件、来源不动；再发 200；没有有效操作原样拷贝 → 409 duplicate_content；来源不在 404）；路由表加一行；
+  client 批量测试的假 server 加 `files:from-ops`（真引擎生成，按 folderRules 回），存成新文件的各种结果、原样拷贝都过；只测客户端检测的两个测试
+  （项目页的照片框缓存、取原图失败）删掉或只留本机图片的部分；集成测试连真 server 四种去向都过；完整 server 测试、冒烟 image-edit、review 通过。
+

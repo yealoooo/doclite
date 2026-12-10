@@ -41,6 +41,7 @@ const routeRules = `
 	GET    /api/files/{fid}/catalog                          login +project
 	POST   /api/files/{fid}/edit                             image|files|scan|review +project
 	POST   /api/files/{fid}/edit-ops                         image|files|scan|review +project
+	POST   /api/folders/{id}/files:from-ops                  scan|files +project
 	GET    /api/files/{fid}/logs                             files +project
 	POST   /api/files/{fid}/reopen                           review|review_assign +project
 	POST   /api/files/{fid}/rescan                           scan|files +project

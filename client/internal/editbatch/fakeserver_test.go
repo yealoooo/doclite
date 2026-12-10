@@ -35,6 +35,7 @@ import (
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/serverapi"
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imagehdr"
 	"doclite/imaging/imageops"
 	"doclite/imaging/membudget"
 )
@@ -330,6 +331,8 @@ func (f *fakeServer) serveFolder(w http.ResponseWriter, r *http.Request, action 
 		return &folderRule{}
 	}
 	switch action {
+	case "files:from-ops":
+		f.fromOps(w, r, rule)
 	case "files:check":
 		var body struct {
 			FileName string `json:"file_name"`
@@ -543,38 +546,8 @@ func (f *fakeServer) editOps(w http.ResponseWriter, r *http.Request, fid string,
 		apiErr(w, http.StatusConflict, "conflict")
 		return
 	}
-	var curOps struct {
-		Settings json.RawMessage `json:"settings"`
-	}
-	_ = json.Unmarshal(cur.ops, &curOps)
-	var before imageedit.Settings
-	if len(curOps.Settings) > 0 && string(curOps.Settings) != "null" {
-		if before, err = imageedit.ParseSettings(curOps.Settings); err != nil {
-			apiErr(w, http.StatusConflict, "invalid_state")
-			return
-		}
-	}
-	orig := ff.byID(baseOf(cur))
-	path := filepath.Join(f.t.TempDir(), "orig")
-	if err := os.WriteFile(path, orig.data, 0o644); err != nil {
-		apiErr(w, http.StatusInternalServerError, "internal")
-		return
-	}
-	job, err := imageops.NewJob(f.env, path, before, ops)
-	var p *imageops.Processed
-	if err == nil {
-		p, err = job.Run(context.Background())
-	}
-	var ie *imageedit.Error
-	switch {
-	case errors.As(err, &ie) && ie.Code == imageedit.CodeTooLarge:
-		apiErr(w, http.StatusRequestEntityTooLarge, "payload_too_large")
-		return
-	case errors.As(err, &ie) && (ie.Code == "unsupported_format" || ie.Code == "unsupported" || ie.Code == "corrupt"):
-		apiErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
-		return
-	case err != nil:
-		apiErr(w, http.StatusInternalServerError, "internal")
+	p, before, ok := f.generate(w, ff, ops)
+	if !ok {
 		return
 	}
 	editOps, _ := imageedit.EditOps(p.Settings, imageops.Steps(ops, p.Results), body.BatchID)
@@ -611,4 +584,105 @@ func toFolder(t *testing.T, label, ops string, fileIDs ...string) StartRequest {
 	}
 	return StartRequest{ProjectID: bridge.ParseID(projectID), Label: label, Sources: sources, Ops: opList(t, ops),
 		Dest: DestInput{Type: DestFolder, FolderID: bridge.ParseID(fileID(900))}}
+}
+
+// generate 按 ops 从 ff 当前版本的原图生成（同 server：起点是当前版本的参数）；出错时已经回了错误，ok 为 false。调用方持有 f.mu。
+func (f *fakeServer) generate(w http.ResponseWriter, ff *fakeFile, ops []imageops.Op) (p *imageops.Processed, before imageedit.Settings, ok bool) {
+	cur := ff.cur()
+	var curOps struct {
+		Settings json.RawMessage `json:"settings"`
+	}
+	_ = json.Unmarshal(cur.ops, &curOps)
+	var err error
+	if len(curOps.Settings) > 0 && string(curOps.Settings) != "null" {
+		if before, err = imageedit.ParseSettings(curOps.Settings); err != nil {
+			apiErr(w, http.StatusConflict, "invalid_state")
+			return nil, before, false
+		}
+	}
+	path := filepath.Join(f.t.TempDir(), "orig")
+	if err := os.WriteFile(path, ff.byID(baseOf(cur)).data, 0o644); err != nil {
+		apiErr(w, http.StatusInternalServerError, "internal")
+		return nil, before, false
+	}
+	job, err := imageops.NewJob(f.env, path, before, ops)
+	if err == nil {
+		p, err = job.Run(context.Background())
+	}
+	var ie *imageedit.Error
+	switch {
+	case errors.As(err, &ie) && ie.Code == imageedit.CodeTooLarge:
+		apiErr(w, http.StatusRequestEntityTooLarge, "payload_too_large")
+	case errors.As(err, &ie) && (ie.Code == "unsupported_format" || ie.Code == "unsupported" || ie.Code == "corrupt"):
+		apiErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
+	case err != nil:
+		apiErr(w, http.StatusInternalServerError, "internal")
+	default:
+		return p, before, true
+	}
+	return nil, before, false
+}
+
+// fromOps 是假的 POST /api/folders/{id}/files:from-ops（M30-3，同 server：生成，没有有效操作时原样用当前版本的文件；名字换成输出格式的
+// 扩展名），之后按 folderRules 回（同上传：dup、uploadDup → 409 duplicate_content，already → 200，drop、fail500）。调用方持有 f.mu。
+func (f *fakeServer) fromOps(w http.ResponseWriter, r *http.Request, rule func(string) *folderRule) {
+	var body struct {
+		SourceFileID string          `json:"source_file_id"`
+		FileName     string          `json:"file_name"`
+		Ops          json.RawMessage `json:"ops"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apiErr(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	ops, err := imageops.Parse(body.Ops)
+	if err != nil {
+		apiErr(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	ff := f.files[body.SourceFileID]
+	if ff == nil || ff.gone {
+		apiErr(w, http.StatusNotFound, "not_found")
+		return
+	}
+	p, before, ok := f.generate(w, ff, ops)
+	if !ok {
+		return
+	}
+	data, copied := p.Data, imageedit.Same(before, p.Settings)
+	if copied {
+		data = ff.cur().data
+	}
+	info, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
+	if err != nil {
+		apiErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
+		return
+	}
+	name := outputName(body.FileName, info.Format.Ext())
+	editOps, _ := imageedit.EditOps(p.Settings, imageops.Steps(ops, p.Results), "")
+	ru := rule(name)
+	ru.uploads++
+	res := map[string]any{"edit_ops": json.RawMessage(editOps), "results": p.Results, "copied": copied}
+	switch {
+	case ru.drop > 0:
+		ru.drop--
+		dropConn(w)
+	case ru.fail500 > 0:
+		ru.fail500--
+		apiErr(w, http.StatusInternalServerError, "internal")
+	case ru.check == "dup" || ru.uploadDup:
+		apiErr(w, http.StatusConflict, "duplicate_content")
+	case ru.check == "already":
+		res["created"], res["file"] = false, map[string]any{"file_id": f.newID(), "file_name": name}
+		reply(w, http.StatusOK, res)
+	default:
+		sum := sha256.Sum256(data)
+		f.uploaded = append(f.uploaded, name)
+		if f.received == nil {
+			f.received = map[string]formFields{}
+		}
+		f.received[name] = formFields{"file_name": name, "file": string(data), "content_sha256": hex.EncodeToString(sum[:])}
+		res["created"], res["file"] = true, map[string]any{"file_id": f.newID(), "file_name": name}
+		reply(w, http.StatusCreated, res)
+	}
 }

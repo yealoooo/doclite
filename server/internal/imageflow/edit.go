@@ -210,6 +210,9 @@ func NewEditHandler(auto *Auto, files *file.Service) *EditHandler {
 func (h *EditHandler) Routes(r *httpx.Router, g *auth.Gate) {
 	editors := g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview)
 	r.Handle("POST /api/files/{fid}/edit-ops", g.InProject(editors, auth.ByPath("fid", h.files.ProjectOfFile)), h.edit)
+	// 批量存成新文件（M30-3）：菜单同上传（scan、files）。
+	scanOrFiles := g.AnyMenu(auth.MenuScan, auth.MenuFiles)
+	r.Handle("POST /api/folders/{id}/files:from-ops", g.InProject(scanOrFiles, auth.ByPath("id", h.files.ProjectOfFolder)), h.toFolder)
 }
 
 func (h *EditHandler) edit(w http.ResponseWriter, r *http.Request) error {

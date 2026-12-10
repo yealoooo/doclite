@@ -69,3 +69,38 @@ WHERE file_id = $1 AND version_no = 2`, fid) != "rotate" {
 		t.Fatalf("一键处理：%+v edge=%s flatten=%s", doc, setting(4, "edge"), setting(4, "flatten"))
 	}
 }
+
+type folderOpsOutcome struct {
+	Created bool `json:"created"`
+	Copied  bool `json:"copied"`
+	File    *struct {
+		FileID   uuid.UUID `json:"file_id"`
+		FileName string    `json:"file_name"`
+	} `json:"file"`
+}
+
+// TestToFolder：批量存成新文件在服务端生成（M30-3）。右转存进另一个文件夹 → 201 新文件（名字换成输出格式的扩展名），来源不动；再发一次
+// → 同名同内容已经在这个文件夹里 200；没有有效操作 → 原样用当前版本（内容和来源一样，查重 409 duplicate_content）；来源不在 404。
+func TestToFolder(t *testing.T) {
+	t.Parallel()
+	e, _, _ := newAutoEnv(t, "TOF")
+	src := e.uploadScan(e.box.ID, "p1.jpg").FileID
+	out := mkdir(e.admin, e.p.RootFolderID, "盒 2")
+	post := func(ops string) *Response {
+		return e.scan.Post("/api/folders/"+out.ID.String()+"/files:from-ops",
+			map[string]any{"source_file_id": src, "file_name": "p1.jpg", "ops": json.RawMessage(ops)})
+	}
+	first := Decode[folderOpsOutcome](post(`[{"type":"rotate","by":90}]`).Expect(http.StatusCreated))
+	if !first.Created || first.Copied || first.File == nil || first.File.FileName != "p1.jpg" || first.File.FileID == src {
+		t.Fatalf("存成新文件：%+v %+v", first, first.File)
+	}
+	if QueryValue[int](e.Env, `SELECT max(version_no) FROM file_snapshots WHERE file_id = $1`, src) != 1 {
+		t.Fatal("来源不该动")
+	}
+	if again := Decode[folderOpsOutcome](post(`[{"type":"rotate","by":90}]`).Expect(http.StatusOK)); again.Created || again.File.FileID != first.File.FileID {
+		t.Fatalf("同名同内容已经在这个文件夹里：%+v", again)
+	}
+	post(`[]`).ExpectError(http.StatusConflict, "duplicate_content")
+	e.scan.Post("/api/folders/"+out.ID.String()+"/files:from-ops", map[string]any{"source_file_id": uuid.New(), "file_name": "x.jpg",
+		"ops": json.RawMessage(`[]`)}).ExpectError(http.StatusNotFound, "not_found")
+}

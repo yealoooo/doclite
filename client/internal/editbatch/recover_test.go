@@ -61,23 +61,14 @@ func TestBatchRecoverOwnEdit(t *testing.T) {
 	}
 }
 
-// 原图取不到（客户端取原图的去向：存成新文件；存到原位置 M30-2 起由服务端读原图）：原图本身没有地址才算 source_unavailable；
-// 取 snapshots 之后换了服务器（来源记录清空）按约定暂停。
+// 取 snapshots 之后换了服务器（来源记录清空）按约定暂停（M30-2 起原图由服务端读，原图没有地址不再是客户端的事）。
 func TestBatchSourceRecordLost(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
-	noURL, moved := fileID(1), fileID(2)
-	f.add(noURL, page(3, 1))
+	moved := fileID(2)
 	f.add(moved, page(3, 2))
-	f.files[noURL].noOriginalURL = true
 	e := newExecutor(t, f, t.TempDir(), nil)
 	defer e.Shutdown()
-	if _, err := e.Start(toFolder(t, "原图", `[{"type":"deskew"}]`, noURL)); err != nil {
-		t.Fatal(err)
-	}
-	if p := pageOf(wait(t, e), noURL); p.State != PageSkipped || *p.Reason != ReasonSourceUnavailable {
-		t.Fatalf("原图没有地址应 source_unavailable：%+v", p)
-	}
 	f.files[moved].onSnapshots = func() { f.current.Store("http://127.0.0.1:1") } // 取 snapshots 时换了服务器地址
 	if _, err := e.Start(inplace(t, "换服务器", `[{"type":"deskew"}]`, moved)); err != nil {
 		t.Fatal(err)

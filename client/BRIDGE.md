@@ -1167,7 +1167,10 @@ server 收下时 `result` 是它响应里的 `version`（同原来 POST edit 的
 （`current` 为 null 时所有页都跳过）。同一时间只跑一批（`busy`），同时最多 2 页（见"修图"的"批量处理"）。
 
 - `inplace`：每页一个 edit 新版本（见"修图"的"批量处理"的"执行"），记录存盘、能继续、能撤销；
-- `folder`：每页合成 → 生成、编码、封面 → 走上传的接口传进 `folderId`（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
+- `folder`：**项目里的页 M30-3 起由服务端生成**：轮到这一页时 `POST /api/folders/{folderId}/files:from-ops {source_file_id, file_name（来源的名字）, ops}`，
+  服务端读原图、合成、生成（没有有效操作时原样用当前版本的文件和封面）、经上传同一条路放进文件夹：201、200（同名同内容已在）→ `done`，
+  409 `duplicate_content` → `skipped`（`duplicate`），413 → `too_large`，415、原图解不了 → `unsupported`，其余同下面的上传失败。本机图片照旧：
+  每页合成 → 生成、编码、封面 → 走上传的接口传进 `folderId`（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
   server 说内容重复（项目里别处已有）→ `skipped`（`duplicate`）；同名同内容已经在这个文件夹里（`already_uploaded`：上一次其实传上去了，
   或重新跑了一遍）→ `done`，`output.file_id` 接口给了就带、拿不到为 null；连不上、5xx 自动重试最多 2 次；其他拒绝（409 `folder_archived`、文件名不合规等）→ `failed`，带 server 的 code、message。
   没有有效操作的页（合成后的参数和这一页当前的一样，同 `inplace` 的 `unchanged`）不生成、不重新编码（M26-1）：原样传这一页当前版本的文件

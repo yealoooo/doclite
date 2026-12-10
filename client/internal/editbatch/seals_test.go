@@ -63,39 +63,15 @@ func withLayout(layout imageedit.LayoutDetector) func(*Config) {
 	}
 }
 
-// 找不了印章（客户端合成的去向：存成新文件；存到原位置 M30-2 起在服务端合成）：这一页照常处理（印章增强那一步跳过、不写进参数），
-// BatchPage.unavailable 记下操作和原因；只有印章增强、别的没变时原样传（没有有效操作），同样记下。本机图片不问检测器
-// （detectcache 直接给"本机图片不连服务器找印章"）。
+// 找不了印章：本机图片（M30-3 起只有本机图片在客户端合成；项目里的页在服务端）不问检测器（detectcache 直接给"本机图片不连服务器
+// 找印章"），这一页照常处理，BatchPage.unavailable 记下操作和原因。
 func TestBatchSealsUnavailable(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
-	a, b := fileID(1), fileID(2)
-	f.add(a, colorPage(0))
-	f.add(b, colorPage(5))
 	dir := t.TempDir()
 	seals := &unavailableSeals{}
 	e := newExecutor(t, f, dir, nil, withLayout(seals))
 	defer e.Shutdown()
-
-	if _, err := e.Start(toFolder(t, "盒 001", `[{"type":"seal","level":"medium"},{"type":"despeckle","level":"small"}]`, a)); err != nil {
-		t.Fatal(err)
-	}
-	st := wait(t, e)
-	want := []OpNote{{Type: "seal", Reason: "服务器正忙，这次没找印章（稍后再试）"}}
-	if p := pageOf(st, a); p.State != PageDone || !slices.Equal(p.Unavailable, want) || p.Settings.Seal != nil || p.Settings.Seals != nil ||
-		p.Settings.Despeckle == nil {
-		t.Fatalf("测不了的页照常做完：%+v %+v", p, p.Settings)
-	}
-	if _, err := e.Start(toFolder(t, "盒 001", `[{"type":"seal","level":"large"}]`, b)); err != nil {
-		t.Fatal(err)
-	}
-	st = wait(t, e)
-	if p := pageOf(st, b); p.State != PageDone || !slices.Equal(p.Unavailable, want) {
-		t.Fatalf("只有印章增强、测不了：%+v", p)
-	}
-	if n := seals.calls.Load(); n != 2 {
-		t.Fatalf("测不了的不缓存，每页问一次：%d 次", n)
-	}
 
 	// 本机图片写到本机：不问检测器。
 	src, out := t.TempDir(), t.TempDir()
@@ -111,46 +87,7 @@ func TestBatchSealsUnavailable(t *testing.T) {
 		!slices.Equal(p.Unavailable, []OpNote{{Type: "seal", Reason: "本机图片不连服务器找印章"}}) {
 		t.Fatalf("本机图片：%+v", p)
 	}
-	if n := seals.calls.Load(); n != 2 {
+	if n := seals.calls.Load(); n != 0 {
 		t.Fatalf("本机图片不该问检测器：%d 次", n)
-	}
-}
-
-// countLayout 是数调用次数的版面检测器：照片框是左上角一块，没有章。
-type countLayout struct{ calls atomic.Int32 }
-
-func (c *countLayout) DetectLayout(img *raster.Raster, want raster.LayoutWant) raster.LayoutFound {
-	c.calls.Add(1)
-	out := raster.LayoutFound{Seals: raster.FoundSet{OK: want.Seals}, Photos: raster.FoundSet{OK: want.Photos}}
-	if want.Photos {
-		out.Photos.Boxes = []raster.FoundBox{{X: 10, Y: 10, W: float64(img.W) / 4, H: float64(img.H) / 4, Score: 0.9}}
-	}
-	return out
-}
-
-// 批量的背景白化（客户端合成的去向：存成新文件）经过共用的检测缓存：找照片按来源只问一次服务端，同一页再批量一次（或预览之后再执行）直接用记着的结果，照片框一样。
-func TestBatchPhotosCached(t *testing.T) {
-	t.Parallel()
-	f := newFakeServer(t)
-	a := fileID(1)
-	f.add(a, colorPage(0))
-	lay := &countLayout{}
-	e := newExecutor(t, f, t.TempDir(), nil, withLayout(lay))
-	defer e.Shutdown()
-	if _, err := e.Start(toFolder(t, "白化", `[{"type":"whiten","level":"medium"}]`, a)); err != nil {
-		t.Fatal(err)
-	}
-	st := wait(t, e)
-	p := pageOf(st, a)
-	if p.State != PageDone || len(p.Settings.Photos) != 1 || lay.calls.Load() != 1 {
-		t.Fatalf("第一次：%+v %+v，问了 %d 次", p, p.Settings, lay.calls.Load())
-	}
-	first := p.Settings.Photos
-	if _, err := e.Start(toFolder(t, "白化 2", `[{"type":"whiten","level":"large"}]`, a)); err != nil {
-		t.Fatal(err)
-	}
-	st = wait(t, e)
-	if p := pageOf(st, a); p.State != PageDone || !slices.Equal(p.Settings.Photos, first) || lay.calls.Load() != 1 {
-		t.Fatalf("第二次应当用记着的：%+v %+v，问了 %d 次", p, p.Settings, lay.calls.Load())
 	}
 }

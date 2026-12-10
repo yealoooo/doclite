@@ -57,7 +57,7 @@
 9. **软删除。** 只写 deleted_at，不做回收站；文件操作写 file_logs，其他写 audit_logs。
 10. **权限只到菜单级。** 接口声明菜单码，中间件校验，无权 403；角色全局，进项目靠项目授权，admin 进所有项目。
 11. **server 只在图像接口里处理图片。** 上传、重扫、看图、审核、归类等别的地方只读文件头，不解码、不修改、不 OCR、不分析；封面由客户端生成（长边 400 的 JPEG），server 只校验。只约束 server，壳可以解码；客户端的修图（5.12）在壳里做，server 只收修好的图，照常只读文件头。
-    - **修图的正式生成在服务端**【用户 2026-12-11，M30】：客户端只调参数（一键处理、背景保留、裁边框、细调各项）、在缩小图上看预览；点"完成"时把打开时的版本号和操作列表发给 server（`POST /api/files/{fid}/edit-ops`），server 读当前版本和原图、合成、生成全尺寸的新版本和封面、经保存修图同一条路存（审核、件的标记、日志、事件都一样）。批量存到原位置（/image）由服务端生成（M30-2）：客户端照旧排页序、暂停 / 继续 / 撤销、记录，每页发 `edit-ops`（带这一批的 id），不再取原图、在本机生成和上传；存成新文件、写到本机的去向照旧在客户端生成。本机图片（不在项目里）照旧在客户端生成、存到本机。
+    - **修图的正式生成在服务端**【用户 2026-12-11，M30】：客户端只调参数（一键处理、背景保留、裁边框、细调各项）、在缩小图上看预览；点"完成"时把打开时的版本号和操作列表发给 server（`POST /api/files/{fid}/edit-ops`），server 读当前版本和原图、合成、生成全尺寸的新版本和封面、经保存修图同一条路存（审核、件的标记、日志、事件都一样）。批量存到原位置（/image）由服务端生成（M30-2）：客户端照旧排页序、暂停 / 继续 / 撤销、记录，每页发 `edit-ops`（带这一批的 id），不再取原图、在本机生成和上传；批量存成项目里文件夹的新文件也由服务端生成（M30-3，`POST /api/folders/{id}/files:from-ops`）；只有本机图片（不在项目里）在客户端生成。本机图片（不在项目里）照旧在客户端生成、存到本机。
     - **图像接口**【用户 2026-11-23，M19-2 起；5.14、`docs/design-models-ocr.md` 第 5 节】：server 可以解码、检测、处理图片，只在图像接口（检测、处理两套，`internal/imageapi`；以后还有文字识别）里做。图像接口只返回结果（数据或处理好的图），**不改存着的版本**、不建版本、不存图，规则 12 照旧。
     - **处理流程**【用户 2026-12-08，M20-2；5.14"文件夹自动处理"】：例外：处理流程的后台任务（`internal/imageflow`）调图像接口的 service 按流程生成新版本和封面（封面规则同客户端，共用模块 `imaging/cover`），经保存修图同一条路存（edit 快照）。
     - **双层 PDF 的识别**【用户 2026-12-10，M27；5.11"双层 PDF"】：例外：导出双层 PDF 时，导出任务解码要导出的页、识别文字（识别前可以临时转正），结果按内容缓存在 server 本机磁盘（不进数据库，M27-4）；只读，不改存着的版本。别的时候不识别。识别调图像接口的 service（`imageapi.Service.Recognize`，模型、同时识别几页、内存预算在那里），存结果、写文字层在 `internal/export`（M27-2）。
@@ -482,6 +482,7 @@
 审核员可以修完直接通过，修的人和审的人是同一个【用户 2026-11-01】。
 
 **接口**：
+- `POST /api/folders/{id}/files:from-ops`（M30-3，菜单同上传：scan、files）：`{source_file_id, file_name, ops}` → 服务端读来源的当前版本和原图，合成、生成（没有有效操作时原样用当前版本的文件和封面），新文件名是 `file_name` 去掉扩展名加输出格式的扩展名，经上传同一条路（名字规则、内容查重、同名同内容已在算传过）放进文件夹 → 201 `{created: true, copied, file（同上传的响应）, edit_ops, results, elapsed_ms}`、同名同内容已在 200；来源不在（或不在这个项目）404，上传的错（409 `duplicate_content`、`folder_archived`……）、图像接口的错同 `edit-ops`。
 - `POST /api/files/{fid}/edit-ops`（M30-1，菜单同保存修图）：`{expected_version_no, ops}`（ops 同 client/BRIDGE.md 的 Op）→ 服务端读当前版本（参数是合成的起点）和原图，合成、生成全尺寸新版本和封面，经保存修图同一条路存 → 201 `{changed: true, version（同下面 edit 的响应）, image: {format, mime_type, color_mode, width, height, dpi, size, sha256}, cover: generated | not_generated, edit_ops, elapsed_ms}`；参数和当前版本一样 → 200 `{changed: false, edit_ops, elapsed_ms}`。错误：版本不对 409 `conflict`，文件不在 404，ops 不对 400 `invalid_input`（`details.field` 是 ops），图像接口的错同 `POST /api/imaging/process`（忙、超时 503 `busy`，太大 413，原图解不了 415 / 400）。读完请求后不受客户端断开影响。
 - `POST /api/files/{fid}/edit`：multipart，字段按序各一次：`expected_version_no`（必填，打开时的当前版本号）、`edit_ops`（必填）、`content_sha256`（可选）、`cover`（可选）、`file`（必填，最后）；大小、文件头、封面校验、超限、客户端断开后照常做完，都同上传；不查重。→ 201，响应同重扫（图片信息 + folder_id、review_status、review_round、reviewer_id：待审时是现在分给的人，否则 null）。edit、restore 快照的 upload_name 都为空。
 - `POST /api/files/{fid}/restore {snapshot_id, expected_version_no}` → 201，响应同上；snapshot_id 不是这个文件的 404。顺序：参数 400 → 文件已删除 404 → snapshot_id 不是这个文件的 404 → 已是当前版本 409 `invalid_state` → 版本号 409 `conflict` → 存储停用 409 `storage_unavailable`。

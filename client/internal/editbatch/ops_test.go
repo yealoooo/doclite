@@ -406,8 +406,8 @@ func TestBatchCopiesUnchangedPages(t *testing.T) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		for name, want := range map[string][]byte{"p0.jpg": f.files[plain].snaps[0].data, "p1.jpg": edit.data} {
-			if got := f.received[name]; got["file"] != string(want) || got["cover"] == "" {
-				t.Errorf("%s 应当原样拷贝当前版本的图、带封面", name)
+			if got := f.received[name]; got["file"] != string(want) { // M30-3 起服务端拷（封面用当前版本的）
+				t.Errorf("%s 应当原样拷贝当前版本的图", name)
 			}
 		}
 		if got := f.received["p2.jpg"]["file"]; got == "" || got == string(f.files[skewed].snaps[0].data) {
