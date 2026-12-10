@@ -620,10 +620,11 @@ requirements 5.12"图像处理页"。开始一批是 `imageops_batch_start`（�
 
 - 壳生成 `batch_id`（UUIDv7），记录存客户端数据目录，立即返回，在后台按来源的顺序处理，**同时最多 2 页**；
 - 同一时间只跑一批：有一批在处理或撤销中（不分项目）时 `busy`。上一批暂停着也可以开新的（旧的不再显示，记录保留到被清理）；
-- 每页：取当前版本（`GET /api/files/{fid}/snapshots`，壳自己发、带会话，同时记来源；原图 = 当前版本的 `base_snapshot_id`，为空就是
-  当前版本自己）→ 合成、自动测 → 和原来的 settings 比较（不看 `auto`，擦除框不看先后）一样就跳过（`unchanged`）→ 从原图生成、编码、
-  封面 → `POST /api/files/{fid}/edit`（`expected_version_no` 是这一页开始时读到的版本号，`edit_ops.batch_id` 是这一批的 id）。和单页的
-  保存互不占用（单页保存照常，内存按预算排队）；
+- 每页：取当前版本（`GET /api/files/{fid}/snapshots`，壳自己发、带会话，同时记来源）→ **M30-2 起由服务端生成**：`POST /api/files/{fid}/edit-ops
+  {expected_version_no（这一页开始时读到的版本号）, ops（不是 current 的页去掉带【手动】的）, batch_id（这一批的 id，写进 edit_ops.batch_id）}`，
+  服务端读原图、合成、自动测、生成、存（同单页保存）；参数没变 → `unchanged`，`results` 里测不了的记进 `unavailable`；413 → `too_large`；
+  415、原图解不了 → `unsupported`。壳不再取原图、不在本机生成（原来的"合成 → 从原图生成、编码、封面 → POST edit"只留给存成新文件、写到本机的去向）。
+  和单页的保存互不占用（服务端按图像接口的名额排队）；
 - 结果：成功 `done`；跳过 `skipped`，带原因：`unchanged`（参数没有变化）、`changed`（处理期间这一页出了新版本：409 `conflict`）、
   `deleted`（文件已删除：404）、`too_large`、`unsupported`（原图解不了：`unsupported_format`、`unsupported`、`corrupt`）、
   `source_unavailable`（原图取不到）；其余（连不上、server 5xx、其他拒绝）是 `failed`，带 `{code, message}`，可以重试；

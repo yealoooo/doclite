@@ -1,6 +1,7 @@
 package editbatch
 
-// 批量执行器测试共用的假 server（snapshots、edit、restore、原图的下载地址、存成新文件的预检和上传）和小工具。
+// 批量执行器测试共用的假 server（snapshots、edit、edit-ops、restore、原图的下载地址、存成新文件的预检和上传）和小工具。edit-ops（M30-2：
+// 存到原位置的页由服务端生成）用真的引擎（imaging/imageops，没有模型和版面检测器）从原图生成，同 server 的 imageflow.EditByOps。
 
 import (
 	"bytes"
@@ -17,6 +18,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,11 +27,14 @@ import (
 	"testing"
 	"time"
 
+	"context"
+
 	"doclite/client/internal/bridge"
 	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/serverapi"
+	"doclite/imaging/imageedit"
 	"doclite/imaging/imageops"
 	"doclite/imaging/membudget"
 )
@@ -125,6 +130,8 @@ type fakeServer struct {
 	folderRules map[string]*folderRule
 	uploaded    []string
 	received    map[string]formFields
+	// env 是 edit-ops 生成用的引擎（没有模型、版面检测器）。
+	env *imageedit.Env
 }
 
 // folderRule 是一个文件名在预检、上传时的表现。
@@ -137,7 +144,7 @@ type folderRule struct {
 }
 
 func newFakeServer(t *testing.T) *fakeServer {
-	f := &fakeServer{t: t, files: map[string]*fakeFile{}}
+	f := &fakeServer{t: t, files: map[string]*fakeFile{}, env: imageedit.NewEnv(imageedit.EnvConfig{Memory: membudget.New(1 << 30)})}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.serve))
 	f.current.Store(f.srv.URL)
 	t.Cleanup(f.srv.Close)
@@ -281,6 +288,8 @@ func (f *fakeServer) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, http.StatusCreated, map[string]any{"file_id": parts[2], "snapshot_id": s.id, "version_no": s.no})
+	case r.Method == http.MethodPost && parts[3] == "edit-ops":
+		f.editOps(w, r, parts[2], ff)
 	case r.Method == http.MethodPost && parts[3] == "restore":
 		var body struct {
 			SnapshotID        string `json:"snapshot_id"`
@@ -502,4 +511,104 @@ func code(err error) string {
 		return pe.Code
 	}
 	return ""
+}
+
+// editOps 是假的 POST /api/files/{fid}/edit-ops（同 server：读当前版本的参数和原图，按 ops 生成，参数没变 200 不存，否则存成新版本
+// 201）；editFail、editConflict、dropEditResponse、commitThenConflict 同 edit。收下（要存）的请求按 edit 的写法记进 edits（edit_ops 是生成的）。
+// 调用方持有 f.mu。
+func (f *fakeServer) editOps(w http.ResponseWriter, r *http.Request, fid string, ff *fakeFile) {
+	var body struct {
+		ExpectedVersionNo int64           `json:"expected_version_no"`
+		Ops               json.RawMessage `json:"ops"`
+		BatchID           string          `json:"batch_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apiErr(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	ops, err := imageops.Parse(body.Ops)
+	if err != nil {
+		apiErr(w, http.StatusBadRequest, "invalid_input")
+		return
+	}
+	if ff.editFail > 0 {
+		ff.editFail--
+		ff.edits = append(ff.edits, formFields{"expected_version_no": strconv.FormatInt(body.ExpectedVersionNo, 10)})
+		apiErr(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	cur := ff.cur()
+	if ff.editConflict || body.ExpectedVersionNo != cur.no {
+		ff.edits = append(ff.edits, formFields{"expected_version_no": strconv.FormatInt(body.ExpectedVersionNo, 10)}) // 算一次（被拒的）请求
+		apiErr(w, http.StatusConflict, "conflict")
+		return
+	}
+	var curOps struct {
+		Settings json.RawMessage `json:"settings"`
+	}
+	_ = json.Unmarshal(cur.ops, &curOps)
+	var before imageedit.Settings
+	if len(curOps.Settings) > 0 && string(curOps.Settings) != "null" {
+		if before, err = imageedit.ParseSettings(curOps.Settings); err != nil {
+			apiErr(w, http.StatusConflict, "invalid_state")
+			return
+		}
+	}
+	orig := ff.byID(baseOf(cur))
+	path := filepath.Join(f.t.TempDir(), "orig")
+	if err := os.WriteFile(path, orig.data, 0o644); err != nil {
+		apiErr(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	job, err := imageops.NewJob(f.env, path, before, ops)
+	var p *imageops.Processed
+	if err == nil {
+		p, err = job.Run(context.Background())
+	}
+	var ie *imageedit.Error
+	switch {
+	case errors.As(err, &ie) && ie.Code == imageedit.CodeTooLarge:
+		apiErr(w, http.StatusRequestEntityTooLarge, "payload_too_large")
+		return
+	case errors.As(err, &ie) && (ie.Code == "unsupported_format" || ie.Code == "unsupported" || ie.Code == "corrupt"):
+		apiErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
+		return
+	case err != nil:
+		apiErr(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	editOps, _ := imageedit.EditOps(p.Settings, imageops.Steps(ops, p.Results), body.BatchID)
+	if imageedit.Same(before, p.Settings) {
+		reply(w, http.StatusOK, map[string]any{"changed": false, "edit_ops": json.RawMessage(editOps), "results": p.Results})
+		return
+	}
+	sum := sha256.Sum256(p.Data)
+	ff.edits = append(ff.edits, formFields{"expected_version_no": strconv.FormatInt(body.ExpectedVersionNo, 10),
+		"edit_ops": string(editOps), "file": string(p.Data), "file_name": "v." + p.Output.Format.Ext(),
+		"content_sha256": hex.EncodeToString(sum[:])})
+	base, parent := baseOf(cur), cur.id
+	s := &fakeSnap{id: f.newID(), typ: "edit", no: cur.no + 1, base: &base, parent: &parent, ops: editOps, data: p.Data}
+	ff.snaps = append(ff.snaps, s)
+	switch {
+	case ff.dropEditResponse > 0:
+		ff.dropEditResponse--
+		dropConn(w)
+		return
+	case ff.commitThenConflict:
+		apiErr(w, http.StatusConflict, "conflict")
+		return
+	}
+	reply(w, http.StatusCreated, map[string]any{"changed": true, "edit_ops": json.RawMessage(editOps), "results": p.Results,
+		"version": map[string]any{"file_id": fid, "snapshot_id": s.id, "version_no": s.no}})
+}
+
+// toFolder 是项目里的页存成新文件（去向 folder：M30-2 起合成、检测、生成还在客户端的去向）的开始请求。
+func toFolder(t *testing.T, label, ops string, fileIDs ...string) StartRequest {
+	t.Helper()
+	sources := make([]Source, len(fileIDs))
+	for i, fid := range fileIDs {
+		sources[i] = Source{FileID: bridge.ParseID(fid), Name: fmt.Sprintf("p%d.jpg", i+1)}
+	}
+	return StartRequest{ProjectID: bridge.ParseID(projectID), Label: label, Sources: sources, Ops: opList(t, ops),
+		Dest: DestInput{Type: DestFolder, FolderID: bridge.ParseID(fileID(900))}}
 }

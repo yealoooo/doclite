@@ -5,8 +5,11 @@ package imageflow
 // （图像接口 imageapi.Service.Process，同文件夹自动处理），经保存修图同一条路存（review.Service.Edit：审核状态、件的标记、日志、事件
 // 都一样）。参数和当前版本一样时不存，返回 changed: false。
 //
-//	POST /api/files/{fid}/edit-ops {expected_version_no, ops} → 201 {changed: true, version, image, cover, edit_ops, elapsed_ms}
-//	                                                          → 200 {changed: false, edit_ops, elapsed_ms}
+//	POST /api/files/{fid}/edit-ops {expected_version_no, ops, batch_id?} → 201 {changed: true, version, image, cover, edit_ops, results, elapsed_ms}
+//	                                                                     → 200 {changed: false, edit_ops, results, elapsed_ms}
+//
+// batch_id（M30-2，客户端的批量存到原位置时带，≤ 64 字符）写进 edit_ops.batch_id 和日志（撤销、续做时认"这一批生成的版本"）；
+// results 和 ops 一一对应（同预览的 results：applied、nothing、not_applicable、unavailable 带原因）。
 //
 // 错误：菜单 403 → 项目 404 / 403 → 参数 400（ops 不对 invalid_input、details.field 是 ops）→ 文件不在 404、版本不对 409 conflict →
 // 图像接口的错（同 POST /api/imaging/process：忙、超时 503 busy，太大 413，原图解不了 415 / 400）。
@@ -41,6 +44,7 @@ const editTimeout = 5 * time.Minute
 type EditInput struct {
 	ExpectedVersionNo int             `json:"expected_version_no"`
 	Ops               json.RawMessage `json:"ops"`
+	BatchID           string          `json:"batch_id,omitempty"`
 }
 
 // EditImage 是生成的新版本的图（同客户端保存时报的）。
@@ -62,6 +66,7 @@ type EditOutcome struct {
 	Image     *EditImage              `json:"image,omitempty"`
 	Cover     string                  `json:"cover,omitempty"`
 	EditOps   json.RawMessage         `json:"edit_ops"`
+	Results   []imageops.Result       `json:"results"`
 	ElapsedMS int64                   `json:"elapsed_ms"`
 }
 
@@ -74,6 +79,9 @@ func (a *Auto) EditByOps(ctx context.Context, userID, projectID, fileID uuid.UUI
 	ops, err := imageops.Parse(in.Ops)
 	if err != nil {
 		return nil, httpx.InvalidField("ops", "%s", err.Error())
+	}
+	if len(in.BatchID) > 64 {
+		return nil, httpx.InvalidField("batch_id", "batch_id 太长（最多 64 个字符）")
 	}
 	if err := a.reviews.CheckEditable(ctx, projectID, fileID, in.ExpectedVersionNo); err != nil {
 		return nil, err
@@ -110,11 +118,11 @@ func (a *Auto) EditByOps(ctx context.Context, userID, projectID, fileID uuid.UUI
 	err = a.imageAPI.Process(ctx, path, before, ops, imageapi.ProcessOptions{Wait: true, Cover: true},
 		func(p *imageops.Processed) error {
 			_ = os.Remove(path)
-			raw, err := imageedit.EditOps(p.Settings, imageops.Steps(ops, p.Results), "")
+			raw, err := imageedit.EditOps(p.Settings, imageops.Steps(ops, p.Results), in.BatchID)
 			if err != nil {
 				return err
 			}
-			out.EditOps = raw
+			out.EditOps, out.Results = raw, p.Results
 			if imageedit.Same(before, p.Settings) {
 				return nil
 			}
@@ -145,7 +153,11 @@ func (a *Auto) EditByOps(ctx context.Context, userID, projectID, fileID uuid.UUI
 		out.ElapsedMS = time.Since(started).Milliseconds()
 		return out, nil
 	}
-	v, err := a.reviews.Edit(ctx, userID, projectID, fileID, review.EditForm{ExpectedVersionNo: in.ExpectedVersionNo, EditOps: out.EditOps}, upload)
+	form := review.EditForm{ExpectedVersionNo: in.ExpectedVersionNo, EditOps: out.EditOps}
+	if in.BatchID != "" {
+		form.BatchID = in.BatchID
+	}
+	v, err := a.reviews.Edit(ctx, userID, projectID, fileID, form, upload)
 	if err != nil {
 		return nil, err
 	}

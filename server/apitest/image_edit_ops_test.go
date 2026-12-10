@@ -20,6 +20,9 @@ type editOpsOutcome struct {
 	} `json:"image"`
 	Cover   string          `json:"cover"`
 	EditOps json.RawMessage `json:"edit_ops"`
+	Results []struct {
+		Status string `json:"status"`
+	} `json:"results"`
 }
 
 // TestEditOps：修图的正式生成在服务端（M30-1）。扫描员发操作列表 → 201 新版本（参数、处理记录是服务端在当前版本的参数上合成的，
@@ -56,7 +59,12 @@ WHERE file_id = $1 AND version_no = 2`, fid) != "rotate" {
 	e.scan.Post("/api/files/"+uuid.NewString()+"/edit-ops", map[string]any{"expected_version_no": 1, "ops": json.RawMessage(`[]`)}).
 		ExpectError(http.StatusNotFound, "not_found")
 
-	doc := Decode[editOpsOutcome](post(3, `[{"type":"doc","flatten":40}]`).Expect(http.StatusCreated))
+	doc := Decode[editOpsOutcome](e.scan.Post("/api/files/"+fid.String()+"/edit-ops", map[string]any{"expected_version_no": 3,
+		"ops": json.RawMessage(`[{"type":"doc","flatten":40}]`), "batch_id": "b-1"}).Expect(http.StatusCreated))
+	if len(doc.Results) != 1 || doc.Results[0].Status != "applied" ||
+		QueryValue[string](e.Env, `SELECT edit_ops->>'batch_id' FROM file_snapshots WHERE file_id = $1 AND version_no = 4`, fid) != "b-1" {
+		t.Fatalf("批量带的 batch_id、results：%+v", doc.Results)
+	}
 	if doc.Version.VersionNo != 4 || setting(4, "edge") != "true" || setting(4, "flatten") != "40" {
 		t.Fatalf("一键处理：%+v edge=%s flatten=%s", doc, setting(4, "edge"), setting(4, "flatten"))
 	}

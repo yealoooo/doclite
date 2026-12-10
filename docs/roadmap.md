@@ -1769,8 +1769,9 @@
 
 ## M30 修图的正式生成在服务端（用户 2026-12-11："参数在客户端调，实际处理在服务端"；客户端只调参数、看缩小图的预览）
 
-计划：M30-1 单页保存（`POST /api/files/{fid}/edit-ops`，客户端 imageops_save 改调它）→ M30-2 批量（原位置）改成服务端后台任务（进度推送、
-暂停 / 继续 / 撤销，同文件夹自动处理那一套）→ M30-3 批量另存到项目里的文件夹也挪到服务端 → M30-4 一键处理的"背景保留"改成点之前就能设。
+计划：M30-1 单页保存（`POST /api/files/{fid}/edit-ops`，客户端 imageops_save 改调它）→ M30-2 批量存到原位置每页由服务端生成（客户端照旧
+排序、暂停 / 继续 / 撤销）→ M30-3 批量另存到项目里的文件夹也挪到服务端 → M30-4 一键处理的"背景保留"改成点之前就能设。以后要关掉客户端也接着跑时，
+再把批量的排序和记录挪进服务端的后台任务（同文件夹自动处理）。
 本机图片（不在项目里）、批量另存到本机文件夹照旧在客户端。
 
 ### [x] M30-1 server + client + web：单页保存在服务端生成（2026-12-11）
@@ -1781,4 +1782,13 @@
   web 加这个阶段的说法"服务器正在处理"。CLAUDE.md 规则 11、requirements 规则 11 和接口清单、BRIDGE 同步。
 - 验证：API 测试 `TestEditOps`（右转出 v2、参数和处理记录是服务端合成的、带封面；在 v2 上再转是 180；没变 200；版本不对 409；ops 不对 400；
   文件不在 404；一键处理带 flatten）；server、client、web 的检查；冒烟 image-edit（保存只发 processing、处理记录对得上）、review 通过。
+
+### [x] M30-2 server + client：批量存到原位置每页由服务端生成（2026-12-11）
+- 结果：server `edit-ops` 加 `batch_id`（≤ 64 字符，写进 edit_ops.batch_id 和日志）和响应里的 `results`；client 批量执行器（editbatch）存到原位置的页
+  不再取原图、本机生成、上传，改发 `edit-ops`（不是 current 的页去掉带【手动】的操作；发之前服务器地址换了就暂停），按响应记 done / unchanged /
+  changed（409 先认这一批自己的）/ deleted / too_large / unsupported、`unavailable`；暂停、继续、撤销、记录、关掉客户端再开照旧。原来存到原位置的
+  `deliverEdit` 删了。存成新文件、写到本机的去向不变（M30-3）。
+- 验证：API 测试 `TestEditOps` 加 batch_id、results；client 批量测试的假 server 加 `edit-ops`（真的引擎从原图生成），原位置的各种结果、撤销、重启、
+  暂停都过（连跑 3 次）；客户端检测（印章测不了、照片框缓存）、取原图失败的测试改用存成新文件的去向；集成测试连真 server（冒烟环境）四种去向都过；
+  完整 server 测试、冒烟 image-edit、review 通过。
 

@@ -2,8 +2,6 @@ package editbatch
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -258,6 +256,13 @@ func (e *Executor) processPage(j pageJob) outcome {
 		return failed("project_mismatch", "这一页不在这一批的项目里")
 	}
 	before := &Version{cur.SnapshotID, cur.VersionNo}
+	if j.dest.Type == DestInplace { // M30-2：存到原位置的页由服务端生成
+		out := e.serverEdit(j, cur)
+		if out.before == nil {
+			out.before = before
+		}
+		return out
+	}
 	cur0, err := cur.Settings()
 	if err != nil {
 		out := failed(imageedit.CodeInvalidSettings, "这一页现在的修图参数这个客户端认不了："+err.Error())
@@ -278,6 +283,75 @@ func (e *Executor) processPage(j pageJob) outcome {
 		out.before = before
 	}
 	return out
+}
+
+// serverEdit 是存到原位置的一页（M30-2，用户 2026-12-11："实际处理在服务端"）：把操作列表（不是 current 的页去掉带【手动】的）、
+// 当前版本号和这一批的 id 发给 server（POST /api/files/{fid}/edit-ops），服务端读原图、合成、生成、存成新版本（edit_ops.batch_id 是
+// 这一批的 id，撤销、续做时认它）。参数没变 → skipped（unchanged）；409 先看是不是这一批自己上一次的（是就算做完）、不是 → skipped
+// （changed）；404 → deleted；413 → too_large；415、原图解不了 → unsupported；401、服务器换了 → 暂停；其余失败（可以重试）。
+func (e *Executor) serverEdit(j pageJob, cur *Snapshot) outcome {
+	ops := j.opList
+	if !j.manual {
+		ops = slices.DeleteFunc(slices.Clone(ops), func(o imageops.Op) bool { return o.Manual() })
+	}
+	raw, err := json.Marshal(ops)
+	if err != nil {
+		return failed("shell_internal", err.Error())
+	}
+	if e.cfg.Server() != j.server { // 取完 snapshots 换了服务器地址（同取原图时的判断）
+		return outcome{pause: PauseServerChanged}
+	}
+	if j.beforeUpload != nil {
+		j.beforeUpload()
+	}
+	body := map[string]any{"expected_version_no": cur.VersionNo, "ops": json.RawMessage(raw), "batch_id": j.batchID}
+	resp, err := e.cfg.API.PostJSON(e.ctx, j.server, "/api/files/"+j.fileID+"/edit-ops", body)
+	var ae *serverapi.APIError
+	switch {
+	case err == nil:
+	case e.ctx.Err() != nil:
+		return outcome{pause: PauseClosed}
+	case errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "conflict":
+		again, err := e.snapshots(e.ctx, j.server, j.fileID)
+		if err != nil {
+			return e.requestFailed(err)
+		}
+		if edit, parent := again.ownEdit(j.batchID); edit != nil {
+			return ownDone(edit, parent, nil)
+		}
+		return skipped(ReasonChanged)
+	case errors.As(err, &ae) && ae.Status == http.StatusRequestEntityTooLarge:
+		return skipped(ReasonTooLarge)
+	case errors.As(err, &ae) && (ae.Status == http.StatusUnsupportedMediaType || ae.Code == "invalid_image"):
+		return skipped(ReasonUnsupported)
+	default:
+		return e.requestFailed(err)
+	}
+	var r struct {
+		Changed bool `json:"changed"`
+		Version struct {
+			SnapshotID string `json:"snapshot_id"`
+			VersionNo  int64  `json:"version_no"`
+		} `json:"version"`
+		EditOps struct {
+			Settings json.RawMessage `json:"settings"`
+		} `json:"edit_ops"`
+		Results []imageops.Result `json:"results"`
+	}
+	if err := json.Unmarshal(resp, &r); err != nil {
+		return failed("invalid_response", "服务器的响应格式不对："+err.Error())
+	}
+	unavailable := unavailableOps(ops, r.Results)
+	if !r.Changed {
+		out := skipped(ReasonUnchanged)
+		out.unavailable = unavailable
+		return out
+	}
+	if r.Version.SnapshotID == "" {
+		return failed("invalid_response", "服务器的响应里没有新版本")
+	}
+	st, _ := imageedit.ParseSettings(r.EditOps.Settings)
+	return outcome{state: PageDone, after: &Version{r.Version.SnapshotID, r.Version.VersionNo}, settings: &st, unavailable: unavailable}
 }
 
 // copyCurrent 把这一页当前版本 cur 的文件原样交出去（out.copy 时）：当前版本就是原图时用已经取到的 basePath，否则另取它自己的
@@ -430,64 +504,7 @@ func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, cover
 	case DestLocal:
 		return e.deliverLocal(j, p.Data, p.Output.Format.Ext(), p.Settings)
 	}
-	return e.deliverEdit(j, cur, p, cover, steps)
-}
-
-// deliverEdit 把生成的图 p 存成 cur 那一页的 edit 新版本（带处理记录 steps）。
-func (e *Executor) deliverEdit(j pageJob, cur *Snapshot, p *imageedit.Product, cover []byte, steps []imageedit.Step) outcome {
-	ops, err := imageedit.EditOps(p.Settings, steps, j.batchID)
-	if err != nil {
-		return failed("shell_internal", err.Error())
-	}
-	sum := sha256.Sum256(p.Data)
-	if j.beforeUpload != nil {
-		j.beforeUpload()
-	}
-	up, err := e.cfg.API.Edit(e.ctx, j.server, j.fileID, serverapi.EditInput{
-		ExpectedVersionNo: cur.VersionNo, EditOps: ops, SHA256: hex.EncodeToString(sum[:]), Cover: cover,
-		FileName: "v." + p.Output.Format.Ext(), Data: p.Data,
-	}, func(int64, int64) {})
-	st := p.Settings
-	// 先看上传成功没有：server 收下了就是做完了，哪怕同时在退出（ctx 已取消）。
-	if err == nil && up.Error == nil {
-		var res struct {
-			SnapshotID string `json:"snapshot_id"`
-			VersionNo  int64  `json:"version_no"`
-		}
-		if json.Unmarshal(up.Result, &res) != nil || res.SnapshotID == "" {
-			return failed("invalid_response", "服务器的响应里没有新版本")
-		}
-		return outcome{state: PageDone, after: &Version{res.SnapshotID, res.VersionNo}, settings: &st}
-	}
-	switch {
-	case e.ctx.Err() != nil:
-		return outcome{pause: PauseClosed}
-	case err != nil:
-		if serverapi.ServerChanged(err) {
-			return outcome{pause: PauseServerChanged}
-		}
-		return failed("shell_internal", err.Error())
-	case up.Error != nil:
-		f := up.Error
-		switch {
-		case f.Status == http.StatusUnauthorized:
-			return outcome{pause: PauseAuthRequired}
-		case f.Status == http.StatusConflict && f.Code == "conflict":
-			// 可能是这一批自己上一次的请求晚一步提交了（重试、响应丢了）：重读一次，是这一批的 edit 就算做完。
-			again, err := e.snapshots(e.ctx, j.server, j.fileID)
-			if err != nil {
-				return e.requestFailed(err)
-			}
-			if edit, parent := again.ownEdit(j.batchID); edit != nil {
-				return ownDone(edit, parent, nil)
-			}
-			return skipped(ReasonChanged)
-		case f.Status == http.StatusNotFound:
-			return skipped(ReasonDeleted)
-		}
-		return failed(f.Code, f.Message)
-	}
-	return failed("shell_internal", "上传没有结果")
+	return failed("shell_internal", "存到原位置的页由服务端生成（内部错误）")
 }
 
 // undoPage 撤销一页：恢复到处理前的版本（expected_version_no 是这一批生成的版本号）。verify 的页（派出去过、记录却不是

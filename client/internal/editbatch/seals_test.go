@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"doclite/client/internal/bridge"
 	"doclite/client/internal/detectcache"
 	"doclite/client/internal/editenv"
 	"doclite/imaging/imageedit"
@@ -64,8 +63,9 @@ func withLayout(layout imageedit.LayoutDetector) func(*Config) {
 	}
 }
 
-// 找不了印章：这一页照常处理（印章增强那一步跳过、不写进参数），BatchPage.unavailable 记下操作和原因；只有印章增强、
-// 别的没变时是"没有变化"跳过，同样记下。本机图片不问检测器（detectcache 直接给"本机图片不连服务器找印章"）。
+// 找不了印章（客户端合成的去向：存成新文件；存到原位置 M30-2 起在服务端合成）：这一页照常处理（印章增强那一步跳过、不写进参数），
+// BatchPage.unavailable 记下操作和原因；只有印章增强、别的没变时原样传（没有有效操作），同样记下。本机图片不问检测器
+// （detectcache 直接给"本机图片不连服务器找印章"）。
 func TestBatchSealsUnavailable(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
@@ -77,8 +77,7 @@ func TestBatchSealsUnavailable(t *testing.T) {
 	e := newExecutor(t, f, dir, nil, withLayout(seals))
 	defer e.Shutdown()
 
-	if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "盒 001", Sources: []Source{{FileID: bridge.ParseID(a)}},
-		Ops: opList(t, `[{"type":"seal","level":"medium"},{"type":"despeckle","level":"small"}]`), Dest: DestInput{Type: DestInplace}}); err != nil {
+	if _, err := e.Start(toFolder(t, "盒 001", `[{"type":"seal","level":"medium"},{"type":"despeckle","level":"small"}]`, a)); err != nil {
 		t.Fatal(err)
 	}
 	st := wait(t, e)
@@ -87,12 +86,11 @@ func TestBatchSealsUnavailable(t *testing.T) {
 		p.Settings.Despeckle == nil {
 		t.Fatalf("测不了的页照常做完：%+v %+v", p, p.Settings)
 	}
-	if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "盒 001", Sources: []Source{{FileID: bridge.ParseID(b)}},
-		Ops: opList(t, `[{"type":"seal","level":"large"}]`), Dest: DestInput{Type: DestInplace}}); err != nil {
+	if _, err := e.Start(toFolder(t, "盒 001", `[{"type":"seal","level":"large"}]`, b)); err != nil {
 		t.Fatal(err)
 	}
 	st = wait(t, e)
-	if p := pageOf(st, b); p.State != PageSkipped || *p.Reason != ReasonUnchanged || !slices.Equal(p.Unavailable, want) {
+	if p := pageOf(st, b); p.State != PageDone || !slices.Equal(p.Unavailable, want) {
 		t.Fatalf("只有印章增强、测不了：%+v", p)
 	}
 	if n := seals.calls.Load(); n != 2 {
@@ -130,7 +128,7 @@ func (c *countLayout) DetectLayout(img *raster.Raster, want raster.LayoutWant) r
 	return out
 }
 
-// 批量的背景白化经过共用的检测缓存：找照片按来源只问一次服务端，同一页再批量一次（或预览之后再执行）直接用记着的结果，照片框一样。
+// 批量的背景白化（客户端合成的去向：存成新文件）经过共用的检测缓存：找照片按来源只问一次服务端，同一页再批量一次（或预览之后再执行）直接用记着的结果，照片框一样。
 func TestBatchPhotosCached(t *testing.T) {
 	t.Parallel()
 	f := newFakeServer(t)
@@ -139,7 +137,7 @@ func TestBatchPhotosCached(t *testing.T) {
 	lay := &countLayout{}
 	e := newExecutor(t, f, t.TempDir(), nil, withLayout(lay))
 	defer e.Shutdown()
-	if _, err := e.Start(inplace(t, "白化", `[{"type":"whiten","level":"medium"}]`, a)); err != nil {
+	if _, err := e.Start(toFolder(t, "白化", `[{"type":"whiten","level":"medium"}]`, a)); err != nil {
 		t.Fatal(err)
 	}
 	st := wait(t, e)
@@ -148,7 +146,7 @@ func TestBatchPhotosCached(t *testing.T) {
 		t.Fatalf("第一次：%+v %+v，问了 %d 次", p, p.Settings, lay.calls.Load())
 	}
 	first := p.Settings.Photos
-	if _, err := e.Start(inplace(t, "白化 2", `[{"type":"whiten","level":"large"}]`, a)); err != nil {
+	if _, err := e.Start(toFolder(t, "白化 2", `[{"type":"whiten","level":"large"}]`, a)); err != nil {
 		t.Fatal(err)
 	}
 	st = wait(t, e)
