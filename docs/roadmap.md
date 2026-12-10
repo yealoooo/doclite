@@ -1700,9 +1700,15 @@
   结果每行 Quad、Text、Score、Bounds（千分位字边界）、Vertical。DB 前后处理挪到 `imaging/internal/textdb`，逐字节核对 1955 行不变。
 - 遗留：识别一页估 A4 1.4 GB、A3 2.7 GB，超过 imageapi 默认预算，M27-2 另定；方向兜底只在同一批真实件上调过，真实竖排、手写、繁体、蓝章没样本；大图纸上相邻的尺寸数字有时认成一串；Linux x86 上的速度要在目标机器上测（粗估单核慢 1.3～2 倍）。
 
-### [ ] M27-2 server：导出双层 PDF（设计 6.5、6.7）
+### [x] M27-2 server：导出双层 PDF（设计 6.5、6.7；2026-12-10，3bc1ff1）
 - 迁移：删掉预留的 `ocr_results` 重建；导出任务对 `pdf_ocr` 逐页取或识别、存结果，写文字层（GlyphLessFont、分段的 ToUnicode），`清单.csv` 加"文字层"列；能力查询加识别；改硬性规则 11（已写进 requirements）。
+- 结果：迁移 `0003_ocr_results.sql`（键 sha256 + 识别版本，text / empty / failed，failed 下一次建的导出再认）；`OCR_DET_MODEL_PATH`、`OCR_REC_MODEL_PATH`、`OCR_THREADS` 4、`OCR_CONCURRENCY` 1、`OCR_MEMORY_MB` 4096；
+  能力查询加 `ocr`（另给 export 菜单）；识别不可用时建 `pdf_ocr` 回 503 `model_unavailable`；任务加 `progress_stage`（`ocr` / null，只在内存）；后台按页序先认、写 PDF 时等到哪页；
+  文字层 render mode 3、Tm/Tz、自生成的空字形字体（Descent 为 0 时 macOS 读不出字，改成 0.8/0.2）、ToUnicode 只列用到的字；降级加载时版本加 `+noorient`、`+noseal`。
+- 验证：真模型导出样本和合成页、真实件 4 页，pdftotext 能读、PDFKit 能搜且框对齐（含转 90° 的页），再导出不重认（0.2 秒）。
+- 独立审查 9 条已改：识别 panic 不再带倒 server（记识别失败）、补交 / 重新导出沿用双层 PDF、同一任务里刚失败的不重认、页出错时先停识别、去章的内存算进预算、审计显示格式名、能力查询中的按钮状态。
+- 遗留：正在认的一页取消、退出时停不下来（库只在批次之间看 ctx），退出超过 8 秒时任务下次启动算一次尝试；只在 poppler、PDFKit 上验证过（Chrome、Adobe 没试）；中英混排时搜到的框略偏；Linux x86 的速度和内存要在目标机器上测。
 
-### [ ] M27-3 web：导出里打开"双层 PDF"
+### [x] M27-3 web：导出里打开"双层 PDF"（2026-12-10，1163b1f）
 - 新建导出时能选（服务器不能识别时置灰写原因），进度里"识别文字"。
 
