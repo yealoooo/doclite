@@ -93,7 +93,7 @@ func (a *Auto) EditByOps(ctx context.Context, userID, projectID, fileID uuid.UUI
 	if cur == nil {
 		return nil, httpx.NotFound("文件不存在")
 	}
-	before, err := settingsOf(cur.EditOps)
+	before, _, err := settingsOf(cur.EditOps)
 	if err != nil {
 		return nil, err
 	}
@@ -176,23 +176,82 @@ func (a *Auto) EditByOps(ctx context.Context, userID, projectID, fileID uuid.UUI
 
 // settingsOf 是一版的修图参数（edit_ops.settings；原图、重扫、复制没有，是空的）。这个服务端不认识的写法（更新的引擎写的）409：
 // 先升级服务器再修。
-func settingsOf(raw []byte) (imageedit.Settings, error) {
+func settingsOf(raw []byte) (st imageedit.Settings, has bool, err error) {
 	var ops struct {
 		Settings json.RawMessage `json:"settings"`
 	}
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &ops); err != nil {
-			return imageedit.Settings{}, err
+			return imageedit.Settings{}, false, err
 		}
 	}
 	if len(ops.Settings) == 0 || string(ops.Settings) == "null" {
-		return imageedit.Settings{}, nil
+		return imageedit.Settings{}, false, nil
 	}
-	st, err := imageedit.ParseSettings(ops.Settings)
+	if st, err = imageedit.ParseSettings(ops.Settings); err != nil {
+		return imageedit.Settings{}, false, httpx.NewError(http.StatusConflict, "invalid_state", "这一页现在的参数这个服务器读不了（"+err.Error()+"），请先升级服务器")
+	}
+	return st, true, nil
+}
+
+// PreviewInput 是 POST /api/files/{fid}/preview-ops 的请求（M31-2）。
+type PreviewInput struct {
+	Ops        json.RawMessage `json:"ops"`
+	BeforeCrop bool            `json:"before_crop"`
+}
+
+// PreviewByOps 是项目里的页的"应用"（M31-2）：读当前版本（参数是起点）和原图，在缩小图上按 ops 合成、生成预览，不存（imageapi.Service.Preview）。
+func (a *Auto) PreviewByOps(ctx context.Context, fileID uuid.UUID, in PreviewInput) (*imageapi.PreviewResult, []byte, error) {
+	ops, err := imageops.Parse(in.Ops)
 	if err != nil {
-		return imageedit.Settings{}, httpx.NewError(http.StatusConflict, "invalid_state", "这一页现在的参数这个服务器读不了（"+err.Error()+"），请先升级服务器")
+		return nil, nil, httpx.InvalidField("ops", "%s", err.Error())
 	}
-	return st, nil
+	cur, err := file.Current(ctx, a.pool, fileID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if cur == nil {
+		return nil, nil, httpx.NotFound("文件不存在")
+	}
+	before, has, err := settingsOf(cur.EditOps)
+	if err != nil {
+		return nil, nil, err
+	}
+	orig, err := file.SnapshotOf(ctx, a.pool, fileID, cur.OriginalID())
+	if err != nil {
+		return nil, nil, err
+	}
+	if orig == nil {
+		return nil, nil, errors.New("找不到这一页的原图（内部错误）")
+	}
+	path, err := a.fetchObject(ctx, orig.StorageProfileID, orig.StorageKey)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer os.Remove(path)
+	res, data, err := a.imageAPI.Preview(ctx, path, before, has, ops, in.BeforeCrop)
+	if err != nil {
+		return nil, nil, err
+	}
+	sid, no := cur.ID.String(), cur.VersionNo
+	res.VersionNo, res.SnapshotID = &no, &sid
+	return res, data, nil
+}
+
+func (h *EditHandler) preview(w http.ResponseWriter, r *http.Request) error {
+	fid, err := httpx.PathUUID(r, "fid")
+	if err != nil {
+		return err
+	}
+	var in PreviewInput
+	if err := httpx.ReadJSON(r, &in); err != nil {
+		return err
+	}
+	res, data, err := h.auto.PreviewByOps(r.Context(), fid, in)
+	if err != nil {
+		return imageapi.HTTPError(w, r, err)
+	}
+	return h.auto.imageAPI.WritePreview(w, r, res, data)
 }
 
 // EditHandler 是服务端生成修图的接口（菜单同保存修图：image、files、scan、review 之一）。
@@ -210,6 +269,7 @@ func NewEditHandler(auto *Auto, files *file.Service) *EditHandler {
 func (h *EditHandler) Routes(r *httpx.Router, g *auth.Gate) {
 	editors := g.AnyMenu(auth.MenuImage, auth.MenuFiles, auth.MenuScan, auth.MenuReview)
 	r.Handle("POST /api/files/{fid}/edit-ops", g.InProject(editors, auth.ByPath("fid", h.files.ProjectOfFile)), h.edit)
+	r.Handle("POST /api/files/{fid}/preview-ops", g.InProject(editors, auth.ByPath("fid", h.files.ProjectOfFile)), h.preview)
 	// 批量存成新文件（M30-3）：菜单同上传（scan、files）。
 	scanOrFiles := g.AnyMenu(auth.MenuScan, auth.MenuFiles)
 	r.Handle("POST /api/folders/{id}/files:from-ops", g.InProject(scanOrFiles, auth.ByPath("id", h.files.ProjectOfFolder)), h.toFolder)

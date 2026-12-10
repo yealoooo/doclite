@@ -43,6 +43,7 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	// 检测、处理：同上传，最外层是 UploadBody（出错时先读完请求体、请求体空闲超时），鉴权的错误也会先读完再返回。
 	r.Handle("POST /api/imaging/detect", editors.WrappedBy(h.files.UploadBody()), h.detect)
 	r.Handle("POST /api/imaging/process", editors.WrappedBy(h.files.UploadBody()), h.process)
+	r.Handle("POST /api/imaging/preview", editors.WrappedBy(h.files.UploadBody()), h.preview)
 }
 
 // retryAfterSeconds 是 503 busy 的 Retry-After（秒）：找印章、照片一页约 0.6～2 秒、版面模型一次跑一个。

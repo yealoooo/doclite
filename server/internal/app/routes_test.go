@@ -41,6 +41,7 @@ const routeRules = `
 	GET    /api/files/{fid}/catalog                          login +project
 	POST   /api/files/{fid}/edit                             image|files|scan|review +project
 	POST   /api/files/{fid}/edit-ops                         image|files|scan|review +project
+	POST   /api/files/{fid}/preview-ops                      image|files|scan|review +project
 	POST   /api/folders/{id}/files:from-ops                  scan|files +project
 	GET    /api/files/{fid}/logs                             files +project
 	POST   /api/files/{fid}/reopen                           review|review_assign +project
@@ -73,6 +74,7 @@ const routeRules = `
 	DELETE /api/image-flows/{id}                             image.flows
 	GET    /api/imaging/capabilities                         image|files|scan|review|export
 	POST   /api/imaging/detect                               image|files|scan|review
+	POST   /api/imaging/preview                              image|files|scan|review
 	POST   /api/imaging/process                              image|files|scan|review
 	GET    /api/me                                           login
 	GET    /api/me/menus                                     login

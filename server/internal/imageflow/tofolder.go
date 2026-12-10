@@ -79,7 +79,7 @@ func (a *Auto) ToFolder(ctx context.Context, userID, projectID, folderID uuid.UU
 	if cur == nil {
 		return nil, httpx.NotFound("来源文件不存在")
 	}
-	before, err := settingsOf(cur.EditOps)
+	before, _, err := settingsOf(cur.EditOps)
 	if err != nil {
 		return nil, err
 	}

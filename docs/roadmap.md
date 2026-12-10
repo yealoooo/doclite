@@ -1816,3 +1816,9 @@
 - 结果：`doc` 加 `skip`（orient、deskew、holes、spine、crop、edge 里的，不重复），展开时去掉；`Result.Parts`（一键处理做的每一步的名字、结果、值，按先后）。
 - 验证：单元测试（关掉纠斜、裁边、背景平滑后参数和 parts；不关时七步；skip 的校验）；imaging、client、server 的检查。
 
+### [x] M31-2 server："应用"在服务端（2026-12-11）
+- 结果：`imageapi/preview.go`：`Service.Preview`（缩小图上合成、生成预览、编 JPEG，结果同客户端原来的 OpsPreview，不存）；`POST /api/imaging/preview`
+  （本机图片：settings?、ops、before_crop?、image，图随请求传）；imageflow `POST /api/files/{fid}/preview-ops {ops, before_crop}`（项目里的页：读当前版本
+  和原图）。响应都是 multipart/mixed（JSON、JPEG；同处理接口，`writeMixed` 抽出来共用）。服务端不缓存、不存临时文件，要处理什么就处理什么。
+- 验证：API 测试 `TestPreviewOps`（项目页右转的预览、版本不变；一键处理带 parts、before_crop 有整页尺寸；ops 不对 400；本机图片随请求传）；路由表加两行。
+

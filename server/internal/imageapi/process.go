@@ -1,13 +1,9 @@
 package imageapi
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
-	"mime/multipart"
 	"net/http"
-	"net/textproto"
-	"strconv"
 	"strings"
 	"time"
 
@@ -107,46 +103,7 @@ func writeProcessed(w http.ResponseWriter, r *http.Request, p *imageops.Processe
 	if err != nil {
 		return err
 	}
-	// 图之前、之后的部分：multipart.Writer 写进缓冲（图那一段的数据不经过它，原样接在中间）。
-	var frame bytes.Buffer
-	mw := multipart.NewWriter(&frame)
-	pw, err := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/json; charset=utf-8"}})
-	if err == nil {
-		_, err = pw.Write(head)
-	}
-	if err == nil {
-		_, err = mw.CreatePart(textproto.MIMEHeader{"Content-Type": {p.Output.Format.MIME()}})
-	}
-	if err != nil {
-		return err
-	}
-	before := bytes.Clone(frame.Bytes())
-	frame.Reset()
-	if err := mw.Close(); err != nil {
-		return err
-	}
-	after := frame.Bytes()
-
-	rc := http.NewResponseController(w)
-	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
-	w.Header().Set("Content-Type", "multipart/mixed; boundary="+mw.Boundary())
-	w.Header().Set("Content-Length", strconv.Itoa(len(before)+len(p.Data)+len(after)))
-	dw := &deadlineWriter{w: w, rc: rc, idle: idle}
-	_ = rc.SetWriteDeadline(time.Now().Add(idle))
-	w.WriteHeader(http.StatusOK)
-	for _, b := range [][]byte{before, p.Data, after} {
-		if _, err = dw.Write(b); err != nil {
-			break
-		}
-	}
-	if err == nil {
-		_ = rc.SetWriteDeadline(time.Now().Add(idle))
-		err = rc.Flush() // 全写到连接上（之后 net/http 不用再写什么），再清截止时间
-	}
-	if err != nil {
-		httpx.LoggerFrom(r.Context()).Info("写处理结果时出错（客户端断开，或者超过空闲时间没有读）", "error", err)
-	}
-	return nil
+	return writeMixed(w, r, head, p.Output.Format.MIME(), p.Data, idle)
 }
 
 // writeChunk 是写响应时一块的大小（每块之前推一次写截止时间）。

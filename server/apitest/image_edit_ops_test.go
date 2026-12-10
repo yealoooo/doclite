@@ -1,7 +1,11 @@
 package apitest
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"testing"
 
@@ -103,4 +107,82 @@ func TestToFolder(t *testing.T) {
 	post(`[]`).ExpectError(http.StatusConflict, "duplicate_content")
 	e.scan.Post("/api/folders/"+out.ID.String()+"/files:from-ops", map[string]any{"source_file_id": uuid.New(), "file_name": "x.jpg",
 		"ops": json.RawMessage(`[]`)}).ExpectError(http.StatusNotFound, "not_found")
+}
+
+type previewOutcome struct {
+	VersionNo     *int `json:"version_no"`
+	Changed       bool `json:"changed"`
+	SettingsAfter struct {
+		Rotate int  `json:"rotate"`
+		Edge   bool `json:"edge"`
+	} `json:"settings_after"`
+	Results []struct {
+		Status string `json:"status"`
+		Parts  []struct {
+			Name string `json:"name"`
+		} `json:"parts"`
+	} `json:"results"`
+	Preview struct {
+		Width      int `json:"width"`
+		Height     int `json:"height"`
+		FullWidth  int `json:"full_width"`
+		FullHeight int `json:"full_height"`
+	} `json:"preview"`
+}
+
+// mixedParts 拆 multipart/mixed 的响应：第一段 JSON 解进 v，返回第二段（图）。
+func mixedParts(t *testing.T, r *Response, v any) []byte {
+	t.Helper()
+	_, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil {
+		t.Fatalf("Content-Type：%v", err)
+	}
+	mr := multipart.NewReader(bytes.NewReader(r.Body), params["boundary"])
+	var parts [][]byte
+	for {
+		p, err := mr.NextPart()
+		if err != nil {
+			break
+		}
+		b, _ := io.ReadAll(p)
+		parts = append(parts, b)
+	}
+	if len(parts) != 2 || json.Unmarshal(parts[0], v) != nil {
+		t.Fatalf("响应应是 JSON + 图两段：%d 段", len(parts))
+	}
+	return parts[1]
+}
+
+// TestPreviewOps："应用"在服务端（M31-2）：项目里的页按 id、本机图片随请求传图，在缩小图上合成、生成预览，不存（版本不变）；结果同客户端的
+// OpsPreview，图是 JPEG；before_crop 返回裁之前的整页；一键处理的结果带 parts。
+func TestPreviewOps(t *testing.T) {
+	t.Parallel()
+	e, _, _ := newAutoEnv(t, "PRV")
+	fid := e.uploadScan(e.box.ID, "p1.jpg").FileID
+	var out previewOutcome
+	img := mixedParts(t, e.scan.Post("/api/files/"+fid.String()+"/preview-ops", map[string]any{"ops": json.RawMessage(`[{"type":"rotate","by":90}]`)}).
+		Expect(http.StatusOK), &out)
+	if !out.Changed || out.VersionNo == nil || *out.VersionNo != 1 || out.SettingsAfter.Rotate != 90 || out.Preview.Width <= out.Preview.Height ||
+		len(img) < 1000 || img[0] != 0xFF || img[1] != 0xD8 {
+		t.Fatalf("右转的预览：%+v（图 %d 字节）", out, len(img))
+	}
+	if QueryValue[int](e.Env, `SELECT max(version_no) FROM file_snapshots WHERE file_id = $1`, fid) != 1 {
+		t.Fatal("应用不该存版本")
+	}
+	out = previewOutcome{}
+	mixedParts(t, e.scan.Post("/api/files/"+fid.String()+"/preview-ops", map[string]any{"ops": json.RawMessage(`[{"type":"doc","skip":["crop"]}]`),
+		"before_crop": true}).Expect(http.StatusOK), &out)
+	if !out.SettingsAfter.Edge || len(out.Results) != 1 || len(out.Results[0].Parts) == 0 || out.Preview.FullWidth == 0 {
+		t.Fatalf("一键处理的预览：%+v", out)
+	}
+	e.scan.Post("/api/files/"+fid.String()+"/preview-ops", map[string]any{"ops": json.RawMessage(`[{"type":"nope"}]`)}).
+		ExpectError(http.StatusBadRequest, "invalid_input")
+
+	// 本机图片：图随请求传。
+	body, ct := multipartBody(t, textPart("ops", `[{"type":"rotate","by":270}]`), filePart("image", sampleBytes(t, "scans/scan-stamp.jpg")))
+	out = previewOutcome{}
+	mixedParts(t, e.scan.PostRaw("/api/imaging/preview", ct, body).Expect(http.StatusOK), &out)
+	if out.VersionNo != nil || out.SettingsAfter.Rotate != 270 || !out.Changed {
+		t.Fatalf("本机图片的预览：%+v", out)
+	}
 }
