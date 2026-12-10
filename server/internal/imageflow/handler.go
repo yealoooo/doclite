@@ -5,14 +5,17 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/google/uuid"
+
 	"doclite/server/internal/auth"
 	"doclite/server/internal/platform/httpx"
 )
 
-// Handler 是处理流程的接口（requirements 5.14、第 8 节；读只要登录，存、改、删要菜单 image.flows）：
+// Handler 是处理流程的接口（requirements 5.14、第 8 节；读只要登录，存、改、删、排序要菜单 image.flows）：
 //
-//	GET    /api/image-flows       → 200 {items: [Flow]}（预置的在前，其余按建的先后）
+//	GET    /api/image-flows       → 200 {items: [Flow]}（按先后；新建的排最后）
 //	POST   /api/image-flows       {flow_name, steps, show_button?} → 201 Flow
+//	PUT    /api/image-flows/order {flow_ids}（未删除的全部流程的新先后）→ 200 {items: [Flow]}；和现在的不一致 409 conflict
 //	PATCH  /api/image-flows/{id}  {flow_name?, steps?, show_button?, expected_updated_at} → 200 Flow
 //	DELETE /api/image-flows/{id}  → 204；有文件夹在用 409 invalid_state（details.folders）
 //
@@ -33,6 +36,7 @@ func (h *Handler) Routes(r *httpx.Router, g *auth.Gate) {
 	manage := g.AnyMenu(auth.MenuImageFlows)
 	r.Handle("GET /api/image-flows", g.Login(), h.list)
 	r.Handle("POST /api/image-flows", manage, h.create)
+	r.Handle("PUT /api/image-flows/order", manage, h.reorder)
 	r.Handle("PATCH /api/image-flows/{id}", manage, h.update)
 	r.Handle("DELETE /api/image-flows/{id}", manage, h.delete)
 
@@ -92,6 +96,21 @@ type listResponse struct {
 
 func (h *Handler) list(w http.ResponseWriter, r *http.Request) error {
 	items, err := h.svc.List(r.Context())
+	if err != nil {
+		return err
+	}
+	httpx.WriteJSON(w, http.StatusOK, listResponse{Items: items})
+	return nil
+}
+
+func (h *Handler) reorder(w http.ResponseWriter, r *http.Request) error {
+	var req struct {
+		FlowIDs []uuid.UUID `json:"flow_ids"`
+	}
+	if err := httpx.ReadJSON(r, &req); err != nil {
+		return err
+	}
+	items, err := h.svc.Reorder(r.Context(), auth.Current(r.Context()).UserID, req.FlowIDs)
 	if err != nil {
 		return err
 	}

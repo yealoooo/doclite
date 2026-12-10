@@ -2,6 +2,7 @@ package apitest
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -136,6 +137,84 @@ func TestImageFlows(t *testing.T) {
 	if len(logs) != 7 {
 		t.Fatalf("image_flow 的审计 %d 条，期望 7", len(logs))
 	}
+}
+
+// TestImageFlowOrder：排序（PUT image-flows/order）、新建的排最后、审计只记挪动了的；增删改、排序发全局的 image_flows.changed
+// （每个项目的实时通道都收到，project_id 是各自的项目）。
+func TestImageFlowOrder(t *testing.T) {
+	t.Parallel()
+	env := NewEnv(t)
+	admin := env.Admin()
+	p1, p2 := env.CreateProject("FO1"), env.CreateProject("FO2")
+	s1, s2 := openStream(t, admin, p1.ID), openStream(t, admin, p2.ID)
+	expectFlowsChanged := func(what string) {
+		t.Helper()
+		for _, c := range []struct {
+			s   *sseConn
+			pid uuid.UUID
+		}{{s1, p1.ID}, {s2, p2.ID}} {
+			if ev := c.s.next(t); ev["type"] != "image_flows.changed" || ev["project_id"] != c.pid.String() {
+				t.Fatalf("%s：%v", what, ev)
+			}
+		}
+	}
+	ids := func(items []imageFlow) []uuid.UUID {
+		out := make([]uuid.UUID, len(items))
+		for i, f := range items {
+			out[i] = f.ID
+		}
+		return out
+	}
+	list := func() []uuid.UUID {
+		t.Helper()
+		return ids(Decode[imageFlowList](admin.Get("/api/image-flows").Expect(200)).Items)
+	}
+
+	preset := list()[0]
+	var x, y imageFlow
+	admin.Post("/api/image-flows", map[string]any{"flow_name": "X", "steps": json.RawMessage(`[{"type":"orient"}]`)}).Expect(201).JSON(&x)
+	expectFlowsChanged("新建")
+	admin.Post("/api/image-flows", map[string]any{"flow_name": "Y", "steps": json.RawMessage(`[{"type":"deskew"}]`)}).Expect(201).JSON(&y)
+	expectFlowsChanged("新建")
+
+	// 把 Y 拖到最前：返回排好的列表，只有 Y 记审计（第 3 个 → 第 1 个），版本（updated_at）不变。
+	var got imageFlowList
+	admin.Put("/api/image-flows/order", map[string]any{"flow_ids": []uuid.UUID{y.ID, preset, x.ID}}).Expect(200).JSON(&got)
+	if want := []uuid.UUID{y.ID, preset, x.ID}; !slices.Equal(ids(got.Items), want) || !slices.Equal(list(), want) {
+		t.Fatalf("排序后：%v", ids(got.Items))
+	}
+	if got.Items[0].UpdatedAt != y.UpdatedAt {
+		t.Fatalf("排序改了版本：%s → %s", y.UpdatedAt, got.Items[0].UpdatedAt)
+	}
+	expectFlowsChanged("排序")
+	logs := env.audits("image_flow", "reorder")
+	if len(logs) != 1 || logs[0].TargetID != y.ID ||
+		!sameJSONText(logs[0].Detail, `{"flow_name":"Y","before":{"position":3},"after":{"position":1}}`) {
+		t.Fatalf("排序的审计：%+v", logs)
+	}
+	// 同样的先后再排一次：不写审计。
+	admin.Put("/api/image-flows/order", map[string]any{"flow_ids": []uuid.UUID{y.ID, preset, x.ID}}).Expect(200)
+	if n := len(env.audits("image_flow", "reorder")); n != 1 {
+		t.Fatalf("没变化也写了审计：%d 条", n)
+	}
+
+	// 和现在的不一致 409；重复、空 400；没有 image.flows 403。
+	admin.Put("/api/image-flows/order", map[string]any{"flow_ids": []uuid.UUID{y.ID, preset}}).ExpectError(409, "conflict")
+	admin.Put("/api/image-flows/order", map[string]any{"flow_ids": []uuid.UUID{y.ID, y.ID, preset}}).ExpectError(400, "invalid_input")
+	admin.Put("/api/image-flows/order", map[string]any{"flow_ids": []uuid.UUID{}}).ExpectError(400, "invalid_input")
+	env.As("scanner").Put("/api/image-flows/order", map[string]any{"flow_ids": []uuid.UUID{y.ID, preset, x.ID}}).ExpectError(403, "forbidden")
+
+	// 新建的排最后；改、删也发事件。
+	var z imageFlow
+	admin.Post("/api/image-flows", map[string]any{"flow_name": "Z", "steps": json.RawMessage(`[{"type":"grayscale"}]`)}).Expect(201).JSON(&z)
+	expectFlowsChanged("新建")
+	if want := []uuid.UUID{y.ID, preset, x.ID, z.ID}; !slices.Equal(list(), want) {
+		t.Fatalf("新建的应排最后：%v", list())
+	}
+	admin.Patch("/api/image-flows/"+z.ID.String(), map[string]any{"show_button": false, "expected_updated_at": z.UpdatedAt}).Expect(200)
+	expectFlowsChanged("改")
+	admin.Delete("/api/image-flows/" + x.ID.String()).Expect(204)
+	expectFlowsChanged("删")
 }
 
 // sameJSONText：两段 JSON 内容相同（jsonb 会重排键）。

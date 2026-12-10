@@ -1,5 +1,5 @@
 // Package imageflow 是处理流程（requirements 5.14"处理流程"）：把图像处理里的一串操作组合起来、起个名字，
-// 成为操作栏上的按钮。全局一份（不分项目），表 image_flows（迁移 0010）。文件夹自动处理（表 folder_image_flows、
+// 成为操作栏上的按钮。全局一份（不分项目），表 image_flows（0001_init；先后 sort_no 是 0002）。文件夹自动处理（表 folder_image_flows、
 // image_flow_runs，迁移 0011）：文件夹的设置和结果见 folders.go，上传、重扫时建任务和后台任务 image_flow 见 auto.go、run.go。
 //
 // 规则：
@@ -10,7 +10,10 @@
 //   - 改要带 expected_updated_at（读到的 updated_at 原样传回），和现在的不一样 409 `conflict`；
 //   - 预置的（"清理背景"）能改、能不显示，不能删（409 `invalid_state`）；有文件夹在用的不能删（409 `invalid_state`，
 //     details.folders 列出项目和文件夹路径）；删是软删除；
-//   - 增删改都写 audit_logs（target_type image_flow，project_id 为空），和改动在同一个事务里；没有实际变化时不写库、不审计。
+//   - 先后（sort_no，操作栏上按钮的先后）：新建的排最后；排序（[Service.Reorder]，见 order.go）一次传完整的先后；
+//   - 增删改、排序都写 audit_logs（target_type image_flow，project_id 为空），和改动在同一个事务里；没有实际变化时不写库、
+//     不审计；
+//   - 增删改、排序提交后发全局的实时事件 image_flows.changed（发给所有项目的实时通道，打开着的界面重取流程）；没有实际变化不发。
 package imageflow
 
 import (
@@ -30,6 +33,7 @@ import (
 	"doclite/server/internal/audit"
 	"doclite/server/internal/file"
 	"doclite/server/internal/platform/db"
+	"doclite/server/internal/platform/events"
 	"doclite/server/internal/platform/httpx"
 )
 
@@ -40,18 +44,19 @@ const (
 
 // Service 是处理流程的业务规则（流程的增删改查、文件夹的自动处理设置和结果）。
 type Service struct {
-	pool  *pgxpool.Pool
-	files *file.Service
+	pool   *pgxpool.Pool
+	events *events.Bus
+	files  *file.Service
 }
 
 // NewService 建 Service。
-func NewService(pool *pgxpool.Pool, files *file.Service) *Service {
-	return &Service{pool: pool, files: files}
+func NewService(pool *pgxpool.Pool, bus *events.Bus, files *file.Service) *Service {
+	return &Service{pool: pool, events: bus, files: files}
 }
 
 var errNotFound = httpx.NotFound("处理流程")
 
-// List 是未删除的全部流程：预置的在前，其余按建的先后；每项带在用的文件夹数（folder_count）。
+// List 是未删除的全部流程，按先后（sort_no）；每项带在用的文件夹数（folder_count）。
 func (s *Service) List(ctx context.Context) ([]Flow, error) {
 	return listFlows(ctx, s.pool)
 }
@@ -75,7 +80,7 @@ func (s *Service) Create(ctx context.Context, operatorID uuid.UUID, in CreateInp
 	}
 	show := in.ShowButton == nil || *in.ShowButton
 	var out *Flow
-	err = db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+	err = s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		f, err := insertFlow(ctx, tx, db.NewID(), name, steps, show, operatorID)
 		if err != nil {
 			if db.UniqueViolation(err, nameIndex) {
@@ -84,6 +89,7 @@ func (s *Service) Create(ctx context.Context, operatorID uuid.UUID, in CreateInp
 			return err
 		}
 		out = f
+		ev.Add(events.ImageFlowsChanged())
 		return audit.Write(ctx, tx, audit.Entry{
 			OperatorID: audit.Operator(operatorID), TargetType: audit.TargetImageFlow, TargetID: f.ID, Action: "create",
 			Detail: map[string]any{"after": map[string]any{"flow_name": name, "steps": steps, "show_button": show}},
@@ -122,7 +128,7 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 		steps = st
 	}
 	var out *Flow
-	err := db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+	err := s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		before, err := lockFlow(ctx, tx, id)
 		if err != nil {
 			return err
@@ -159,6 +165,7 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 			return err
 		}
 		out = f
+		ev.Add(events.ImageFlowsChanged())
 		return audit.Write(ctx, tx, audit.Entry{
 			OperatorID: audit.Operator(operatorID), TargetType: audit.TargetImageFlow, TargetID: id, Action: "update",
 			Detail: map[string]any{"before": b, "after": a},
@@ -172,7 +179,7 @@ func (s *Service) Update(ctx context.Context, operatorID, id uuid.UUID, in Updat
 
 // Delete 软删除流程。不存在或已删除 404；预置的、有文件夹在用的 409 `invalid_state`。
 func (s *Service) Delete(ctx context.Context, operatorID, id uuid.UUID) error {
-	return db.InTx(ctx, s.pool, func(tx pgx.Tx) error {
+	return s.events.InTx(ctx, s.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		f, err := lockFlow(ctx, tx, id)
 		if err != nil {
 			return err
@@ -195,6 +202,7 @@ func (s *Service) Delete(ctx context.Context, operatorID, id uuid.UUID) error {
 		if err := softDeleteFlow(ctx, tx, id, operatorID); err != nil {
 			return err
 		}
+		ev.Add(events.ImageFlowsChanged())
 		return audit.Write(ctx, tx, audit.Entry{
 			OperatorID: audit.Operator(operatorID), TargetType: audit.TargetImageFlow, TargetID: id, Action: "delete",
 			Detail: map[string]any{"before": map[string]any{"flow_name": f.FlowName, "steps": f.Steps, "show_button": f.ShowButton}},

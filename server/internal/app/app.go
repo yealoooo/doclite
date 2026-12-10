@@ -180,7 +180,7 @@ func (a *App) routes(pool *pgxpool.Pool, opts Options) *httpx.Router {
 	audit.NewHandler(audit.NewService(pool)).Routes(api, gate)
 	storage.NewMigrateHandler(a.Migrations).Routes(api, gate)
 	imageapi.NewHandler(a.ImageAPI, a.Files).Routes(api, gate)
-	imageflow.NewHandler(imageflow.NewService(pool, a.Files)).Routes(api, gate)
+	imageflow.NewHandler(imageflow.NewService(pool, a.Events, a.Files)).Routes(api, gate)
 	return api
 }
 

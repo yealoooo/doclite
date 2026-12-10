@@ -66,6 +66,7 @@ const routeRules = `
 	GET    /api/health                                       public
 	GET    /api/image-flows                                  login
 	POST   /api/image-flows                                  image.flows
+	PUT    /api/image-flows/order                            image.flows
 	PATCH  /api/image-flows/{id}                             image.flows
 	DELETE /api/image-flows/{id}                             image.flows
 	GET    /api/imaging/capabilities                         image|files|scan|review

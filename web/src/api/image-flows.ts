@@ -1,6 +1,8 @@
 // 处理流程（requirements 5.14"处理流程"）：把图像处理里的一串操作组合起来、起个名字。全局一份（不分项目）。
-// 读只要登录；增、改、删要菜单 image.flows（"管理处理流程"）。每个函数的最后一个参数可以传 `handle`（见 http.ts）。
-// - 列表预置的（"清理背景"）在前，其余按建的先后。
+// 读只要登录；增、改、删、排序要菜单 image.flows（"管理处理流程"）。每个函数的最后一个参数可以传 `handle`（见 http.ts）。
+// - 列表按先后（操作栏上按钮的先后）；新建的排最后。PUT image-flows/order 一次传未删除的全部流程的新先后，回排好的列表；
+//   和现在的不一致（别人刚加了、删了）409 `conflict`。
+// - 增、删、改、排序后服务器给所有项目的实时通道发 `image_flows.changed`（stores/image-flows 收到后重取）。
 // - steps 是操作列表（lib/image-edit 的 Op）；存进 jsonb 后键的顺序会变，比较时按内容比。
 // - PATCH 的 expected_updated_at 原样传回读到的 updated_at；和现在的不一样（别人刚改过）、重名都是 409 `conflict`
 //   （重名时 details.field 是 flow_name）。名字、步骤不对 400 `invalid_input`（details.field：flow_name、steps）。
@@ -57,6 +59,10 @@ export interface UpdateImageFlowBody {
 
 export function updateImageFlow(id: string, body: UpdateImageFlowBody, handle?: Handle) {
   return request<ImageFlow>(`${BASE}/${id}`, { method: 'PATCH', body, handle })
+}
+
+export function reorderImageFlows(flowIds: string[], handle?: Handle) {
+  return request<{ items: ImageFlow[] }>(`${BASE}/order`, { method: 'PUT', body: { flow_ids: flowIds }, handle })
 }
 
 export function deleteImageFlow(id: string, handle?: Handle) {

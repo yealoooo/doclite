@@ -5,6 +5,8 @@
 //     自己重新取数据；
 //   - **事务提交之后才发**：写操作用 [Bus.InTx]（或在 db.InTx 返回 nil 之后调 [Bus.Publish]），回滚时不发；
 //   - 没有实际变化、改设置不发；
+//   - 处理流程是全局的（不分项目）：`image_flows.changed` 发给所有项目的订阅者，project_id 填各自订阅的项目
+//     （[ImageFlowsChanged]）；
 //   - 每个项目一组订阅者，每个订阅一个有缓冲的 channel；积压满了就丢掉积压的事件、换成一条 `resync`
 //     （客户端整体刷新），发布永远不阻塞；
 //   - 只在一个 server 进程内有效（硬性规则 16：单台服务器、单个进程）。
@@ -31,6 +33,8 @@ const (
 	typeCatalogChanged = "catalog.changed"
 	typeExportChanged  = "export.changed"
 	typeResync         = "resync"
+	// typeImageFlowsChanged 是全局的事件：发给所有项目的订阅者（见 [Bus.Publish]）。
+	typeImageFlowsChanged = "image_flows.changed"
 )
 
 // maxIDs：files.changed 的 file_ids、catalog.changed 的 item_ids 超过这么多个时不带（客户端按 folder_ids、
@@ -85,6 +89,12 @@ func CatalogChanged(projectID uuid.UUID, categoryIDs, itemIDs []uuid.UUID) Event
 // ExportChanged：导出任务建立、取消、开始、进度（每个任务 ≤ 1 次/秒，由调用方节流）、完成、失败、重试、清理完。
 func ExportChanged(projectID uuid.UUID, taskIDs ...uuid.UUID) Event {
 	return Event{Type: typeExportChanged, ProjectID: projectID, TaskIDs: uniq(taskIDs)}
+}
+
+// ImageFlowsChanged：处理流程新建、改、删、排序（全局的，不带 id）。发给所有项目的订阅者，每条的 project_id 是收的人订阅的
+// 项目；不算进 [Bus.Version]（和项目的数据无关）。客户端收到后重取流程列表。
+func ImageFlowsChanged() Event {
+	return Event{Type: typeImageFlowsChanged}
 }
 
 // resync：事件丢了（积压溢出），客户端整体刷新。

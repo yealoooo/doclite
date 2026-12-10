@@ -98,7 +98,7 @@
 | export_tasks / export_task_files | 导出任务；每页当时的快照和页号 |
 | background_jobs | 任务队列：payload、状态、尝试、心跳、进度 |
 | ocr_results | 双层 PDF 的识别结果（M27）：按内容（sha256）和识别版本存，每行的位置和文字；导出时没有才识别 |
-| image_flows | 处理流程（M20-1，见 5.14"处理流程"）：名字、步骤、显示为按钮、是否预置；软删除 |
+| image_flows | 处理流程（M20-1，见 5.14"处理流程"）：名字、步骤、显示为按钮、是否预置、先后（`sort_no`，M26-2）；软删除 |
 | folder_image_flows / image_flow_runs | 文件夹自动处理的设置（M20-2，见 5.14"文件夹自动处理"）；按流程处理一页的记录 |
 | file_logs / audit_logs | 文件日志；其他变更审计 |
 
@@ -678,13 +678,14 @@
 
 > 流程 = 把用户在图像处理里的一串操作组合起来、起个名字，简化操作。"清理背景"是预置的一个。M20-1 做流程和按钮，M20-2 做文件夹自动处理；以后流程最后可以接文字识别（等 M19-7）。
 
-- **存在哪**：服务器上，全局一份（不分项目）。表 `image_flows`：`flow_name`（1～30 字，未删除的不重名）、`steps`（操作列表，写法同 5.12 的操作 / BRIDGE.md 的 Op）、`show_button`（显示为操作栏上的按钮）、`is_preset`（预置的"清理背景"：能改、能不显示，不能删）、建改人和时间、`deleted_at`。"清理背景"由迁移写入，步骤同 5.12 的清理背景。
+- **存在哪**：服务器上，全局一份（不分项目）。表 `image_flows`：`flow_name`（1～30 字，未删除的不重名）、`steps`（操作列表，写法同 5.12 的操作 / BRIDGE.md 的 Op）、`show_button`（显示为操作栏上的按钮）、`is_preset`（预置的"清理背景"：能改、能不显示，不能删）、`sort_no`（先后，M26-2 迁移 0002 加：已有的按"预置在前、按建的先后"给 1、2、3……；新建的排最后；排序把未删除的改成 1..n）、建改人和时间、`deleted_at`。"清理背景"由迁移写入，步骤同 5.12 的清理背景。
 - **能进流程的操作**：除了要在图上画、只对那一页有意义的——裁剪（手画框）、擦除、照片框、章框、带框选（`boxes`）的、手拖的角度（`deskew_by`）——都能进；会改变原貌的（锐化、黑白、文字增强、印章增强）也能进，也能自动处理【用户 2026-12-08："我只是设置这套流程要做什么图像处理，就是组合了一套用户的行为，简化操作流程"】。一个流程 1～20 步，同一种操作只能有一步。server 用 `imaging/imageops` 的 Parse 校验，再挡掉上面那几种（400 `invalid_input`）。
 - **顺序**【用户 2026-12-08 同意总控的建议】：校正几步（旋转、自动摆正、自动纠斜、展平书页、去黑边、去装订孔、去书脊阴影）按存的先后合成（后一步在前一步做完的图上测），改流程时可以拖动；清理和调颜色的几步生成时按引擎的固定顺序，排在哪都一样，不让拖。`steps` 里就是这个先后。
-- **用**（M20-1）：编辑器、/image 的操作栏最上面是显示为按钮的流程（"清理背景"在第一个），点一下 = 一次加上这几步，规则同 5.12 的清理背景（整个算一步撤销、已经有同一种操作的不加、做不了的跳过、编辑器里测不出的不记、/image 里测不出的记行标"这一页没有"；提示的开头换成流程的名字）。保存时范围选全部 = 整批按流程处理，不另做功能。已经有的框选（`boxes`）行不算"同一种"，照样加整页的那一步（M20-1b）。旧服务器（没有流程接口）只显示内置的"清理背景"。
+- **用**（M20-1）：编辑器、/image 的操作栏最上面是显示为按钮的流程（按流程的先后，"管理流程…"里拖动排；没排过时"清理背景"在第一个），点一下 = 一次加上这几步，规则同 5.12 的清理背景（整个算一步撤销、已经有同一种操作的不加、做不了的跳过、编辑器里测不出的不记、/image 里测不出的记行标"这一页没有"；提示的开头换成流程的名字）。保存时范围选全部 = 整批按流程处理，不另做功能。已经有的框选（`boxes`）行不算"同一种"，照样加整页的那一步（M20-1b）。旧服务器（没有流程接口）只显示内置的"清理背景"。
 - **存、改、删**（M20-1，只在 /image，要权限"管理处理流程"）：操作栏的"···"菜单——
   - "把本次操作存为流程…"：起名字，列出会存的步骤（先校正、按点的先后，再清理和调颜色），说明哪几行不能存（画框的那几种），"显示为按钮"开关。本次没有能存的行时置灰。
-  - "管理流程…"：每个流程一行，开关"显示为按钮"、"改"、"删除"（预置的没有删除；删前确认，M20-2 起写出哪些文件夹在用，在用的不能删）。
+  - "管理流程…"：每个流程一行，开关"显示为按钮"、"改"、"删除"（预置的没有删除；删前确认，M20-2 起写出哪些文件夹在用，在用的不能删）。行首的把手 ⋮⋮ 按住拖动（或在把手上按 ↑ ↓）排按钮的先后（M26-2，用户 2026-12-10；预置的也能挪），放下马上存（先按拖好的显示，没成时提示、重取）。
+  - **实时**（M26-2，用户 2026-12-10）：流程增、删、改、排序后，打开着的 /image、编辑器、管理面板都重取流程（收到实时事件 `image_flows.changed`，见第 7 节；断线重连时也重取），不用等下次打开。
   - "改"：在当前这一页上进入改流程——上面一条"改流程 · 名字"带"取消""保存流程"；操作行就是这个流程的步骤（取预览看效果），可以删行、改档、加按钮、拖校正几步的先后；这时页面的"保存…"不可用。改了流程不影响已经存下的版本。
 - **文件夹自动处理**（M20-2；细化 2026-12-08）：
   - **设置**：/image 左边的文件夹右键"自动处理 → 不自动处理 / 跟上级（流程名）/ 各个流程"（要 `image.flows`）。表 `folder_image_flows`：`folder_id`（主键）、`project_id`、`flow_id`（空 = 明确不自动处理）、改的人和时间；没有行 = 跟上级，根文件夹没有行 = 不自动处理。生效的流程 = 自己或最近的有行的上级（按 `path_code` 的前缀）。设了自己的流程的文件夹在树上标"自动"。改设置只影响之后上传、重扫的页；写 `audit_logs`（`target_type` `folder`，`action` `image_flow`）。
@@ -702,11 +703,13 @@
   - 硬性规则 11、13 在 M20-2 改（用户 2026-12-08 同意）：11 加"例外：处理流程的后台任务调图像接口的 service 按流程生成新版本和封面，经保存修图同一条路存"；13 加"按流程处理"。
 - **权限**：新菜单码 `image.flows`"管理处理流程"（挂在"图像处理"下、没有路由，不进导航，只在角色的菜单勾选里出现）；默认只给 admin【用户 2026-12-08】，可以在角色里再给。读流程只要登录（原地编辑器也要显示按钮）。
 - **接口**（M20-1）：
-  - `GET image-flows`（登录）→ `{items: [{id, flow_name, steps, show_button, is_preset, created_at, updated_at}]}`，预置的在前，其余按建的先后。
+  - `GET image-flows`（登录）→ `{items: [{id, flow_name, steps, show_button, is_preset, created_at, updated_at, folder_count}]}`，按先后（`sort_no`，相同时按建的先后）。
   - `POST image-flows`（image.flows）`{flow_name, steps, show_button}` → 201 同一项；重名 409 `conflict`。
   - `PATCH image-flows/{id}`（image.flows）`{flow_name?, steps?, show_button?, expected_updated_at}` → 200 同一项；`expected_updated_at` 和现在的不一样 409 `conflict`（别人刚改过）；重名 409 `conflict`。
   - `DELETE image-flows/{id}`（image.flows）→ 204；预置的 409 `invalid_state`。软删除。
-  - 增、改、删写 `audit_logs`（`target_type` `image_flow`，`project_id` 空）。
+  - `PUT image-flows/order`（image.flows，M26-2）`{flow_ids}`（未删除的全部流程的新先后，各一次）→ 200 `{items}`（同 GET，排好的）；空、重复、超过 500 个 400 `invalid_input`；和现在的不是同一组（别人刚加了、删了）409 `conflict`。不改 `updated_at`（先后不算流程内容的版本，不挡别人改名字、步骤）。
+  - 增、改、删、排序写 `audit_logs`（`target_type` `image_flow`，`project_id` 空）；排序只给挪动了的流程（现在的先后里不在最长递增子序列上的，拖一个就是一条）各写一条 `action` `reorder`，`detail` `{flow_name, before: {position}, after: {position}}`（从 1 起）。没有实际变化时不写库、不审计。
+  - 增、改、删、排序提交后发 `image_flows.changed`（第 7 节）；没有实际变化不发。
 
 ## 6. 桌面客户端（壳）
 
@@ -730,12 +733,15 @@
 
 `GET /api/projects/{pid}/stream`：能进项目即可；只推本项目；`data: {"type", "project_id", ...}`，**只带 id**，客户端据此重取。15 秒保活；60 秒复核会话和授权，失效即断；提交后才发；断开期间不补发，重连后整体刷新；积压溢出发 `resync`。客户端 45 秒无数据重连，401/403/404 不重连，收到后去抖约 300 ms 刷新。没有实际变化、改设置不发。
 
+**全局的事件**（M26-2）：处理流程是全局的（不分项目），不另开通道：`image_flows.changed` 发给**所有项目**的通道，每条的 `project_id` 是收的那条通道的项目（所以客户端照常按项目过滤）；不算进项目的数据版本（看板、审核计数的缓存不受影响）。网页里流程列表（`stores/image-flows`）旁听当前页面的实时连接（/image 和能打开编辑器的 /files、/review、/scan 的待重扫都有），收到它或断线重连时，取到过流程的就重取。
+
 | type | 字段 | 含义 |
 |---|---|---|
 | folders.changed | folder_ids | 文件夹建、改名、改备注、移动、删除、归档状态变（归档、解除封存、重新归档、撤销归档、锁定、解锁）；项目改名时是根 |
 | files.changed | folder_ids, file_ids? | 上传、重扫、修图、恢复旧版本、改名、移动、复制、删除、文件夹内调序、审核状态变、挂上移出（只换页号不算）；> 500 个只带 folder_ids |
 | catalog.changed | category_ids?, item_ids | 归类节点或条目变化 |
 | export.changed | task_ids | 任务建立、取消、开始、进度（≤ 1 次/秒）、完成、失败、重试、清理完 |
+| image_flows.changed | — | 处理流程增、删、改、排序（全局的，发给所有项目的通道，M26-2）；客户端重取流程列表 |
 | resync | — | 整体刷新 |
 
 **catalog.changed 的 item_ids**【总控】：存在时按条目刷新；`[]` = 只有节点变；**不存在** = 变了的条目 > 500，把 category_ids 当子树根整体刷新。item_ids 只列条目本身变了的（档号、著录、状态、页、封存状态）；节点改名、移动、改编码会改子树条目的路径显示，显示归类路径的地方要按 category_ids 刷新，/files、/review 的归类信息收到任何 catalog.changed 都重取。归档、解除封存、重新归档、撤销归档先发 files.changed（有挂上移出时）和 folders.changed（来源文件夹的归档状态变了，folder_ids 是来源文件夹）再发 catalog.changed。
@@ -762,7 +768,7 @@
 | POST files/batch · GET files/{fid}/snapshots | 登录 | 图片、版本（M12 加字段，见 5.12；batch 每项的 `edited` 是 M12-4c 加的） |
 | GET imaging/capabilities · POST imaging/detect（M19-4）· POST imaging/process（M19-5） | image、files、scan、review 任一（不分项目） | 服务端图像接口：能力、检测、处理（5.14） |
 | GET image-flows（M20-1） | 登录 | 处理流程（5.14） |
-| POST image-flows · PATCH/DELETE image-flows/{id}（M20-1） | image.flows | 存、改、删处理流程（5.14） |
+| POST image-flows · PATCH/DELETE image-flows/{id}（M20-1）· PUT image-flows/order（M26-2，`{flow_ids}` → `{items}`） | image.flows | 存、改、删、排序处理流程（5.14） |
 | GET projects/{pid}/folder-image-flows · folders/{id}/image-flow-runs（M20-2） | image（能进项目） | 文件夹的自动处理设置、处理结果（5.14） |
 | PUT folders/{id}/image-flow（M20-2） | image.flows（能进项目） | 设文件夹的自动处理（5.14） |
 | GET files/{fid}/logs | files | 日志 |

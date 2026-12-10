@@ -28,7 +28,7 @@ type Flow struct {
 	FolderCount *int `json:"folder_count,omitempty"`
 }
 
-// nameIndex 是未删除的流程不重名的部分唯一索引（迁移 0010）。
+// nameIndex 是未删除的流程不重名的部分唯一索引（0001_init）。
 const nameIndex = "ux_image_flows_name"
 
 const flowColumns = `id, flow_name, steps, show_button, is_preset, created_at, updated_at`
@@ -50,14 +50,14 @@ func scanOne(row pgx.Row) (*Flow, error) {
 	return f, err
 }
 
-// listFlows：未删除的，预置的在前，其余按建的先后。
+// listFlows：未删除的，按先后（sort_no；相同时按建的先后）。
 //
 // 在用的文件夹数是跨模块的只读查询（folders、projects：未删除的）。
 func listFlows(ctx context.Context, q db.Querier) ([]Flow, error) {
 	rows, err := q.Query(ctx, `SELECT `+flowColumns+`,
   (SELECT count(*) FROM folder_image_flows fif `+liveFolder+` WHERE fif.image_flow_id = image_flows.id)
 FROM image_flows WHERE deleted_at IS NULL
-ORDER BY is_preset DESC, created_at, id`)
+ORDER BY sort_no, created_at, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -81,9 +81,24 @@ func lockFlow(ctx context.Context, tx pgx.Tx, id uuid.UUID) (*Flow, error) {
 	return scanOne(tx.QueryRow(ctx, `SELECT `+flowColumns+` FROM image_flows WHERE id = $1 AND deleted_at IS NULL FOR NO KEY UPDATE`, id))
 }
 
+// insertFlow 新建流程，排在最后（比已有的都大，含已删除的）。
 func insertFlow(ctx context.Context, tx pgx.Tx, id uuid.UUID, name string, steps json.RawMessage, showButton bool, by uuid.UUID) (*Flow, error) {
-	return scanFlow(tx.QueryRow(ctx, `INSERT INTO image_flows (id, flow_name, steps, show_button, created_by)
-VALUES ($1, $2, $3, $4, $5) RETURNING `+flowColumns, id, name, string(steps), showButton, by))
+	return scanFlow(tx.QueryRow(ctx, `INSERT INTO image_flows (id, flow_name, steps, show_button, created_by, sort_no)
+VALUES ($1, $2, $3, $4, $5, (SELECT coalesce(max(sort_no), 0) + 1 FROM image_flows)) RETURNING `+flowColumns,
+		id, name, string(steps), showButton, by))
+}
+
+// lockLiveFlows 锁住未删除的全部流程（按 id 的先后上锁，免得两个排序互相等；锁的强度同 lockFlow）。
+func lockLiveFlows(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT id FROM image_flows WHERE deleted_at IS NULL ORDER BY id FOR NO KEY UPDATE`)
+	return err
+}
+
+// setOrder 把 ids 依次改成 sort_no 1..n（不改 updated_at：先后不是流程内容的版本，不挡别人改名字、步骤）。
+func setOrder(ctx context.Context, tx pgx.Tx, ids []uuid.UUID) error {
+	_, err := tx.Exec(ctx, `UPDATE image_flows f SET sort_no = o.n
+FROM unnest($1::uuid[]) WITH ORDINALITY AS o(id, n) WHERE f.id = o.id`, ids)
+	return err
 }
 
 // updateFlow 改名字、步骤、显示为按钮；版本（updated_at）严格递增。

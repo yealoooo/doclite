@@ -51,6 +51,31 @@ func TestOverflowResync(t *testing.T) {
 	}
 }
 
+// TestGlobalEventToAllProjects：image_flows.changed 发给所有项目的订阅者，project_id 是各自订阅的项目；不算进 Version。
+func TestGlobalEventToAllProjects(t *testing.T) {
+	b := NewBus()
+	p, q := uuid.New(), uuid.New()
+	sp, sq := b.Subscribe(p), b.Subscribe(q)
+	defer sp.Close()
+	defer sq.Close()
+
+	b.Publish(ImageFlowsChanged())
+	for _, c := range []struct {
+		sub *Subscription
+		pid uuid.UUID
+	}{{sp, p}, {sq, q}} {
+		if len(c.sub.C) != 1 {
+			t.Fatalf("项目 %s 收到 %d 条", c.pid, len(c.sub.C))
+		}
+		if ev := <-c.sub.C; ev.Type != typeImageFlowsChanged || ev.ProjectID != c.pid {
+			t.Fatalf("收到：%+v", ev)
+		}
+	}
+	if b.Version(p) != 0 || b.Version(q) != 0 {
+		t.Fatal("全局事件不应改项目的数据版本")
+	}
+}
+
 // TestEventJSON：只带 id；空列表不输出；catalog.changed 的 item_ids 空时输出 []、超过 500 个不带；
 // files.changed 超过 500 个文件只带 folder_ids；id 去重。
 func TestEventJSON(t *testing.T) {

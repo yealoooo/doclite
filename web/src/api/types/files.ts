@@ -244,7 +244,10 @@ export interface FileLogs {
 
 /** 实时事件（`GET /api/projects/{pid}/stream` 每条 data 的 JSON）。 */
 export interface ProjectEvent {
-  /** `folders.changed`、`files.changed`、`resync`；还有 `catalog.changed`。 */
+  /**
+   * `folders.changed`、`files.changed`、`resync`；还有 `catalog.changed`、`export.changed`、`image_flows.changed`
+   * （处理流程变了：全局的，发给每个项目的通道，不带 id）。
+   */
   type: string
   project_id: string
   folder_ids?: string[]

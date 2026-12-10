@@ -77,7 +77,7 @@ func (s *Subscription) Close() {
 	}
 }
 
-// Publish 把事件发给对应项目的订阅者，不阻塞。事务里的写操作要在提交之后才调用（见 [Bus.InTx]）。
+// Publish 把事件发给对应项目的订阅者（全局的 image_flows.changed 发给所有项目的订阅者），不阻塞。事务里的写操作要在提交之后才调用（见 [Bus.InTx]）。
 func (b *Bus) Publish(evs ...Event) {
 	if len(evs) == 0 {
 		return
@@ -88,6 +88,10 @@ func (b *Bus) Publish(evs ...Event) {
 		return
 	}
 	for _, ev := range evs {
+		if ev.Type == typeImageFlowsChanged {
+			b.broadcast(ev)
+			continue
+		}
 		if ev.Type != typeExportChanged {
 			b.versions[ev.ProjectID]++
 		}
@@ -97,7 +101,17 @@ func (b *Bus) Publish(evs ...Event) {
 	}
 }
 
-// Version 是项目的数据版本：这个项目每发一条事件加一（不论有没有订阅者；export.changed 不算：导出执行中每秒都发，
+// broadcast 把全局的事件发给所有项目的订阅者，project_id 填各自订阅的项目（在 bus.mu 下调用）。
+func (b *Bus) broadcast(ev Event) {
+	for pid, set := range b.subs {
+		ev.ProjectID = pid
+		for s := range set {
+			s.deliver(ev)
+		}
+	}
+}
+
+// Version 是项目的数据版本：这个项目每发一条事件加一（不论有没有订阅者；全局的 image_flows.changed 不算；export.changed 不算：导出执行中每秒都发，
 // 只是导出任务自己的进度）。聚合查询的短时缓存（internal/platform/memo）把它放进键里：发了事件（文件目录、审核、归类
 // 变了）之后就不再用之前算的结果。要在查询之前取。
 func (b *Bus) Version(projectID uuid.UUID) uint64 {

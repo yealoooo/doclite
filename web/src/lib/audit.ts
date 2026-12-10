@@ -38,7 +38,7 @@ const AUDIT_ACTIONS: Record<string, string[]> = {
   export_task: ['create', 'cancel', 'download'],
   file_snapshot: ['storage_migrate'],
   license: ['import', 'replace'],
-  image_flow: ['create', 'update', 'delete'],
+  image_flow: ['create', 'update', 'delete', 'reorder'],
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -78,6 +78,7 @@ const ACTION_OVERRIDES: Record<string, Record<string, string>> = {
   archive_item: { delete: '撤销归档' },
   export_task: { create: '新建导出', cancel: '取消导出', download: '下载导出物' },
   license: { import: '导入许可证', replace: '替换许可证' },
+  image_flow: { reorder: '调整先后' },
 }
 
 export function targetLabel(type: string): string {
@@ -316,6 +317,7 @@ const FIELD_LABELS: Record<string, string> = {
   flow_name: '名称',
   steps: '步骤',
   show_button: '显示为按钮',
+  position: '第几个',
 }
 
 function fieldLabel(key: string): string {
@@ -494,6 +496,8 @@ export function describe(log: AuditLog): string {
       const n = count(d.moved) ?? 0
       return `挪动 ${n} 页，共 ${Number(d.page_count ?? 0)} 页`
     }
+    case 'image_flow/reorder':
+      return `按钮的先后：第 ${Number(b.position ?? 0)} 个 → 第 ${Number(a.position ?? 0)} 个`
     case 'export_task/create': {
       const fmt = a.export_format === 'pdf' ? 'PDF' : a.export_format === 'images' ? '原图包' : String(a.export_format ?? '')
       return `${fmt}，${Number(a.item_count ?? 0)} 件 ${Number(a.page_count ?? 0)} 页`

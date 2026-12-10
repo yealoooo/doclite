@@ -32,7 +32,7 @@ const (
 	TargetExportTask = "export_task"
 	// 许可证（import、replace；target_id 是许可证的 license_id）。
 	TargetLicense = "license"
-	// 处理流程（create、update、delete；全局的，project_id 为空）。
+	// 处理流程（create、update、delete、reorder；全局的，project_id 为空）。
 	TargetImageFlow = "image_flow"
 )
 
