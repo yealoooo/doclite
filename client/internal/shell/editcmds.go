@@ -5,11 +5,33 @@ package shell
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"net/http"
 
 	"doclite/client/internal/bridge"
 	"doclite/client/internal/editsvc"
+	"doclite/client/internal/proxy"
+	"doclite/client/internal/serverapi"
 )
+
+// observeSession 把会话代理看到的登录、退出交给修图服务：退出登录、换了用户（登录成功而用户和上次的不一样）时清掉本机图片、
+// 输出文件夹，丢掉不存盘的批（换服务器地址在 applyServer 里）。
+func observeSession(svc *editsvc.Service, req *proxy.Request, status int, body []byte) {
+	if req.Method != http.MethodPost || (req.Path != serverapi.LogoutPath && req.Path != serverapi.LoginPath) {
+		return
+	}
+	switch {
+	case req.Path == serverapi.LogoutPath:
+		svc.LoggedOut()
+	case status >= 200 && status < 300:
+		var me struct {
+			ID string `json:"id"`
+		}
+		_ = json.Unmarshal(body, &me)
+		svc.LoggedIn(me.ID)
+	}
+}
 
 // editCommands 是修图的桥命令。
 type editCommands struct {
@@ -129,7 +151,7 @@ func (ec *editCommands) opsPreview(ctx context.Context, a editsvc.OpsPreviewRequ
 	return ec.svc.OpsPreview(ctx, a)
 }
 
-// opsSave 不跟页面的调用一起取消（同重扫件）：生成、上传都做完，页面重载了也不丢。
+// opsSave 不跟页面的调用一起取消（同重扫件）：服务端生成、存好，页面重载了也不丢。
 func (ec *editCommands) opsSave(_ context.Context, a editsvc.OpsSaveRequest) (any, error) {
 	return ec.svc.OpsSave(a)
 }

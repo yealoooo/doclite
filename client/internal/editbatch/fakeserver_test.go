@@ -32,10 +32,10 @@ import (
 	"context"
 
 	"doclite/client/internal/bridge"
-	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/serverapi"
+	"doclite/client/internal/sysmem"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/imageops"
@@ -96,7 +96,9 @@ type fakeSnap struct {
 
 type fakeFile struct {
 	snaps []*fakeSnap
-	gone  bool // 已删除：snapshots、edit、restore 都 404
+	// name 是文件名（files:from-ops 按它给新文件起名；没设时是 <file_id>.jpg）。
+	name string
+	gone bool // 已删除：snapshots、edit、restore 都 404
 	// editConflict：edit 一律 409 conflict（处理期间出了新版本）。
 	editConflict bool
 	// editFail、restoreFail：接下来这么多次 edit、restore 回 500（server 出错，可以重试）。
@@ -423,7 +425,7 @@ func newExecutor(t *testing.T, f *fakeServer, dir string, emit func(Event), opts
 	t.Helper()
 	log := slog.New(slog.DiscardHandler)
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), f.srv.URL), log)
-	mem := membudget.New(editenv.MemoryLimit())
+	mem := membudget.New(sysmem.MemoryLimit())
 	images := imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: f.server,
 		Memory: mem})
 	t.Cleanup(images.Close)
@@ -584,17 +586,6 @@ func (f *fakeServer) editOps(w http.ResponseWriter, r *http.Request, fid string,
 		"version": map[string]any{"file_id": fid, "snapshot_id": s.id, "version_no": s.no}})
 }
 
-// toFolder 是项目里的页存成新文件（去向 folder：M30-2 起合成、检测、生成还在客户端的去向）的开始请求。
-func toFolder(t *testing.T, label, ops string, fileIDs ...string) StartRequest {
-	t.Helper()
-	sources := make([]Source, len(fileIDs))
-	for i, fid := range fileIDs {
-		sources[i] = Source{FileID: bridge.ParseID(fid), Name: fmt.Sprintf("p%d.jpg", i+1)}
-	}
-	return StartRequest{ProjectID: bridge.ParseID(projectID), Label: label, Sources: sources, Ops: opList(t, ops),
-		Dest: DestInput{Type: DestFolder, FolderID: bridge.ParseID(fileID(900))}}
-}
-
 // generate 按 ops 从 ff 当前版本的原图生成（同 server：起点是当前版本的参数）；出错时已经回了错误，ok 为 false。调用方持有 f.mu。
 func (f *fakeServer) generate(w http.ResponseWriter, ff *fakeFile, ops []imageops.Op) (p *imageops.Processed, before imageedit.Settings, ok bool) {
 	cur := ff.cur()
@@ -677,15 +668,17 @@ func (f *fakeServer) process(w http.ResponseWriter, r *http.Request) {
 	_ = mw.Close()
 }
 
-// fromOps 是假的 POST /api/folders/{id}/files:from-ops（M30-3，同 server：生成，没有有效操作时原样用当前版本的文件；名字换成输出格式的
-// 扩展名），之后按 folderRules 回（同上传：dup、uploadDup → 409 duplicate_content，already → 200，drop、fail500）。调用方持有 f.mu。
+// fromOps 是假的 POST /api/folders/{id}/files:from-ops（M30-3，同 server：生成，没有有效操作时原样用当前版本的文件；名字是来源的文件名
+// 换成输出格式的扩展名），之后按 folderRules 回（同上传：dup、uploadDup → 409 duplicate_content，already → 200，drop、fail500）。
+// 请求里带了 file_name（旧的写法）时是 400。调用方持有 f.mu。
 func (f *fakeServer) fromOps(w http.ResponseWriter, r *http.Request, rule func(string) *folderRule) {
 	var body struct {
 		SourceFileID string          `json:"source_file_id"`
-		FileName     string          `json:"file_name"`
 		Ops          json.RawMessage `json:"ops"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
 		apiErr(w, http.StatusBadRequest, "invalid_input")
 		return
 	}
@@ -703,8 +696,8 @@ func (f *fakeServer) fromOps(w http.ResponseWriter, r *http.Request, rule func(s
 	if !ok {
 		return
 	}
-	data, copied := p.Data, imageedit.Same(before, p.Settings)
-	if copied {
+	data, changed := p.Data, !imageedit.Same(before, p.Settings)
+	if !changed {
 		data = ff.cur().data
 	}
 	info, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
@@ -712,11 +705,15 @@ func (f *fakeServer) fromOps(w http.ResponseWriter, r *http.Request, rule func(s
 		apiErr(w, http.StatusUnsupportedMediaType, "unsupported_media_type")
 		return
 	}
-	name := outputName(body.FileName, info.Format.Ext())
+	name := ff.name
+	if name == "" {
+		name = body.SourceFileID + ".jpg"
+	}
+	name = outputName(name, info.Format.Ext())
 	editOps, _ := imageedit.EditOps(p.Settings, imageops.Steps(ops, p.Results), "")
 	ru := rule(name)
 	ru.uploads++
-	res := map[string]any{"edit_ops": json.RawMessage(editOps), "results": p.Results, "copied": copied}
+	res := map[string]any{"edit_ops": json.RawMessage(editOps), "results": p.Results, "changed": changed}
 	switch {
 	case ru.drop > 0:
 		ru.drop--

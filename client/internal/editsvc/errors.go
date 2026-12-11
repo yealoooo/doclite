@@ -3,10 +3,10 @@ package editsvc
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 
 	"doclite/client/internal/bridge"
-	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/serverapi"
 	"doclite/imaging/imageedit"
@@ -17,12 +17,10 @@ import (
 // errSuperseded：有更新的预览请求，这一次的不要了。
 var errSuperseded = errors.New("有更新的预览请求")
 
-var errEditNotFound = bridge.Invalid("not_found", "这张图不在客户端的来源记录里（图片信息要先经 batch 或 snapshots 接口取得）")
-
 // errCanceled 是取消、超时（页面的调用取消了、引擎超时）。
 var errCanceled = bridge.Invalid("canceled", "已取消或超时")
 
-// editError 把修图过程中的错误换成给页面的错误（kind 加 code，见 BRIDGE.md）。
+// editError 把预览、版本对比的错误换成给页面的错误（kind 加 code，见 BRIDGE.md）。
 func editError(err error) error {
 	var be *bridge.Error
 	var ie *imageedit.Error
@@ -39,7 +37,7 @@ func editError(err error) error {
 		case imageedit.CodeCanceled:
 			return errCanceled
 		}
-		return bridge.Invalid(ie.Code, editenv.Message(ie))
+		return bridge.Invalid(ie.Code, engineMessage(ie))
 	case errors.As(err, &oe):
 		switch {
 		case oe.Code == "too_large":
@@ -52,6 +50,16 @@ func editError(err error) error {
 		return errCanceled
 	}
 	return bridge.InternalDetail("修图出错", err)
+}
+
+// engineMessage 是引擎的错误给人看的话：超过内存预算的 too_large 用客户端的说法（客户端的上限），其余照引擎的。M31 起客户端只在
+// 版本对比时解码整张图，修图都在服务端。
+func engineMessage(e *imageedit.Error) string {
+	if e.Code == imageedit.CodeTooLarge && e.Need > 0 {
+		return fmt.Sprintf("这张图太大（%d×%d），在客户端比较约要 %d MB 内存，超过客户端的上限 %d MB",
+			e.Width, e.Height, e.Need>>20, e.Limit>>20)
+	}
+	return e.Msg
 }
 
 // opsError 把合成的错误换成给页面的（invalid_ops），其余同 editError。

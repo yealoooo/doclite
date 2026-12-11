@@ -73,6 +73,9 @@ var ErrNoServer = errors.New("还没有配置服务器地址")
 // ErrServerChanged：发出去之前发现服务器换了（罐所属的服务器不是这个请求要去的那个），没有发。
 var ErrServerChanged = errors.New("服务器地址换了")
 
+// ErrLocalFile：要发的本机文件读不了（[Client.PostFileMixed]，没有发）。
+var ErrLocalFile = errors.New("读不了本机文件")
+
 // ServerChanged：err 是"服务器地址换了（或还没配置），没有发"。
 func ServerChanged(err error) bool {
 	return errors.Is(err, ErrServerChanged) || errors.Is(err, ErrNoServer)

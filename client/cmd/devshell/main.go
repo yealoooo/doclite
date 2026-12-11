@@ -45,11 +45,11 @@ import (
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
-	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/shell"
 	"doclite/client/internal/shellpages"
+	"doclite/client/internal/sysmem"
 	"doclite/client/internal/webcsp"
 	"doclite/imaging/membudget"
 )
@@ -109,7 +109,7 @@ type devshell struct {
 }
 
 func newDevshell(log *slog.Logger, origin, cacheDir string) *devshell {
-	memory := membudget.New(editenv.MemoryLimit())
+	memory := membudget.New(sysmem.MemoryLimit())
 	d := &devshell{log: log, origin: origin, cacheDir: cacheDir, memory: memory,
 		images: imagecache.New(imagecache.Config{Dir: cacheDir, Log: log, Server: func() string { return origin },
 			Memory: memory}),

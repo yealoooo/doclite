@@ -1,27 +1,20 @@
 package editsvc
 
-// 图像处理的操作（能力 imageops；约定见 client/BRIDGE.md 的"图像处理的操作"）：界面给一串操作，叠到这一页当前的参数上
-// （imaging/imageops，单页预览、单页保存、批量同一份），自动的自己测。来源除了项目里的页，还可以是这一组本机图片（local.go）。
+// 图像处理的操作（能力 imageops；约定见 client/BRIDGE.md 的"图像处理的操作"）：界面给一串操作，服务端叠到这一页当前的参数上
+// （imaging/imageops，单页预览、单页保存、批量同一份）、自动的自己测、生成（M31）。来源除了项目里的页，还可以是这一组本机图片
+// （local.go：图随请求传给服务端）。壳只在本机校验操作列表（不对的不发）、留预览图、交回结果。
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"mime/multipart"
-	"os"
-	"path/filepath"
-	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"doclite/client/internal/bridge"
 	"doclite/client/internal/serverapi"
-	"doclite/client/internal/upload"
-	"doclite/imaging/imageedit"
 	"doclite/imaging/imageops"
-	"doclite/imaging/versions"
 )
 
 // opsState 是 imageops 的状态：这一组本机图片、选过的输出文件夹、版本差异的缓存。
@@ -38,6 +31,8 @@ type opsState struct {
 	userID string
 	// diffs 是算过的版本差异（versions.go）。
 	diffs diffCache
+	// saving：正在保存一页（[Service.OpsSave] 同时只做一个）。
+	saving atomic.Bool
 }
 
 // Source 是 imageops_preview 的 source、imageops_batch_start 的 sources 的一项（BRIDGE.md 的 Source / BatchSource）：
@@ -51,39 +46,18 @@ type Source struct {
 // oneOf：fileId、localId 正好给了一个。
 func (src Source) oneOf() bool { return src.FileID.Empty() != (src.LocalID == "") }
 
-// OpsPreview 是 imageops_preview 的结果（BRIDGE.md）。
-type OpsPreview struct {
-	VersionNo      *int64             `json:"version_no"`
-	SnapshotID     *string            `json:"snapshot_id"`
-	Changed        bool               `json:"changed"`
-	SettingsBefore json.RawMessage    `json:"settings_before"`
-	SettingsAfter  imageedit.Settings `json:"settings_after"`
-	Results        []imageops.Result  `json:"results"`
-	Preview        *EditPreview       `json:"preview"`
-	// Boxes 是 settings_after 里的照片框、章框、局部处理的框在这张预览对应的全尺寸输出上的位置。
-	Boxes     versions.PreviewBoxes `json:"boxes"`
-	ElapsedMS int64                 `json:"elapsed_ms"`
-}
-
-// OpsSaveOutcome 是 imageops_save 的结果：保存的结果（EditSaveOutcome），另带 changed（false 时什么都没传，result、error 都是 null）。
-type OpsSaveOutcome struct {
-	EditSaveOutcome
-	Changed bool `json:"changed"`
-}
-
-// OpsPreviewRequest 是 imageops_preview 的参数。
+// OpsPreviewRequest 是 imageops_preview 的参数（旧的 fresh 不再有：页面带了也不看）。
 type OpsPreviewRequest struct {
 	Source Source `json:"source"`
 	// Ops 是操作列表（JSON，imaging/imageops）。
 	Ops json.RawMessage `json:"ops"`
-	// Fresh：旧的约定（壳留着读到的当前版本时用）；预览在服务端（M31-3）以后每次都读当前版本，忽略。
-	Fresh bool `json:"fresh"`
 	// BeforeCrop：画停在擦除、裁剪之前的整张（调整裁边时看的图，同 imageedit_preview 的 beforeCrop；M29-2）。
 	BeforeCrop bool `json:"beforeCrop"`
 }
 
-// OpsPreview 是 imageops_preview：合成 + 画预览（连续请求只保证最后一个）。
-func (s *Service) OpsPreview(ctx context.Context, r OpsPreviewRequest) (*OpsPreview, error) {
+// OpsPreview 是 imageops_preview：服务端合成 + 画预览（连续请求只保证最后一个）。结果是服务端回的 JSON（BRIDGE.md 的
+// OpsPreview）原样，只在 preview 里填上 url。
+func (s *Service) OpsPreview(ctx context.Context, r OpsPreviewRequest) (json.RawMessage, error) {
 	res, err := s.opsPreview(ctx, r)
 	if err != nil {
 		return nil, opsError(err)
@@ -91,7 +65,7 @@ func (s *Service) OpsPreview(ctx context.Context, r OpsPreviewRequest) (*OpsPrev
 	return res, nil
 }
 
-func (s *Service) opsPreview(ctx context.Context, r OpsPreviewRequest) (*OpsPreview, error) {
+func (s *Service) opsPreview(ctx context.Context, r OpsPreviewRequest) (json.RawMessage, error) {
 	if _, err := imageops.Parse(r.Ops); err != nil { // 先在本机校验（不对的不发）
 		return nil, err
 	}
@@ -101,7 +75,6 @@ func (s *Service) opsPreview(ctx context.Context, r OpsPreviewRequest) (*OpsPrev
 	e := s.edit
 	ctx, gen, done := e.begin(ctx, &e.opsPreview)
 	defer done()
-	stillLatest := func() bool { return e.latest(&e.opsPreview, gen) }
 	server := s.api.Server()
 	if server == "" {
 		return nil, bridge.NotConfigured()
@@ -110,19 +83,21 @@ func (s *Service) opsPreview(ctx context.Context, r OpsPreviewRequest) (*OpsPrev
 	if err != nil {
 		return nil, previewError(ctx, err)
 	}
-	if !stillLatest() {
+	if !e.latest(&e.opsPreview, gen) {
 		return nil, errSuperseded
 	}
-	var res OpsPreview
-	if err := json.Unmarshal(head, &res); err != nil || res.Preview == nil {
+	var res map[string]json.RawMessage
+	if err := json.Unmarshal(head, &res); err != nil || res == nil {
 		return nil, bridge.InternalDetail("服务器的响应格式不对", err)
 	}
-	res.Preview.URL = e.publish(data)
-	return &res, nil
+	if res["preview"], err = e.withURL(res["preview"], data); err != nil {
+		return nil, err
+	}
+	return json.Marshal(res)
 }
 
 // serverPreview 发"应用"（M31-3：预览在服务端算）：项目里的页 POST /api/files/{fid}/preview-ops（服务端读当前版本和原图）；本机图片
-// POST /api/imaging/preview，图随请求传（直接二进制，服务端不存）。返回 JSON（同 OpsPreview，没有 url）和预览图。
+// POST /api/imaging/preview，图随请求传（边读边发，服务端不存）。返回 JSON（同 OpsPreview，没有 url）和预览图。
 func (s *Service) serverPreview(ctx context.Context, server string, r OpsPreviewRequest) (json.RawMessage, []byte, error) {
 	if r.Source.LocalID == "" {
 		body := map[string]any{"ops": r.Ops, "before_crop": r.BeforeCrop}
@@ -132,38 +107,32 @@ func (s *Service) serverPreview(ctx context.Context, server string, r OpsPreview
 	if img == nil {
 		return nil, nil, errNoLocalImage
 	}
-	data, err := os.ReadFile(img.path)
-	if err != nil {
+	fields := [][2]string{{"ops", string(r.Ops)}}
+	if r.BeforeCrop {
+		fields = append(fields, [2]string{"before_crop", "true"})
+	}
+	head, data, err := s.api.PostFileMixed(ctx, server, "/api/imaging/preview", fields, img.path)
+	if errors.Is(err, serverapi.ErrLocalFile) {
 		return nil, nil, bridge.Invalid("io", "读不了这张本机图片（可能被移走或改动了）")
 	}
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("ops", string(r.Ops))
-	if r.BeforeCrop {
-		_ = mw.WriteField("before_crop", "true")
-	}
-	fw, err := mw.CreateFormFile("image", filepath.Base(img.path))
-	if err == nil {
-		_, err = fw.Write(data)
-	}
-	if err == nil {
-		err = mw.Close()
-	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return s.api.PostMixed(ctx, server, "/api/imaging/preview", mw.FormDataContentType(), buf.Bytes())
+	return head, data, err
 }
 
-// previewError 把"应用"的错误换成给页面的：ops 不对是 invalid_ops，服务器忙是 busy，别的同取 snapshots 的（[snapshotsError]）。
+// previewError 把"应用"的错误换成给页面的：服务端说 ops 不对（400 invalid_input，details.field 是 ops）是 invalid_ops，别的同取
+// snapshots 的（[snapshotsError]：server 的其他拒绝带它的 code，比如 413 payload_too_large、万一还有的 503 busy）。
 func previewError(ctx context.Context, err error) error {
 	var be *bridge.Error
 	if errors.As(err, &be) {
 		return err
 	}
 	var ae *serverapi.APIError
-	if errors.As(err, &ae) && ae.Code == "invalid_input" && strings.Contains(string(ae.Details), `"ops"`) {
-		return bridge.Invalid(imageops.CodeInvalidOps, ae.Message)
+	if errors.As(err, &ae) && ae.Code == "invalid_input" {
+		var d struct {
+			Field string `json:"field"`
+		}
+		if json.Unmarshal(ae.Details, &d) == nil && d.Field == "ops" {
+			return bridge.Invalid(imageops.CodeInvalidOps, ae.Message)
+		}
 	}
 	return snapshotsError(ctx, err)
 }
@@ -176,9 +145,18 @@ type OpsSaveRequest struct {
 	Ops               json.RawMessage `json:"ops"`
 }
 
-// OpsSave 是 imageops_save：重读当前版本 → 合成 → 保存。版本号不是 expected 时不合成，结果里的 error 是 409 conflict 的样子
-// （同 server 的）；参数没有变化时什么都不传。同时只保存一页。不跟页面的调用一起取消（同重扫件）：生成、上传都做完，页面重载了
-// 也不丢。
+// OpsSaveOutcome 是 imageops_save 的结果（BRIDGE.md）：changed 是服务端存了新版本；存了时 result 是新版本（server 响应里的
+// version，原样）；server 拒绝时 error 是它的错误（原样，连不上 status 0、code network）；参数没变时 result、error 都是 null。
+type OpsSaveOutcome struct {
+	Changed bool               `json:"changed"`
+	Result  json.RawMessage    `json:"result"`
+	Error   *serverapi.Failure `json:"error"`
+}
+
+// OpsSave 是 imageops_save（M30-1 起生成在服务端）：在本机校验 ops 后把打开时的版本号和操作列表发给 server
+// （POST /api/files/{fid}/edit-ops），服务端读当前版本和原图、合成、生成新版本和封面、存好。版本不对（409 conflict）、参数不对这些
+// server 的拒绝原样放进结果的 error。同时只保存一页。不跟页面的调用一起取消（同重扫件）：页面重载了也做完。期间发一次
+// imageedit:progress（phase processing）。
 func (s *Service) OpsSave(r OpsSaveRequest) (*OpsSaveOutcome, error) {
 	if !r.FileID.Valid() {
 		return nil, bridge.InvalidRequest("文件 id 不对")
@@ -186,94 +164,55 @@ func (s *Service) OpsSave(r OpsSaveRequest) (*OpsSaveOutcome, error) {
 	if r.ExpectedVersionNo < 1 {
 		return nil, bridge.InvalidRequest("expectedVersionNo 要是打开时的当前版本号")
 	}
-	ops, err := imageops.Parse(r.Ops)
-	if err != nil {
+	if _, err := imageops.Parse(r.Ops); err != nil {
 		return nil, opsError(err)
 	}
-	if !s.edit.saving.CompareAndSwap(false, true) {
+	if !s.ops.saving.CompareAndSwap(false, true) {
 		return nil, bridge.Invalid("busy", "正在保存另一页，请等它保存完")
 	}
-	defer s.edit.saving.Store(false)
-	fid := r.FileID.String()
-	_ = ops // 先在本机校验一遍（不对的不发），正式合成、生成在服务端
-	out, err := s.opsSave(r.FileID, r.ExpectedVersionNo, r.Ops)
-	if err != nil {
-		s.log.Info("修图没有保存", "file_id", fid, "reason", err)
-		return nil, opsError(err)
-	}
-	return out, nil
-}
-
-// serverEditTimeout：服务端生成一页修图最长等多久（服务端自己 5 分钟，含排队）。
-const serverEditTimeout = 6 * time.Minute
-
-// serverEdit 是 POST /api/files/{fid}/edit-ops 的响应（server 的 imageflow.EditOutcome）。
-type serverEdit struct {
-	Changed bool            `json:"changed"`
-	Version json.RawMessage `json:"version"`
-	Image   *struct {
-		Format    string `json:"format"`
-		MimeType  string `json:"mime_type"`
-		ColorMode string `json:"color_mode"`
-		Width     int    `json:"width"`
-		Height    int    `json:"height"`
-		DPI       *int   `json:"dpi"`
-		Size      int64  `json:"size"`
-		SHA256    string `json:"sha256"`
-	} `json:"image"`
-	Cover   string          `json:"cover"`
-	EditOps json.RawMessage `json:"edit_ops"`
-}
-
-// opsSave 是项目里的页的保存（M30-1 起正式生成在服务端）：把打开时的版本号和操作列表发给 server（POST /api/files/{fid}/edit-ops），
-// 服务端读当前版本和原图、合成、生成全尺寸的新版本和封面、存好。版本不对、参数不对这些 server 的拒绝原样放进结果的 error（同原来
-// 上传被拒）；连不上是错误。期间发一次 imageedit:progress（phase processing）。
-func (s *Service) opsSave(fileID bridge.ID, expected int64, raw json.RawMessage) (*OpsSaveOutcome, error) {
-	started := time.Now()
-	fid := fileID.String()
+	defer s.ops.saving.Store(false)
 	server := s.api.Server()
 	if server == "" {
 		return nil, bridge.NotConfigured()
 	}
+	started := time.Now()
+	fid := r.FileID.String()
 	s.emit("imageedit:progress", map[string]any{"file_id": fid, "phase": "processing", "sent": 0, "size": 0})
-	ctx, cancel := context.WithTimeout(context.Background(), serverEditTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), serverapi.ImagingTimeout)
 	defer cancel()
-	body := map[string]any{"expected_version_no": expected, "ops": raw}
+	body := map[string]any{"expected_version_no": r.ExpectedVersionNo, "ops": r.Ops}
 	resp, err := s.api.PostJSON(ctx, server, "/api/files/"+fid+"/edit-ops", body)
-	out := &OpsSaveOutcome{}
-	out.Cover = upload.CoverOutcome{Status: upload.CoverNotGenerated}
-	out.EditOps = json.RawMessage("{}")
-	var apiErr *serverapi.APIError
+	var ae *serverapi.APIError
+	var ne *serverapi.NetError
 	switch {
 	case serverapi.ServerChanged(err):
 		return nil, bridge.InvalidRequest("服务器地址换了，没有保存")
-	case errors.As(err, &apiErr):
-		out.Error, out.Attempts = apiErr.Failure(), 1
-		out.ElapsedMS = time.Since(started).Milliseconds()
-		s.log.Info("修图没有保存（服务端拒绝）", "file_id", fid, "status", out.Error.Status, "code", out.Error.Code)
-		return out, nil
+	case errors.As(err, &ae):
+		s.log.Info("修图没有保存（服务端拒绝）", "file_id", fid, "status", ae.Status, "code", ae.Code)
+		return &OpsSaveOutcome{Error: ae.Failure()}, nil
+	case errors.As(err, &ne):
+		s.log.Info("修图没有保存（连不上服务器）", "file_id", fid, "reason", ne.Msg)
+		return &OpsSaveOutcome{Error: &serverapi.Failure{Code: serverapi.CodeNetwork, Message: ne.Msg}}, nil
 	case err != nil:
-		return nil, err
+		return nil, bridge.InternalDetail("保存修图出错", err)
 	}
-	var r serverEdit
-	if err := json.Unmarshal(resp, &r); err != nil {
-		return nil, fmt.Errorf("服务器的响应格式不对：%w", err)
+	var res struct {
+		Changed bool            `json:"changed"`
+		Version json.RawMessage `json:"version"`
 	}
-	if len(r.EditOps) > 0 {
-		out.EditOps = r.EditOps
+	if err := json.Unmarshal(resp, &res); err != nil || (res.Changed && len(res.Version) == 0) {
+		return nil, bridge.InternalDetail("服务器的响应格式不对", err)
 	}
-	out.Changed, out.Attempts = r.Changed, 1
-	if r.Changed {
-		out.Result = r.Version
-		if im := r.Image; im != nil {
-			out.Format, out.MimeType, out.ColorMode = im.Format, im.MimeType, im.ColorMode
-			out.Width, out.Height, out.DPI, out.Size, out.SHA256 = im.Width, im.Height, im.DPI, im.Size, im.SHA256
-		}
-		if r.Cover == "generated" {
-			out.Cover = upload.CoverOutcome{Status: upload.CoverIncluded}
-		}
+	out := &OpsSaveOutcome{Changed: res.Changed}
+	var v struct {
+		VersionNo int64 `json:"version_no"`
+		FileSize  int64 `json:"file_size"`
 	}
-	out.ElapsedMS = time.Since(started).Milliseconds()
-	s.log.Info("修图已保存（服务端生成）", "file_id", fid, "changed", r.Changed, "bytes", out.Size, "ms", out.ElapsedMS)
+	if res.Changed {
+		out.Result = res.Version
+		_ = json.Unmarshal(res.Version, &v)
+	}
+	s.log.Info("修图已保存（服务端生成）", "file_id", fid, "changed", res.Changed, "version_no", v.VersionNo,
+		"bytes", v.FileSize, "ms", time.Since(started).Milliseconds())
 	return out, nil
 }

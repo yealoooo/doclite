@@ -9,11 +9,10 @@ import (
 	"testing"
 
 	"doclite/client/internal/bridge"
-	"doclite/client/internal/editenv"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/serverapi"
+	"doclite/client/internal/sysmem"
 	"doclite/imaging/membudget"
 )
 
@@ -33,7 +32,7 @@ type testService struct {
 	sess *proxy.Proxy
 }
 
-// newTestService 建测试用的修图服务：进程级的内存预算、没有模型的引擎环境、临时目录里的图片缓存和批次记录。测试结束时关掉。
+// newTestService 建测试用的修图服务：进程级的内存预算、临时目录里的图片缓存和批次记录。测试结束时关掉。
 func newTestService(t *testing.T, o testOptions) testService {
 	t.Helper()
 	log := o.log
@@ -41,7 +40,7 @@ func newTestService(t *testing.T, o testOptions) testService {
 		log = slog.New(slog.DiscardHandler)
 	}
 	sess := proxy.New("0.3.0", proxy.OpenJar(filepath.Join(t.TempDir(), "cookies.json"), o.server), log)
-	mem := membudget.New(editenv.MemoryLimit())
+	mem := membudget.New(sysmem.MemoryLimit())
 	images := imagecache.New(imagecache.Config{Dir: filepath.Join(t.TempDir(), "cache"), Log: log, Server: sess.Server,
 		Memory: mem})
 	t.Cleanup(images.Close)
@@ -52,8 +51,7 @@ func newTestService(t *testing.T, o testOptions) testService {
 			t.Fatal(err)
 		}
 	}
-	cfg := Config{DataDir: dataDir, Log: log, API: serverapi.New(sess), Images: images, Memory: mem,
-		Env: editenv.NewEnv(mem), Layout: layoutdetect.New(sess, log)}
+	cfg := Config{DataDir: dataDir, Log: log, API: serverapi.New(sess), Images: images, Memory: mem}
 	svc := New(cfg)
 	t.Cleanup(svc.Shutdown)
 	return testService{Service: svc, sess: sess}

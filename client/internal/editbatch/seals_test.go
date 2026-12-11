@@ -70,7 +70,43 @@ func TestBatchLocalOnServer(t *testing.T) {
 	f.processFail = http.StatusServiceUnavailable
 	f.mu.Unlock()
 	start()
-	if p := wait(t, e).Pages[0]; p.State != PageFailed {
-		t.Fatalf("服务端出错应当失败：%+v", p)
+	if p := wait(t, e).Pages[0]; p.State != PageFailed || p.Error == nil || p.Error.Code != "busy" {
+		t.Fatalf("服务端出错（万一还回 503 busy）应当失败、可以重试：%+v", p)
+	}
+}
+
+// 写到本机的批换了服务器地址时暂停（server_changed），继续时换到现在的服务器接着做（服务器上不留东西）；没配置服务器不能开始。
+func TestBatchLocalResumesOnNewServer(t *testing.T) {
+	t.Parallel()
+	f := newFakeServer(t)
+	e := newExecutor(t, f, t.TempDir(), nil)
+	defer e.Shutdown()
+	src, out := t.TempDir(), t.TempDir()
+	path := filepath.Join(src, "l.jpg")
+	if err := os.WriteFile(path, page(0, 1), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := StartRequest{Label: "本机", Sources: []Source{{LocalID: "l1", Name: "l.jpg", LocalPath: path}},
+		Ops: opList(t, `[{"type":"rotate","by":90}]`), Dest: DestInput{Type: DestLocal, Path: out}}
+
+	f.current.Store("")
+	if _, err := e.Start(start); err == nil {
+		t.Fatal("没配置服务器时不能开始")
+	}
+	f.current.Store("http://127.0.0.1:1") // 开始时的服务器；处理第一页时会话已经换到了别的服务器
+	st, err := e.Start(start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := wait(t, e); got.State != StatePaused || *got.PausedReason != PauseServerChanged || got.Pages[0].State != PagePending {
+		t.Fatalf("换了服务器应暂停：%s %+v", got.State, got.Pages[0])
+	}
+	f.current.Store(f.srv.URL)
+	e.ServerChanged(f.server())
+	if _, err := e.Resume(st.BatchID, false); err != nil {
+		t.Fatal(err)
+	}
+	if got := wait(t, e); got.State != StateFinished || got.Counts.Done != 1 || got.ServerURL != f.srv.URL {
+		t.Fatalf("继续后应在新的服务器上做完：%s %+v %s", got.State, got.Counts, got.ServerURL)
 	}
 }

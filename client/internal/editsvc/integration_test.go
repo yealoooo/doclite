@@ -266,9 +266,17 @@ func TestIntegrationImageOps(t *testing.T) {
 	t.Run("项目里的页 → 另一个文件夹", func(t *testing.T) {
 		var req OpsPreviewRequest
 		request(map[string]any{"source": pageSources[0], "ops": ops}, &req)
-		pv, err := s.OpsPreview(ctx, req)
-		if err != nil || pv.VersionNo == nil || *pv.VersionNo != 1 || !pv.Changed || pv.Preview.Width == 0 {
-			t.Fatalf("预览：%+v", pv)
+		raw, err := s.OpsPreview(ctx, req)
+		var pv struct {
+			VersionNo *int64 `json:"version_no"`
+			Changed   bool   `json:"changed"`
+			Preview   struct {
+				Width int `json:"width"`
+			} `json:"preview"`
+		}
+		if err != nil || json.Unmarshal(raw, &pv) != nil || pv.VersionNo == nil || *pv.VersionNo != 1 || !pv.Changed ||
+			pv.Preview.Width == 0 {
+			t.Fatalf("预览：%s %v", raw, err)
 		}
 		st := run(map[string]any{"projectId": proj.ID, "label": "另存", "sources": pageSources, "ops": ops, "current": 1,
 			"dest": map[string]any{"type": "folder", "folderId": copies}})

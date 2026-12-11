@@ -18,7 +18,7 @@ var (
 	stallTick    = time.Second
 )
 
-// Multipart 是一个 multipart 的 POST（上传、重扫、修图的保存、存成新文件）。
+// Multipart 是一个 multipart 的 POST（上传、重扫、存成新文件、本机图片的处理）。
 type Multipart struct {
 	// Expect 是要发到的服务器；Path 在 /api/ 下。
 	Expect string
@@ -34,6 +34,16 @@ type Multipart struct {
 
 // PostMultipart 发 m：发送图片时 60 秒没有进展就断开（errStalled）。返回 2xx 的响应体；错误同 [Client.Do]。
 func (c *Client) PostMultipart(ctx context.Context, m Multipart) (json.RawMessage, error) {
+	var out json.RawMessage
+	err := m.send(ctx, func(ctx context.Context, r Request) error {
+		_, err := c.Do(ctx, r, &out)
+		return err
+	})
+	return out, err
+}
+
+// send 把 m 组成请求交给 do 发（do 用给它的 ctx）：发送图片时 60 秒没有进展就取消（原因 errStalled）。
+func (m Multipart) send(ctx context.Context, do func(context.Context, Request) error) error {
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	pr := &progressReader{r: m.Content, progress: m.Progress}
@@ -63,11 +73,10 @@ func (c *Client) PostMultipart(ctx context.Context, m Multipart) (json.RawMessag
 	// 整个请求体读到末尾才算发完：Assemble 拼的请求体读够图片的字节数就不再读它（multipart 的 exactReader），
 	// progressReader 自己看不到 EOF；不这样的话等响应超过 stallTimeout 也会被当成卡住断开。
 	body := &endReader{r: m.Assemble(pr), end: pr.done}
-	var out json.RawMessage
-	_, err := c.Do(ctx, Request{Method: http.MethodPost, Path: m.Path, Expect: m.Expect, Body: body,
-		Length: m.Length, ContentType: m.ContentType}, &out)
+	err := do(ctx, Request{Method: http.MethodPost, Path: m.Path, Expect: m.Expect, Body: body, Length: m.Length,
+		ContentType: m.ContentType})
 	pr.done()
-	return out, err
+	return err
 }
 
 // progressReader 数已发出的图片字节数，记下最后一次有进展的时间。

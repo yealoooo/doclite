@@ -10,8 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
-	"time"
 
 	"doclite/client/internal/bridge"
 	"doclite/client/internal/imagecache"
@@ -21,22 +19,16 @@ import (
 const (
 	// PreviewPrefix 是预览图的地址（在取图地址下面，壳的资产服务器先分给 [Service.ServePreview]）。
 	PreviewPrefix = imagecache.Prefix + "edit/"
-	// keepWorks：内存里留几张缩小图；keepPreviews：留几张生成好的预览图（页面可能还在取上一张）。
-	keepWorks    = 2
+	// keepPreviews：留几张服务端回的预览图（页面可能还在取上一张）。
 	keepPreviews = 4
-	// editTimeout：解码、生成、编码（不含下载、上传）的时限。
-	editTimeout = 3 * time.Minute
 )
 
-// editState 是预览、保存的状态。
+// editState 是预览的状态。
 type editState struct {
-	// saving：正在保存（同时只做一个）。
-	saving atomic.Bool
-
 	mu sync.Mutex
 	// preview、opsPreview 是最新的预览、操作列表的预览请求（各自只保证最后一个）。
 	preview, opsPreview latestSlot
-	// previews 是最近生成的预览图（新的在后）。
+	// previews 是最近的预览图（新的在后）。
 	previews []editPreviewImage
 	seq      uint64
 }
@@ -44,40 +36,6 @@ type editState struct {
 type editPreviewImage struct {
 	name string
 	data []byte
-}
-
-// EditPreview 是 imageedit_preview 的结果（client/BRIDGE.md）。
-type EditPreview struct {
-	URL string `json:"url"`
-	// Width、Height 是预览图的尺寸。
-	Width  int `json:"width"`
-	Height int `json:"height"`
-	// FullWidth、FullHeight 是全尺寸原图旋转、纠斜之后的尺寸（裁剪框的坐标系）。
-	FullWidth  int `json:"full_width"`
-	FullHeight int `json:"full_height"`
-	// OutputWidth、OutputHeight 是保存时生成的图的尺寸（裁掉之后）。
-	OutputWidth  int `json:"output_width"`
-	OutputHeight int `json:"output_height"`
-	// Format、ColorMode、DPI 是保存时的输出：jpeg、png、tiff；bw、gray、color；DPI 原图没写时为 null。
-	Format    string `json:"format"`
-	ColorMode string `json:"color_mode"`
-	DPI       *int   `json:"dpi"`
-	// BinarizeThreshold 是开了二值化时这次预览的阈值：手动是设的；自动是在缩小图上算出来的整页一个阈值的等价值（切到手动时的
-	// 起点；实际按局部定，见 imaging/imageedit/binarize.go）。没开为 null。
-	BinarizeThreshold *int `json:"binarize_threshold"`
-	// Cached：缩小图已在内存里（没有重新取原图、解码）。
-	Cached    bool  `json:"cached"`
-	LoadMS    int64 `json:"load_ms"`
-	RenderMS  int64 `json:"render_ms"`
-	EncodeMS  int64 `json:"encode_ms"`
-	ElapsedMS int64 `json:"elapsed_ms"`
-}
-
-func dpiPtr(dpi int) *int {
-	if dpi <= 0 {
-		return nil
-	}
-	return &dpi
 }
 
 // latestSlot 是"连续请求时只保证最后一个"：gen 是最新的请求，cancel 让上一个请求不再等。
@@ -123,8 +81,9 @@ type PreviewRequest struct {
 	BeforeCrop bool `json:"beforeCrop"`
 }
 
-// Preview 是 imageedit_preview：在原图快照的缩小图上按参数画预览（连续请求只保证最后一个）。
-func (s *Service) Preview(ctx context.Context, r PreviewRequest) (*EditPreview, error) {
+// Preview 是 imageedit_preview：这一页某个版本本来的样子（服务端画，POST preview-ops 带 snapshot_id、ops []）。结果是服务端回的
+// preview（BRIDGE.md 的 EditPreview）填上 url。连续请求只保证最后一个。
+func (s *Service) Preview(ctx context.Context, r PreviewRequest) (json.RawMessage, error) {
 	res, err := s.preview(ctx, r)
 	if err != nil {
 		return nil, editError(err)
@@ -132,7 +91,7 @@ func (s *Service) Preview(ctx context.Context, r PreviewRequest) (*EditPreview, 
 	return res, nil
 }
 
-func (s *Service) preview(ctx context.Context, r PreviewRequest) (*EditPreview, error) {
+func (s *Service) preview(ctx context.Context, r PreviewRequest) (json.RawMessage, error) {
 	server := s.api.Server()
 	if server == "" {
 		return nil, bridge.NotConfigured()
@@ -160,13 +119,22 @@ func (s *Service) preview(ctx context.Context, r PreviewRequest) (*EditPreview, 
 		return nil, errSuperseded
 	}
 	var res struct {
-		Preview *EditPreview `json:"preview"`
+		Preview json.RawMessage `json:"preview"`
 	}
-	if err := json.Unmarshal(head, &res); err != nil || res.Preview == nil {
+	if err := json.Unmarshal(head, &res); err != nil {
 		return nil, bridge.InternalDetail("服务器的响应格式不对", err)
 	}
-	res.Preview.URL = e.publish(data)
-	return res.Preview, nil
+	return e.withURL(res.Preview, data)
+}
+
+// withURL 留下预览图 data，把它的地址填进服务端回的预览说明 preview（JSON 对象）的 url：别的字段原样（客户端不认识的也留着）。
+func (e *editState) withURL(preview json.RawMessage, data []byte) (json.RawMessage, error) {
+	var m map[string]json.RawMessage
+	if err := json.Unmarshal(preview, &m); err != nil || m == nil {
+		return nil, bridge.InternalDetail("服务器的响应格式不对（没有预览图的说明）", err)
+	}
+	m["url"], _ = json.Marshal(e.publish(data))
+	return json.Marshal(m)
 }
 
 // publish 留下一张预览图，返回它的地址。

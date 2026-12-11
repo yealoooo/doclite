@@ -24,12 +24,12 @@ type Body struct {
 // NewBody 准备请求体。sha256 是原图 sha256 的 64 位小写 hex；cover 为 nil 表示不带封面；fileSize 是原图的字节数
 // （发送时正好读这么多）。
 func NewBody(fileName, sha256 string, cover []byte, fileSize int64) (*Body, error) {
-	return newBody([][2]string{{"file_name", fileName}, {"content_sha256", sha256}}, cover, fileName, fileSize)
+	return newBody([][2]string{{"file_name", fileName}, {"content_sha256", sha256}}, cover, "file", fileName, fileSize)
 }
 
-// newBody 准备请求体：fields 按序各一个文本字段，再是 cover（为 nil 时不带）、file（文件名 fileName，fileSize 个字节）。
-// 上传、重扫（[NewBody]）和修图的保存（[Client.Edit]）共用。
-func newBody(fields [][2]string, cover []byte, fileName string, fileSize int64) (*Body, error) {
+// newBody 准备请求体：fields 按序各一个文本字段，再是 cover（为 nil 时不带）、图片字段 fileField（文件名 fileName，fileSize 个字节）。
+// 上传、重扫（[NewBody]）和本机图片的处理（[Client.PostFileMixed]）共用。
+func newBody(fields [][2]string, cover []byte, fileField, fileName string, fileSize int64) (*Body, error) {
 	var buf bytes.Buffer
 	w := multipart.NewWriter(&buf)
 	for _, f := range fields {
@@ -46,7 +46,7 @@ func newBody(fields [][2]string, cover []byte, fileName string, fileSize int64) 
 			return nil, err
 		}
 	}
-	if _, err := w.CreatePart(fileHeader("file", fileName, "application/octet-stream")); err != nil {
+	if _, err := w.CreatePart(fileHeader(fileField, fileName, "application/octet-stream")); err != nil {
 		return nil, err
 	}
 	suffix := []byte("\r\n--" + w.Boundary() + "--\r\n")

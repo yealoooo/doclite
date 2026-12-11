@@ -21,13 +21,12 @@ import (
 	"github.com/wailsapp/wails/v3/pkg/events"
 
 	"doclite/client/internal/appdata"
-	"doclite/client/internal/editenv"
 	"doclite/client/internal/editsvc"
 	"doclite/client/internal/imagecache"
 	"doclite/client/internal/proxy"
 	"doclite/client/internal/serverapi"
 	"doclite/client/internal/shell/smoke"
-	"doclite/imaging/imageedit"
+	"doclite/client/internal/sysmem"
 	"doclite/imaging/membudget"
 )
 
@@ -89,9 +88,8 @@ type Shell struct {
 
 	// api 是壳自己发给 server 的请求（上传、修图；和页面共用会话）。
 	api *serverapi.Client
-	// memory 是进程共用的内存预算（封面、切块、修图）；env 是引擎的环境（不装模型，M31）。
+	// memory 是进程共用的内存预算（封面、切块、缩略图、版本对比）。
 	memory *membudget.Budget
-	env    *imageedit.Env
 	// uploads 是上传队列、热文件夹、重扫件（upload.go）；images 是取图协议、本机图片缓存和切块（images.go）；
 	// edit 是修图（editcmds.go）。
 	uploads *uploadState
@@ -124,7 +122,7 @@ func Run(cfg Config) (int, error) {
 		s.smoke = smoke.New(smokeHost{s}, cfg.Smoke, smoke.Info{Version: cfg.Version, DataDir: cfg.DataDir, Log: s.log})
 		s.installSmoke()
 	}
-	s.openServices(membudget.New(editenv.MemoryLimit()))
+	s.openServices(membudget.New(sysmem.MemoryLimit()))
 	s.registerCommands()
 	s.proxy.Observe(s.observeResponse)
 	s.installNavGuard()
@@ -171,12 +169,10 @@ func (s *Shell) logFrontendSource() {
 func (s *Shell) openServices(memory *membudget.Budget) {
 	s.memory = memory
 	s.api = serverapi.New(s.proxy)
-	rt := newEditRuntime(s.proxy, memory, s.log)
-	s.env = rt.env
 	s.openUploads()
 	s.openImages()
 	s.edit = editsvc.New(editsvc.Config{DataDir: s.cfg.DataDir, Log: s.log, API: s.api, Images: s.images, Memory: memory,
-		Env: rt.env, Layout: rt.layout, Emit: s.emit})
+		Emit: s.emit})
 	s.proxy.Observe(func(req *proxy.Request, status int, body []byte) { observeSession(s.edit, req, status, body) })
 }
 

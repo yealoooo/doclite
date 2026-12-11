@@ -30,7 +30,7 @@
 - **存储**：只支持 S3 兼容存储，默认 SeaweedFS。
 - **web**：Vue 3 + Vite + TypeScript + Tailwind 4 + shadcn-vue（reka-ui）+ Pinia + vue-router，npm。**从上一版原样复制过来**（`web/`），接口不变所以基本不用改；只有和桌面客户端打交道的部分（原来调 Tauri）在做客户端时改成调 Wails。本机单独启动（vite dev 或 preview，把 `/api` 代理给 server），只在改界面、跑截图脚本时用；交付不提供网页服务，web 编成产物包嵌进客户端。
 - **client**：Wails v3.1.0（锁死这个版本，M16），Go 1.26（`client/go.mod` 写 `go 1.26.0`、`toolchain go1.26.10`，本机的 Go 1.25 由 `GOTOOLCHAIN=auto` 自动下载 1.26.10，不用升级 Homebrew 的 Go）。界面随客户端打包、版本跟客户端走（M7-6）：web 打出带版本号的产物包（`npm run release`），客户端按 `client/WEB_VERSION` 取产物包嵌进去，不依赖 web 源码；客户端的"服务器地址"是 server 的接口地址（本地 `http://127.0.0.1:9080`），客户端不依赖网页服务。连接服务器、连不上、需要升级几页是客户端自带的。上传队列、热文件夹、本机图片缓存、大图切块、托盘用 Go 写。修图引擎在共用模块 imaging（见下）里，客户端引用它读文件头、做缩略图和封面、版本对比；**图像处理（预览、生成）都在服务端**（M31，用户 2026-12-11：客户端只显示、调参数、框选），客户端不带推理库和模型（不链接 `imaging/docmodel`、`imaging/infer`）。
-- **imaging**（M19-1）：共用模块 `doclite/imaging`，Go 1.25（`imaging/go.mod` 写 `go 1.25.0`，server 也要引用；依赖锁在支持 1.25 的版本：purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0，server、client 编译时按 MVS 用各自更高的版本：x/image 两边都是 v0.45.0（M19-5 对齐），x/sys 只有 Windows 用，client 的 v0.48.0 要 Go 1.26，server 不编进去）。纯库，图进、图或数据出：基础类型（`raster`）、读文件头（`imagehdr`）、解码（`imgdecode`）、编码（`imgencode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、版本对比（`versions`）、封面（`cover`）、推理层（`infer`）、模型的前后处理（`docmodel`；服务端的版面模型 `layout`，只有 server 引用）。不管 HTTP、会话、数据库、存储、读配置；**没有全局状态**：模型、印章检测器（M19-3，可为空）、内存预算、像素上限由调用方建 `imageedit.Env` 传进去（推理库一个进程只加载一次除外）；给人看的话不写调用方的说法，调用方按错误码换成自己的（客户端在 `client/internal/editenv`）。
+- **imaging**（M19-1）：共用模块 `doclite/imaging`，Go 1.25（`imaging/go.mod` 写 `go 1.25.0`，server 也要引用；依赖锁在支持 1.25 的版本：purego v0.11.1、`golang.org/x/image` v0.44.0、`golang.org/x/sys` v0.47.0，server、client 编译时按 MVS 用各自更高的版本：x/image 两边都是 v0.45.0（M19-5 对齐），x/sys 只有 Windows 用，client 的 v0.48.0 要 Go 1.26，server 不编进去）。纯库，图进、图或数据出：基础类型（`raster`）、读文件头（`imagehdr`）、解码（`imgdecode`）、编码（`imgencode`）、内存预算（`membudget`）、修图引擎（`imageedit`）、操作列表合成（`imageops`）、版本对比（`versions`）、封面（`cover`）、推理层（`infer`）、模型的前后处理（`docmodel`；服务端的版面模型 `layout`，只有 server 引用）。不管 HTTP、会话、数据库、存储、读配置；**没有全局状态**：模型、印章检测器（M19-3，可为空）、内存预算、像素上限由调用方建 `imageedit.Env` 传进去（推理库一个进程只加载一次除外）；给人看的话不写调用方的说法，调用方按错误码换成自己的（客户端在 `client/internal/editsvc`）。
 - **交付**：只有客户端（Windows 安装包，界面在客户端里），**不提供网页服务和浏览器访问**（用户 2026-10-17）。服务器上用 Docker 跑 server、PostgreSQL、SeaweedFS（可选 portainer），客户是 Windows 服务器上的 WSL2 + Docker，内网离线。打包交付（M8）暂缓，现在只做编译、运行、验证功能；本地验证不用打包（`wails3 task build` 后直接运行）。开发机的 Docker 只用来跑本机 S3（`server/dev/compose.yml`），不做镜像构建。
 
 ## 三个模块
@@ -88,10 +88,11 @@ web/                    网页前端（从上一版复制），vite 单独启动
 client/                 Go 模块 doclite/client，Wails 桌面客户端（M6）：BRIDGE.md 是和界面的约定；VERSION 是客户端的版本，
                           WEB_VERSION 是嵌入的界面（web 产物包）的版本；cmd/webartifact 是打包前取产物包的工具，
                           cmd/devshell 是截图脚本用的开发服务器（都不打包）；internal/shellpages 是客户端自带的页面；
-                          internal/editenv 是进程级的修图环境（内存预算、模型、imageedit.Env）和引擎错误的客户端说法；
-                          internal/shell 是壳（窗口、托盘、桥的命令表，每个命令一个薄适配）；internal/editsvc 是修图服务（预览、保存、
-                          本机图片、版本对比）；internal/editbatch 是批量处理的执行器；internal/serverapi 是连 server 的客户端
-                          （会话、唯一的 Transport 工厂、上传、修图上传）；internal/bridge 是给页面的错误和 id；shell/smoke 是 --smoke 自检；
+                          internal/sysmem 是按电脑内存定的进程内存预算（封面、切块、缩略图、版本对比共用）；
+                          internal/shell 是壳（窗口、托盘、桥的命令表，每个命令一个薄适配）；internal/editsvc 是修图服务（预览、保存都发给
+                          服务端，问服务端的能力，本机图片，版本对比）；internal/editbatch 是批量处理的执行器；internal/serverapi 是连 server
+                          的客户端（会话、唯一的 Transport 工厂、上传、服务端处理的 multipart/mixed 响应）；internal/bridge 是给页面的错误和 id；
+                          shell/smoke 是 --smoke 自检；
                           testdata/samples/ 是客户端测试的样本
 imaging/                Go 模块 doclite/imaging，共用的纯库（M19-1；server、client 都可以引用）
   raster/                 基础类型（Raster、Box、TextBox、版面检测的类型）和公共算法（亮度、连通域、直方图和分位、缩小）；模型包只引用它

@@ -286,7 +286,7 @@ func (s *Shell) applyServer(server string) error {
 	s.log.Info("换了服务器，会话已清空", "server", server)
 	s.setSessionState(func() { s.authRequired, s.upgradeRequired = false, false })
 	if s.edit != nil {
-		s.edit.ServerChanged(server) // 正在跑的一批暂停，本机图片、读到的版本、检测和差异的记录都是原来那个服务器的
+		s.edit.ServerChanged(server) // 正在跑的一批暂停，本机图片、版本差异的记录都是原来那个服务器的
 	}
 	if s.desk.onServerChanged != nil {
 		s.desk.onServerChanged(server)

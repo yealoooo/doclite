@@ -3,6 +3,7 @@ package editsvc
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image/jpeg"
 	"mime/multipart"
 	"net/http"
@@ -58,17 +59,27 @@ func TestLocalImages(t *testing.T) {
 	}
 
 	local := Source{LocalID: rgb.LocalID}
-	preview := func(o string) (*OpsPreview, error) {
+	preview := func(o string) (json.RawMessage, error) {
 		return s.OpsPreview(ctx, OpsPreviewRequest{Source: local, Ops: opsJSON(o)})
 	}
-	// 预览在服务端（M31-3）：图和操作列表随请求传，服务端回的预览图经取图地址给页面。
-	pv, err := preview(`[{"type":"rotate","by":90}]`)
+	// 预览在服务端（M31-3）：图和操作列表随请求传，服务端回的 JSON 原样（客户端不认识的字段也留着），只在 preview 里填上 url；
+	// 预览图经取图地址给页面。
+	raw, err := preview(`[{"type":"rotate","by":90}]`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !pv.Changed || pv.SettingsAfter.Rotate != 90 || pv.Preview == nil || fake.ops != `[{"type":"rotate","by":90}]` ||
-		fake.imageSize != rgb.Size {
-		t.Fatalf("预览：%+v（服务端收到 ops %s、图 %d 字节）", pv, fake.ops, fake.imageSize)
+	var pv struct {
+		Changed bool `json:"changed"`
+		Future  int  `json:"future_field"`
+		Preview struct {
+			URL    string `json:"url"`
+			Width  int    `json:"width"`
+			Future int    `json:"future_field"`
+		} `json:"preview"`
+	}
+	if json.Unmarshal(raw, &pv) != nil || !pv.Changed || pv.Future != 7 || pv.Preview.Width != 4 || pv.Preview.Future != 8 ||
+		pv.Preview.URL == "" || fake.ops != `[{"type":"rotate","by":90}]` || fake.imageSize != rgb.Size {
+		t.Fatalf("预览：%s（服务端收到 ops %s、图 %d 字节）", raw, fake.ops, fake.imageSize)
 	}
 	rec = httptest.NewRecorder()
 	s.ServePreview(rec, httptest.NewRequest(http.MethodGet, pv.Preview.URL, nil))
@@ -123,15 +134,6 @@ func TestDropLocalImages(t *testing.T) {
 	}
 }
 
-// imageops_models：问服务端（M31）；没装检测器（不连服务端）时 available false、带原因。
-func TestModelsAvailability(t *testing.T) {
-	s := newTestService(t, testOptions{})
-	s.layout = nil
-	if res := s.Models(context.Background()); res.Available || res.Reason == nil || *res.Reason == "" {
-		t.Fatalf("不连服务端：%+v", res)
-	}
-}
-
 // previewServer 是假的服务端"应用"（POST /api/imaging/preview）：记下收到的 ops 和图的大小，回固定的 JSON 和预览图。
 type previewServer struct {
 	srv       *httptest.Server
@@ -158,7 +160,7 @@ func newPreviewServer(t *testing.T) *previewServer {
 		w.Header().Set("Content-Type", "multipart/mixed; boundary="+mw.Boundary())
 		pw, _ := mw.CreatePart(textproto.MIMEHeader{"Content-Type": {"application/json"}})
 		_, _ = pw.Write([]byte(`{"version_no":null,"snapshot_id":null,"changed":true,"settings_before":{},"settings_after":{"rotate":90},
-			"results":[{"status":"applied","value":null}],"preview":{"width":4,"height":3},"boxes":{},"elapsed_ms":1}`))
+			"results":[{"status":"applied","value":null}],"preview":{"width":4,"height":3,"future_field":8},"boxes":{},"elapsed_ms":1,"future_field":7}`))
 		pw, _ = mw.CreatePart(textproto.MIMEHeader{"Content-Type": {"image/jpeg"}})
 		_, _ = pw.Write(fakePreviewJPEG)
 		_ = mw.Close()

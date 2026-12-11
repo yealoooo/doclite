@@ -1,13 +1,15 @@
 package editbatch
 
 // 用操作列表开的批（BRIDGE.md"图像处理的操作（能力 imageops）"）：来源可以是本机图片，去向可以是原位置（每页一个 edit
-// 新版本）、当新文件传到一个文件夹、写到本机文件夹。后两种不存盘、不能撤销。
+// 新版本）、当新文件传到一个文件夹、写到本机文件夹。后两种不存盘、不能撤销。本机图片的处理、交付在这里（serverLocal），项目里的页
+// 在 page.go。
 
 import (
 	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -152,41 +154,95 @@ func sourcePages(sources []Source, dest Dest) ([]*Page, error) {
 	return pages, nil
 }
 
-// deliverCopy 把 path（这一页当前版本的文件，本机图片是原文件）原样交给去向（out.copy：存成新文件、写到本机时这一页没有
-// 有效操作，不生成、不重新编码）。扩展名按文件的格式，文件名规则、查重同生成的图；传进文件夹时封面从这个文件生成（生成不了
-// 就不带）。
-func (e *Executor) deliverCopy(j pageJob, path string, out outcome) outcome {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if j.fileID == "" {
-			return failed("io", "读不了这张本机图片（可能被移走或改动了）")
-		}
-		e.cfg.Log.Warn("批量修图：读当前版本的图出错", "file_id", j.fileID, "err", err)
-		return failed("io", "读原图时本机读写出错")
+// serverLocal 处理一张本机图片（M31-3：处理在服务端）：把图（边读边发）和操作列表发给 server（POST /api/imaging/process，服务端不存），
+// 拿回生成的全尺寸图，按去向交出去（[Executor.deliverImage]）。参数没有变化时原样交出原文件（不重新编码；传进项目文件夹、原文件是
+// server 会拒收的写法时除外）。本机图片读不了 → failed io；413、415 见 [rejectedImage]；其余同 requestFailed。
+func (e *Executor) serverLocal(j pageJob) outcome {
+	if e.cfg.Server() != j.server {
+		return outcome{pause: PauseServerChanged}
 	}
+	ops, raw, err := opsJSON(j)
+	if err != nil {
+		return failed("shell_internal", err.Error())
+	}
+	ctx, cancel := context.WithTimeout(e.ctx, serverapi.ImagingTimeout)
+	head, data, err := e.cfg.API.PostFileMixed(ctx, j.server, "/api/imaging/process", [][2]string{{"ops", string(raw)}}, j.localPath)
+	cancel()
+	switch {
+	case err == nil:
+	case e.ctx.Err() != nil:
+		return outcome{pause: PauseClosed}
+	case errors.Is(err, serverapi.ErrLocalFile):
+		return failed("io", errLocalUnreadable)
+	default:
+		if out, ok := rejectedImage(err); ok {
+			return out
+		}
+		return e.requestFailed(err)
+	}
+	var r opsResponse
+	if err := json.Unmarshal(head, &r); err != nil {
+		return failed("invalid_response", "服务器的响应格式不对："+err.Error())
+	}
+	st := e.settingsOf(r)
+	unavailable := unavailableOps(ops, r.Results)
+	regenerate := j.dest.Type == DestFolder && !uploadable(j.localPath)
+	if st == nil || regenerate || !imageedit.Same(*st, imageedit.Settings{}) {
+		return e.deliverImage(j, data, "", st, unavailable)
+	}
+	if data, err = os.ReadFile(j.localPath); err != nil {
+		return failed("io", errLocalUnreadable)
+	}
+	return e.deliverImage(j, data, j.localPath, st, unavailable)
+}
+
+// errLocalUnreadable 是本机图片读不了时这一页的错误（不带路径）。
+const errLocalUnreadable = "读不了这张本机图片（可能被移走或改动了）"
+
+// deliverImage 把一张本机图片的结果 data（参数 st）按去向交出去：项目文件夹（生成封面、上传）或本机文件夹（写进去），扩展名按
+// data 的格式。path 不为空时 data 就是这个文件（原样交出的原文件，封面从它生成）；为空时 data 是服务端生成的图。
+func (e *Executor) deliverImage(j pageJob, data []byte, path string, st *imageedit.Settings, unavailable []OpNote) outcome {
 	info, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
-	if err != nil {
+	switch {
+	case err != nil && path != "":
 		return skipped(ReasonUnsupported)
+	case err != nil:
+		return failed("invalid_response", "服务器返回的图读不了")
 	}
-	ext := info.Format.Ext()
-	var res outcome
+	var out outcome
 	if j.dest.Type == DestFolder {
-		var cover []byte
-		if e.cfg.Memory != nil {
-			cover = upload.MakeCover(e.ctx, e.cfg.Memory, path).Data
-		}
-		res = e.deliverFolder(j, data, ext, *out.settings, cover)
+		out = e.deliverFolder(j, data, info.Format.Ext(), st, e.coverOf(data, path))
 	} else {
-		res = e.deliverLocal(j, data, ext, *out.settings)
+		out = e.deliverLocal(j, data, info.Format.Ext(), st)
 	}
-	if res.state == PageDone || res.state == PageSkipped {
-		res.unavailable = out.unavailable
+	if out.state == PageDone || out.state == PageSkipped {
+		out.unavailable = unavailable
 	}
-	return res
+	return out
+}
+
+// coverOf 给传进项目的图做封面（客户端生成封面，硬性规则 11）：path 为空时先写进临时文件，按文件生成（同上传）；生成不了为 nil。
+func (e *Executor) coverOf(data []byte, path string) []byte {
+	if e.cfg.Memory == nil {
+		return nil
+	}
+	if path == "" {
+		f, err := os.CreateTemp("", "doclite-cover-*")
+		if err != nil {
+			return nil
+		}
+		defer os.Remove(f.Name())
+		_, err = f.Write(data)
+		if cerr := f.Close(); err != nil || cerr != nil {
+			return nil
+		}
+		path = f.Name()
+	}
+	return upload.MakeCover(e.ctx, e.cfg.Memory, path).Data
 }
 
 // uploadable：本机图片 path 能原样传进项目（文件头过得了上传的检查，同 server 拒收用的 imagehdr.ParseUpload）。读不了时也
-// 算不能（照旧生成，读不了由生成报）。
+// 算不能（用服务端生成的图）。
 func uploadable(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -204,7 +260,7 @@ func uploadable(path string) bool {
 // deliverFolder 把图 data（扩展名 ext，参数 st）当新文件传进去向的文件夹（走普通上传的接口，不进上传队列）：先预检（内容
 // 重复、已经传过 → skipped duplicate），再上传。文件名是原文件名换成 ext；不合规的名字由 server 拒绝（failed，带它的 code）。
 // 预检和上传按来源的顺序一页一页来（uploadTurn）：文件夹里的页序和来源一致。
-func (e *Executor) deliverFolder(j pageJob, data []byte, ext string, st imageedit.Settings, cover []byte) outcome {
+func (e *Executor) deliverFolder(j pageJob, data []byte, ext string, st *imageedit.Settings, cover []byte) outcome {
 	if j.uploadTurn != nil && !j.uploadTurn() {
 		return outcome{requeue: true}
 	}
@@ -219,7 +275,7 @@ func (e *Executor) deliverFolder(j pageJob, data []byte, ext string, st imageedi
 	}
 	if chk.AlreadyUploaded {
 		// 同名同内容已经在这个文件夹里（上一次传上去了、响应丢了，或者重新跑了一遍）：这一页算做完；预检不给文件 id。
-		return outcome{state: PageDone, settings: &st, output: &Output{}}
+		return outcome{state: PageDone, settings: st, output: &Output{}}
 	}
 	if chk.Duplicate != nil {
 		return skipped(ReasonDuplicate)
@@ -231,7 +287,7 @@ func (e *Executor) deliverFolder(j pageJob, data []byte, ext string, st imageedi
 		if ing.FileID == "" {
 			return failed("invalid_response", "服务器的响应里没有新文件")
 		}
-		return outcome{state: PageDone, settings: &st, output: &Output{FileID: &ing.FileID}}
+		return outcome{state: PageDone, settings: st, output: &Output{FileID: &ing.FileID}}
 	}
 	var ae *serverapi.APIError
 	if errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "duplicate_content" {
@@ -250,13 +306,13 @@ func (e *Executor) destFailed(err error) outcome {
 }
 
 // deliverLocal 把图 data（扩展名 ext，参数 st）写进本机的输出文件夹（[writeLocal]）：文件名是原文件名换成 ext。
-func (e *Executor) deliverLocal(j pageJob, data []byte, ext string, st imageedit.Settings) outcome {
+func (e *Executor) deliverLocal(j pageJob, data []byte, ext string, st *imageedit.Settings) outcome {
 	path, err := writeLocal(j.dest.Path, outputName(j.name, ext), data)
 	if err != nil {
 		e.cfg.Log.Warn("批量修图：写本机文件失败", "dir", j.dest.Path, "err", err)
 		return failed("io", "写不了选的本机文件夹（文件夹不在了、没有权限或磁盘满了）")
 	}
-	return outcome{state: PageDone, settings: &st, output: &Output{Path: &path}}
+	return outcome{state: PageDone, settings: st, output: &Output{Path: &path}}
 }
 
 // localTmpPattern 是写本机时临时文件的名字。

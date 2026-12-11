@@ -1,8 +1,9 @@
-// Package editsvc 是客户端的修图服务（requirements 5.12、第 6 节"修图引擎"；约定见 client/BRIDGE.md 的"修图"
-// "图像处理的操作""批量处理""版本对比"）：单页预览（preview.go）、按操作列表预览和保存（ops.go、save.go）、这一组本机图片和
-// 输出文件夹（local.go）、批量处理（batch.go，执行器在 internal/editbatch）、版本对比（versions.go）。
+// Package editsvc 是客户端的修图服务（requirements 5.12；约定见 client/BRIDGE.md 的"修图""图像处理的操作""批量处理"
+// "版本对比"）。M31 起图像处理（预览、生成、自动检测）都在服务端，这里只发请求、留结果：单页预览（preview.go）、按操作列表预览和
+// 保存（ops.go）、服务端的能力（models.go）、这一组本机图片和输出文件夹（local.go）、批量处理（batch.go，执行器在
+// internal/editbatch）、版本对比（versions.go，在本机比两版的图）。
 //
-// 依赖都由调用方传进来（[Config]）：带会话的 server 客户端、本机图片缓存、修图引擎的环境、模型、版面检测器、发事件的函数。
+// 依赖都由调用方传进来（[Config]）：带会话的 server 客户端、本机图片缓存、内存预算、发事件的函数。
 // 不依赖 Wails：桥命令在 internal/shell 里接上（参数解出来交给这里，结果原样交回），devshell 直接用它。失败时的错误都是
 // 给页面的 *bridge.Error（kind、code、message）。
 package editsvc
@@ -13,9 +14,9 @@ import (
 
 	"doclite/client/internal/editbatch"
 	"doclite/client/internal/imagecache"
-	"doclite/client/internal/layoutdetect"
 	"doclite/client/internal/serverapi"
 	"doclite/imaging/imageedit"
+	"doclite/imaging/imagehdr"
 	"doclite/imaging/membudget"
 )
 
@@ -24,16 +25,12 @@ type Config struct {
 	// DataDir 是数据目录（批次记录在它下面的 imageedit/batches）。
 	DataDir string
 	Log     *slog.Logger
-	// API 带会话发 snapshots、edit、restore、上传新文件（和页面共用会话）。
+	// API 带会话发请求给 server（和页面共用会话）。
 	API *serverapi.Client
-	// Images 取原图、切块（只认来源记录）。
+	// Images 取原图、切块（版本对比用；只认来源记录）。
 	Images *imagecache.Service
-	// Memory 是进程共用的内存预算（缩略图、版本对比；Env 里也是它）。
+	// Memory 是进程共用的内存预算（缩略图、版本对比）。
 	Memory *membudget.Budget
-	// Env 是修图引擎的环境（模型、版面检测器、内存预算、像素上限）。
-	Env *imageedit.Env
-	// Layout 是版面检测器（找印章、照片；可为 nil）。
-	Layout *layoutdetect.Remote
 	// Emit 发事件给页面（imageedit:batch、imageedit:progress、imageops:drop；可为 nil），可能在别的协程里调用。
 	Emit func(name string, data any)
 }
@@ -44,22 +41,22 @@ type Service struct {
 	api    *serverapi.Client
 	images *imagecache.Service
 	memory *membudget.Budget
-	env    *imageedit.Env
-	layout *layoutdetect.Remote
-	emit   func(name string, data any)
+	// env 读本机图片的文件头、版本对比时解码（不装模型：像素上限同上传，内存预算是 memory）。
+	env  *imageedit.Env
+	emit func(name string, data any)
 
 	// batch 是批量处理的执行器；记录目录建不了时为 nil，batchErr 是原因。
 	batch    *editbatch.Executor
 	batchErr error
-	// edit 是预览用的缩小图、预览图和保存；ops 是这一组本机图片、输出文件夹、读到的当前版本、检测结果和版本差异的缓存。
+	// edit 是预览（服务端回的预览图留几张）；ops 是这一组本机图片、输出文件夹、版本差异的缓存和保存。
 	edit *editState
 	ops  *opsState
 }
 
 // New 建修图服务和批量处理的执行器（读出批次记录）。执行器建不了时服务照常能用，批量的命令报"批量修图不可用"。
 func New(cfg Config) *Service {
-	s := &Service{log: cfg.Log, api: cfg.API, images: cfg.Images, memory: cfg.Memory, env: cfg.Env,
-		layout: cfg.Layout, emit: cfg.Emit,
+	s := &Service{log: cfg.Log, api: cfg.API, images: cfg.Images, memory: cfg.Memory, emit: cfg.Emit,
+		env:  imageedit.NewEnv(imageedit.EnvConfig{Memory: cfg.Memory, MaxPixels: imagehdr.DefaultMaxPixels}),
 		edit: &editState{},
 		ops: &opsState{local: map[string]*localImage{},
 			dirs: map[string]string{}},
@@ -88,22 +85,13 @@ func (s *Service) Shutdown() {
 	}
 }
 
-// ServerChanged：换了服务器地址。正在跑的一批（属于原来的服务器）暂停；这一组本机图片、读到的当前版本、算过的版本差异、
-// 记着的"这一页测不了印章、照片"、服务端能不能找印章照片的记录都是原来那个服务器的，清掉。
+// ServerChanged：换了服务器地址。正在跑的一批暂停；这一组本机图片、算过的版本差异是原来那个服务器的，清掉。
 func (s *Service) ServerChanged(server string) {
 	if s.batch != nil {
 		s.batch.ServerChanged(server)
 	}
 	s.ops.clearLocal()
 	s.ops.diffs.clear()
-	s.SessionChanged()
-}
-
-// SessionChanged：登录、退出了（不论结果）。之后重新问服务端能不能找印章、照片，记着的测不了的结果作废。
-func (s *Service) SessionChanged() {
-	if s.layout != nil {
-		s.layout.Forget()
-	}
 }
 
 // LoggedOut：退出登录，见 [Service.endSession]。
@@ -122,7 +110,7 @@ func (s *Service) LoggedIn(userID string) {
 	}
 }
 
-// endSession：退出登录、换了用户。这一组本机图片、选过的输出文件夹、读到的当前版本、算过的版本差异都清掉，不存盘的批取消并丢弃。
+// endSession：退出登录、换了用户。这一组本机图片、选过的输出文件夹、算过的版本差异都清掉，不存盘的批取消并丢弃。
 func (s *Service) endSession() {
 	o := s.ops
 	o.clearLocal()

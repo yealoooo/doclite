@@ -41,12 +41,12 @@ type DevBridge struct {
 
 // DevBridgeOptions 是 [NewDevBridge] 的参数。
 type DevBridgeOptions struct {
-	// Version 是发请求时报的客户端版本；Server 是接口的入口（devshell 的 -web）；DataDir 放批次记录和推理库。
+	// Version 是发请求时报的客户端版本；Server 是接口的入口（devshell 的 -web）；DataDir 放批次记录。
 	Version string
 	Server  string
 	DataDir string
-	// Images 是 devshell 的图片缓存（和页面取图用的同一个，来源记录共用）；Memory 是 devshell 进程共用的内存预算（切块和
-	// 修图共用，同打包的壳）。
+	// Images 是 devshell 的图片缓存（和页面取图用的同一个，来源记录共用）；Memory 是 devshell 进程共用的内存预算（切块、
+	// 缩略图、版本对比共用，同打包的壳）。
 	Images *imagecache.Service
 	Memory *membudget.Budget
 	Log    *slog.Logger
@@ -54,7 +54,7 @@ type DevBridgeOptions struct {
 	Emit func(name string, data any)
 }
 
-// NewDevBridge 搭一个只有修图命令的桥（同一份修图服务和命令，和打包的壳一样用模型）。
+// NewDevBridge 搭一个只有修图命令的桥（同一份修图服务和命令，和打包的壳一样把图像处理交给服务端）。
 func NewDevBridge(o DevBridgeOptions) *DevBridge {
 	jar := proxy.OpenJar("", o.Server)
 	sess := proxy.New(o.Version, jar, o.Log)
@@ -63,9 +63,8 @@ func NewDevBridge(o DevBridgeOptions) *DevBridge {
 	sess.Observe(func(req *proxy.Request, status int, body []byte) {
 		images.Observe(sess.Server(), req.Method, req.Path, status, body)
 	})
-	rt := newEditRuntime(sess, o.Memory, o.Log)
 	svc := editsvc.New(editsvc.Config{DataDir: o.DataDir, Log: o.Log, API: serverapi.New(sess), Images: images,
-		Memory: o.Memory, Env: rt.env, Layout: rt.layout, Emit: o.Emit})
+		Memory: o.Memory, Emit: o.Emit})
 	d := &DevBridge{svc: svc, jar: jar, server: o.Server}
 	cmds := commands{}
 	(&editCommands{svc: svc, log: o.Log,

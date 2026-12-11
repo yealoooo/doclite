@@ -16,7 +16,6 @@ import (
 	"testing"
 
 	"doclite/client/internal/bridge"
-	"doclite/client/internal/editenv"
 	"doclite/imaging/imageedit"
 	"doclite/imaging/membudget"
 	"doclite/imaging/versions"
@@ -69,7 +68,7 @@ func TestVersionCompare(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "v1.png"), objects["/o1"], 0o600); err != nil {
 		t.Fatal(err)
 	}
-	env := editenv.NewEnv(membudget.New(editenv.MemoryLimit()))
+	env := imageedit.NewEnv(imageedit.EnvConfig{Memory: membudget.New(1 << 30)})
 	p, err := env.Generate(context.Background(), filepath.Join(dir, "v1.png"), st, imageedit.GenerateOptions{})
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +193,7 @@ func TestVersionCompare(t *testing.T) {
 	}
 
 	// 整张解码超过引擎的内存预算：用切块（没切过的先切），结果一样。
-	s.env = editenv.NewEnv(membudget.New(1 << 20))
+	s.env = imageedit.NewEnv(imageedit.EnvConfig{Memory: membudget.New(1 << 20)})
 	s.ops.diffs.clear()
 	if d, err = s.Diff(ctx, pair(v1, v2)); err != nil {
 		t.Fatal(err)

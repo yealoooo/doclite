@@ -1,17 +1,11 @@
 package editbatch
 
 import (
-	"bytes"
 	"context"
-	"doclite/client/internal/upload"
-	"doclite/imaging/imagehdr"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"mime/multipart"
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -34,8 +28,6 @@ type Snapshot struct {
 	BaseSnapshotID   *string         `json:"base_snapshot_id"`
 	ParentSnapshotID *string         `json:"parent_snapshot_id"`
 	EditOps          json.RawMessage `json:"edit_ops"`
-	// OriginalURL 是原图的下载地址；存储停用等生成不了地址时为 null。
-	OriginalURL *string `json:"original_url"`
 	// WidthPx、HeightPx、DPI 是这一版的图的规格（版本对比用；不知道为 null）。
 	WidthPx  *int `json:"width_px"`
 	HeightPx *int `json:"height_px"`
@@ -69,14 +61,6 @@ func (s *Snapshots) byID(id string) *Snapshot {
 	return nil
 }
 
-// Base 是这个版本的原图：base_snapshot_id，为空时就是它自己。
-func (s *Snapshot) Base() string {
-	if s.BaseSnapshotID != nil && *s.BaseSnapshotID != "" {
-		return *s.BaseSnapshotID
-	}
-	return s.SnapshotID
-}
-
 // editOps 是 edit_ops 里用到的部分（edit、restore 有 settings；edit 批量时有 batch_id）。
 type editOps struct {
 	Settings json.RawMessage `json:"settings"`
@@ -89,12 +73,6 @@ func (s *Snapshot) ops() editOps {
 		_ = json.Unmarshal(s.EditOps, &o)
 	}
 	return o
-}
-
-// HasSettings：edit_ops 里有 settings（edit；restore 的被恢复那一版有参数时）。
-func (s *Snapshot) HasSettings() bool {
-	raw := s.ops().Settings
-	return len(raw) > 0 && string(raw) != "null"
 }
 
 // ownEdit 是这一页上 batchID 这一批生成的版本（最新的那个）和它的上一版；没有时 edit 为 nil。
@@ -121,7 +99,7 @@ func (s *Snapshot) Settings() (imageedit.Settings, error) {
 }
 
 // FetchSnapshots 带会话取一页的全部版本（GET /api/files/{fid}/snapshots，发到 server；罐已经换了服务器时不发），同时把
-// 响应交给图片缓存记来源（原图才取得到）。批量处理和壳的单页预览、版本对比都用它（后两者不依赖批量的执行器）。
+// 响应交给图片缓存记来源（原图才取得到）。批量处理和版本对比都用它（版本对比不依赖批量的执行器）。
 func FetchSnapshots(ctx context.Context, api *serverapi.Client, images *imagecache.Service, server, fileID string) (*Snapshots, error) {
 	path := "/api/files/" + fileID + "/snapshots"
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
@@ -150,10 +128,8 @@ type pageJob struct {
 	verify bool
 	// opList 是这一批的操作列表（manual：带【手动】的操作对这一页生效）；dest 是去向；来源是本机图片时 fileID 为空，localID、
 	// localPath 是它的编号和路径；name 是这一页的文件名。
-	opList []imageops.Op
-	manual bool
-	// regenerate：没有有效操作也照样生成（本机图片传进项目文件夹、原文件是 server 会拒收的写法时，不原样传）。
-	regenerate         bool
+	opList             []imageops.Op
+	manual             bool
 	dest               Dest
 	localID, localPath string
 	name               string
@@ -182,9 +158,6 @@ type outcome struct {
 	recovered    *outcome
 	notAttempted bool
 	requeue      bool
-	// copy：存成新文件、写到本机时这一页没有有效操作（合成后的参数 settings 和原来的一样）：不生成，由调用方把这一页当前版本的
-	// 文件（本机图片是原文件）原样交出去（[Executor.deliverCopy]）。
-	copy bool
 }
 
 func failed(code, msg string) outcome {
@@ -227,15 +200,11 @@ func (e *Executor) requestFailed(err error) outcome {
 	return failed("shell_internal", err.Error())
 }
 
-// processPage 处理一页：取当前版本 → 合成参数、自动测 → 生成 → 上传。
+// processPage 处理一页（都在服务端生成）：本机图片随请求传图（serverLocal）；项目里的页先取当前版本，再按去向发给服务端
+// （原位置 serverEdit、存成新文件 serverToFolder）。
 func (e *Executor) processPage(j pageJob) outcome {
 	if j.localPath != "" {
-		j.regenerate = j.dest.Type == DestFolder && !uploadable(j.localPath)
-		out := e.serverLocal(j)
-		if out.copy {
-			out = e.deliverCopy(j, j.localPath, out)
-		}
-		return out
+		return e.serverLocal(j)
 	}
 	snaps, err := e.snapshots(e.ctx, j.server, j.fileID)
 	if err != nil {
@@ -266,21 +235,22 @@ func (e *Executor) processPage(j pageJob) outcome {
 // serverEdit 是存到原位置的一页（M30-2，用户 2026-12-11："实际处理在服务端"）：把操作列表（不是 current 的页去掉带【手动】的）、
 // 当前版本号和这一批的 id 发给 server（POST /api/files/{fid}/edit-ops），服务端读原图、合成、生成、存成新版本（edit_ops.batch_id 是
 // 这一批的 id，撤销、续做时认它）。参数没变 → skipped（unchanged）；409 先看是不是这一批自己上一次的（是就算做完）、不是 → skipped
-// （changed）；404 → deleted；413 → too_large；415、原图解不了 → unsupported；401、服务器换了 → 暂停；其余失败（可以重试）。
+// （changed）；413、415 见 [rejectedImage]；其余同 requestFailed（404 deleted，401、服务器换了暂停，别的失败、可以重试）。
 func (e *Executor) serverEdit(j pageJob, cur *Snapshot) outcome {
-	ops := opsFor(j)
-	raw, err := json.Marshal(ops)
+	ops, raw, err := opsJSON(j)
 	if err != nil {
 		return failed("shell_internal", err.Error())
 	}
-	if e.cfg.Server() != j.server { // 取完 snapshots 换了服务器地址（同取原图时的判断）
+	if e.cfg.Server() != j.server { // 取完 snapshots 换了服务器地址
 		return outcome{pause: PauseServerChanged}
 	}
 	if j.beforeUpload != nil {
 		j.beforeUpload()
 	}
-	body := map[string]any{"expected_version_no": cur.VersionNo, "ops": json.RawMessage(raw), "batch_id": j.batchID}
-	resp, err := e.cfg.API.PostJSON(e.ctx, j.server, "/api/files/"+j.fileID+"/edit-ops", body)
+	body := map[string]any{"expected_version_no": cur.VersionNo, "ops": raw, "batch_id": j.batchID}
+	ctx, cancel := context.WithTimeout(e.ctx, serverapi.ImagingTimeout)
+	resp, err := e.cfg.API.PostJSON(ctx, j.server, "/api/files/"+j.fileID+"/edit-ops", body)
+	cancel()
 	var ae *serverapi.APIError
 	switch {
 	case err == nil:
@@ -295,23 +265,19 @@ func (e *Executor) serverEdit(j pageJob, cur *Snapshot) outcome {
 			return ownDone(edit, parent, nil)
 		}
 		return skipped(ReasonChanged)
-	case errors.As(err, &ae) && ae.Status == http.StatusRequestEntityTooLarge:
-		return skipped(ReasonTooLarge)
-	case errors.As(err, &ae) && (ae.Status == http.StatusUnsupportedMediaType || ae.Code == "invalid_image"):
-		return skipped(ReasonUnsupported)
 	default:
+		if out, ok := rejectedImage(err); ok {
+			return out
+		}
 		return e.requestFailed(err)
 	}
 	var r struct {
+		opsResponse
 		Changed bool `json:"changed"`
 		Version struct {
 			SnapshotID string `json:"snapshot_id"`
 			VersionNo  int64  `json:"version_no"`
 		} `json:"version"`
-		EditOps struct {
-			Settings json.RawMessage `json:"settings"`
-		} `json:"edit_ops"`
-		Results []imageops.Result `json:"results"`
 	}
 	if err := json.Unmarshal(resp, &r); err != nil {
 		return failed("invalid_response", "服务器的响应格式不对："+err.Error())
@@ -325,8 +291,8 @@ func (e *Executor) serverEdit(j pageJob, cur *Snapshot) outcome {
 	if r.Version.SnapshotID == "" {
 		return failed("invalid_response", "服务器的响应里没有新版本")
 	}
-	st, _ := imageedit.ParseSettings(r.EditOps.Settings)
-	return outcome{state: PageDone, after: &Version{r.Version.SnapshotID, r.Version.VersionNo}, settings: &st, unavailable: unavailable}
+	return outcome{state: PageDone, after: &Version{r.Version.SnapshotID, r.Version.VersionNo}, settings: e.settingsOf(r.opsResponse),
+		unavailable: unavailable}
 }
 
 // opsFor 是发给 server 的操作列表：不是 current 的页去掉带【手动】的（同合成时跳过它们）。
@@ -337,10 +303,48 @@ func opsFor(j pageJob) []imageops.Op {
 	return slices.DeleteFunc(slices.Clone(j.opList), func(o imageops.Op) bool { return o.Manual() })
 }
 
-// serverToFolder 是项目里的页存成新文件（M30-3）：按来源的顺序轮到这一页（uploadTurn）时把来源文件、文件名和操作列表发给 server
-// （POST /api/folders/{id}/files:from-ops），服务端读原图、合成、生成（没有有效操作时原样用当前版本）、经上传同一条路放进文件夹。
-// 201、200（同名同内容已经在这个文件夹里）→ done；409 duplicate_content → skipped（duplicate）；413 → too_large；415、原图解不了 →
-// unsupported；其余同预检、上传（destFailed）。
+// opsJSON 是发给 server 的操作列表（[opsFor]）和它的 JSON。
+func opsJSON(j pageJob) ([]imageops.Op, json.RawMessage, error) {
+	ops := opsFor(j)
+	raw, err := json.Marshal(ops)
+	return ops, raw, err
+}
+
+// opsResponse 是服务端按操作列表生成时响应里共用的部分（edit-ops、files:from-ops、处理接口）：合成后的参数、每个操作的结果。
+type opsResponse struct {
+	EditOps struct {
+		Settings json.RawMessage `json:"settings"`
+	} `json:"edit_ops"`
+	Results []imageops.Result `json:"results"`
+}
+
+// settingsOf 是服务端合成后的参数（记进这一页的 settings，只给界面看）；读不了时记日志、为 nil（不让这一页失败：图已经生成了）。
+func (e *Executor) settingsOf(r opsResponse) *imageedit.Settings {
+	st, err := imageedit.ParseSettings(r.EditOps.Settings)
+	if err != nil {
+		e.cfg.Log.Warn("批量修图：服务端回的参数读不了", "err", err)
+		return nil
+	}
+	return &st
+}
+
+// rejectedImage：server 不收这张图时这一页跳过（413 → too_large；415、原图解不了 → unsupported）。
+func rejectedImage(err error) (outcome, bool) {
+	var ae *serverapi.APIError
+	switch {
+	case !errors.As(err, &ae):
+	case ae.Status == http.StatusRequestEntityTooLarge:
+		return skipped(ReasonTooLarge), true
+	case ae.Status == http.StatusUnsupportedMediaType || ae.Code == "invalid_image":
+		return skipped(ReasonUnsupported), true
+	}
+	return outcome{}, false
+}
+
+// serverToFolder 是项目里的页存成新文件（M30-3）：按来源的顺序轮到这一页（uploadTurn）时把来源文件和操作列表发给 server
+// （POST /api/folders/{id}/files:from-ops），服务端读原图、合成、生成（没有有效操作时原样用当前版本）、按来源的文件名经上传同一条路
+// 放进文件夹。201、200（同名同内容已经在这个文件夹里）→ done；409 duplicate_content → skipped（duplicate）；413、415 见
+// [rejectedImage]；其余同预检、上传（destFailed）。
 func (e *Executor) serverToFolder(j pageJob) outcome {
 	if j.uploadTurn != nil && !j.uploadTurn() {
 		return outcome{requeue: true}
@@ -348,13 +352,14 @@ func (e *Executor) serverToFolder(j pageJob) outcome {
 	if e.cfg.Server() != j.server {
 		return outcome{pause: PauseServerChanged}
 	}
-	ops := opsFor(j)
-	raw, err := json.Marshal(ops)
+	ops, raw, err := opsJSON(j)
 	if err != nil {
 		return failed("shell_internal", err.Error())
 	}
-	body := map[string]any{"source_file_id": j.fileID, "file_name": j.name, "ops": json.RawMessage(raw)}
-	resp, err := e.cfg.API.PostJSON(e.ctx, j.server, "/api/folders/"+j.dest.FolderID+"/files:from-ops", body)
+	body := map[string]any{"source_file_id": j.fileID, "ops": raw}
+	ctx, cancel := context.WithTimeout(e.ctx, serverapi.ImagingTimeout)
+	resp, err := e.cfg.API.PostJSON(ctx, j.server, "/api/folders/"+j.dest.FolderID+"/files:from-ops", body)
+	cancel()
 	var ae *serverapi.APIError
 	switch {
 	case err == nil:
@@ -362,125 +367,23 @@ func (e *Executor) serverToFolder(j pageJob) outcome {
 		return outcome{pause: PauseClosed}
 	case errors.As(err, &ae) && ae.Status == http.StatusConflict && ae.Code == "duplicate_content":
 		return skipped(ReasonDuplicate)
-	case errors.As(err, &ae) && ae.Status == http.StatusRequestEntityTooLarge:
-		return skipped(ReasonTooLarge)
-	case errors.As(err, &ae) && (ae.Status == http.StatusUnsupportedMediaType || ae.Code == "invalid_image"):
-		return skipped(ReasonUnsupported)
 	default:
+		if out, ok := rejectedImage(err); ok {
+			return out
+		}
 		return e.destFailed(err)
 	}
 	var r struct {
+		opsResponse
 		File struct {
 			FileID string `json:"file_id"`
 		} `json:"file"`
-		EditOps struct {
-			Settings json.RawMessage `json:"settings"`
-		} `json:"edit_ops"`
-		Results []imageops.Result `json:"results"`
 	}
 	if err := json.Unmarshal(resp, &r); err != nil || r.File.FileID == "" {
 		return failed("invalid_response", "服务器的响应里没有新文件")
 	}
-	st, _ := imageedit.ParseSettings(r.EditOps.Settings)
-	return outcome{state: PageDone, settings: &st, output: &Output{FileID: &r.File.FileID}, unavailable: unavailableOps(ops, r.Results)}
-}
-
-// serverLocal 处理一张本机图片（M31-3：处理在服务端）：把图和操作列表发给 server（POST /api/imaging/process，直接二进制，服务端不存），
-// 拿回生成的全尺寸图，按去向交出去（项目文件夹：本机生成封面、上传；本机文件夹：写进去）。参数没有变化（且不用重新生成）时原样拷贝
-// （out.copy）。413 → too_large；415、解不了 → unsupported；其余同 requestFailed。
-func (e *Executor) serverLocal(j pageJob) outcome {
-	if e.cfg.Server() != j.server {
-		return outcome{pause: PauseServerChanged}
-	}
-	img, err := os.ReadFile(j.localPath)
-	if err != nil {
-		return failed("io", "读不了这张本机图片（可能被移走或改动了）")
-	}
-	ops := opsFor(j)
-	raw, err := json.Marshal(ops)
-	if err != nil {
-		return failed("shell_internal", err.Error())
-	}
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("ops", string(raw))
-	fw, err := mw.CreateFormFile("image", filepath.Base(j.localPath))
-	if err == nil {
-		_, err = fw.Write(img)
-	}
-	if err == nil {
-		err = mw.Close()
-	}
-	if err != nil {
-		return failed("shell_internal", err.Error())
-	}
-	img = nil
-	ctx, cancel := context.WithTimeout(e.ctx, processTimeout)
-	head, data, err := e.cfg.API.PostMixed(ctx, j.server, "/api/imaging/process", mw.FormDataContentType(), buf.Bytes())
-	cancel()
-	var ae *serverapi.APIError
-	switch {
-	case err == nil:
-	case e.ctx.Err() != nil:
-		return outcome{pause: PauseClosed}
-	case errors.As(err, &ae) && ae.Status == http.StatusRequestEntityTooLarge:
-		return skipped(ReasonTooLarge)
-	case errors.As(err, &ae) && (ae.Status == http.StatusUnsupportedMediaType || ae.Code == "invalid_image"):
-		return skipped(ReasonUnsupported)
-	default:
-		return e.requestFailed(err)
-	}
-	var r struct {
-		EditOps struct {
-			Settings json.RawMessage `json:"settings"`
-		} `json:"edit_ops"`
-		Results []imageops.Result `json:"results"`
-	}
-	if err := json.Unmarshal(head, &r); err != nil {
-		return failed("invalid_response", "服务器的响应格式不对："+err.Error())
-	}
-	st, err := imageedit.ParseSettings(r.EditOps.Settings)
-	if err != nil {
-		return failed("invalid_response", "服务器的响应格式不对："+err.Error())
-	}
-	unavailable := unavailableOps(ops, r.Results)
-	if !j.regenerate && imageedit.Same(st, imageedit.Settings{}) {
-		return outcome{copy: true, settings: &st, unavailable: unavailable}
-	}
-	info, err := imagehdr.Parse(bytes.NewReader(data), int64(len(data)), 0)
-	if err != nil {
-		return failed("invalid_response", "服务器返回的图读不了")
-	}
-	var out outcome
-	if j.dest.Type == DestFolder {
-		out = e.deliverFolder(j, data, info.Format.Ext(), st, e.coverOf(data))
-	} else {
-		out = e.deliverLocal(j, data, info.Format.Ext(), st)
-	}
-	if out.state == PageDone || out.state == PageSkipped {
-		out.unavailable = unavailable
-	}
-	return out
-}
-
-// processTimeout 是本机图片发给 server 处理一次最多等多久（传图、服务端生成最多 3 分钟、传回）。
-const processTimeout = 6 * time.Minute
-
-// coverOf 给生成的图做封面（客户端生成封面，硬性规则 11）：写进临时文件、按文件生成（同上传）；生成不了为 nil。
-func (e *Executor) coverOf(data []byte) []byte {
-	if e.cfg.Memory == nil {
-		return nil
-	}
-	f, err := os.CreateTemp("", "doclite-cover-*")
-	if err != nil {
-		return nil
-	}
-	defer os.Remove(f.Name())
-	_, err = f.Write(data)
-	if cerr := f.Close(); err != nil || cerr != nil {
-		return nil
-	}
-	return upload.MakeCover(e.ctx, e.cfg.Memory, f.Name()).Data
+	return outcome{state: PageDone, settings: e.settingsOf(r.opsResponse), output: &Output{FileID: &r.File.FileID},
+		unavailable: unavailableOps(ops, r.Results)}
 }
 
 // unavailableOps 是合成结果里测不了（unavailable）的操作，每种操作记一次（第一个的原因）；没有为 nil。
@@ -495,17 +398,6 @@ func unavailableOps(ops []imageops.Op, results []imageops.Result) []OpNote {
 		}
 	}
 	return out
-}
-
-// deliver 把生成的图 p 按去向交出去：edit 新版本（带处理记录 steps）、新文件、本机文件。
-func (e *Executor) deliver(j pageJob, cur *Snapshot, p *imageedit.Product, cover []byte, steps []imageedit.Step) outcome {
-	switch j.dest.Type {
-	case DestFolder:
-		return e.deliverFolder(j, p.Data, p.Output.Format.Ext(), p.Settings, cover)
-	case DestLocal:
-		return e.deliverLocal(j, p.Data, p.Output.Format.Ext(), p.Settings)
-	}
-	return failed("shell_internal", "存到原位置的页由服务端生成（内部错误）")
 }
 
 // undoPage 撤销一页：恢复到处理前的版本（expected_version_no 是这一批生成的版本号）。verify 的页（派出去过、记录却不是

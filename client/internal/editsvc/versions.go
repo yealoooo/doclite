@@ -4,7 +4,7 @@ package editsvc
 //   - imageops_history、imageops_compare：每次现读 GET snapshots（带会话，读到的记进来源记录），按参数比（imaging/imageops），不取图；
 //   - imageops_diff：同 imageops_compare，再取两版的图（本机缓存，没有就下载；整张解码超过内存预算的用切块里合适的一层），缩到约
 //     400 万像素按 imaging/versions 比，每处配上可能是哪一步（versions.Explain）。算过的两版记最近 keepDiffs 对，换服务器、退出登录、
-//     换了用户时清掉。和预览、保存共用内存预算（按预算排队），不占"同时只做一个"（busy）。
+//     换了用户时清掉。和缩略图、切块共用内存预算（按预算排队），不占保存的"同时只做一个"（busy）。
 
 import (
 	"context"
@@ -20,8 +20,12 @@ import (
 	"doclite/imaging/versions"
 )
 
-// keepDiffs：记住最近几对算过的差异。
-const keepDiffs = 16
+const (
+	// keepDiffs：记住最近几对算过的差异。
+	keepDiffs = 16
+	// diffTimeout：算一对差异（取图、解码、比）最多多久。
+	diffTimeout = 3 * time.Minute
+)
 
 // History 是 imageops_history：现读这一页的全部版本，排出处理记录。
 func (s *Service) History(ctx context.Context, fileID bridge.ID) (*versions.VersionHistory, error) {
@@ -149,7 +153,7 @@ func (s *Service) computeDiff(fid string, info *versions.CompareInfo, dpi int) (
 	if info.Left.SnapshotID == info.Right.SnapshotID {
 		return versions.Explain(info, versions.Changes{}), nil // 同一版：没有差异
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), editTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), diffTimeout)
 	defer cancel()
 	lg, rg := info.Geometries()
 	lw, lh := lg.Size()

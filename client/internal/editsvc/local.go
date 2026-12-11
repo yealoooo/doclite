@@ -74,6 +74,13 @@ type LocalSkipped struct {
 	Reason string `json:"reason"`
 }
 
+func dpiPtr(dpi int) *int {
+	if dpi <= 0 {
+		return nil
+	}
+	return &dpi
+}
+
 func randomID() string {
 	var b [16]byte
 	_, _ = rand.Read(b[:])
@@ -143,7 +150,7 @@ func listLocalFolder(dir string) ([]string, error) {
 }
 
 // collectLocal 把选中的文件按文件名自然排序、最多留 maxLocalImages 个，逐个按上传的规则看读不读得了（文件头、文件尾、
-// 壳解码的内存预算）。
+// 像素上限）。处理在服务端，太大的由服务端拒绝（413）。
 func collectLocal(env *imageedit.Env, paths []string) (LocalPick, []*localImage) {
 	res := LocalPick{Items: []LocalItem{}, Skipped: []LocalSkipped{}}
 	paths = slices.Clone(paths)
@@ -171,7 +178,7 @@ func collectLocal(env *imageedit.Env, paths []string) (LocalPick, []*localImage)
 	return res, images
 }
 
-// inspectLocal 看一张本机图片读不读得了（env 是修图引擎的环境：像素上限、内存预算）；读不了时 reason 是原因。
+// inspectLocal 看一张本机图片读不读得了（env 是引擎的环境：像素上限）；读不了时 reason 是原因。
 func inspectLocal(env *imageedit.Env, path string) (item LocalItem, reason string) {
 	if !upload.SupportedImage(path) {
 		return item, "not_image"
@@ -202,13 +209,13 @@ func inspectLocal(env *imageedit.Env, path string) (item LocalItem, reason strin
 	src, err := env.Open(path)
 	if err != nil {
 		var ie *imageedit.Error
-		if errors.As(err, &ie) && (ie.Code == "unsupported_format" || ie.Code == "unsupported") {
+		switch {
+		case errors.As(err, &ie) && (ie.Code == "unsupported_format" || ie.Code == "unsupported"):
 			return item, "unsupported"
+		case errors.As(err, &ie) && ie.Code == imageedit.CodeTooLarge:
+			return item, "too_large"
 		}
 		return item, "corrupt"
-	}
-	if src.GenerateMemory(imageedit.Settings{}, false) > env.MemoryLimit() {
-		return item, "too_large"
 	}
 	info := src.Info
 	return LocalItem{Size: st.Size(), Width: info.Width, Height: info.Height, DPI: dpiPtr(info.DPI),

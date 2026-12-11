@@ -393,7 +393,9 @@ func TestBatchCopiesUnchangedPages(t *testing.T) {
 		defer e.Shutdown()
 		var sources []Source
 		for i, fid := range []string{plain, edited, skewed} {
-			sources = append(sources, Source{FileID: bridge.ParseID(fid), Name: fmt.Sprintf("p%d.jpg", i)})
+			name := fmt.Sprintf("p%d.jpg", i)
+			f.files[fid].name = name // 新文件按来源的文件名（服务端读）
+			sources = append(sources, Source{FileID: bridge.ParseID(fid), Name: name})
 		}
 		if _, err := e.Start(StartRequest{ProjectID: bridge.ParseID(projectID), Label: "项目 → 文件夹", Sources: sources,
 			Ops: opList(t, ops), Dest: DestInput{Type: DestFolder, FolderID: bridge.ParseID(fileID(900))}}); err != nil {

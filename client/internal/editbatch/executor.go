@@ -49,16 +49,14 @@ type Config struct {
 	// Dir 是批次记录的目录（数据目录下的 imageedit/batches）。
 	Dir string
 	Log *slog.Logger
-	// API 发 snapshots、edit、restore（和页面共用会话）。
+	// API 发 snapshots、edit-ops、files:from-ops、处理接口、restore、上传（和页面共用会话）。
 	API *serverapi.Client
-	// Images 取原图（只认来源记录），snapshots 的响应也交给它记来源。
+	// Images：snapshots 的响应交给它记来源（之后取原图、封面、切块才认）。
 	Images *imagecache.Service
 	// Server 是当前配置的服务器。
 	Server func() string
 	// Emit 发 imageedit:batch 事件（可为 nil）。在单独的协程里按顺序调用。
 	Emit func(Event)
-	// Changed（可为 nil）：项目里的一页处理完或撤销完了（它的当前版本可能变了；壳用它作废读到的当前版本的缓存）。
-	Changed func(fileID string)
 	// Memory 是进程的内存预算：存成新文件时生成封面用（可为 nil：不带封面）。
 	Memory *membudget.Budget
 }
@@ -225,7 +223,8 @@ func (e *Executor) pruneLocked() {
 	}
 }
 
-// visible：这一批属于现在的服务器；写到本机的批（local）不连 server，换了服务器地址照样查得到、能继续。
+// visible：这一批属于现在的服务器；写到本机的批（local）不存服务器上的东西，换了服务器地址照样查得到、能继续（继续时
+// 换到现在的服务器，[Executor.Resume]）。
 func visible(b *Batch, server string) bool {
 	return b.Dest.Type == DestLocal || (server != "" && b.ServerURL == server)
 }
@@ -251,7 +250,7 @@ func (e *Executor) startBatch(b *Batch, before func()) (*Status, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	server := e.cfg.Server()
-	if server == "" && b.Dest.Type != DestLocal {
+	if server == "" { // 本机图片也在服务端处理（M31-3）
 		return nil, bridge.NotConfigured()
 	}
 	if e.closed {
@@ -341,7 +340,8 @@ func (e *Executor) pauseLocked(b *Batch, reason string) {
 	e.batchChangedLocked(b)
 }
 
-// Resume 继续处理 pending 的页；retryFailed 时 failed 的也重做。
+// Resume 继续处理 pending 的页；retryFailed 时 failed 的也重做。写到本机的批（local）换到现在的服务器接着做（每页的图随请求传，
+// 服务器上不留东西）；别的批只在开始时的服务器上查得到。
 func (e *Executor) Resume(id string, retryFailed bool) (*Status, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -369,6 +369,13 @@ func (e *Executor) Resume(id string, retryFailed bool) (*Status, error) {
 	r := e.run
 	if r != nil && r.b != b {
 		return nil, bridge.Invalid(codeBusy, "已经有另一批在处理或撤销")
+	}
+	if b.Dest.Type == DestLocal {
+		server := e.cfg.Server()
+		if server == "" {
+			return nil, bridge.NotConfigured()
+		}
+		b.ServerURL = server
 	}
 	if retryFailed {
 		for _, p := range b.Pages {
@@ -433,11 +440,12 @@ func (e *Executor) Undo(id string) (*Status, error) {
 	return &st, nil
 }
 
-// ServerChanged：换了服务器地址，正在跑的那一批（属于原来的服务器）暂停。
+// ServerChanged：换了服务器地址，正在跑的那一批（属于原来的服务器）暂停。写到本机的批也暂停（正在处理的页发给的是原来的服务器），
+// 继续时换到新的服务器（[Executor.Resume]）。
 func (e *Executor) ServerChanged(server string) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if r := e.run; r != nil && r.b.ServerURL != server && r.b.Dest.Type != DestLocal {
+	if r := e.run; r != nil && r.b.ServerURL != server {
 		e.pauseLocked(r.b, PauseServerChanged)
 	}
 }
@@ -563,13 +571,13 @@ func (e *Executor) work(r *run, p *Page) {
 
 	out := e.runJob(r, job)
 
-	if e.cfg.Changed != nil && job.fileID != "" {
-		e.cfg.Changed(job.fileID)
-	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	delete(r.busy, p)
 	r.inflight--
+	if out.pause == PauseServerChanged && job.server != r.b.ServerURL {
+		out = outcome{requeue: true} // 写到本机的批在这一页做着时已经换到了新的服务器（Resume）：这一页在新的服务器上重做
+	}
 	e.recordLocked(r, p, out)
 	e.cond.Broadcast()
 }

@@ -38,3 +38,11 @@ func TestPostMultipartWaitingForResponseIsNotStalled(t *testing.T) {
 		t.Fatalf("out=%s err=%v", out, err)
 	}
 }
+
+// fakeSession 是测试用的会话：服务器固定，有会话，不加 Cookie。
+type fakeSession struct{ server string }
+
+func (f fakeSession) Server() string                       { return f.server }
+func (f fakeSession) HasSession() bool                     { return true }
+func (f fakeSession) Attach(*http.Request) (string, error) { return f.server, nil }
+func (f fakeSession) Absorb(string, *http.Response)        {}

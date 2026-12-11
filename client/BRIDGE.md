@@ -238,7 +238,7 @@ requirements 5.12：壳用 Go 解码原图、按参数处理、编码，作为�
 |---|---|---|
 | `imageedit_preview` | `{fileId, snapshotId, settings, beforeCrop?}` | `EditPreview` |
 
-保存一页是 `imageops_save`（按操作列表合成之后照下面的"保存"做）；原来直接给 settings 的 `imageedit_save` 在 2026-12-09（M24-6）删了。
+保存一页是 `imageops_save`（服务端按操作列表合成、生成、存，见下面的"保存"）；原来直接给 settings 的 `imageedit_save` 在 2026-12-09（M24-6）删了。
 
 - `snapshotId` 是**原图**的快照（当前版本的 `base_snapshot_id`；为空时就是当前版本自己）。每次都从原图按全部参数生成，
   不在上一版修过的图上叠加。快照要在来源记录里（同[取图地址](#取图地址)：图片信息先经 batch 或 snapshots 取得），否则
@@ -381,37 +381,16 @@ EditPreview = {
 }
 ```
 
-**保存**（`imageops_save`、批量的原位置用）：
-
-- 壳从原图全尺寸解码 → 生成 → 编码 → sha256 → 封面（同上传的规则，生成不了就不带）→ 带会话 multipart
-  `POST /api/files/{fileId}/edit`，字段按序：`expected_version_no`（就是 `expectedVersionNo`，打开时的当前版本号）、`edit_ops`
-  （壳组：`{"engine":"doclite-client/3","settings":<校验、规整后的 settings>,"steps"?,"batch_id"?}`，没开的项不写；engine 是算法版本，
-  M18-4a 改了背景白化、去噪点的纸色，从 `doclite-client/1` 换成 `/2`；M21-3 改了书脊阴影、文字增强、去噪点，换成 `/3`；界面和
-  server 都不解释它；`steps` 是处理记录，见"图像处理的操作"的"处理记录"；`batch_id` 只有批量写）、`content_sha256`、
-  `cover`（可选）、`file`（文件名 `v.<jpg|png|tif>`）；
-- server 不收封面（400 `invalid_cover`）时去掉封面重传一次；server 的其他拒绝不重试，原样放进 `error`（例如 409 `conflict`
-  "这一页已经有新版本（v3），请重新打开再修"），什么都没存；
-- 同时只做一个，正在保存时再调是 `invalid_request`、code `busy`。不跟页面的调用一起取消（页面重载了也做完）；
-- 进度：事件 `imageedit:progress {file_id, phase, sent, size}`，phase 依次是 `downloading`（取原图）、`decoding`、`rendering`、
-  `cover`、`encoding`、`uploading`；只有 `uploading` 带 `sent`、`size`（约每 200 毫秒一次，最后一次 sent = size），其余是 0。
+**保存**（`imageops_save`）：M30-1 起在服务端生成，见"图像处理的操作"的"保存一页"。结果（2026-12-11 M32-3 起只剩界面读的三项；原来的
+`format`、`mime_type`、`color_mode`、`width`、`height`、`dpi`、`size`、`sha256`、`cover`、`attempts`、`edit_ops`、`timings`、`elapsed_ms`
+去掉了，新版本的规格看 `result`）：
 
 ```ts
-EditSaveOutcome = {
-  result: object | null        // server 的 201 响应（原样；同重扫：图片信息 + folder_id、review_status、review_round、reviewer_id）
-  error: { status, code, message, details } | null   // server 拒绝时（原样）；连不上 status 0、code network
-  format: 'jpeg' | 'png' | 'tiff'
-  mime_type: string
-  color_mode: 'bw' | 'gray' | 'color'
-  width: number
-  height: number
-  dpi: number | null
-  size: number                 // 字节
-  sha256: string
-  cover: { status: 'included' | 'not_generated' | 'rejected', reason: string | null, ms: number | null }
-  attempts: number             // 发了几次请求（去掉封面重传算一次）
-  edit_ops: object             // 发给 server 的 edit_ops
-  timings: { download_ms, decode_ms, render_ms, encode_ms, cover_ms, upload_ms }
-  elapsed_ms: number
+OpsSaveOutcome = {
+  changed: boolean             // false：参数和当前版本一样，服务端没存（result、error 都是 null）
+  result: object | null        // 服务端存了新版本时是它（edit-ops 响应里的 version，原样：snapshot_id、version_no、width_px、height_px、
+                               // dpi、color_mode、file_size、has_cover……）
+  error: { status, code, message, details } | null   // server 拒绝时（原样，例如 409 conflict）；连不上 status 0、code network
 }
 ```
 
@@ -595,7 +574,7 @@ ResolutionUnit），原图没写就不写。
 | `invalid_request` | `not_found` | 快照不在来源记录里 |
 | `invalid_request` | `invalid_settings` | settings 不对（见上），包括裁剪框超出旋转、纠斜之后的图 |
 | `invalid_request` | `not_supported_yet` | 去噪点、背景白化、二值化：M12-4 及以前的客户端还没有（界面提示升级客户端）；M12-5 起不再报 |
-| `invalid_request` | `too_large` | **这张图太大，不能在本机修**：整张处理要的内存超过客户端的预算（和封面、切块共用：这台电脑内存的四分之一，至少 1.5 GB），或像素超过 3 亿、原图超过 512 MB |
+| `invalid_request` | `too_large` | **这张图太大**：服务端不收（413，处理要的内存超过服务端的预算），或版本对比时整张解码要的内存超过客户端的预算（和封面、切块共用：这台电脑内存的四分之一，至少 1.5 GB），或像素超过 3 亿、原图超过 512 MB |
 | `invalid_request` | `model_unavailable` | settings 里有 `text_enhance`，但这台电脑上文字检测模型用不了（推理库加载失败，M18-4b）：这一页生成不了，`message` 写原因（不带路径）。界面在 `imageops_models` 说用不了时不让点文字增强 |
 | `invalid_request` | `unsupported_format`、`unsupported`、`corrupt` | 原图解不了（格式、写法不支持，文件坏了） |
 | `invalid_request` | `canceled` | 超时（解码、生成超过 3 分钟）或页面取消了调用 |
@@ -629,8 +608,9 @@ requirements 5.12"图像处理页"。开始一批是 `imageops_batch_start`（�
   415、原图解不了 → `unsupported`。壳不再取原图、不在本机生成（原来的"合成 → 从原图生成、编码、封面 → POST edit"只留给存成新文件、写到本机的去向）。
   和单页的保存互不占用（服务端按图像接口的名额排队）；
 - 结果：成功 `done`；跳过 `skipped`，带原因：`unchanged`（参数没有变化）、`changed`（处理期间这一页出了新版本：409 `conflict`）、
-  `deleted`（文件已删除：404）、`too_large`、`unsupported`（原图解不了：`unsupported_format`、`unsupported`、`corrupt`）、
-  `source_unavailable`（原图取不到）；其余（连不上、server 5xx、其他拒绝）是 `failed`，带 `{code, message}`，可以重试；
+  `deleted`（文件已删除：404）、`too_large`（服务端不收：413）、`unsupported`（原图解不了：415）；其余（连不上、server 5xx、其他拒绝，
+  万一还有的 503 `busy`）是 `failed`，带 `{code, message}`，可以重试（M32-3 起服务端满了是排队等名额，不回 `busy`；壳每页最多等
+  10 分钟）。以前的 `source_unavailable`（原图取不到）M31 起不再有（原图由服务端读）；
 - 暂停：`imageedit_batch_pause` 不再开始新的页，正在处理的做完；401（会话过期、退出登录）、换服务器地址时壳自己暂停
   （`paused_reason` 为 `auth_required`、`server_changed`）；关掉客户端会停，下次启动时这一批是 `paused`（`closed`），没做完的页回到
   `pending`；
@@ -663,7 +643,7 @@ BatchPage = {
   before: { snapshot_id: string, version_no: number } | null   // 开始处理这一页时的当前版本
   after: { snapshot_id: string, version_no: number } | null    // 这一批生成的版本（done）
   settings: object | null              // 这一页保存的 settings（done）
-  reason: 'unchanged' | 'changed' | 'deleted' | 'too_large' | 'unsupported' | 'source_unavailable' | null   // skipped
+  reason: 'unchanged' | 'changed' | 'deleted' | 'too_large' | 'unsupported' | null   // skipped（旧记录里可能还有 'source_unavailable'）
   error: { code: string, message: string } | null              // failed；undo 是 failed 时是撤销的错误
   undo: 'done' | 'skipped' | 'failed' | null
   updated_at: number
@@ -709,9 +689,7 @@ BatchPage = {
     之后又被人改过时 `undo: 'skipped'`；没有就不用撤销（`undo` 仍是 null）；查的时候 401 暂停，连不上等是 `undo: 'failed'`；
   - 撤销时 409 `conflict` 而当前版本正好是 `after.version_no + 1`、恢复到 `before` 的 restore，算撤销成功；重读出错时 401 暂停，
     其余 `undo: 'failed'`（可以再撤销）。
-- **原图取不到**：只有原图本身没有下载地址（snapshots 里 `original_url` 为 null，存储停用等）才算 `skipped`
-  （`source_unavailable`）；处理期间换了服务器、退出登录时暂停（`server_changed`、`auth_required`），重新登录（来源记录清空了）
-  是 `failed`（`source_lost`，可以重试）。
+- **处理期间**换了服务器、退出登录时暂停（`server_changed`、`auth_required`）。
 - **命令的细节**：
   - `finished` 而有 `failed` 的页时，`imageedit_batch_resume {retryFailed: true}` 重做这些页（running → 做完再 finished）；
     `finished` 下不带 `retryFailed`、或没有 `failed` 的页是 `invalid_state`；
@@ -926,11 +904,11 @@ requirements 5.12"编辑器""图像处理页 /image"（M17 改版）：界面不
 | `imageops_pick_local` | `{mode: 'files' \| 'folder'}` | `LocalPick` |
 | `imageops_take_drop` | 无 | `LocalPick`（M17-10）：取走拖进图像处理页的文件、文件夹，登记成这一组本机图片；没有时 `cancelled: true` |
 | `imageops_local_clear` | 无 | `null` |
-| `imageops_preview` | `{source: Source, ops: Op[], fresh?: boolean, beforeCrop?: boolean}` | `OpsPreview`（beforeCrop：预览停在擦除、裁剪之前，调整裁边时看的整页，M29-2） |
-| `imageops_save` | `{fileId, expectedVersionNo, ops}` | `EditSaveOutcome`（见"修图"的"保存"），另带 `changed: boolean` |
+| `imageops_preview` | `{source: Source, ops: Op[], beforeCrop?: boolean}` | `OpsPreview`（beforeCrop：预览停在擦除、裁剪之前，调整裁边时看的整页，M29-2）。以前的 `fresh` 不再看（带了也忽略） |
+| `imageops_save` | `{fileId, expectedVersionNo, ops}` | `OpsSaveOutcome`（见"修图"的"保存"） |
 | `imageops_pick_output_dir` | 无 | `{cancelled: boolean, dir_token: string \| null, path: string \| null}` |
 | `imageops_batch_start` | `{projectId, label, sources: BatchSource[], ops, current: number \| null, dest: Dest}` | `BatchStatus` |
-| `imageops_models` | 无 | `{available: boolean, reason: string \| null}`（M18-4b）：修图用的模型（推理库、方向和文字检测模型）在这台电脑上能不能用。第一次调用时等模型加载完（第一次启动要把推理库解到数据目录，可能要一两秒），之后马上返回。`available: false` 时 `reason` 是给人看的原因（不带路径）；这时自动类的检测用规则法，文字增强用不了 |
+| `imageops_models` | 无 | `{available: boolean, reason: string \| null}`（M18-4b；M31-3 起问服务端）：服务端的修图模型（方向和文字检测模型）能不能用，每次调用都现问能力查询。`available: false` 时 `reason` 是给人看的原因（不带路径），例如"服务器的修图模型用不了：<服务端的原因>""还没有配置服务器，不能用服务器的修图模型"；这时自动类的检测用规则法，文字增强用不了 |
 | `imageops_seals` | 无 | `{available: boolean, reason: string \| null}`（M19-6）：现在能不能找印章（印章增强要服务端的检测接口找章框）。只管服务端这一头，**每次调用都现问**已配置的服务器（不在整个运行期记死），见下面"找印章" |
 
 ```ts
@@ -945,7 +923,7 @@ Dest        = { type: 'inplace' }                       // 原位置：每页一
 **拖进来**（M17-10）：窗口打开了 Wails 的文件拖放（`EnableFileDrop`）。页面在图像处理页的根元素上写 `data-file-drop-target="image-local"`；从系统把文件、文件夹拖到它上面松开，壳记下路径、发事件 `imageops:drop`（`{count}`），页面确认（有没保存的操作、批量进行中）后调 `imageops_take_drop` 取走：文件夹换成直接放在里面的文件，之后同 `imageops_pick_local`（排序、上限、读不了的进 `skipped`）。落点不是这个元素的拖放不理。拖动悬在上面时运行时给元素加类 `file-drop-target-active`。路径经运行时的 `Window.FilesDropped` 交回壳（白名单放行了这一个方法，见"运行时白名单"），页面自己也能发这个调用——等于页面能把任意路径登记成本机图片（只读图片、只在图像处理页用；每次写日志），这是"页面给不了路径"的一个例外。devshell 用 `POST /__devshell/drop {paths}` 模拟。
 
 选出来的是"这一组本机图片"，同一时间只有一组：再选一次换掉上一组，`imageops_local_clear`、换服务器地址、退出登录时清掉。
-格式和读不读得了按上传的规则（文件头 + 壳解码的内存预算）；按文件名自然排序；最多 2000 张，多的不要并在 `truncated` 里写总数。
+格式和读不读得了按上传的规则（文件头、文件尾、像素上限；处理在服务端，太大的由服务端拒绝）；按文件名自然排序；最多 2000 张，多的不要并在 `truncated` 里写总数。
 
 ```ts
 LocalPick = {
@@ -1067,7 +1045,7 @@ Box = { x, y, w, h: number }
 - **批量**：某页测不了不让这页失败（自动类一向如此）：这一页照常处理（印章增强那一步跳过、不写进参数，文字增强照 M18 做），`BatchPage.unavailable`
   记下是哪个操作、原因；不自动重试（"重试失败的"只重做 `failed` 的页，这样的页是 `done` 或没有变化的 `skipped`）。
 - **以前存的印章增强**（M18，参数里有 `seal`、没有 `seals`）重放照旧按颜色，已经存下的结果不变（见上面"合成"）。
-- `imageops_models` 只管本机的模型（文字增强等），和找印章无关。
+- `imageops_models` 只管服务端的修图模型（文字增强等），和找印章无关。
 
 **找照片**（M21-3；requirements 5.12、5.14）：背景白化按约 3 mm 的格子估纸色，照片里的灰被当成纸、照片被拉白；二值化按阈值把
 照片切成大块的黑白（M21-4 起框里用误差扩散的点）。照片在哪由服务端的
@@ -1122,8 +1100,8 @@ Box = { x, y, w, h: number }
 （服务端读当前版本和原图），本机图片 `POST /api/imaging/preview`（multipart：`ops`、`before_crop?`、`image`，图随请求传，服务端不存）；
 响应 multipart/mixed（JSON 同 `OpsPreview`、没有 `url`，后面是预览图），壳把图留下、填上 `url`。`ops` 先在本机校验（不对的
 `invalid_ops`，不发）；没配置服务器 `not_configured`，连不上 `network`。
-`ops: []` 就是"打开时的样子"（界面的"原图"按钮）。可选 `fresh: true`（M17-3b）：重读这一页的当前版本再预览（壳平时把读到的当前版本
-留 10 秒，见实现说明）——界面自己调接口给这一页出了新版本（恢复旧版本 `POST restore`）之后的第一次预览带上它；本机图片带不带一样。
+`ops: []` 就是"打开时的样子"（界面的"原图"按钮）。服务端每次都读当前版本，以前的 `fresh: true`（M17-3b，重读壳留着的当前版本）
+不再需要，带了也忽略。结果是服务端回的 JSON 原样（客户端不认识的字段也留着），只在 `preview` 里填上 `url`。
 
 ```ts
 OpsPreview = {
@@ -1159,10 +1137,10 @@ PreviewBox = {
 ```
 
 **保存一页** `imageops_save`（M30-1 起正式生成在服务端）：壳先在本机校验 ops，然后带会话 `POST /api/files/{fid}/edit-ops
-{expected_version_no, ops}`，由 server 读当前版本、合成、生成全尺寸新版本和封面、存好（edit_ops 带处理记录 `steps`，见下）。结果的写法不变：
-server 收下时 `result` 是它响应里的 `version`（同原来 POST edit 的响应），`format`、`width` 等是新版本的图，`cover.status` 是 `included`
-（server 生成了封面）或 `not_generated`；版本号不对是 `error` 409 `conflict`，其他拒绝原样放进 `error`；`changed: false`（参数没变，server 不存）
-时 `result`、`error` 都是 null。`timings` 都是 0（只看 `elapsed_ms`）。进度事件 `imageedit:progress` 只发一次，phase 是 `processing`。
+{expected_version_no, ops}`，由 server 读当前版本、合成、生成全尺寸新版本和封面、存好（edit_ops 带处理记录 `steps`，见下）。结果是
+`OpsSaveOutcome`（见"修图"的"保存"）：server 存了时 `changed: true`、`result` 是它响应里的 `version`；版本号不对是 `error` 409 `conflict`，
+其他拒绝原样放进 `error`，连不上是 `error` status 0、code `network`；`changed: false`（参数没变，server 不存）时 `result`、`error` 都是 null。
+服务端满了时排队等名额，壳最多等 10 分钟。进度事件 `imageedit:progress` 只发一次，phase 是 `processing`。
 
 **处理记录**（M22-1，requirements 5.12"处理记录和版本对比"）：存成 edit 新版本时（`imageops_save`、批量的 `inplace`）edit_ops 里写
 `steps: [{type, status, undetected?}]`——这一次按先后做了哪几步、每步的结果：`type` 是操作的种类（`Op.type`），`status` 是合成给的结果（`applied`、
@@ -1176,10 +1154,11 @@ server 收下时 `result` 是它响应里的 `version`（同原来 POST edit 的
 （`current` 为 null 时所有页都跳过）。同一时间只跑一批（`busy`），同时最多 2 页（见"修图"的"批量处理"）。
 
 - `inplace`：每页一个 edit 新版本（见"修图"的"批量处理"的"执行"），记录存盘、能继续、能撤销；
-- `folder`：**项目里的页 M30-3 起由服务端生成**：轮到这一页时 `POST /api/folders/{folderId}/files:from-ops {source_file_id, file_name（来源的名字）, ops}`，
-  服务端读原图、合成、生成（没有有效操作时原样用当前版本的文件和封面）、经上传同一条路放进文件夹：201、200（同名同内容已在）→ `done`，
+- `folder`：**项目里的页 M30-3 起由服务端生成**：轮到这一页时 `POST /api/folders/{folderId}/files:from-ops {source_file_id, ops}`，
+  服务端读原图、合成、生成（没有有效操作时原样用当前版本的文件和封面）、按来源的文件名（换成输出格式的扩展名；M32-3 起由服务端定，
+  `BatchSource.name` 只给界面显示）经上传同一条路放进文件夹：201、200（同名同内容已在）→ `done`，
   409 `duplicate_content` → `skipped`（`duplicate`），413 → `too_large`，415、原图解不了 → `unsupported`，其余同下面的上传失败。本机图片（M31-3 起也在服务端）：
-  每页把图和操作列表发给 `POST /api/imaging/process`（直接二进制，服务端不存）拿回生成的全尺寸图（参数没有变化时原样用原文件），
+  每页把图和操作列表发给 `POST /api/imaging/process`（直接二进制，边读文件边发，服务端不存）拿回生成的全尺寸图（参数没有变化时原样用原文件），
   壳生成封面 → 走上传的接口传进 `folderId`；写到本机文件夹（`local`）同样先经处理接口（文件名 = 原文件名去掉扩展名 + 输出格式的扩展名；不进上传队列）。
   server 说内容重复（项目里别处已有）→ `skipped`（`duplicate`）；同名同内容已经在这个文件夹里（`already_uploaded`：上一次其实传上去了，
   或重新跑了一遍）→ `done`，`output.file_id` 接口给了就带、拿不到为 null；连不上、5xx 自动重试最多 2 次；其他拒绝（409 `folder_archived`、文件名不合规等）→ `failed`，带 server 的 code、message。
@@ -1188,11 +1167,12 @@ server 收下时 `result` 是它响应里的 `version`（同原来 POST edit 的
   扩展名按文件的格式，封面从这个文件生成（生成不了就不带），预检、查重同上（项目里的页没有变化时，内容就是它自己
   当前版本的，传到别的文件夹算内容重复 `skipped`）。**新文件按 `sources` 的顺序一个一个传**（M17-3b：
   前一页传完、跳过或失败了才传下一页，文件夹里的页序和来源一致；生成、编码仍然同时最多 2 页）；
-- `local`：写进选好的文件夹，文件名同上（没有有效操作的页同 `folder`：原样拷贝原文件，扩展名按它的格式）；已有同名文件时写成 `名字 (1).ext`、`名字 (2).ext`……，不覆盖任何已有文件；不连 server
-  （`projectId` 可以是 null）。先写临时文件再改名；
+- `local`：写进选好的文件夹，文件名同上（没有有效操作的页同 `folder`：原样拷贝原文件，扩展名按它的格式）；已有同名文件时写成 `名字 (1).ext`、`名字 (2).ext`……，不覆盖任何已有文件；
+  处理照样经服务端（M31-3），所以也要配置了服务器（`projectId` 可以是 null）。先写临时文件再改名；
 - `folder`、`local` 的批次不存盘：关掉客户端就没了，不能 `resume` 之外地"继续"（没关客户端时暂停、继续、重试失败的照常），不能撤销
   （`imageedit_batch_undo` 是 `invalid_state`）。退出登录、换了用户时这些批取消并丢弃（正在处理的页做完手上这一步就停，之后查不到），
-  `dirToken` 一并失效；`local` 的批不连 server，换服务器地址不暂停、照样查得到、能继续。
+  `dirToken` 一并失效。`local` 的批在服务器上不留东西：换服务器地址时同别的批暂停（`server_changed`），但照样查得到，继续时换到
+  现在的服务器接着做（`server_url` 随之改成它）。
 
 状态、暂停、继续、撤销、事件都用 `imageedit_batch_status / pause / resume / undo` 和 `imageedit:batch`。`imageedit_batch_status` 的参数
 （M17）：`projectId` 可以是 null（不属于项目的最近一批：本机图片写到本机、开始时没给项目的）；可选 `inplaceOnly: true` 只找去向是原位置的
@@ -1233,17 +1213,13 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   - 检测结果的缓存：按来源（项目里的页是 文件 id + 原图快照 id，本机图片是 `local_id`）+ 检测种类 + 测之前的方向、角度、网格记，
     留最近 64 个来源的，单页预览、保存、批量共用。检测本身是确定的（同一张缩小图、同样的参数结果一样），缓存只是不重测。找印章
     （M19-6）、找照片（M21-3）同样按来源（原图）+ 转角记，测成了的（有、没有）一直记着，`unavailable` 记 30 秒（见下面"找印章"的实现说明）。
-- **预览、保存**（M31-3 起预览在服务端，壳不再留读到的当前版本、缩小图，也不在本机检测；下面是以前的说法）：`imageops_preview` 读到的一页的当前版本留 10 秒（同一个 fileId 连续预览不每次都发 `GET snapshots`；最多留 64 页的）：
-  `imageops_save` 传完（含 409）、批量处理或撤销完这一页、换服务器、退出登录时作废，原图不在来源记录里了也重读；
-  `imageops_save` 保存前总是重读，`imageops_preview` 带 `fresh: true` 时也重读（读到的记回去，接着的预览用它）。所以别人在这 10 秒里
-  改了这一页，预览里的 `version_no` 可能还是旧的，保存时会得到 conflict。缩小图和 `imageedit_preview` 共用（最近两张）；
-  本机图片不连 server（没配置服务器地址也能预览）。`imageops_save` 同时只做一个（`busy`）；版本号对不上、
-  没有变化时结果里 `format`、`sha256` 等是空的，`cover.status` 是 `not_generated`，`edit_ops` 是 `{}`（没有变化时是合成后的）。
+- **预览、保存**（M31-3 起都在服务端）：壳不留读到的当前版本、缩小图，也不在本机检测；服务端每次读当前版本。本机图片的预览同样要
+  配置了服务器（图随请求传，边读文件边发）。`imageops_save` 同时只做一个（`busy`）。
 - **本机图片**：
   - 选文件夹时只列直接放在里面的普通文件，隐藏、系统、临时文件（`.` 开头、`~$` 开头、`.tmp`、Thumbs.db、desktop.ini）和符号链接
     不看；扩展名不是图片的进 `skipped`（`not_image`）；
   - `skipped.reason`：`not_image`（扩展名、文件头不是支持的格式）、`unsupported`（多页 TIFF、动图、上传不收的编码、壳解不了的写法）、
-    `too_large`（像素超过上限，或整张处理要的内存超过预算）、`corrupt`（读不了、文件头读不出、文件尾不完整）；
+    `too_large`（像素超过上限；M32-3 起不再按客户端的内存预算挑，服务端放不下的处理时回 413）、`corrupt`（读不了、文件头读不出、文件尾不完整）；
   - 超过 2000 张时按文件名自然排序留前 2000 张再逐个检查，所以 `items` + `skipped` 最多 2000；
   - `local_id` 是 32 位十六进制的随机数，每次选都是新的；缩略图做好的留在内存里（这一组一共最多 96 MB，多了每次现做），
     失败时同取图地址：404 `not_found`（编号不认识、文件不在了或读不了）、422 `unsupported`（做不了），说明是固定的文字、不带路径；
@@ -1251,7 +1227,7 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
 - **输出文件夹**：`dir_token` 留最近 16 个，重启客户端、退出登录、换了用户后失效（`not_found`）。
 - **批量**：
   - 参数：`dest.type` 是 `local` 时 `projectId` 可以是 null，其余要是项目 id；`name` 1–255 字，`inplace` 时可以不给；来源重复是
-    `invalid_request`；`local` 以外的去向要求配置了服务器地址（`not_configured`）；
+    `invalid_request`；都要配置了服务器地址（`not_configured`；M32-3 起 `local` 也要，处理在服务端）；
   - 旧版本客户端用 `imageedit_batch_start`（M24-6 删了）开的批，记录还在本机时 `dest` 是 `{type: 'inplace'}`、`op_list: null`：查得到、
     能撤销（只用各页处理前后的版本），继续是 `invalid_state`；
   - "换了用户"的判断：登录成功（`POST /api/auth/login` 2xx）而响应里的用户 id 和上一次登录的不一样；同一个用户会话过期后重新登录不算
@@ -1275,46 +1251,18 @@ BatchPage   += { local_id: string | null,          // file_id 在本机来源时
   - `folder`、`local` 的批留在内存里（和存盘的一起最多 20 批：超了先淘汰不存盘且做完的，再是不存盘且停着的，最后才删最早的 `inplace`
     记录），关掉客户端就没了；`inplace` 的记录里多了 `dest`、`op_list`、`current`，
     旧记录读出来当 `inplace`。
-- **`imageops_models`**（M31-3 起）：现问服务端的能力查询（`GET /api/imaging/capabilities` 的 `edit_models`），客户端不再带推理库和
-  模型（不链接 `imaging/docmodel`、`imaging/infer`）；`--smoke` 去掉了 `models` 一步。以前的说法：调 `docmodel.Models.Available`（等 `Warm` 做完：第一次把推理库解到数据目录 `runtime/`、加载推理库和
-  两个模型）。`reason` 由 `imaging/infer` 的错误给（"没有这个系统的推理库""推理库没能解到数据目录（磁盘满了或没有写权限）"
-  "推理库加载不了（要 macOS 14 以上 / 可能缺 VC++ 2015–2022 运行库）""推理库初始化失败"），模型加载失败是"修图用的模型加载不了
-  （详情见客户端日志）"，都不带路径；加载失败的结果一直留着（同一次运行里不重试）。devshell 里同样能用。
+- **`imageops_models`**（M31-3 起）：现问服务端的能力查询（`GET /api/imaging/capabilities` 的 `edit_models`，同 `imageops_seals`，
+  `internal/editsvc/models.go`），客户端不带推理库和模型（不链接 `imaging/docmodel`、`imaging/infer`）。不能时的原因：问不到时是
+  "<为什么>，不能用服务器的修图模型"（同 `imageops_seals` 的"<为什么>，不能找印章"：还没有配置服务器、没有登录（或登录已过期）、服务器的版本太旧、
+  这个账号没有权限、服务器正忙（稍后再试）、问服务器超时、连不上服务器……），服务端说用不了时是"服务器的修图模型用不了：<服务端的原因>"，
+  没报 `edit_models` 时是"服务器没有修图模型"。
 - **shell 侧**：系统对话框经 `Shell.pickLocal`、`Shell.pickOutputDir`（`--smoke` 时不弹，当作取消）；退出登录（`POST /api/auth/logout`）、
   换了用户、换服务器地址时清掉这一组本机图片。连真 server 的集成测试：`DOCLITE_IT_SERVER=http://127.0.0.1:29081 go test -tags integration ./internal/editsvc/ -run IntegrationImageOps -v`。
 
-**实现说明**（M19-6"找印章"，客户端；不改上面的约定）：
+**实现说明**（M19-6"找印章"，客户端；不改上面的约定）：M31 起找印章、照片和合成、生成都在服务端，客户端原来的检测器
+（`internal/layoutdetect`）、检测结果的缓存（`internal/detectcache`）都删了（M32-3 删掉最后剩下的能力查询，挪进 `internal/editsvc/models.go`：
+每次现问，不记）。测不了的原因由服务端写进 `results` 的 `reason`。
 
-- **检测器**（`internal/layoutdetect`，M21-3 以前叫 `internal/sealdetect`；实现 `imageedit.LayoutDetector`（M21-3 起同一个检测器也找照片），装在进程级的引擎环境里：`editenv.NewEnvWithLayout`；`editenv.NewEnv` 照旧不装，
-  不装时结果和以前逐字节一样）。引擎环境是启动时建的，服务器地址和会话会变：检测器每次调用时取会话代理（`internal/proxy`）当前的服务器和
-  Cookie 罐，请求头同页面（`X-Client-Type`、`X-Client-Version`、会话 Cookie），响应的 Set-Cookie 照样记。
-- **送什么**：交给它的图（预览的缩小图按最后的 `rotate` 转过、没纠斜，长边 ≤ 2400）编码成 JPEG 质量 90（Go 标准库的编码器，4:2:0，同一张图
-  字节一样；A4 的预览约 0.4～1 MB，比 PNG 小几倍），multipart 依次 `what`（`seals`；M21-3 起要找照片、服务端能找时 `seals,photos` 或 `photos`）、
-  `image`（文件名 `seals.jpg`，照片也用这个名字），带会话
-  `POST /api/imaging/detect`。不带 EXIF，服务端读到的宽高就是这张图的，返回的框是这张图的像素（宽高对不上时按比例换），分数照抄；之后由引擎
-  换回原图坐标（`imageedit` 的 `sealsToOriginal`）。
-- **时限**：检测器接口没有 ctx，壳自己控制：一次最多 15 秒（连上、传图、排队、找；连上最多 5 秒；服务端一页约 0.6～2 秒，版面模型一次跑一个、
-  同时处理的满了直接 503，排几页也在 10 秒以内。M21-3 审查从 30 秒改成 15 秒：背景白化的预览也要等它）。预览被新的请求顶掉时这一次的检测照样
-  等它回来（结果进缓存）。**连不上、超时**之后同一个服务器 30 秒以内不再发请求，直接测不了、原因同上一次（换页、批量的下一页不用每次再等一个
-  超时）；`imageops_seals`（界面现问）不看它，问通了就清掉；登录、退出、换服务器时清掉。
-- **先看能力**：每次找之前看最近一次能力查询的结果（同一个服务器，5 分钟内；登录、退出、换服务器时作废）：说不能、旧服务端（404）时直接测不了，
-  不传图（只开文字增强、服务器上没有模型时，拖滑块不会每次都传一张图）；没有就先问一次。`imageops_seals` 总是现问，问到的同样记下。
-- **原因**（给人看，不带路径、令牌）：
-  - 没配置服务器："还没有配置服务器，不能找印章"；没有会话、401："没有登录（或登录已过期），不能找印章"；
-  - 能力查询 404 或检测接口 404："服务器的版本太旧，不能找印章"；能力里没有 `seals`："服务器没有找印章的功能"；`seals` 不能用：
-    "服务器上找印章用不了：<服务端的原因>"；
-  - 这一项 `status: unavailable`："服务器上找印章用不了：<服务端的原因>"；503 `busy`："服务器正忙，这次没找印章（稍后再试）"；
-  - 400、413、415："服务器不收这张图：<服务端的说明>"；其他 HTTP 错误："服务器没能找印章（HTTP <状态>）"；
-  - 连不上（同会话代理的说法）："连不上服务器，不能找印章：<原因>"；超过 15 秒："找印章超时（15 秒），这次没找"；
-  - 本机图片（不问检测器，`detectcache` 直接给）："本机图片不连服务器找印章"。
-  测不了时壳的日志记一条（原因、HTTP 状态），不带图、令牌。照片（M21-3）测不了的原因只写日志（能力里没有 `photos`："服务器没有找照片的功能"，
-  不能用："服务器上找照片用不了：<服务端的原因>"，请求本身出错时同印章的原因）。
-- **缓存**（`internal/detectcache`，单页预览、保存、批量共用）：键是来源（项目里的页是 文件 id + 原图快照 id）+ 送去的图的转角（`rotate`）。
-  版面模型要正的图，同一张原图按不同的转角送过去结果可能略有不同，所以改了方向（左转、右转、自动摆正）之后按新的方向再找一次（每张原图最多 4 次），
-  之后都在缓存里：改角度滑杆、裁剪、撤销、换档、保存、批量里同一页都不再连服务端。测成了的（有章、没有章）一直记着；`unavailable` 记 30 秒
-  （M21-3 审查，登录、退出、换服务器时作废），"没有检测器"不记。照片（M21-3）同样按来源 + 转角各自记；章和照片一起要时，记着的那样不再问，
-  没记着的几样一次问。问服务端时不占着这个来源的锁（同一页别的检测照常做），同时要同一样的等这一次的结果、不再问一次（M21-3 审查）。合成时找书脊阴影（M21-3）按来源 + 生成到
-  书脊阴影之前的参数（旋转、纠斜、弯曲矫正、擦除、裁剪）记。来源是本机图片、壳装了检测器时直接给 `unavailable`（不问检测器）；没装检测器时照旧问它（得到"没有检测器"，照 M18）。
 - **批量**：每页合成的 `results` 里 `unavailable` 的操作记进 `BatchPage.unavailable`（同一种操作记一次），页照常 `done` 或（没有变化）`skipped`；
   存盘的记录里也有（旧记录读出来是 null）。
 

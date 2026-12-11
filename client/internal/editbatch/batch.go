@@ -2,11 +2,10 @@
 // "图像处理的操作"）：
 //
 //   - 一批是一组页（≤ 2000；项目里的页或本机图片）和一个操作列表（imaging/imageops），去向是原位置、文件夹或本机文件夹
-//     （[Executor.Start]）。同一时间只跑一批（处理或撤销），一批里同时最多处理 [workers] 页；每页：取当前版本（壳自己带
-//     会话发 GET snapshots，同时记进图片的来源记录）→ 按操作列表合成参数、在缩小图上自动测（imageops.Compose）→ 从原图全尺寸
-//     生成、编码、封面 → 按去向交出去（原位置是 POST edit，带 batch_id 和开始时读到的版本号）。
-//   - 内存和修图窗口的保存、封面、切块共用一个预算（[Config.Env] 的，Generate 里排队等），一页单独就超预算才算
-//     too_large。修图窗口的保存不受批量影响。
+//     （[Executor.Start]）。同一时间只跑一批（处理或撤销），一批里同时最多处理 [workers] 页。合成、自动检测、生成都在服务端
+//     （M30、M31）：项目里的页先取当前版本（壳自己带会话发 GET snapshots，同时记进图片的来源记录），再把操作列表发给服务端
+//     （原位置 POST edit-ops，带 batch_id 和读到的版本号；文件夹 POST files:from-ops）；本机图片随请求传给处理接口，拿回生成的图
+//     由壳传进文件夹（客户端生成封面）或写到本机文件夹。服务端放不下的图回 413（too_large）。
 //   - 批次记录存客户端数据目录（[Config.Dir]，一批一个 JSON 文件，写临时文件再改名），最多留最近 [maxBatches] 批。
 //     启动时 running → paused（closed）、处理中的页 → pending、undoing → undo_paused。
 //   - 401 → 暂停（auth_required）；换服务器地址 → 暂停（server_changed）；退出时暂停（closed）、把记录写好。
@@ -51,13 +50,12 @@ const (
 
 // 跳过的原因。
 const (
-	ReasonUnchanged         = "unchanged"          // 参数没有变化
-	ReasonChanged           = "changed"            // 处理期间这一页出了新版本（409 conflict）
-	ReasonDeleted           = "deleted"            // 文件已删除（404）
-	ReasonTooLarge          = "too_large"          // 图太大，不能在本机修
-	ReasonUnsupported       = "unsupported"        // 原图解不了
-	ReasonSourceUnavailable = "source_unavailable" // 原图取不到
-	ReasonDuplicate         = "duplicate"          // 存成新文件：server 说内容重复
+	ReasonUnchanged   = "unchanged"   // 参数没有变化
+	ReasonChanged     = "changed"     // 处理期间这一页出了新版本（409 conflict）
+	ReasonDeleted     = "deleted"     // 文件已删除（404）
+	ReasonTooLarge    = "too_large"   // 图太大，服务端不收（413）
+	ReasonUnsupported = "unsupported" // 原图解不了（415）
+	ReasonDuplicate   = "duplicate"   // 存成新文件：server 说内容重复
 )
 
 // 去向（BRIDGE.md 的 Dest）。

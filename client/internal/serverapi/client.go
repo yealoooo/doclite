@@ -32,6 +32,10 @@ type Client struct {
 var DefaultTransport = TransportOptions{DialTimeout: 10 * time.Second, MaxIdleConnsPerHost: 4,
 	ResponseHeaderTimeout: 10 * time.Minute}
 
+// ImagingTimeout 是请服务端处理一张图（"应用"以外：保存修图、存成新文件、本机图片的处理）最多等多久：服务端等处理的名额最多约
+// 5 分钟，再加上生成和传图。修图服务、批量处理共用。
+const ImagingTimeout = 10 * time.Minute
+
 // New 建客户端（传输是 [DefaultTransport]）。
 func New(sess Session) *Client { return NewWithTransport(sess, DefaultTransport) }
 
@@ -64,8 +68,6 @@ type Request struct {
 	ContentType string
 	// MaxResponse 是响应体最多读多少（0 是 4 MB）。
 	MaxResponse int64
-	// RespType 不为 nil 时记下响应的 Content-Type（multipart/mixed 的响应要它的 boundary）。
-	RespType *string
 }
 
 // Send 带会话发一个请求、读完响应体：任何状态都返回状态码和响应体。没发出去时是 [ErrNoServer]、[ErrServerChanged]；
@@ -85,35 +87,11 @@ const (
 )
 
 func (c *Client) send(ctx context.Context, r Request) (status int, data []byte, stage failStage, err error) {
-	server := c.sess.Server()
-	if server == "" {
-		return 0, nil, failBefore, ErrNoServer
-	}
-	if r.Expect != "" && r.Expect != server {
-		return 0, nil, failBefore, ErrServerChanged
-	}
-	hr, err := http.NewRequestWithContext(ctx, r.Method, server+r.Path, r.Body)
+	resp, stage, err := c.open(ctx, r)
 	if err != nil {
-		return 0, nil, failBefore, err
-	}
-	if r.Body != nil {
-		hr.ContentLength = r.Length
-		hr.Header.Set("Content-Type", r.ContentType)
-	}
-	hr.Header.Set("Accept", "application/json")
-	// 加不上会话（罐在这期间换了服务器、清空了）也是服务器换了。
-	if attached, err := c.sess.Attach(hr); err != nil || attached != server {
-		return 0, nil, failBefore, ErrServerChanged
-	}
-	resp, err := c.http.Do(hr)
-	if err != nil {
-		return 0, nil, failSend, err
+		return 0, nil, stage, err
 	}
 	defer resp.Body.Close()
-	c.sess.Absorb(server, resp)
-	if r.RespType != nil {
-		*r.RespType = resp.Header.Get("Content-Type")
-	}
 	limit := r.MaxResponse
 	if limit <= 0 {
 		limit = maxJSONResponse
@@ -123,6 +101,47 @@ func (c *Client) send(ctx context.Context, r Request) (status int, data []byte, 
 		return resp.StatusCode, nil, failRead, err
 	}
 	return resp.StatusCode, data, failBefore, nil
+}
+
+// open 带会话发 r，返回响应（调用方读完、关掉 Body）；出错时 stage 是哪一步（同 [Client.send]）。
+func (c *Client) open(ctx context.Context, r Request) (*http.Response, failStage, error) {
+	server := c.sess.Server()
+	if server == "" {
+		return nil, failBefore, ErrNoServer
+	}
+	if r.Expect != "" && r.Expect != server {
+		return nil, failBefore, ErrServerChanged
+	}
+	hr, err := http.NewRequestWithContext(ctx, r.Method, server+r.Path, r.Body)
+	if err != nil {
+		return nil, failBefore, err
+	}
+	if r.Body != nil {
+		hr.ContentLength = r.Length
+		hr.Header.Set("Content-Type", r.ContentType)
+	}
+	hr.Header.Set("Accept", "application/json")
+	// 加不上会话（罐在这期间换了服务器、清空了）也是服务器换了。
+	if attached, err := c.sess.Attach(hr); err != nil || attached != server {
+		return nil, failBefore, ErrServerChanged
+	}
+	resp, err := c.http.Do(hr)
+	if err != nil {
+		return nil, failSend, err
+	}
+	c.sess.Absorb(server, resp)
+	return resp, failBefore, nil
+}
+
+// requestError 把 send、open 的错误换成 [Client.Do] 的：连不上、中途断开是 *NetError，没发出去的原样。
+func requestError(ctx context.Context, stage failStage, err error) error {
+	switch stage {
+	case failSend:
+		return &NetError{Msg: DescribeRequestError(ctx, err), Err: err}
+	case failRead:
+		return &NetError{Msg: "读取服务器的响应时连接中断", Err: err}
+	}
+	return err
 }
 
 // Do 发一个请求：2xx 时响应体解进 out（可为 nil），否则是 *APIError；连不上、中途断开是 *NetError；没发出去时同 [Client.Send]。
@@ -164,14 +183,8 @@ func (c *Client) PostJSON(ctx context.Context, expect, path string, body any) (j
 // doRaw 同 [Client.Do]，2xx 时原样返回响应体（不解 JSON）。
 func (c *Client) doRaw(ctx context.Context, r Request) (int, []byte, error) {
 	status, data, stage, err := c.send(ctx, r)
-	switch {
-	case err == nil:
-	case stage == failSend:
-		return 0, nil, &NetError{Msg: DescribeRequestError(ctx, err), Err: err}
-	case stage == failRead:
-		return status, nil, &NetError{Msg: "读取服务器的响应时连接中断", Err: err}
-	default:
-		return status, nil, err
+	if err != nil {
+		return status, nil, requestError(ctx, stage, err)
 	}
 	if status < 200 || status > 299 {
 		return status, nil, parseAPIError(status, data)

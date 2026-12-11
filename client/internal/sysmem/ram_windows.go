@@ -1,4 +1,4 @@
-package editenv
+package sysmem
 
 import (
 	"unsafe"
