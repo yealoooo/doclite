@@ -8,7 +8,6 @@ import (
 
 	"doclite/imaging/imgdecode"
 	"doclite/imaging/infer"
-	"doclite/imaging/membudget"
 	"doclite/imaging/ocr"
 )
 
@@ -21,16 +20,21 @@ import (
 type OCROptions struct {
 	// DetModel、RecModel 是检测、识别模型文件的路径；有一个是空的时识别不可用。
 	DetModel, RecModel string
-	// Threads 是识别一页时推理用几个线程（<= 0：4）。
+	// Threads 是识别一页时推理用几个线程（<= 0：defaultOCRThreads）。
 	Threads int
-	// Concurrency 是同时识别几页（<= 0：1）。
+	// Concurrency 是同时识别几页（<= 0：defaultOCRConcurrency）。
 	Concurrency int
 	// MemoryBytes 是识别的内存预算（<= 0：defaultOCRMemoryBytes）。
 	MemoryBytes int64
 }
 
-// defaultOCRMemoryBytes 是识别的内存预算的默认值（同 config.DefaultOCRMemoryMB：A3 一页估约 2.7 GB）。
-const defaultOCRMemoryBytes = 4096 << 20
+// 识别的默认值（[OCROptions] 不给时）。
+const (
+	defaultOCRThreads     = 4
+	defaultOCRConcurrency = 1
+	// defaultOCRMemoryBytes 是识别的内存预算（同 config.DefaultOCRMemoryMB：A3 一页估约 2.7 GB）。
+	defaultOCRMemoryBytes = 4096 << 20
+)
 
 // Recognizer 认一页的字（*ocr.Engine；测试里换成假的，不用 130 MB 的模型）。可以并发调用。
 type Recognizer interface {
@@ -61,7 +65,6 @@ const (
 	reasonNoOCR          = "没有配置文字识别模型"
 	reasonOCRMissing     = "没有文字识别模型文件"
 	reasonOCRMismatch    = "文字识别模型文件不对（大小或校验值和记录的不一样）"
-	reasonOCRNoRuntime   = "推理库不可用"
 	reasonOCRLoad        = "文字识别模型加载不了（详情见日志）"
 	reasonOCRUnavailable = "文字识别不可用"
 )
@@ -76,7 +79,7 @@ func ocrReason(err error) string {
 		case ocr.CodeMismatch:
 			return reasonOCRMismatch
 		case ocr.CodeNoRuntime:
-			return reasonOCRNoRuntime
+			return reasonNoRuntime
 		}
 	}
 	return reasonOCRLoad
@@ -210,12 +213,4 @@ type ocrAvailability struct {
 	Available bool   `json:"available"`
 	Reason    string `json:"reason,omitempty"`
 	Version   string `json:"version,omitempty"`
-}
-
-// newOCRBudget 是识别的内存预算。
-func newOCRBudget(o OCROptions) *membudget.Budget {
-	if o.MemoryBytes <= 0 {
-		o.MemoryBytes = defaultOCRMemoryBytes
-	}
-	return membudget.New(o.MemoryBytes)
 }

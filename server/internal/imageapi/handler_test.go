@@ -31,12 +31,12 @@ func TestImagingError(t *testing.T) {
 		{"合成出错", &imageops.Error{Msg: "裁剪框超出了现在的图"}, 400, "invalid_input", "ops", ""},
 		{"参数不对", &imageedit.Error{Code: imageedit.CodeInvalidSettings, Msg: "裁剪框超出"}, 400, "invalid_input", "settings", ""},
 		{"模型用不了", &imageedit.Error{Code: imageedit.CodeModelUnavailable, Msg: "没有文字检测模型，不能做文字增强"}, 503,
-			codeModelUnavailable, "", ""},
+			httpx.CodeModelUnavailable, "", ""},
 		{"坏图", &imageedit.Error{Code: "corrupt", Msg: "数据截断"}, 400, "invalid_image", "", ""},
 		{"格式", &imageedit.Error{Code: "unsupported_format", Msg: "不是图片"}, 415, "unsupported_media_type", "", ""},
 	} {
 		w := httptest.NewRecorder()
-		httpx.WriteError(w, r, imagingError(w, r, tc.err))
+		httpx.WriteError(w, r, MapError(w, r, tc.err))
 		var body struct {
 			Code    string         `json:"code"`
 			Message string         `json:"message"`
@@ -55,7 +55,7 @@ func TestImagingError(t *testing.T) {
 	cancel()
 	r = r.WithContext(ctx)
 	w := httptest.NewRecorder()
-	httpx.WriteError(w, r, imagingError(w, r, &imageedit.Error{Code: imageedit.CodeCanceled, Msg: "已取消或超时"}))
+	httpx.WriteError(w, r, MapError(w, r, &imageedit.Error{Code: imageedit.CodeCanceled, Msg: "已取消或超时"}))
 	if w.Code != httpx.StatusClientClosedRequest || w.Body.Len() != 0 {
 		t.Errorf("客户端断开：%d %s", w.Code, w.Body)
 	}

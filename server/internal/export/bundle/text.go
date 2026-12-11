@@ -81,8 +81,8 @@ const (
 	puaLast  = 0xF8FF
 )
 
-func newTextFont(obj int) *textFont {
-	return &textFont{obj: obj, used: map[uint16]rune{}, pua: map[rune]uint16{}, next: puaFirst}
+func newTextFont() *textFont {
+	return &textFont{used: map[uint16]rune{}, pua: map[rune]uint16{}, next: puaFirst}
 }
 
 // cid 是字 r 的 CID（记下用到了）。控制字符当空格；私用区分完了的写成 U+FFFD。
@@ -330,7 +330,7 @@ func (p *pdfWriter) addText(text *PageText, pageW, pageH float64, imageContent i
 		return contents, "", nil
 	}
 	if p.font == nil {
-		p.font = newTextFont(0)
+		p.font = newTextFont()
 	}
 	data := textContent(text, pageW, pageH, p.font)
 	if data == nil {

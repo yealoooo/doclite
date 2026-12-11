@@ -79,7 +79,7 @@ type Options struct {
 	// （让小导出物也走分片上传；真实的 S3 要求除最后一片外每片至少 5 MiB）。
 	PartSize int64
 	// OCR 是导出双层 PDF 用的文字识别（imageapi.Service）；nil 时双层 PDF 建不了任务。
-	OCR Recognizer
+	OCR OCRService
 	// OCRCacheBytes 是识别结果缓存（TMP_DIR/ocr-cache）的上限（OCR_CACHE_MB）；<= 0 时不缓存，每次导出都重认。
 	OCRCacheBytes int64
 }
@@ -100,10 +100,10 @@ type Service struct {
 
 	// ocr 是文字识别（双层 PDF），ocrCache 是识别结果的磁盘缓存；ocrBusy 是正在认的内容（版本/sha256 → 认的结果，同一内容同时只认
 	// 一次），ocrMu 管它。
-	ocr      Recognizer
+	ocr      OCRService
 	ocrCache *ocrCache
 	ocrMu    sync.Mutex
-	ocrBusy  map[string]*ocrRun
+	ocrBusy  map[string]*ocrTask
 	// stages 是执行中的任务现在的阶段（任务 id → stageOCR；只在这个进程里，见 ocr.go）。
 	stages sync.Map
 }
@@ -111,7 +111,7 @@ type Service struct {
 // NewService 建 Service。jobs 可以是还没启动的执行器（JOB_CONCURRENCY=0 时任务一直排队）。
 func NewService(pool *pgxpool.Pool, bus *events.Bus, storageSvc *storage.Service, executor *jobs.Executor, opts Options, log *slog.Logger) *Service {
 	return &Service{pool: pool, events: bus, storage: storageSvc, jobs: executor, tmpDir: TmpDir(opts.TmpDir), partSize: opts.PartSize,
-		log: log, now: time.Now, ocr: opts.OCR, ocrBusy: map[string]*ocrRun{},
+		log: log, now: time.Now, ocr: opts.OCR, ocrBusy: map[string]*ocrTask{},
 		ocrCache: newOCRCache(OCRCacheDir(opts.TmpDir), opts.OCRCacheBytes, log)}
 }
 
@@ -162,7 +162,8 @@ type Task struct {
 	FinishedAt    *time.Time `json:"finished_at"`
 }
 
-func (r *taskRow) view() Task {
+// view 是任务的响应；stage 是执行中的阶段（[Service.stageOf]）。
+func (r *taskRow) view(stage *string) Task {
 	cats := r.Header.ScopeCategories
 	if cats == nil || r.ScopeType != scopeTypeCategory {
 		cats = []ScopeCategory{}
@@ -177,7 +178,7 @@ func (r *taskRow) view() Task {
 		RequireLockedItem: r.Header.RequireLockedItem, Status: r.Status,
 		CleaningUp: r.Status == statusCanceled && r.JobStatus != nil && *r.JobStatus == statusRunning,
 		ItemCount:  r.Header.ItemCount, PageCount: r.Header.PageCount, SkippedItemCount: r.Header.SkippedItemCount,
-		ProgressDone: r.ProgressDone, ProgressTotal: r.ProgressTotal, Attempts: r.Attempts, MaxAttempts: r.MaxAttempts,
+		ProgressDone: r.ProgressDone, ProgressTotal: r.ProgressTotal, ProgressStage: stage, Attempts: r.Attempts, MaxAttempts: r.MaxAttempts,
 		ErrorMessage: r.ErrorMessage, OutputSize: r.OutputSize, ExpiresAt: r.ExpiresAt, Expired: r.Expired,
 		CreatedBy: r.CreatedBy, CreatedByName: r.CreatedByName, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt,
 		FinishedAt: r.FinishedAt,
@@ -193,8 +194,7 @@ func (s *Service) Get(ctx context.Context, id uuid.UUID) (*Task, error) {
 	if r == nil {
 		return nil, errTaskNotFound
 	}
-	t := r.view()
-	t.ProgressStage = s.stageOf(t.ID)
+	t := r.view(s.stageOf(r.ID))
 	return &t, nil
 }
 
@@ -228,9 +228,7 @@ func (s *Service) List(ctx context.Context, projectID uuid.UUID, limit int, curs
 			out.NextCursor = &c
 			break
 		}
-		t := r.view()
-		t.ProgressStage = s.stageOf(t.ID)
-		out.Items = append(out.Items, t)
+		out.Items = append(out.Items, r.view(s.stageOf(r.ID)))
 	}
 	return out, nil
 }

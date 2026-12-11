@@ -159,8 +159,8 @@ func derefInt(p *int) int {
 	return *p
 }
 
-// liveFile 是文件现在所在的位置（未删除，所在文件夹也未删除）。
-type liveFile struct {
+// LiveFile 是文件现在所在的位置和名字（未删除，所在文件夹、项目也未删除；[Service.LiveFile]）。
+type LiveFile struct {
 	FolderFileID uuid.UUID
 	ProjectID    uuid.UUID
 	FolderID     uuid.UUID
@@ -168,8 +168,8 @@ type liveFile struct {
 }
 
 // getLiveFile：file_id 对应的未删除文件（所在文件夹、项目也未删除）；没有时为 nil。
-func getLiveFile(ctx context.Context, q db.Querier, fileID uuid.UUID) (*liveFile, error) {
-	var f liveFile
+func getLiveFile(ctx context.Context, q db.Querier, fileID uuid.UUID) (*LiveFile, error) {
+	var f LiveFile
 	err := q.QueryRow(ctx, `SELECT ff.id, ff.project_id, ff.folder_id, ff.file_name
 FROM folder_files ff JOIN folders f ON f.id = ff.folder_id JOIN projects p ON p.id = ff.project_id
 WHERE ff.file_id = $1 AND ff.deleted_at IS NULL AND f.deleted_at IS NULL AND p.deleted_at IS NULL`, fileID).

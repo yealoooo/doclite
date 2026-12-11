@@ -61,11 +61,12 @@ const (
 	CodeInternal             = "internal"
 	CodeBusy                 = "busy"
 	// 几个模块共用的业务错误码。
-	CodeFolderArchived = "folder_archived" // 文件夹已封存（硬性规则 3）
-	CodeFileCataloged  = "file_cataloged"  // 文件已归类
-	CodeItemLocked     = "item_locked"
-	CodeTreeFull       = "tree_full"
-	CodeTreeCycle      = "tree_cycle"
+	CodeFolderArchived   = "folder_archived" // 文件夹已封存（硬性规则 3）
+	CodeFileCataloged    = "file_cataloged"  // 文件已归类
+	CodeItemLocked       = "item_locked"
+	CodeTreeFull         = "tree_full"
+	CodeTreeCycle        = "tree_cycle"
+	CodeModelUnavailable = "model_unavailable" // 要的模型用不了（图像接口的处理、导出双层 PDF 的识别；503）
 	// 单个模块的业务错误码。
 	CodeRootFolderLocked = "root_folder_locked" // 根文件夹不能改名、移动、删除（folder）
 	CodeCategoryNotEmpty = "category_not_empty" // 归类节点的子树里还有条目，不能删除（catalog）

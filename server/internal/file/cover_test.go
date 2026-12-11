@@ -56,7 +56,7 @@ func TestValidateCover(t *testing.T) {
 		{"比原图大", jpegOf(t, 360, 240), small, false},
 		{"横竖不一致", jpegOf(t, 400, 283), portrait, false},
 		{"长宽比不对", jpegOf(t, 281, 400), portrait, false},
-		{"超过 256 KiB", append(append([]byte{}, ok...), make([]byte, maxCoverBytes)...), portrait, false},
+		{"超过 256 KiB", append(append([]byte{}, ok...), make([]byte, MaxCoverBytes)...), portrait, false},
 	}
 	for _, c := range cases {
 		err := ValidateCover(c.cover, c.orig)

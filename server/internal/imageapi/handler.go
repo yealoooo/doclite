@@ -133,7 +133,7 @@ func (h *Handler) detect(w http.ResponseWriter, r *http.Request) error {
 	d, err := h.svc.Detect(r.Context(), u.Path(), what)
 	u.Close() // 图用完了：回响应之前就删掉临时文件
 	if err != nil {
-		return imagingError(w, r, err)
+		return MapError(w, r, err)
 	}
 	res := detectResponse{Width: d.Width, Height: d.Height,
 		Results: detectResults{Seals: boxesResultOf(d.Seals), Photos: boxesResultOf(d.Photos)}}
@@ -271,19 +271,12 @@ func parseWhat(v string) ([]string, error) {
 	return what, nil
 }
 
-// codeModelUnavailable 是处理接口的 503 model_unavailable：起点参数（settings）里有文字增强，服务端的文字检测模型又用不了，
-// 生不成图（ops 里的文字增强用不了时只是那一步 unavailable）。
-const codeModelUnavailable = "model_unavailable"
-
-// HTTPError 同 [imagingError]：服务端按操作生成修图（imageflow 的 EditByOps，M30-1）也按它回错误。
-func HTTPError(w http.ResponseWriter, r *http.Request, err error) error {
-	return imagingError(w, r, err)
-}
-
-// imagingError 把检测、处理的错误换成接口的错误：排不上、处理超时 503 busy（带 Retry-After）；要的内存超过整个预算 413；读图、
-// 解码的错同上传的分类（格式不支持 415，坏图、像素超限 400 invalid_image）；参数不对 400 invalid_input（details.field 是 settings，
-// 合成出错是 ops）；起点参数要的模型用不了 503 model_unavailable；客户端断开不算错误；其余 500。
-func imagingError(w http.ResponseWriter, r *http.Request, err error) error {
+// MapError 把检测、处理、预览的错误换成接口的错误（这里的接口和 imageflow 的 edit-ops、preview-ops、files:from-ops 都用）：排不上、
+// 等名额超过 [RequestTimeout]、处理超时 503 busy（带 Retry-After）；要的内存超过整个预算 413；读图、解码的错同上传的分类（格式不支持
+// 415，坏图、像素超限 400 invalid_image）；参数不对 400 invalid_input（details.field 是 settings，合成出错是 ops）；起点参数要的模型
+// 用不了 503 model_unavailable（处理的起点参数里有文字增强，服务端的文字检测模型又用不了，生不成图；ops 里的文字增强用不了时只是
+// 那一步 unavailable）；客户端断开不算错误；其余原样（500）。
+func MapError(w http.ResponseWriter, r *http.Request, err error) error {
 	var tl *TooLargeError
 	var ee *imageedit.Error
 	var oe *imageops.Error
@@ -291,7 +284,7 @@ func imagingError(w http.ResponseWriter, r *http.Request, err error) error {
 	case errors.Is(err, ErrBusy):
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 		return httpx.NewError(http.StatusServiceUnavailable, httpx.CodeBusy, "图像接口正忙（同时处理的图满了或内存不够），请稍后重试")
-	case errors.Is(err, ErrTimeout):
+	case errors.Is(err, ErrTimeout), errors.Is(err, context.DeadlineExceeded):
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 		return httpx.NewError(http.StatusServiceUnavailable, httpx.CodeBusy,
 			"处理超时（超过时限没做完），服务器可能正忙，请稍后重试")
@@ -317,7 +310,7 @@ func imagingError(w http.ResponseWriter, r *http.Request, err error) error {
 		case imageedit.CodeInvalidSettings:
 			return httpx.InvalidField("settings", "%s", ee.Msg)
 		case imageedit.CodeModelUnavailable:
-			return httpx.NewError(http.StatusServiceUnavailable, codeModelUnavailable, "参数里有文字增强，但"+ee.Msg)
+			return httpx.NewError(http.StatusServiceUnavailable, httpx.CodeModelUnavailable, "参数里有文字增强，但"+ee.Msg)
 		}
 	}
 	return err

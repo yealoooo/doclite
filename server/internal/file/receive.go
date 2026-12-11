@@ -38,7 +38,8 @@ import (
 
 // 上限。
 const (
-	maxCoverBytes = 256 << 10
+	// MaxCoverBytes 是封面的上限（[ValidateCover]；从存储读封面也按它）。
+	MaxCoverBytes = 256 << 10
 	// maxTextBytes 是文本字段默认的上限（[TextField] 可以另给）。
 	maxTextBytes = 4 << 10
 	// drainSlack：出错时最多读掉 MAX_UPLOAD_BYTES 再加这么多（封面、文本、multipart 的头和分隔线）。
@@ -318,12 +319,12 @@ type formTexts struct {
 func (t *formTexts) read(part io.Reader, name string, max int) error {
 	switch name {
 	case "cover":
-		data, err := io.ReadAll(io.LimitReader(part, maxCoverBytes+1))
+		data, err := io.ReadAll(io.LimitReader(part, MaxCoverBytes+1))
 		if err != nil {
 			return BodyError(err)
 		}
-		if len(data) > maxCoverBytes {
-			return coverError("超过 %s", HumanBytes(maxCoverBytes))
+		if len(data) > MaxCoverBytes {
+			return coverError("超过 %s", HumanBytes(MaxCoverBytes))
 		}
 		t.u.Cover = data
 		return nil

@@ -4,7 +4,8 @@
 // service：启动时在后台加载推理库（ONNX Runtime，解到 RUNTIME_DIR）、修图用的模型（imaging/docmodel：方向、文字检测
 // tiny，和客户端同一组）、版面模型（imaging/layout，找印章、照片；文件不在仓库里，路径是 LAYOUT_MODEL_PATH），建引擎的运行环境
 // （像素上限、内存预算来自配置，版面检测器是版面模型）；报每项能力能不能用（[Service.Capabilities]）；同时处理
-// 几张、内存预算不等待（[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy；处理流程的后台任务等着占，[Service.AcquireWait]）；检测（[Service.Detect]，印章、照片）；
+// 几张、内存预算（检测不等待，[Service.Acquire]：排不上是 [ErrBusy]，接口回 503 busy；处理、预览和处理流程的后台任务等着占，
+// [Service.AcquireWait]）；检测（[Service.Detect]，印章、照片）；
 // 按操作列表生成（[Service.Process]）；文字识别（M27-2，ocr.go：导出双层 PDF 调 [Service.Recognize]，同时识别几页、识别的内存预算另算）。
 // 加载不了只记日志，那一项不可用，server 照常启动。
 //
@@ -78,12 +79,13 @@ const (
 const (
 	reasonLoading      = "模型还在加载"
 	reasonNoRuntimeDir = "没有配置推理库目录"
-	reasonNoLayout     = "没有配置版面模型"
+	// reasonNoRuntime：推理库加载不了（版面模型、文字识别都用它）。
+	reasonNoRuntime = "推理库不可用"
+	reasonNoLayout  = "没有配置版面模型"
 	// 版面模型加载不了的原因（按 layout.Error 的 Code，[layoutReason]）。
-	reasonLayoutMissing   = "没有版面模型文件"
-	reasonLayoutMismatch  = "版面模型文件不对（大小或校验值和记录的不一样）"
-	reasonLayoutNoRuntime = "推理库不可用"
-	reasonLayoutLoad      = "版面模型加载不了（详情见日志）"
+	reasonLayoutMissing  = "没有版面模型文件"
+	reasonLayoutMismatch = "版面模型文件不对（大小或校验值和记录的不一样）"
+	reasonLayoutLoad     = "版面模型加载不了（详情见日志）"
 )
 
 // layoutReason 是 layout.Open 的错误给人看的原因。
@@ -96,7 +98,7 @@ func layoutReason(err error) string {
 		case layout.CodeMismatch:
 			return reasonLayoutMismatch
 		case layout.CodeNoRuntime:
-			return reasonLayoutNoRuntime
+			return reasonNoRuntime
 		}
 	}
 	return reasonLayoutLoad
@@ -171,17 +173,23 @@ func NewService(opts Options, log *slog.Logger) *Service {
 	if opts.ProcessTimeout <= 0 {
 		opts.ProcessTimeout = defaultProcessTimeout
 	}
+	if opts.OCR.Threads <= 0 {
+		opts.OCR.Threads = defaultOCRThreads
+	}
+	if opts.OCR.Concurrency <= 0 {
+		opts.OCR.Concurrency = defaultOCRConcurrency
+	}
+	if opts.OCR.MemoryBytes <= 0 {
+		opts.OCR.MemoryBytes = defaultOCRMemoryBytes
+	}
 	s := &Service{
 		opts:      opts,
 		log:       log,
 		budget:    membudget.New(opts.MemoryBytes),
 		slots:     make(chan struct{}, opts.Concurrency),
 		loaded:    make(chan struct{}),
-		ocrSlots:  make(chan struct{}, max(1, opts.OCR.Concurrency)),
-		ocrBudget: newOCRBudget(opts.OCR),
-	}
-	if opts.OCR.Threads <= 0 {
-		s.opts.OCR.Threads = 4
+		ocrSlots:  make(chan struct{}, opts.OCR.Concurrency),
+		ocrBudget: membudget.New(opts.OCR.MemoryBytes),
 	}
 	cfg := imageedit.EnvConfig{Layout: layoutDetector{s}, Log: log, Memory: membudget.New(opts.MemoryBytes), MaxPixels: opts.MaxPixels}
 	if opts.RuntimeDir != "" {
@@ -217,7 +225,7 @@ func (s *Service) load() {
 	rtReason := ""
 	if err != nil {
 		var ie *infer.Error
-		rtReason = reasonLayoutNoRuntime
+		rtReason = reasonNoRuntime
 		if errors.As(err, &ie) {
 			rtReason = ie.Reason
 		}
@@ -297,7 +305,7 @@ func (s *Service) Acquire(need int64) (*Lease, error) {
 	return &Lease{s: s, mem: need}, nil
 }
 
-// AcquireWait 同 [Service.Acquire]，但名额满了、预算不够时等着，不是 [ErrBusy]（后台任务用；接口都用不等待的 Acquire）：
+// AcquireWait 同 [Service.Acquire]，但名额满了、预算不够时等着，不是 [ErrBusy]（处理、预览接口和后台任务用；检测用不等待的 Acquire）：
 // 先等名额，再等预算；ctx 先结束时返回 ctx 的错误，什么也不占。need 超过整个预算是 [*TooLargeError]。
 func (s *Service) AcquireWait(ctx context.Context, need int64) (*Lease, error) {
 	if need > s.budget.Limit() {
@@ -315,9 +323,9 @@ func (s *Service) AcquireWait(ctx context.Context, need int64) (*Lease, error) {
 	return &Lease{s: s, mem: need}, nil
 }
 
-// ProcessOptions 是 [Service.Process] 的选项；零值是处理接口的做法（不等待、不出封面）。
+// ProcessOptions 是 [Service.Process] 的选项；零值是不等待、不出封面。
 type ProcessOptions struct {
-	// Wait：名额满了、预算不够时等着（[Service.AcquireWait]），不报 [ErrBusy]（处理流程的后台任务）。
+	// Wait：名额满了、预算不够时等着（[Service.AcquireWait]），不报 [ErrBusy]（处理接口、服务端生成修图、处理流程的后台任务都等）。
 	Wait bool
 	// Cover：顺带从生成的图做封面（imageops.Processed 的 Cover，规则同客户端的封面；处理流程存新版本用）。
 	Cover bool
@@ -441,7 +449,7 @@ var ErrTimeout = errors.New("处理超时")
 // *imageops.Error；排不上是 [ErrBusy]，太大是 [*TooLargeError]，超时是 [ErrTimeout]；deliver 的错误原样返回。解码、转正时随时
 // 能停，合成（自动检测、找印章和照片）和之后的生成、编码中途不停（客户端断开也做完这一步）。
 //
-// opt 是零值时就是处理接口的做法；后台任务（处理流程）用 [ProcessOptions] 的 Wait、Cover。
+// opt 是零值时不等待（只剩单元测试这样调）；处理接口、服务端生成修图、处理流程用 [ProcessOptions] 的 Wait（存新版本的另加 Cover）。
 func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settings, ops []imageops.Op, opt ProcessOptions,
 	deliver func(*imageops.Processed) error) error {
 	job, err := imageops.NewJob(s.env, path, cur, ops)
@@ -466,10 +474,10 @@ func (s *Service) Process(ctx context.Context, path string, cur imageedit.Settin
 	}
 	runCtx, cancel := context.WithTimeout(ctx, s.opts.ProcessTimeout)
 	defer cancel()
+	// 超时：这一张的时限到了，或者调用方的时限（等名额加处理，[RequestTimeout]）到了；调用方取消（客户端断开、退出）不算。
 	timeout := func(err error) error {
 		var ee *imageedit.Error
-		if errors.As(err, &ee) && ee.Code == imageedit.CodeCanceled && ctx.Err() == nil &&
-			errors.Is(runCtx.Err(), context.DeadlineExceeded) {
+		if errors.As(err, &ee) && ee.Code == imageedit.CodeCanceled && errors.Is(runCtx.Err(), context.DeadlineExceeded) {
 			return ErrTimeout
 		}
 		return err

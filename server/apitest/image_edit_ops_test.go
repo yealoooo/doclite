@@ -15,14 +15,11 @@ import (
 type editOpsOutcome struct {
 	Changed bool `json:"changed"`
 	Version *struct {
-		VersionNo int `json:"version_no"`
+		VersionNo int  `json:"version_no"`
+		WidthPx   *int `json:"width_px"`
+		HeightPx  *int `json:"height_px"`
+		HasCover  bool `json:"has_cover"`
 	} `json:"version"`
-	Image *struct {
-		Width  int    `json:"width"`
-		Height int    `json:"height"`
-		Format string `json:"format"`
-	} `json:"image"`
-	Cover   string          `json:"cover"`
 	EditOps json.RawMessage `json:"edit_ops"`
 	Results []struct {
 		Status string `json:"status"`
@@ -30,7 +27,7 @@ type editOpsOutcome struct {
 }
 
 // TestEditOps：修图的正式生成在服务端（M30-1）。扫描员发操作列表 → 201 新版本（参数、处理记录是服务端在当前版本的参数上合成的，
-// 带封面）；接着在新版本上再做；参数没变 200 不存；版本不对 409；操作不对 400；一键处理带背景平滑的强度。
+// 带封面，新版本的规格在 version 里）；接着在新版本上再做；参数没变 200 不存；版本不对 409；操作不对 400；一键处理带背景平滑的强度。
 func TestEditOps(t *testing.T) {
 	t.Parallel()
 	e, _, _ := newAutoEnv(t, "EOP")
@@ -43,9 +40,9 @@ func TestEditOps(t *testing.T) {
 	}
 
 	out := Decode[editOpsOutcome](post(1, `[{"type":"rotate","by":90}]`).Expect(http.StatusCreated))
-	if !out.Changed || out.Version == nil || out.Version.VersionNo != 2 || out.Image == nil || out.Image.Width != 1754 ||
-		out.Image.Height != 1240 || out.Cover != "generated" {
-		t.Fatalf("右转：%+v %+v", out, out.Image)
+	if !out.Changed || out.Version == nil || out.Version.VersionNo != 2 || out.Version.WidthPx == nil || *out.Version.WidthPx != 1754 ||
+		*out.Version.HeightPx != 1240 || !out.Version.HasCover {
+		t.Fatalf("右转：%+v %+v", out, out.Version)
 	}
 	if setting(2, "rotate") != "90" || QueryValue[string](e.Env, `SELECT edit_ops->'steps'->0->>'type' FROM file_snapshots
 WHERE file_id = $1 AND version_no = 2`, fid) != "rotate" {
@@ -76,7 +73,7 @@ WHERE file_id = $1 AND version_no = 2`, fid) != "rotate" {
 
 type folderOpsOutcome struct {
 	Created bool `json:"created"`
-	Copied  bool `json:"copied"`
+	Changed bool `json:"changed"`
 	File    *struct {
 		FileID   uuid.UUID `json:"file_id"`
 		FileName string    `json:"file_name"`
@@ -85,6 +82,7 @@ type folderOpsOutcome struct {
 
 // TestToFolder：批量存成新文件在服务端生成（M30-3）。右转存进另一个文件夹 → 201 新文件（名字换成输出格式的扩展名），来源不动；再发一次
 // → 同名同内容已经在这个文件夹里 200；没有有效操作 → 原样用当前版本（内容和来源一样，查重 409 duplicate_content）；来源不在 404。
+// 新文件名取来源现在的文件名。
 func TestToFolder(t *testing.T) {
 	t.Parallel()
 	e, _, _ := newAutoEnv(t, "TOF")
@@ -92,10 +90,10 @@ func TestToFolder(t *testing.T) {
 	out := mkdir(e.admin, e.p.RootFolderID, "盒 2")
 	post := func(ops string) *Response {
 		return e.scan.Post("/api/folders/"+out.ID.String()+"/files:from-ops",
-			map[string]any{"source_file_id": src, "file_name": "p1.jpg", "ops": json.RawMessage(ops)})
+			map[string]any{"source_file_id": src, "ops": json.RawMessage(ops)})
 	}
 	first := Decode[folderOpsOutcome](post(`[{"type":"rotate","by":90}]`).Expect(http.StatusCreated))
-	if !first.Created || first.Copied || first.File == nil || first.File.FileName != "p1.jpg" || first.File.FileID == src {
+	if !first.Created || !first.Changed || first.File == nil || first.File.FileName != "p1.jpg" || first.File.FileID == src {
 		t.Fatalf("存成新文件：%+v %+v", first, first.File)
 	}
 	if QueryValue[int](e.Env, `SELECT max(version_no) FROM file_snapshots WHERE file_id = $1`, src) != 1 {
@@ -105,7 +103,7 @@ func TestToFolder(t *testing.T) {
 		t.Fatalf("同名同内容已经在这个文件夹里：%+v", again)
 	}
 	post(`[]`).ExpectError(http.StatusConflict, "duplicate_content")
-	e.scan.Post("/api/folders/"+out.ID.String()+"/files:from-ops", map[string]any{"source_file_id": uuid.New(), "file_name": "x.jpg",
+	e.scan.Post("/api/folders/"+out.ID.String()+"/files:from-ops", map[string]any{"source_file_id": uuid.New(),
 		"ops": json.RawMessage(`[]`)}).ExpectError(http.StatusNotFound, "not_found")
 }
 

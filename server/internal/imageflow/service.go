@@ -1,8 +1,12 @@
-// Package imageflow 是处理流程（requirements 5.14"处理流程"）：把图像处理里的一串操作组合起来、起个名字，
-// 成为操作栏上的按钮。全局一份（不分项目），表 image_flows（0001_init；先后 sort_no 是 0002）。文件夹自动处理（表 folder_image_flows、
-// image_flow_runs，迁移 0011）：文件夹的设置和结果见 folders.go，上传、重扫时建任务和后台任务 image_flow 见 auto.go、run.go。
+// Package imageflow 是处理流程（requirements 5.14"处理流程"）和服务端按操作列表生成修图：
+//   - 处理流程：把图像处理里的一串操作组合起来、起个名字，成为操作栏上的按钮。全局一份（不分项目），表 image_flows（0001_init；
+//     先后 sort_no 是 0002）；增删改查、排序在这里和 order.go（[Service]、[Handler]）；
+//   - 文件夹自动处理（表 folder_image_flows、image_flow_runs）：文件夹的设置和结果见 folders.go，上传、重扫时建任务和后台任务
+//     image_flow 见 auto.go、run.go（[Auto]）；
+//   - 服务端按操作生成（M30、M31，[Editor]、[EditHandler]，editor.go 是共用的读原图、收生成的图）：修图的正式生成 edit-ops、
+//     项目里的页的"应用" preview-ops（edit.go），批量存成新文件 files:from-ops（tofolder.go）。
 //
-// 规则：
+// 处理流程的规则：
 //   - 读只要登录；存、改、删要菜单 image.flows；
 //   - flow_name 去首尾空白后 1～30 个字符，不能有控制字符；未删除的不重名（409 `conflict`）；
 //   - steps 用 imaging/imageops 的 Parse 校验，再挡掉要在图上画、只对那一页有意义的（[imageops.Op.Manual]：crop、erase、

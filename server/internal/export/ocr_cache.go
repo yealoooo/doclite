@@ -53,22 +53,19 @@ func newOCRCache(dir string, max int64, log *slog.Logger) *ocrCache {
 	return c
 }
 
-// ocrLine 是缓存文件里的一行。
+// ocrLine 是缓存文件里的一行（只存写文字层要的；以前的文件里还有 s（把握）、v（竖排），读的时候不看）。
 type ocrLine struct {
-	Q        [8]float64 `json:"q"`           // 四个角：x0,y0,…,x3,y3（沿阅读方向的左上、右上、右下、左下，像素，一位小数）
-	T        string     `json:"t"`           // 文字
-	S        int        `json:"s"`           // 把握 × 100
-	C        []int      `json:"c"`           // 每个字沿 q0→q1 方向的边界（千分位，字数 + 1 个）
-	Vertical bool       `json:"v,omitempty"` // 竖排
+	Q [8]float64 `json:"q"` // 四个角：x0,y0,…,x3,y3（沿阅读方向的左上、右上、右下、左下，像素，一位小数）
+	T string     `json:"t"` // 文字
+	C []int      `json:"c"` // 每个字沿 q0→q1 方向的边界（千分位，字数 + 1 个）
 }
 
-// ocrPage 是缓存文件的内容：一页的识别结果。
+// ocrPage 是缓存文件的内容：一页的识别结果（以前的文件里还有 rotation，读的时候不看）。
 type ocrPage struct {
-	Status   bundle.TextStatus `json:"status"` // text（有字）或 empty（没字）
-	Width    int               `json:"w"`      // 坐标系：存着的图按 EXIF 转正后的全尺寸
-	Height   int               `json:"h"`
-	Rotation int               `json:"rotation"` // 内容要顺时针转多少度才正（识别前临时转正，存着的图不动）
-	Lines    []ocrLine         `json:"lines"`    // 按阅读顺序
+	Status bundle.TextStatus `json:"status"` // text（有字）或 empty（没字）
+	Width  int               `json:"w"`      // 坐标系：存着的图按 EXIF 转正后的全尺寸
+	Height int               `json:"h"`
+	Lines  []ocrLine         `json:"lines"` // 按阅读顺序
 }
 
 // round1 保留一位小数（像素）。
@@ -82,9 +79,9 @@ func pageOf(res *ocr.Result) *ocrPage {
 		for i, p := range l.Quad {
 			q[2*i], q[2*i+1] = round1(p[0]), round1(p[1])
 		}
-		lines = append(lines, ocrLine{Q: q, T: l.Text, S: int(math.Round(l.Score * 100)), C: l.Bounds, Vertical: l.Vertical})
+		lines = append(lines, ocrLine{Q: q, T: l.Text, C: l.Bounds})
 	}
-	return &ocrPage{Status: statusOf(res), Width: res.Width, Height: res.Height, Rotation: res.Rotation, Lines: lines}
+	return &ocrPage{Status: statusOf(res), Width: res.Width, Height: res.Height, Lines: lines}
 }
 
 // statusOf 是识别结果的状态：有字（至少一个不是空白的字）或没字。
@@ -110,26 +107,26 @@ func (p *ocrPage) text() bundle.PageText {
 	return pt
 }
 
-func (c *ocrCache) path(engine string, sha [32]byte) string {
+func (c *ocrCache) path(version string, sha [32]byte) string {
 	h := hex.EncodeToString(sha[:])
-	return filepath.Join(c.dir, url.PathEscape(engine), h[:2], h+".json.gz")
+	return filepath.Join(c.dir, url.PathEscape(version), h[:2], h+".json.gz")
 }
 
 // touch：缓存里有这一页时把它记成刚用到，返回 true。
-func (c *ocrCache) touch(engine string, sha [32]byte) bool {
+func (c *ocrCache) touch(version string, sha [32]byte) bool {
 	if c.max <= 0 {
 		return false
 	}
 	now := time.Now()
-	return os.Chtimes(c.path(engine, sha), now, now) == nil
+	return os.Chtimes(c.path(version, sha), now, now) == nil
 }
 
 // get 读一页（没有、读不了时 ok 为 false；读不了的删掉）。
-func (c *ocrCache) get(engine string, sha [32]byte) (bundle.PageText, bool) {
+func (c *ocrCache) get(version string, sha [32]byte) (bundle.PageText, bool) {
 	if c.max <= 0 {
 		return bundle.PageText{}, false
 	}
-	path := c.path(engine, sha)
+	path := c.path(version, sha)
 	f, err := os.Open(path)
 	if err != nil {
 		return bundle.PageText{}, false
@@ -152,11 +149,11 @@ func (c *ocrCache) get(engine string, sha [32]byte) (bundle.PageText, bool) {
 }
 
 // put 存一页（先写临时文件再改名，几个导出同时存同一页也不会读到半个文件）；存不下只记日志。
-func (c *ocrCache) put(engine string, sha [32]byte, p *ocrPage) {
+func (c *ocrCache) put(version string, sha [32]byte, p *ocrPage) {
 	if c.max <= 0 {
 		return
 	}
-	path := c.path(engine, sha)
+	path := c.path(version, sha)
 	if err := writeGzipJSON(path, p); err != nil {
 		c.log.Warn("导出：存识别结果缓存失败（下次导出重认）", "path", path, "error", err)
 		return

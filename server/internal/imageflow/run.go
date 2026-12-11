@@ -1,12 +1,10 @@
 package imageflow
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 
 	"github.com/google/uuid"
@@ -43,7 +41,7 @@ func (r *runner) Run(ctx context.Context, job *jobs.Job, _ *jobs.Run) error {
 	if err != nil {
 		return fmt.Errorf("处理流程的后台任务不对（内部错误）：%v", err)
 	}
-	st, err := loadRun(ctx, a.pool, runID)
+	st, err := loadRun(ctx, a.ed.pool, runID)
 	if err != nil {
 		return jobs.Retry(err)
 	}
@@ -57,7 +55,7 @@ func (r *runner) Run(ctx context.Context, job *jobs.Job, _ *jobs.Run) error {
 	if err != nil {
 		return fmt.Errorf("流程“%s”的步骤不对：%v", st.FlowName, err)
 	}
-	path, err := a.fetch(ctx, st)
+	path, err := a.ed.fetchObject(ctx, st.StorageProfileID, st.StorageKey) // 触发的那一版的原图
 	if err != nil {
 		return jobs.Retry(err)
 	}
@@ -67,7 +65,7 @@ func (r *runner) Run(ctx context.Context, job *jobs.Job, _ *jobs.Run) error {
 	var cur imageedit.Settings
 	// deliver 里只把结果留下来、生成的图写进临时文件（还占着图像接口的名额和内存预约），存版本在 Process 返回、名额还掉之后。
 	var out *result
-	err = a.imageAPI.Process(ctx, path, cur, ops, imageapi.ProcessOptions{Wait: true, Cover: true},
+	err = a.ed.imageAPI.Process(ctx, path, cur, ops, imageapi.ProcessOptions{Wait: true, Cover: true},
 		func(p *imageops.Processed) error {
 			_ = os.Remove(path) // 原图用完了
 			res, err := a.keep(st, ops, cur, p)
@@ -101,40 +99,6 @@ func skipReason(st *runState) string {
 		return whyRejected
 	}
 	return ""
-}
-
-// fetch 把触发的那一版的原图从存储取到临时文件，返回路径（调用方删）。
-func (a *Auto) fetch(ctx context.Context, st *runState) (string, error) {
-	return a.fetchObject(ctx, st.StorageProfileID, st.StorageKey)
-}
-
-// fetchObject 把存储 profile 上的对象 key 取到临时文件，返回路径（调用方删）。
-func (a *Auto) fetchObject(ctx context.Context, profile uuid.UUID, key string) (string, error) {
-	if err := os.MkdirAll(a.tmpDir, 0o755); err != nil {
-		return "", fmt.Errorf("建处理流程的临时目录：%w", err)
-	}
-	c, err := a.storage.Client(ctx, profile)
-	if err != nil {
-		return "", err
-	}
-	rc, err := c.Get(ctx, key)
-	if err != nil {
-		return "", err
-	}
-	defer rc.Close()
-	f, err := os.CreateTemp(a.tmpDir, "orig-*")
-	if err != nil {
-		return "", fmt.Errorf("建临时文件：%w", err)
-	}
-	_, err = io.Copy(f, rc)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-		return "", fmt.Errorf("从存储取原图：%w", err)
-	}
-	return f.Name(), nil
 }
 
 // processError 把图像接口的错误换成任务的结果：超时重试（多半是服务器忙，仍受 max_attempts 限制）；ctx 结束（退出）原样（执行器
@@ -181,11 +145,11 @@ type flowRef struct {
 	RunID    uuid.UUID `json:"run_id"`
 }
 
-// keep 在 Process 的 deliver 里（p 只在这期间有效）：一步都没做成、参数也没变的只记没做的步骤；否则拼好 edit_ops（超过上限不存，
-// 失败）、把生成的图收进临时文件（file.Service.ReceiveImage，读文件头），封面合规就带上。返回的 upload 不为 nil 时调用方 Close。
+// keep 在 Process 的 deliver 里（p 只在这期间有效）：参数和起点一样（imageedit.Same，同 edit-ops）的只记没做的步骤；否则拼好 edit_ops
+// （超过上限不存，失败）、把生成的图收进临时文件（[Editor.receiveProcessed]，封面合规就带上）。返回的 upload 不为 nil 时调用方 Close。
 func (a *Auto) keep(st *runState, ops []imageops.Op, cur imageedit.Settings, p *imageops.Processed) (*result, error) {
 	out := &result{missing: missingSteps(ops, p.Results)}
-	if !anyApplied(p.Results) && sameSettings(p.Settings, cur) {
+	if imageedit.Same(cur, p.Settings) {
 		return out, nil
 	}
 	editOps, err := json.Marshal(flowEditOps{Engine: imageedit.Engine, Settings: p.Settings, Steps: imageops.Steps(ops, p.Results),
@@ -196,22 +160,12 @@ func (a *Auto) keep(st *runState, ops []imageops.Op, cur imageedit.Settings, p *
 	if len(editOps) > review.MaxEditOpsBytes {
 		return nil, fmt.Errorf("处理后的参数太长（%d 字节，上限 %d），存不了", len(editOps), review.MaxEditOpsBytes)
 	}
-	u, err := a.files.ReceiveImage(bytes.NewReader(p.Data))
+	u, err := a.ed.receiveProcessed(p, "run_id", st.ID)
 	if err != nil {
 		if e, ok := httpx.AsError(err); ok {
 			return nil, errors.New("处理后的图存不了：" + e.Message)
 		}
 		return nil, jobs.Retry(err)
-	}
-	switch {
-	case p.CoverErr != nil:
-		a.log.Warn("处理流程：封面没生成，存成没有封面的版本", "run_id", st.ID, "error", p.CoverErr)
-	case p.Cover != nil:
-		if err := file.ValidateCover(p.Cover, u.Info); err != nil {
-			a.log.Warn("处理流程：生成的封面不合规，存成没有封面的版本", "run_id", st.ID, "error", err)
-		} else {
-			u.Cover = p.Cover
-		}
 	}
 	out.upload, out.editOps = u, editOps
 	return out, nil
@@ -236,21 +190,6 @@ func missingSteps(ops []imageops.Op, results []imageops.Result) []Missing {
 	return out
 }
 
-func anyApplied(results []imageops.Result) bool {
-	for _, r := range results {
-		if r.Status == imageops.StatusApplied {
-			return true
-		}
-	}
-	return false
-}
-
-func sameSettings(x, y imageedit.Settings) bool {
-	a, err1 := json.Marshal(x)
-	b, err2 := json.Marshal(y)
-	return err1 == nil && err2 == nil && bytes.Equal(a, b)
-}
-
 // save 在图像接口的名额还掉之后记结果：不用存新版本的记 unchanged；否则经保存修图存成新版本（done，处理记录和任务在同一个事务里
 // 记完）。存的时候版本对不上、页刚删了、审核刚有结果的跳过；存储换了（storage_changed）、5xx、写库和 S3 出错的重试。
 func (a *Auto) save(ctx context.Context, job *jobs.Job, st *runState, res *result) error {
@@ -262,7 +201,7 @@ func (a *Auto) save(ctx context.Context, job *jobs.Job, st *runState, res *resul
 		operator = *st.CreatedBy
 	}
 	reviewed := ""
-	_, err := a.reviews.Edit(ctx, operator, st.ProjectID, st.FileID, review.EditForm{
+	_, err := a.ed.reviews.Edit(ctx, operator, st.ProjectID, st.FileID, review.EditForm{
 		ExpectedVersionNo: st.SourceVersionNo,
 		EditOps:           res.editOps,
 		Detail:            map[string]any{"image_flow": map[string]any{"flow_id": st.FlowID, "flow_name": st.FlowName}},
@@ -307,7 +246,7 @@ func (a *Auto) save(ctx context.Context, job *jobs.Job, st *runState, res *resul
 // finish 在一个事务里把任务记完、处理记录改成 status（不存新版本：unchanged、skipped；已经不是 queued 的不改），提交后发这一页的
 // files.changed（界面刷新结果）。
 func (a *Auto) finish(ctx context.Context, job *jobs.Job, st *runState, status string, missing []Missing, reason string) error {
-	err := a.bus.InTx(ctx, a.pool, func(tx pgx.Tx, ev *events.Pending) error {
+	err := a.bus.InTx(ctx, a.ed.pool, func(tx pgx.Tx, ev *events.Pending) error {
 		if err := jobs.MarkDone(ctx, tx, job); err != nil {
 			return err
 		}

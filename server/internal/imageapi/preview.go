@@ -7,7 +7,8 @@ package imageapi
 //	POST /api/imaging/preview          multipart（settings?、ops、before_crop?、image）：本机图片，图随请求传（直接二进制，不存）
 //	POST /api/files/{fid}/preview-ops  {ops, before_crop?}：项目里的页，服务端读当前版本（参数是起点）和原图（imageflow）
 //
-// 响应 200 multipart/mixed 两段：先 application/json 的 [PreviewResult]，后是预览图（image/jpeg）。错误同处理接口（imagingError）。
+// 响应 200 multipart/mixed 两段：先 application/json 的 [PreviewResult]，后是预览图（image/jpeg）。名额、内存预算等着占（同处理接口，
+// 等名额加处理最多 [RequestTimeout]）。错误同处理接口（[MapError]）。
 
 import (
 	"bytes"
@@ -59,14 +60,15 @@ type PreviewResult struct {
 }
 
 // Preview 在 path 这张原图的缩小图上按 ops 合成（起点是 cur，hasPrior：cur 是这一页现在的参数，settings_before 写它；没有时写 {}）、
-// 生成预览（beforeCrop：停在擦除、裁剪之前，调整裁边、框选时看的整页），返回结果和 JPEG。读图按缩小图的内存占名额和预算，读完减到缩小图那么大。
+// 生成预览（beforeCrop：停在擦除、裁剪之前，调整裁边、框选时看的整页），返回结果和 JPEG。读图按缩小图的内存等着占名额和预算
+// （[Service.AcquireWait]，最多等到 ctx 结束），读完减到缩小图那么大。
 func (s *Service) Preview(ctx context.Context, path string, cur imageedit.Settings, hasPrior bool, ops []imageops.Op, beforeCrop bool) (*PreviewResult, []byte, error) {
 	started := time.Now()
 	src, err := s.env.Open(path)
 	if err != nil {
 		return nil, nil, err
 	}
-	lease, err := s.Acquire(src.PreviewMemory())
+	lease, err := s.AcquireWait(ctx, src.PreviewMemory())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -123,13 +125,13 @@ func (s *Service) Preview(ctx context.Context, path string, cur imageedit.Settin
 	return res, data, nil
 }
 
-// WritePreview 写"应用"的响应（multipart/mixed：JSON、JPEG）。
-func (s *Service) WritePreview(w http.ResponseWriter, r *http.Request, res *PreviewResult, data []byte) error {
+// WritePreview 写"应用"的响应（multipart/mixed：JSON、JPEG）。写的时候名额已经还了，写超时用默认的 [defaultWriteIdle]。
+func WritePreview(w http.ResponseWriter, r *http.Request, res *PreviewResult, data []byte) error {
 	head, err := json.Marshal(res)
 	if err != nil {
 		return err
 	}
-	return writeMixed(w, r, head, "image/jpeg", data, s.opts.WriteIdle)
+	return writeMixed(w, r, head, "image/jpeg", data, defaultWriteIdle)
 }
 
 // previewForm 是本机图片"应用"的字段。
@@ -167,11 +169,14 @@ func (h *Handler) preview(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer u.Close()
-	res, data, err := h.svc.Preview(r.Context(), u.Path(), cur, hasPrior, ops, beforeCrop)
+	ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)
+	defer cancel()
+	res, data, err := h.svc.Preview(ctx, u.Path(), cur, hasPrior, ops, beforeCrop)
 	if err != nil {
-		return imagingError(w, r, err)
+		return MapError(w, r, err)
 	}
-	return h.svc.WritePreview(w, r, res, data)
+	u.Close()
+	return WritePreview(w, r, res, data)
 }
 
 // writeMixed 写 multipart/mixed 两段：head（application/json）和 data（mime）；data 不经过 multipart.Writer，原样接在中间。

@@ -270,7 +270,7 @@ func (g *generator) pdfPage(pw *pdfWriter, i, j int) (err error) {
 		g.textStatus(i, j, pt.Status)
 		text = &pt
 	}
-	f, err := g.fetch(page)
+	f, err := fetchVerified(g.ctx, g.src, page, g.tmp, "page-*", g.buf) // 读到临时文件，边读边核对大小和 sha256
 	if err != nil {
 		return err
 	}
@@ -292,14 +292,25 @@ func (g *generator) pdfPage(pw *pdfWriter, i, j int) (err error) {
 	return pw.addPage(g.ctx, plan, ra, page, text, g.buf)
 }
 
-// fetch 把原图读到临时文件，边读边核对大小和 sha256。
-func (g *generator) fetch(page *Page) (*os.File, error) {
-	rc, err := g.src.Open(g.ctx, *page)
+// FetchPage 把一页的原图读到 dir 下的临时文件（名字按 pattern，同 os.CreateTemp），边读边核对大小和 sha256（同生成时读原图；
+// 导出双层 PDF 识别前读原图用）。成功时调用方关掉、删掉文件。错误是 [*Error]：读原图失败 KindSource、临时文件 KindTemp（可以重试），
+// 原图和快照对不上 KindIntegrity，取消 KindCanceled。
+func FetchPage(ctx context.Context, src PageSource, page Page, dir, pattern string) (*os.File, error) {
+	f, err := fetchVerified(ctx, src, &page, dir, pattern, make([]byte, copyBufSize))
+	if err != nil {
+		return nil, classify(ctx, err, KindTemp)
+	}
+	return f, nil
+}
+
+// fetchVerified 把原图读到 dir 下的临时文件，边读边核对大小和 sha256（错误是包内的，调用方 classify）。
+func fetchVerified(ctx context.Context, src PageSource, page *Page, dir, pattern string, buf []byte) (*os.File, error) {
+	rc, err := src.Open(ctx, *page)
 	if err != nil {
 		return nil, sourceErr("读原图失败", err)
 	}
 	defer rc.Close()
-	f, err := os.CreateTemp(g.tmp, "page-*")
+	f, err := os.CreateTemp(dir, pattern)
 	if err != nil {
 		return nil, tempErr("建临时文件失败", err)
 	}
@@ -310,7 +321,7 @@ func (g *generator) fetch(page *Page) (*os.File, error) {
 			os.Remove(f.Name())
 		}
 	}()
-	if err := g.copyVerified(f, rc, page, "写临时文件失败"); err != nil {
+	if err := copyVerified(ctx, f, rc, page, "写临时文件失败", buf); err != nil {
 		return nil, err
 	}
 	ok = true
@@ -360,7 +371,7 @@ func (g *generator) imagesPage(dir string, page *Page) error {
 	if err != nil {
 		return err
 	}
-	return g.copyVerified(fw, br, page, "")
+	return copyVerified(g.ctx, fw, br, page, "", g.buf)
 }
 
 // pageFileName 是原图包里一页的文件名：页号至少 4 位。
@@ -370,15 +381,15 @@ func pageFileName(pageNo int, ext string) string {
 
 // copyVerified 从 r 读整个原图写进 w，边读边算 sha256；读多了、sha256 不对算 Integrity，读少了算 Source。
 // w 的写入错误：writeOp 不为空时按临时文件算（KindTemp），为空时 w 是 zip 条目（outputWriter 已经包好了）。
-func (g *generator) copyVerified(w io.Writer, r io.Reader, page *Page, writeOp string) error {
+func copyVerified(ctx context.Context, w io.Writer, r io.Reader, page *Page, writeOp string, buf []byte) error {
 	h := sha256.New()
 	var n int64
 	limit := page.Size + 1 // 多读一个字节，用来发现"比快照记的长"
 	for n < limit {
-		if err := g.ctx.Err(); err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
 		}
-		chunk := g.buf[:min(int64(len(g.buf)), limit-n)]
+		chunk := buf[:min(int64(len(buf)), limit-n)]
 		m, rerr := r.Read(chunk)
 		if m > 0 {
 			h.Write(chunk[:m])

@@ -330,7 +330,7 @@ func TestImagingProcess(t *testing.T) {
 
 // TestImagingProcessErrors（没配推理库：修图模型、印章检测都用不了）：文字增强、印章增强那一步 unavailable（带原因）、不写进参数，
 // 整张照常出图（和没有文字增强时直接生成的一样）；起点参数里有文字增强时 503 model_unavailable。参数、操作、字段（检测接口收
-// 请求是同一条路）的错误（图的错误在 TestImagingDetect 测）；同时处理的满了 503 busy。
+// 请求是同一条路）的错误（图的错误在 TestImagingDetect 测）；同时处理的满了等着、名额还回去后做完。
 func TestImagingProcessErrors(t *testing.T) {
 	t.Parallel()
 	env := newImagingEnv(t, "", func(o *envOptions) { o.Imaging.Concurrency = 1 })
@@ -407,14 +407,20 @@ func TestImagingProcessErrors(t *testing.T) {
 	}
 	c.PostJSON("/api/imaging/process", map[string]any{"ops": []any{}}).ExpectError(http.StatusBadRequest, "invalid_input")
 
-	// 同时处理的满了（IMAGING_CONCURRENCY=1）：503 busy；还回去就能做。
+	// 同时处理的满了（IMAGING_CONCURRENCY=1）：等着（不回 503 busy），名额还回去后做完。
 	lease, err := env.svc.Acquire(0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	processReq(c, "", `[]`, stamp).ExpectError(http.StatusServiceUnavailable, "busy")
+	done := make(chan *Response, 1)
+	go func() { done <- processReq(c, "", `[]`, stamp) }()
+	select {
+	case res := <-done:
+		t.Fatalf("名额占着时应当等着：%d %s", res.Status, res.Body)
+	case <-time.After(300 * time.Millisecond):
+	}
 	lease.Release()
-	decodeProcessed(t, processReq(c, "", `[]`, stamp))
+	decodeProcessed(t, <-done)
 }
 
 // TestImagingProcessLimits：生成要的内存（和 Generate 自己占预算的同一个数）超过整个预算 413——预算定在小图和大图之间：小图照常

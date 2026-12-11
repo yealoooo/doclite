@@ -15,7 +15,8 @@ import (
 	"doclite/server/internal/export/bundle"
 )
 
-// 存进缓存的写法：四个角摊平、一位小数，把握 × 100 取整，竖排才写 v；有字、没字按有没有不是空白的字分。
+// 存进缓存的写法：四个角摊平、一位小数，只存写文字层要的（不存把握、竖排、转正的角度；以前存了的文件照样读）；有字、没字按有没有
+// 不是空白的字分。
 func TestOCRPage(t *testing.T) {
 	res := &ocr.Result{Width: 10, Height: 20, Rotation: 90, Lines: []ocr.Line{
 		{Quad: [4][2]float64{{1.04, 2.06}, {9, 2}, {9, 5}, {1, 5}}, Text: "档案", Score: 0.987, Bounds: []int{0, 500, 1000}},
@@ -25,10 +26,16 @@ func TestOCRPage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"status":"text","w":10,"h":20,"rotation":90,"lines":[{"q":[1,2.1,9,2,9,5,1,5],"t":"档案","s":99,"c":[0,500,1000]},` +
-		`{"q":[0,0,0,8,-2,8,-2,0],"t":"竖","s":50,"c":[0,1000],"v":true}]}`
+	want := `{"status":"text","w":10,"h":20,"lines":[{"q":[1,2.1,9,2,9,5,1,5],"t":"档案","c":[0,500,1000]},` +
+		`{"q":[0,0,0,8,-2,8,-2,0],"t":"竖","c":[0,1000]}]}`
 	if string(b) != want {
 		t.Fatalf("缓存：%s", b)
+	}
+	old := `{"status":"text","w":10,"h":20,"rotation":90,"lines":[{"q":[1,2.1,9,2,9,5,1,5],"t":"档案","s":99,"c":[0,500,1000]},` +
+		`{"q":[0,0,0,8,-2,8,-2,0],"t":"竖","s":50,"c":[0,1000],"v":true}]}`
+	var p ocrPage
+	if err := json.Unmarshal([]byte(old), &p); err != nil || p.text().Width != 10 || len(p.text().Lines) != 2 {
+		t.Fatalf("以前的缓存文件：%v %+v", err, p)
 	}
 	if statusOf(res) != bundle.TextOK || statusOf(&ocr.Result{Lines: []ocr.Line{{Text: " "}}}) != bundle.TextEmpty ||
 		statusOf(&ocr.Result{}) != bundle.TextEmpty {

@@ -213,6 +213,11 @@ func (s *Service) Logs(ctx context.Context, fileID uuid.UUID) (*LogsResponse, er
 	return &LogsResponse{FileID: fileID, Logs: logs}, nil
 }
 
+// LiveFile 是文件现在所在的项目、文件夹和文件名；文件不存在、已删除（含所在文件夹、项目）时为 nil。
+func (s *Service) LiveFile(ctx context.Context, fileID uuid.UUID) (*LiveFile, error) {
+	return getLiveFile(ctx, s.pool, fileID)
+}
+
 // ProjectOfFile 是文件所在的项目：文件不存在、已删除（含所在文件夹、项目）404。以 file_id 为参数的接口用它反查项目
 // （auth.Gate.InProject）。
 func (s *Service) ProjectOfFile(ctx context.Context, fileID uuid.UUID) (uuid.UUID, error) {

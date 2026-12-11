@@ -1,6 +1,7 @@
 package imageapi
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -23,6 +24,11 @@ import (
 //	image     必填，最后：原图（格式、大小、像素上限同上传）
 //
 // 响应 200 multipart/mixed 两段：先 application/json 的 processResponse，后是生成的图（Content-Type 是它的 mime）。
+// 名额、内存预算等着占（本机图片的批量一页一页发过来，忙的时候排队，不是一页页 503）：等名额加处理最多 [RequestTimeout]，
+// 超过 503 busy；客户端断开就不等了。
+
+// RequestTimeout 是图像接口的处理、预览（和 imageflow 的服务端生成修图、预览）等名额加处理最长多久：同时有批量、自动处理在跑时排队。
+const RequestTimeout = 5 * time.Minute
 
 // processForm 是处理请求的字段。
 var processForm = form{what: "处理", fields: []textField{
@@ -62,12 +68,14 @@ func (h *Handler) process(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	defer u.Close()
-	err = h.svc.Process(r.Context(), u.Path(), cur, ops, ProcessOptions{}, func(p *imageops.Processed) error {
+	ctx, cancel := context.WithTimeout(r.Context(), RequestTimeout)
+	defer cancel()
+	err = h.svc.Process(ctx, u.Path(), cur, ops, ProcessOptions{Wait: true}, func(p *imageops.Processed) error {
 		u.Close() // 图用完了：写响应之前就删掉临时文件
 		return writeProcessed(w, r, p, h.svc.opts.WriteIdle)
 	})
 	if err != nil {
-		return imagingError(w, r, err)
+		return MapError(w, r, err)
 	}
 	return nil
 }

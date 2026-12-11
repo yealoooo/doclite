@@ -332,7 +332,7 @@ func (h *Handler) edit(w http.ResponseWriter, r *http.Request) error {
 		if in, err = parseEditForm(v); err != nil {
 			return err
 		}
-		return h.svc.checkEditable(ctx, projectID, fid, in.ExpectedVersionNo)
+		return h.svc.CheckEditable(ctx, projectID, fid, in.ExpectedVersionNo)
 	})
 	if err != nil {
 		return err

@@ -92,8 +92,8 @@ type App struct {
 	Migrations *storage.Migrator
 	// ImageAPI 是图像接口（推理库、模型、引擎的运行环境、同时处理的个数和内存预算、能力查询、检测）。
 	ImageAPI *imageapi.Service
-	// ImageFlowAuto 是文件夹自动处理的后台任务，也是服务端生成修图（POST /api/files/{fid}/edit-ops，M30-1）。
-	ImageFlowAuto *imageflow.Auto
+	// ImageEditor 是服务端按操作列表生成修图（edit-ops、preview-ops、files:from-ops；文件夹自动处理也用它）。
+	ImageEditor *imageflow.Editor
 
 	cleanupEvery time.Duration
 	stopCleanup  context.CancelFunc
@@ -157,11 +157,12 @@ func (a *App) wire(pool *pgxpool.Pool, opts Options) error {
 	a.Migrations = storage.NewMigrator(a.Storage, a.Jobs, migrateOpts, log)
 	a.Jobs.Register(storage.MigrateJobType, a.Migrations.JobHandler())
 	a.Jobs.ClearDirOnStart(storage.MigrateTmpDir(tmp))
-	// 文件夹自动处理：上传、重扫入库时建后台任务 image_flow，调图像接口按流程生成、经保存修图存成新版本。
-	auto := imageflow.NewAuto(imageflow.AutoDeps{Pool: pool, Bus: a.Events, Jobs: a.Jobs, Storage: a.Storage, Files: a.Files,
-		Reviews: a.Reviews, ImageAPI: a.ImageAPI, TmpDir: tmp, Log: log})
+	// 服务端按操作生成修图（edit-ops、preview-ops、files:from-ops）；文件夹自动处理：上传、重扫入库时建后台任务 image_flow，
+	// 调图像接口按流程生成、经保存修图存成新版本。
+	a.ImageEditor = imageflow.NewEditor(imageflow.EditorDeps{Pool: pool, Storage: a.Storage, Files: a.Files, Reviews: a.Reviews,
+		ImageAPI: a.ImageAPI, TmpDir: tmp, Log: log})
+	auto := imageflow.NewAuto(a.ImageEditor, a.Events, a.Jobs)
 	a.Files.SetAutoFlow(auto)
-	a.ImageFlowAuto = auto
 	a.Jobs.Register(imageflow.JobType, auto.JobHandler())
 	a.Jobs.ClearDirOnStart(imageflow.TmpDir(tmp))
 	return nil
@@ -187,7 +188,7 @@ func (a *App) routes(pool *pgxpool.Pool, opts Options) *httpx.Router {
 	storage.NewMigrateHandler(a.Migrations).Routes(api, gate)
 	imageapi.NewHandler(a.ImageAPI, a.Files).Routes(api, gate)
 	imageflow.NewHandler(imageflow.NewService(pool, a.Events, a.Files)).Routes(api, gate)
-	imageflow.NewEditHandler(a.ImageFlowAuto, a.Files).Routes(api, gate)
+	imageflow.NewEditHandler(a.ImageEditor, a.Files).Routes(api, gate)
 	return api
 }
 

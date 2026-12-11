@@ -28,7 +28,7 @@ func inflate(t *testing.T, data []byte) []byte {
 // 每行按四个角换到页面上（像素 → 磅，y 翻过来）：原点在行的左下角、按字的边界去掉检测框两头放宽的部分，字号是行高，Tz 拉到字占的宽度；
 // 竖排的行（沿阅读方向朝下）转 −90°；空的行、不是"有字"的页不写。
 func TestTextContentPlacesLines(t *testing.T) {
-	f := newTextFont(9)
+	f := newTextFont()
 	horizontal := &PageText{Status: TextOK, Width: 1000, Height: 2000, Lines: []TextLine{
 		{Quad: [4][2]float64{{100, 200}, {500, 200}, {500, 240}, {100, 240}}, Text: "档案ab", Bounds: []int{100, 300, 500, 700, 900}},
 		{Quad: [4][2]float64{{100, 300}, {500, 300}, {500, 340}, {100, 340}}, Text: "  "},
@@ -58,7 +58,7 @@ func TestTextContentPlacesLines(t *testing.T) {
 // ToUnicode 只列用到的字，每段最多 100 个，不写 bfrange（macOS 预览读不出跨高字节的大段）；基本平面以外的字和私用区的字分到私用区的
 // CID，映射回原来的字（代理对）。
 func TestToUnicodeSegments(t *testing.T) {
-	f := newTextFont(1)
+	f := newTextFont()
 	for r := rune(0x4E00); r < 0x4E00+150; r++ {
 		if c := f.cid(r); c != uint16(r) {
 			t.Fatalf("基本平面的字 %U 的 CID 是 %04X", r, c)

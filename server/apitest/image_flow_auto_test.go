@@ -511,7 +511,7 @@ func TestImageFlowFailed(t *testing.T) {
 }
 
 // TestImageFlowBusy：图像接口的名额满了时后台任务等着（不是 busy 失败、不算一次执行；等名额本身见 imageapi 的单元测试
-// TestAcquireWait）；名额还回来后接着做完，任务只执行了 1 次。等的时候处理接口照旧不等、回 503 busy。
+// TestAcquireWait）；名额还回来后接着做完，任务只执行了 1 次。等的时候检测接口照旧不等、回 503 busy（处理、预览接口也等着）。
 func TestImageFlowBusy(t *testing.T) {
 	t.Parallel()
 	e, start, _ := newAutoEnv(t, "AUTOB", func(a *app.Options) { a.ImageAPI.Concurrency = 1 })
@@ -528,7 +528,8 @@ func TestImageFlowBusy(t *testing.T) {
 	}) {
 		t.Fatal("任务一直没开始执行")
 	}
-	processReq(e.rv1, "", `[]`, sampleBytes(t, "jpeg-gray.jpg")).ExpectError(http.StatusServiceUnavailable, "busy")
+	body, ct := multipartBody(t, textPart("what", "seals"), filePart("image", sampleBytes(t, "jpeg-gray.jpg")))
+	e.rv1.PostRaw("/api/imaging/detect", ct, body).ExpectError(http.StatusServiceUnavailable, "busy")
 	lease.Release()
 	waitRuns(t, e.Env)
 	if r := e.runsOf(p.FileID); len(r) != 1 || r[0].Status != "done" || e.versionOf(p.FileID) != 2 {
