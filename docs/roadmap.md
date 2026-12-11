@@ -1870,3 +1870,7 @@
 - 拆出 `DocCard.vue`、`useDragReorder`（处理列表和流程管理共用）、`useHoverBubble`；开关用 `ui/switch`；背景保留存 `doclite.image.doc-keep`（旧的不迁）；导出页 OCR 的规则挪进 `new-export-rules.ts`、格式白名单一份；流程里关掉几步的一键处理写出关掉了哪几步。
 ### [x] M32-5 本机图片也能用印章增强（2026-12-11）
 - M31 起本机图片也送服务端，服务端预览、生成时本来就找章；去掉界面上"本机图片不连服务器找印章"的限制，BRIDGE、requirements 里过时的本机处理说法改了。
+### [x] M32-6 迁移合成一个（2026-12-11，用户：还在开发阶段，合起来）
+- 0002（处理流程的 `sort_no`）、0003 + 0004（`ocr_results` 建了又删）合进 `0001_init.sql`，0001 预留的 `ocr_results` 也去掉（27 张表）。
+- 核对：本机测试库里按原来 4 个文件执行和只执行新的一个，`pg_dump` 的表结构一样、初始数据只差随机的 id 和时间；开发库 `doclite_dev` 的实际结构（列、约束、索引、扩展、预置流程）和新文件一样。
+- 开发库的 `schema_migrations` 改成只有 `0001_init`（新的校验和）；原来 4 行备份在 scratchpad `m32-6/dev_schema_migrations.backup`。9080 要用新代码启动（旧代码会报"不认识的迁移"之外的校验和不一致）。

@@ -1,7 +1,8 @@
--- 建表和初始数据（28 张表、菜单、内置角色、预置的处理流程）。表和字段的注释就是字段说明。
+-- 建表和初始数据（27 张表、菜单、内置角色、预置的处理流程）。表和字段的注释就是字段说明。
 --
 -- 2026-12-10（M25-0，首次发布前）：开发阶段的 0001–0011 合成这一个文件，执行结果（表、约束、索引、初始数据）和按顺序执行原来
--- 11 个文件一样。以后改表只新增 0002_…，不改这个文件（改了启动时报"校验和不一致"）。
+-- 11 个文件一样。2026-12-11（M32-6，仍在开发阶段，用户定）：之后加的 0002（处理流程的 sort_no）、0003 + 0004（建了又删的
+-- ocr_results，连同 0001 预留的那张一起没了）也合进来。以后改表只新增 0002_…，不改这个文件（改了启动时报"校验和不一致"）。
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
@@ -365,7 +366,7 @@ CREATE TABLE export_task_files (                        -- 导出明细：每一
 CREATE INDEX ix_export_task_files_file ON export_task_files (file_id);
 
 -- =====================================================================
--- 九、后台任务 · OCR · 日志（4 张）
+-- 九、后台任务 · 日志（3 张）
 -- =====================================================================
 CREATE TABLE background_jobs (                          -- 后台任务队列：由 server 进程里的任务线程领取执行
   id             uuid PRIMARY KEY,
@@ -389,16 +390,6 @@ CREATE TABLE background_jobs (                          -- 后台任务队列：
 );
 CREATE INDEX ix_background_jobs_ready ON background_jobs (priority DESC, run_after) WHERE status = 'queued';
 CREATE INDEX ix_background_jobs_active ON background_jobs (job_type) WHERE status IN ('queued', 'running');  -- 启动时找没做完的，不扫全表
-
-CREATE TABLE ocr_results (                              -- OCR 结果（后续版本启用）：按内容缓存，同一 sha256 只识别一次
-  content_sha256     bytea NOT NULL,
-  ocr_engine         text NOT NULL,                     -- 'rapidocr/pp-ocrv6@x.y'
-  full_text          text NOT NULL,                     -- 全文检索用（二期）
-  storage_profile_id uuid NOT NULL REFERENCES storage_profiles(id),
-  layout_key         text NOT NULL,                     -- 文字框坐标文件，生成双层 PDF / OFD 时用
-  created_at         timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (content_sha256, ocr_engine)
-);
 
 CREATE TABLE file_logs (                                -- 文件操作日志：每个文件发生过什么，一目了然
   id          bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -444,7 +435,9 @@ CREATE TABLE image_flows (                              -- 处理流程：把图
   created_at  timestamptz NOT NULL DEFAULT now(),
   updated_by  uuid REFERENCES users(id),                -- 最后改的人；没改过为 NULL
   updated_at  timestamptz NOT NULL DEFAULT now(),       -- 版本：PATCH 的 expected_updated_at 原样传回它
-  deleted_at  timestamptz                               -- 软删除
+  deleted_at  timestamptz,                              -- 软删除
+  sort_no     int NOT NULL                              -- 先后（M26-2）：操作栏上流程按钮的先后，在"管理流程…"里拖动排，列表按它排；小的在前，相同时按建的先后。
+                                                        -- 新建的排最后（max + 1）；排序（PUT image-flows/order）把未删除的按给的先后改成 1..n，已删除的不参与
 );
 CREATE UNIQUE INDEX ux_image_flows_name ON image_flows (flow_name) WHERE deleted_at IS NULL;
 
@@ -520,7 +513,7 @@ SELECT r.id, m.menu_code FROM roles r JOIN menus m ON m.menu_type = 'menu' AND (
   OR (r.role_code = 'cataloger' AND m.menu_code IN ('files','image','catalog')));
 
 -- 预置的"清理背景"：能改、能不显示，不能删。
-INSERT INTO image_flows (id, flow_name, steps, show_button, is_preset) VALUES
+INSERT INTO image_flows (id, flow_name, steps, show_button, is_preset, sort_no) VALUES
   ('019afc00-0000-7000-8000-000000000001', '清理背景',
    '[{"type":"orient"},{"type":"deskew"},{"type":"crop_auto","mode":"cut"},{"type":"holes"},{"type":"spine"},{"type":"despeckle","level":"medium"},{"type":"whiten","level":"medium"}]',
-   true, true);
+   true, true, 1);
