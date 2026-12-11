@@ -11,11 +11,10 @@ import (
 	"doclite/imaging/imagehdr"
 )
 
-// 按操作列表从原图生成（服务端的处理接口 POST imaging/process；处理流程也走它；requirements 5.14，
-// docs/design-models-ocr.md 5.5）。做法同客户端的批量处理（client/internal/editbatch 的 generateAndDeliver）：
-// [Prelim] 定初始参数（输出格式、内存预算按它）→ imageedit.Env.Generate：解码、转正，在预览的缩小图上 [Compose]（Prepare）→
-// 全尺寸生成、编码（格式、ICC、EXIF、DPI 同客户端保存）。差别：
-//   - 带【手动】的操作都生效（manual = true，同客户端单页编辑）；
+// 按操作列表从原图生成（服务端的处理接口 POST imaging/process、预览、保存修图（edit-ops）、处理流程都走它；requirements 5.14，
+// docs/design-models-ocr.md 5.5）：[Prelim] 定初始参数（输出格式、内存预算按它）→ imageedit.Env.Generate：解码、转正，在预览的
+// 缩小图上 [Compose]（Prepare）→ 全尺寸生成、编码（格式、ICC、EXIF、DPI）。
+//   - 带【手动】的操作都生效（manual = true）；
 //   - 自动类的这张图自己测，检测器是缩小图的 Preview.Detector()（不缓存）；印章、照片用 Env 的版面检测器；
 //   - 模型用不了时那一步记 unavailable、照常出图（见 [NewJob]）。
 //
@@ -63,7 +62,7 @@ type Processed struct {
 //     才出错的 [Job.Run] 报；
 //   - 印章增强要 Env 的版面检测器（只在合成时找，[Compose]）：测不了时记 unavailable；背景白化、二值化的照片框也由它找，测不了
 //     照常白化、二值化；
-//   - 自动摆正、纠斜、去黑边用模型更准，用不了时用规则法（同客户端），照常 applied / nothing；去装订孔、展平书页、去书脊阴影、
+//   - 自动摆正、纠斜、去黑边用模型更准，用不了时用规则法，照常 applied / nothing；去装订孔、展平书页、去书脊阴影、
 //     去噪点、背景白化、锐化等不用模型。
 func NewJob(env *imageedit.Env, path string, cur imageedit.Settings, ops []Op) (*Job, error) {
 	src, err := env.Open(path)
@@ -200,7 +199,7 @@ func (j *Job) generate(ctx context.Context) (*Processed, error) {
 	if err != nil {
 		return nil, err
 	}
-	// binarize 的 value 是阈值（同客户端的预览；这里是全尺寸上算的；自动时是整页一个阈值的等价值，实际按局部定）。
+	// binarize 的 value 是阈值（全尺寸上算的；自动时是整页一个阈值的等价值，实际按局部定）。
 	if p.Settings.Binarize != nil {
 		for i, op := range j.ops {
 			if op.Type == TypeBinarize {

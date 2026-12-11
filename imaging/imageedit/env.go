@@ -9,7 +9,7 @@ import (
 
 // Env 是引擎的运行环境：模型、版面检测器（印章、照片）、日志、内存预算、像素上限，加上它自己的文字行缓存。imageedit 没有全局状态，读原图、生成、
 // 预览、自动检测都从一个 Env 走（[Env.Open]、[Env.Generate]、[Env.LoadPreview]、[Env.Render]，预览的 [Preview.Detector]、
-// [Preview.Render] 用建它的 Env）。调用方建好传进来（客户端一个进程一个；服务端自己建；测试各建各的）。可以并发用。
+// [Preview.Render] 用建它的 Env）。调用方建好传进来（服务端一个进程一个；测试各建各的）。可以并发用。
 type Env struct {
 	models    Models
 	layout    LayoutDetector

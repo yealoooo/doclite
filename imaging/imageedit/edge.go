@@ -42,12 +42,11 @@ const (
 	edgeSeg = 8
 )
 
-// edgeMap 是缩小图上每个格子的结果：fill 是纸边外（补成 fillColor 那一段的纸色，side 是哪条边），否则 weight（2^16 = 提满）
-// 是往 target 提亮多少。
+// edgeMap 是缩小图上每个格子的结果：side ≥ 0 是纸边外（补成那条边那一段的纸色 fillColor，段按 [edgeSeg] 条线分），否则
+// weight（2^16 = 提满）是往 target 提亮多少。
 type edgeMap struct {
 	w, h      int
 	side      []int8 // −1：在纸里
-	seg       []int32
 	weight    []uint32
 	target    [][3]uint8
 	fillColor [4][][3]uint8
@@ -69,19 +68,19 @@ func edgeClean(r *raster.Raster, owned, bilevel bool) *raster.Raster {
 // edgeSmall 是分析用的缩小图：亮度和（彩色时）颜色。
 type edgeSmall struct {
 	w, h int
-	L    []uint8
+	luma []uint8
 	img  *raster.Raster
 }
 
 func shrinkEdge(r *raster.Raster) edgeSmall {
-	tw, th := previewSize(r.W, r.H, edgeLong)
+	tw, th := raster.FitLongEdge(r.W, r.H, edgeLong)
 	img := raster.Downscale(r, tw, th)
-	s := edgeSmall{w: img.W, h: img.H, L: make([]uint8, img.W*img.H), img: img}
-	for i := range s.L {
+	s := edgeSmall{w: img.W, h: img.H, luma: make([]uint8, img.W*img.H), img: img}
+	for i := range s.luma {
 		if img.Ch == 1 {
-			s.L[i] = img.Pix[i]
+			s.luma[i] = img.Pix[i]
 		} else {
-			s.L[i] = raster.Luma(img.Pix[3*i], img.Pix[3*i+1], img.Pix[3*i+2])
+			s.luma[i] = raster.Luma(img.Pix[3*i], img.Pix[3*i+1], img.Pix[3*i+2])
 		}
 	}
 	return s
@@ -92,53 +91,42 @@ func analyzeEdge(r *raster.Raster, bilevel bool) (*edgeMap, bool) {
 		return nil, false
 	}
 	s := shrinkEdge(r)
-	P := edgePaper(s)
-	dark := P < edgeDarkPaper
-	t := P * edgeOutside / 100
+	paperL := edgePaper(s)
+	dark := paperL < edgeDarkPaper
+	t := paperL * edgeOutside / 100
 	if dark {
 		t = edgeBlack
 	}
 	out := edgeOutsideMask(s, t)
 	var depth [4][]int
-	area := 0
 	for side := range 4 {
-		depth[side] = edgeDepth(s, out, P, side)
+		depth[side] = edgeDepth(s, out, paperL, side)
 	}
+	n := s.w * s.h
+	m := &edgeMap{w: s.w, h: s.h, side: make([]int8, n)}
+	area := 0
 	for y := 0; y < s.h; y++ {
 		for x := 0; x < s.w; x++ {
-			if edgeSideOf(s.w, s.h, depth, x, y) >= 0 {
+			side := edgeSideOf(s.w, s.h, depth, x, y)
+			m.side[y*s.w+x] = int8(side)
+			if side >= 0 {
 				area++
 			}
 		}
 	}
-	if area*100 > s.w*s.h*edgeMaxArea {
+	if area*100 > n*edgeMaxArea {
 		return nil, false
 	}
-	paper := edgePaperColor(s, P)
-	m := &edgeMap{w: s.w, h: s.h, side: make([]int8, s.w*s.h), seg: make([]int32, s.w*s.h),
-		weight: make([]uint32, s.w*s.h), target: make([][3]uint8, s.w*s.h)}
-	any := area > 0
+	paper := edgePaperColor(s, paperL)
 	for side := range 4 {
-		m.fillColor[side] = edgeFillColors(s, depth[side], side, P, paper)
+		m.fillColor[side] = edgeFillColors(s, depth[side], side, paperL, paper)
 	}
-	for y := 0; y < s.h; y++ {
-		for x := 0; x < s.w; x++ {
-			i := y*s.w + x
-			side := edgeSideOf(s.w, s.h, depth, x, y)
-			m.side[i] = int8(side)
-			if side >= 0 {
-				pos := y
-				if side == 1 || side == 3 {
-					pos = x
-				}
-				m.seg[i] = int32(pos / edgeSeg)
-			}
-		}
-	}
+	m.weight, m.target = make([]uint32, n), make([][3]uint8, n)
+	changed := area > 0
 	if !dark && !bilevel {
-		any = edgeMargins(s, depth, P, paper, m) || any
+		changed = edgeMargins(s, depth, paperL, paper, m) || changed
 	}
-	return m, any
+	return m, changed
 }
 
 // edgePaper 是纸面亮度：中间 60%（四周各去 20%）的 80 分位。
@@ -147,7 +135,7 @@ func edgePaper(s edgeSmall) int {
 	n := 0
 	for y := s.h / 5; y < s.h*4/5; y++ {
 		for x := s.w / 5; x < s.w*4/5; x++ {
-			hist[s.L[y*s.w+x]]++
+			hist[s.luma[y*s.w+x]]++
 			n++
 		}
 	}
@@ -167,7 +155,7 @@ func edgeOutsideMask(s edgeSmall, t int) []bool {
 	frame := max(2, min(s.w, s.h)/100)
 	var q []int
 	push := func(i int) {
-		if !o[i] && int(s.L[i]) < t {
+		if !o[i] && int(s.luma[i]) < t {
 			o[i] = true
 			q = append(q, i)
 		}
@@ -213,9 +201,9 @@ func edgeAt(w, h, side, l, k int) int {
 	}
 }
 
-// edgeDepth 是一条边上每条线的纸边外深度（格子）：从图边往里数纸边外（中间允许不超过 frame 的空隙），再往里走到亮回纸面的
-// edgeRise%；最后按线数 3% 的窗口取滑动中位数（表格线漏进去的尖去掉）。
-func edgeDepth(s edgeSmall, o []bool, P, side int) []int {
+// edgeDepth 是一条边上每条线的纸边外深度（格子）：从图边往里数纸边外（中间允许不超过 frame 的空隙），再往里走到亮回纸面
+// （亮度 paperL）的 edgeRise%；最后按线数 3% 的窗口取滑动中位数（表格线漏进去的尖去掉）。
+func edgeDepth(s edgeSmall, o []bool, paperL, side int) []int {
 	lines, length := s.h, s.w
 	if side == 1 || side == 3 {
 		lines, length = s.w, s.h
@@ -234,7 +222,7 @@ func edgeDepth(s edgeSmall, o []bool, P, side int) []int {
 		}
 		e := last + 1
 		if e > 0 {
-			for e < maxD && int(s.L[edgeAt(s.w, s.h, side, l, e)])*100 < P*edgeRise {
+			for e < maxD && int(s.luma[edgeAt(s.w, s.h, side, l, e)])*100 < paperL*edgeRise {
 				e++
 			}
 		}
@@ -251,8 +239,8 @@ func edgeDepth(s edgeSmall, o []bool, P, side int) []int {
 	return out
 }
 
-// edgeDists 是 (x, y) 离四条纸边的格数（负数：在那条边的纸边外）。有纸边外的边多算一格（纸边上的过渡）。
-func edgeDists(w, h int, depth [4][]int, x, y int) [4]int {
+// edgeDistances 是 (x, y) 离四条纸边的格数（负数：在那条边的纸边外）。有纸边外的边多算一格（纸边上的过渡）。
+func edgeDistances(w, h int, depth [4][]int, x, y int) [4]int {
 	e := func(v int) int {
 		if v > 0 {
 			return v + 1
@@ -264,7 +252,7 @@ func edgeDists(w, h int, depth [4][]int, x, y int) [4]int {
 
 // edgeSideOf：(x, y) 在哪条边的纸边外（−1：在纸里）；在几条边的纸边外时取离得最近的那条。
 func edgeSideOf(w, h int, depth [4][]int, x, y int) int {
-	ds := edgeDists(w, h, depth, x, y)
+	ds := edgeDistances(w, h, depth, x, y)
 	side, best := -1, 0
 	for k, d := range ds {
 		if d < 0 && d < best {
@@ -274,9 +262,9 @@ func edgeSideOf(w, h int, depth [4][]int, x, y int) int {
 	return side
 }
 
-// edgeDist：(x, y) 在纸里时离最近的纸边几格、是哪条边。
-func edgeDist(w, h int, depth [4][]int, x, y int) (side, d int) {
-	ds := edgeDists(w, h, depth, x, y)
+// nearestEdge：(x, y) 在纸里时离最近的纸边几格、是哪条边。
+func nearestEdge(w, h int, depth [4][]int, x, y int) (side, d int) {
+	ds := edgeDistances(w, h, depth, x, y)
 	side, d = 0, ds[0]
 	for k := 1; k < 4; k++ {
 		if ds[k] < d {
@@ -286,37 +274,48 @@ func edgeDist(w, h int, depth [4][]int, x, y int) (side, d int) {
 	return side, d
 }
 
-func edgePixel(img *raster.Raster, i int) [3]int {
-	if img.Ch == 1 {
-		v := int(img.Pix[i])
-		return [3]int{v, v, v}
+// colorSum 累加缩小图上一些格子的颜色（取平均用）。
+type colorSum struct {
+	sum [3]int
+	n   int
+}
+
+// addIn 在格子 i 的亮度在纸面亮度 paperL 的 lo%～hi% 里时加上它的颜色。
+func (c *colorSum) addIn(s edgeSmall, i, paperL, lo, hi int) {
+	l := int(s.luma[i])
+	if l*100 < paperL*lo || l*100 > paperL*hi {
+		return
 	}
-	return [3]int{int(img.Pix[3*i]), int(img.Pix[3*i+1]), int(img.Pix[3*i+2])}
+	if s.img.Ch == 1 {
+		c.sum[0], c.sum[1], c.sum[2] = c.sum[0]+l, c.sum[1]+l, c.sum[2]+l
+	} else {
+		p := s.img.Pix[3*i : 3*i+3]
+		c.sum[0], c.sum[1], c.sum[2] = c.sum[0]+int(p[0]), c.sum[1]+int(p[1]), c.sum[2]+int(p[2])
+	}
+	c.n++
+}
+
+func (c colorSum) mean() [3]uint8 {
+	return [3]uint8{uint8(c.sum[0] / c.n), uint8(c.sum[1] / c.n), uint8(c.sum[2] / c.n)}
 }
 
 // edgePaperColor 是纸色：中间 60% 里亮度在纸面的 90%～105% 的格子的平均；没有时是纸面亮度的灰。
-func edgePaperColor(s edgeSmall, P int) [3]uint8 {
-	var sum [3]int
-	n := 0
+func edgePaperColor(s edgeSmall, paperL int) [3]uint8 {
+	var c colorSum
 	for y := s.h / 5; y < s.h*4/5; y++ {
 		for x := s.w / 5; x < s.w*4/5; x++ {
-			i := y*s.w + x
-			if l := int(s.L[i]); l*100 >= P*90 && l*100 <= P*105 {
-				c := edgePixel(s.img, i)
-				sum[0], sum[1], sum[2] = sum[0]+c[0], sum[1]+c[1], sum[2]+c[2]
-				n++
-			}
+			c.addIn(s, y*s.w+x, paperL, 90, 105)
 		}
 	}
-	if n == 0 {
-		return [3]uint8{uint8(P), uint8(P), uint8(P)}
+	if c.n == 0 {
+		return [3]uint8{uint8(paperL), uint8(paperL), uint8(paperL)}
 	}
-	return [3]uint8{uint8(sum[0] / n), uint8(sum[1] / n), uint8(sum[2] / n)}
+	return c.mean()
 }
 
 // edgeFillColors 是一条边每段（edgeSeg 条线）纸边外补的纸色：纸边往里短边 2%～5% 那一条里亮度在纸面 88%～108% 的格子的平均，
 // 不到 5 个时用整页的纸色（黄纸补黄、边上颜色不一样的跟着边走）。
-func edgeFillColors(s edgeSmall, depth []int, side, P int, paper [3]uint8) [][3]uint8 {
+func edgeFillColors(s edgeSmall, depth []int, side, paperL int, paper [3]uint8) [][3]uint8 {
 	short := min(s.w, s.h)
 	in0, in1 := short*20/1000+1, short*50/1000+2
 	n := (len(depth) + edgeSeg - 1) / edgeSeg
@@ -326,39 +325,74 @@ func edgeFillColors(s edgeSmall, depth []int, side, P int, paper [3]uint8) [][3]
 		length = s.h
 	}
 	for g := range n {
-		var sum [3]int
-		cnt := 0
+		var c colorSum
 		for l := g * edgeSeg; l < min(len(depth), (g+1)*edgeSeg); l++ {
 			for k := depth[l] + in0; k < min(length, depth[l]+in1); k++ {
-				i := edgeAt(s.w, s.h, side, l, k)
-				if v := int(s.L[i]); v*100 >= P*88 && v*100 <= P*108 {
-					c := edgePixel(s.img, i)
-					sum[0], sum[1], sum[2] = sum[0]+c[0], sum[1]+c[1], sum[2]+c[2]
-					cnt++
-				}
+				c.addIn(s, edgeAt(s.w, s.h, side, l, k), paperL, 88, 108)
 			}
 		}
-		if cnt < 5 {
+		if c.n < 5 {
 			out[g] = paper
 		} else {
-			out[g] = [3]uint8{uint8(sum[0] / cnt), uint8(sum[1] / cnt), uint8(sum[2] / cnt)}
+			out[g] = c.mean()
 		}
 	}
 	return out
 }
 
-// edgeMargins 填页边一圈的提亮（m.weight、m.target）：墨的连通块分成要保住的和要提满的（顺着纸边的黑道、贴着纸边的块、
-// 零星的点），其余的格子按离纸边的远近提亮。有要改的返回 true。
-func edgeMargins(s edgeSmall, depth [4][]int, P int, paper [3]uint8, m *edgeMap) bool {
+// edgeMargins 填页边一圈的提亮（m.weight、m.target）：墨的连通块分成要保住的和要提满的（[edgeInkBlobs]），其余在纸里的格子
+// 按离纸边的远近提亮。有要改的返回 true。
+func edgeMargins(s edgeSmall, depth [4][]int, paperL int, paper [3]uint8, m *edgeMap) bool {
 	w, h := s.w, s.h
 	short := min(w, h)
 	band := max(3, short*edgeBand/1000)
 	rad := max(2, short/100)
-	bg := boxBlurU8(maxFilterU8(s.L, w, h, rad), w, h, rad)
-	inPaper := func(i int) bool { return m.side[i] < 0 }
-	ink := func(i int) bool { return inPaper(i) && int(s.L[i])*100 < int(bg[i])*edgeInk }
-	protect := make([]bool, w*h)
-	force := make([]bool, w*h)
+	bg := boxBlurU8(maxFilterU8(s.luma, w, h, rad), w, h, rad)
+	protect, force := edgeInkBlobs(s, depth, m.side, bg, band)
+	changed := false
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			i := y*w + x
+			if m.side[i] >= 0 || (protect[i] && !force[i]) {
+				continue
+			}
+			_, d := nearestEdge(w, h, depth, x, y)
+			switch {
+			case force[i] && d*4 <= band: // 靠纸边的黑道、贴边的块：提满到纸色
+				m.weight[i], m.target[i] = 1<<16, paper
+			case force[i]: // 页边里面零星的点：提到周围底色（纸色按背景的比例），不比周围亮
+				k := min(paperL, int(bg[i]))
+				m.weight[i] = 1 << 16
+				m.target[i] = [3]uint8{uint8(int(paper[0]) * k / paperL), uint8(int(paper[1]) * k / paperL), uint8(int(paper[2]) * k / paperL)}
+			case d <= band:
+				m.weight[i], m.target[i] = edgeWeight(d, band), paper
+			default:
+				continue
+			}
+			changed = changed || m.weight[i] > 0
+		}
+	}
+	return changed
+}
+
+// edgeWeight 是离纸边 d 格（0 ≤ d ≤ band）的提亮权重：(1 − d/band)² × 2^16，纸边上（d = 0）提满、到 band 不动。64 位算
+// （d = 0 时 2^16 的平方超出 32 位）。
+func edgeWeight(d, band int) uint32 {
+	t := uint64(band-d) << 16 / uint64(band)
+	return uint32(t * t >> 16)
+}
+
+// edgeInkBlobs 找页边上的墨（在纸里、比局部背景 bg 暗 (100 − edgeInk)% 以上的格子）的 8 连通块，分成要提满的（force，连同周围
+// 一格：零星的点（不超过 2 格），和八成以上在页边一圈（离纸边不超过 band）里、顺着纸边的黑道或贴着纸边（不超过 2 格）的块）和
+// 要保住的（protect，连同周围两格：字、表格线、印章、手写）。side 是 [edgeMap] 的。
+func edgeInkBlobs(s edgeSmall, depth [4][]int, side []int8, bg []uint8, band int) (protect, force []bool) {
+	w, h := s.w, s.h
+	short := min(w, h)
+	ink := make([]bool, w*h)
+	for i := range ink {
+		ink[i] = side[i] < 0 && int(s.luma[i])*100 < int(bg[i])*edgeInk
+	}
+	protect, force = make([]bool, w*h), make([]bool, w*h)
 	mark := func(dst []bool, x0, y0, x1, y1 int) {
 		for y := max(0, y0); y <= min(h-1, y1); y++ {
 			for x := max(0, x0); x <= min(w-1, x1); x++ {
@@ -366,90 +400,40 @@ func edgeMargins(s edgeSmall, depth [4][]int, P int, paper [3]uint8, m *edgeMap)
 			}
 		}
 	}
-	seen := make([]bool, w*h)
-	var stack, pix []int
-	for i0 := range s.L {
-		if seen[i0] || !ink(i0) {
-			continue
-		}
-		seen[i0] = true
-		stack = append(stack[:0], i0)
-		pix = pix[:0]
-		for len(stack) > 0 {
-			i := stack[len(stack)-1]
-			stack = stack[:len(stack)-1]
-			pix = append(pix, i)
-			x, y := i%w, i/w
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					xx, yy := x+dx, y+dy
-					if xx < 0 || yy < 0 || xx >= w || yy >= h {
-						continue
-					}
-					if j := yy*w + xx; !seen[j] && ink(j) {
-						seen[j] = true
-						stack = append(stack, j)
-					}
-				}
-			}
-		}
-		x0, y0, x1, y1 := w, h, -1, -1
+	var pix []int
+	raster.EachBlob(ink, w, h, func(i int) { pix = append(pix, i) }, func(b raster.Blob) bool {
+		defer func() { pix = pix[:0] }()
 		inBand, touch := 0, false
 		var sideCnt [4]int
 		for _, i := range pix {
-			x, y := i%w, i/w
-			x0, y0, x1, y1 = min(x0, x), min(y0, y), max(x1, x), max(y1, y)
-			if side, d := edgeDist(w, h, depth, x, y); d <= band {
+			if k, d := nearestEdge(w, h, depth, i%w, i/w); d <= band {
 				inBand++
-				sideCnt[side]++
+				sideCnt[k]++
 				touch = touch || d <= 2
 			}
 		}
-		side := 0
+		main := 0
 		for k := 1; k < 4; k++ {
-			if sideCnt[k] > sideCnt[side] {
-				side = k
+			if sideCnt[k] > sideCnt[main] {
+				main = k
 			}
 		}
-		along, across, edgeLen := y1-y0+1, x1-x0+1, h
-		if side == 1 || side == 3 {
+		along, across, edgeLen := b.Y1-b.Y0+1, b.X1-b.X0+1, h
+		if main == 1 || main == 3 {
 			along, across, edgeLen = across, along, w
 		}
-		inMargin := inBand*10 >= len(pix)*8
+		inMargin := inBand*10 >= b.N*8
 		streak := inMargin && along*100 >= edgeLen*edgeStreakAlong && across*1000 <= short*edgeStreakAcross
-		if len(pix) <= 2 || (inMargin && (streak || touch)) {
-			mark(force, x0-1, y0-1, x1+1, y1+1)
-			continue
+		if b.N <= 2 || (inMargin && (streak || touch)) {
+			mark(force, b.X0-1, b.Y0-1, b.X1+1, b.Y1+1)
+			return true
 		}
 		for _, i := range pix {
 			mark(protect, i%w-2, i/w-2, i%w+2, i/w+2)
 		}
-	}
-	any := false
-	for y := 0; y < h; y++ {
-		for x := 0; x < w; x++ {
-			i := y*w + x
-			if !inPaper(i) || (protect[i] && !force[i]) {
-				continue
-			}
-			_, d := edgeDist(w, h, depth, x, y)
-			switch {
-			case force[i] && d*4 <= band: // 靠纸边的黑道、贴边的块：提满到纸色
-				m.weight[i], m.target[i] = 1<<16, paper
-			case force[i]: // 页边里面零星的点：提到周围底色（纸色按背景的比例），不比周围亮
-				k := min(P, int(bg[i]))
-				m.weight[i] = 1 << 16
-				m.target[i] = [3]uint8{uint8(int(paper[0]) * k / P), uint8(int(paper[1]) * k / P), uint8(int(paper[2]) * k / P)}
-			case d <= band:
-				t := uint32((band - d) << 16 / band)
-				m.weight[i], m.target[i] = t*t>>16, paper
-			default:
-				continue
-			}
-			any = any || m.weight[i] > 0
-		}
-	}
-	return any
+		return true
+	})
+	return protect, force
 }
 
 // apply 按缩小图的格子改全尺寸的像素：纸边外补那一段的纸色；在纸里的按权重往目标提亮（只提亮，不压暗）。
@@ -460,11 +444,16 @@ func (m *edgeMap) apply(r *raster.Raster) {
 			sy := min(m.h-1, y*m.h/r.H)
 			row := r.Pix[y*r.W*ch : (y+1)*r.W*ch]
 			for x := 0; x < r.W; x++ {
-				i := sy*m.w + min(m.w-1, x*m.w/r.W)
+				sx := min(m.w-1, x*m.w/r.W)
+				i := sy*m.w + sx
 				p := row[x*ch : x*ch+ch]
 				if side := m.side[i]; side >= 0 {
+					seg := sy / edgeSeg // 左右两条边按行分段，上下按列
+					if side == 1 || side == 3 {
+						seg = sx / edgeSeg
+					}
 					cols := m.fillColor[side]
-					c := cols[min(len(cols)-1, int(m.seg[i]))]
+					c := cols[min(len(cols)-1, seg)]
 					if ch == 1 {
 						p[0] = raster.Luma(c[0], c[1], c[2])
 					} else {

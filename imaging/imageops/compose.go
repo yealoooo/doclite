@@ -25,7 +25,8 @@ type Result struct {
 	Status string   `json:"status"`
 	Value  *float64 `json:"value"`
 	Reason string   `json:"reason,omitempty"`
-	// Parts 只有一键处理（doc）有（M31-1）：它做的每一步（[DocPartNames] 的名字，按先后；skip 掉的不在里面）各自的结果，界面写"做了什么"。
+	// Parts 只有一键处理（doc）有（M31-1）：它做的每一步（[docParts] 的名字和背景平滑 flatten，按先后；skip 掉的、不平滑时的背景平滑
+	// 不在里面）各自的结果，界面写"做了什么"。
 	Parts []Part `json:"parts,omitempty"`
 }
 
@@ -76,7 +77,8 @@ func intersect(a, b raster.Box) (raster.Box, bool) {
 // 按框的大小估，[Compose] 的结果里 areas 的组和它一样或者少）。不改 cur。
 func Prelim(cur imageedit.Settings, ops []Op) imageedit.Settings {
 	st := cur.Clone()
-	for _, op := range expandDoc(ops) {
+	expanded, _ := expandDoc(ops)
+	for _, op := range expanded {
 		if op.boxed() {
 			st.Areas = addAreas(st.Areas, op, op.Boxes)
 			continue
@@ -175,8 +177,8 @@ func Compose(cur imageedit.Settings, ops []Op, manual bool, w, h int, mode image
 // 带【手动】的操作，[Job] 另跳过模型用不了时的文字增强。
 func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.ColorMode, d imageedit.AutoDetector,
 	skip func(Op) (Result, bool)) (imageedit.Settings, []Result, error) {
-	outer, owner := ops, docOwners(ops)
-	ops = expandDoc(ops)
+	outer := ops
+	ops, from := expandDoc(ops)
 	st := cur.Clone()
 	results := make([]Result, len(ops))
 	var edits []boxEdit // 手画、删照片框和章框：坐标按做这一步时的参数换好，叠完、找完之后再按先后做
@@ -232,90 +234,96 @@ func composeSkip(cur imageedit.Settings, ops []Op, w, h int, mode imagehdr.Color
 	if err := st.Check(w, h); err != nil {
 		return imageedit.Settings{}, nil, invalid("%v", err)
 	}
-	return st, foldDoc(outer, owner, results), nil
+	return st, foldDoc(outer, from, results), nil
 }
 
-// docParts 是一键处理（[TypeDoc]）展开成的几步，按这个先后叠：摆正、纠斜、去装订孔、去书脊阴影、去黑边（裁掉）、纸边；
-// DocPartNames 是它们（加上背景平滑）在 skip、Result.Parts 里的名字，同样的先后。
-var docParts = []Op{{Type: TypeOrient}, {Type: TypeDeskew}, {Type: TypeHoles}, {Type: TypeSpine},
-	{Type: TypeCropAuto, Mode: imageedit.CropCut}, {Type: TypeEdge}}
-
-// DocPartNames：orient 摆正、deskew 纠斜、holes 去装订孔、spine 去书脊阴影、crop 裁边（去黑边）、edge 纸边外补纸色和页边清理、
-// flatten 背景平滑（背景保留；它用 flatten 字段关，不在 skip 里）。
-var DocPartNames = []string{"orient", "deskew", "holes", "spine", "crop", "edge", "flatten"}
-
-// partName 是展开后的一步在 DocPartNames 里的名字。
-func partName(typ string) string {
-	switch typ {
-	case TypeCropAuto:
-		return "crop"
-	case TypeEdge:
-		return "edge"
-	}
-	return typ
+// docPart 是一键处理（[TypeDoc]）里的一步：name 是它在 skip、Result.Parts 里的名字，op 是展开成的操作。
+type docPart struct {
+	name string
+	op   Op
 }
 
-// docPartsOf 是一个操作展开成的几步：一键处理是 [docParts] 加上背景平滑（强度不是 0 时），别的是它自己。
-func docPartsOf(op Op) []Op {
-	if op.Type != TypeDoc {
-		return []Op{op}
-	}
-	v := DocFlatten
-	if op.Flatten != nil {
-		v = *op.Flatten
-	}
-	parts := slices.DeleteFunc(slices.Clone(docParts), func(p Op) bool { return slices.Contains(op.Skip, partName(p.Type)) })
-	if v == 0 {
-		return parts
-	}
-	return append(parts, Op{Type: TypeFlatten, Flatten: &v})
+// docParts 是一键处理展开成的几步，按这个先后叠：orient 摆正、deskew 纠斜、holes 去装订孔、spine 去书脊阴影、crop 裁边（去黑边，
+// 裁掉）、edge 纸边外补纸色和页边清理；这几步可以用 skip 关。最后是背景平滑（[docFlattenPart]，背景保留；它用 flatten 字段关，
+// 不在 skip 里）。
+var docParts = []docPart{
+	{"orient", Op{Type: TypeOrient}}, {"deskew", Op{Type: TypeDeskew}}, {"holes", Op{Type: TypeHoles}},
+	{"spine", Op{Type: TypeSpine}}, {"crop", Op{Type: TypeCropAuto, Mode: imageedit.CropCut}}, {"edge", Op{Type: TypeEdge}},
 }
 
-// expandDoc 把一键处理换成它的几步（[docPartsOf]，别的操作原样）；没有一键处理时原样返回。
-func expandDoc(ops []Op) []Op {
-	if !slices.ContainsFunc(ops, func(op Op) bool { return op.Type == TypeDoc }) {
-		return ops
+// docFlattenPart 是背景平滑在 Result.Parts 里的名字。
+const docFlattenPart = "flatten"
+
+// DocTypes 是一键处理展开成的几种操作（[docParts] 的先后，最后是背景平滑）：处理记录按它们的参数算一键处理改了什么。
+func DocTypes() []string {
+	out := make([]string, 0, len(docParts)+1)
+	for _, p := range docParts {
+		out = append(out, p.op.Type)
 	}
-	var out []Op
-	for _, op := range ops {
-		out = append(out, docPartsOf(op)...)
-	}
-	return out
+	return append(out, TypeFlatten)
 }
 
-// docOwners 是展开后每一步属于原来的第几个操作（[expandDoc] 的先后）。
-func docOwners(ops []Op) []int {
-	var owner []int
+func isDoc(op Op) bool { return op.Type == TypeDoc }
+
+// origin 是展开后的一步从哪来：owner 是原来的第几个操作，part 是一键处理里那一步的名字（不是一键处理的为空）。
+type origin struct {
+	owner int
+	part  string
+}
+
+// expandDoc 把一键处理换成它的几步（[docParts] 里没 skip 掉的，加上强度不是 0 时的背景平滑），别的操作原样；from 和展开后的
+// 一一对应。没有一键处理时 expanded 就是 ops。
+func expandDoc(ops []Op) (expanded []Op, from []origin) {
+	if !slices.ContainsFunc(ops, isDoc) {
+		from = make([]origin, len(ops))
+		for i := range ops {
+			from[i].owner = i
+		}
+		return ops, from
+	}
 	for i, op := range ops {
-		for range docPartsOf(op) {
-			owner = append(owner, i)
+		if !isDoc(op) {
+			expanded, from = append(expanded, op), append(from, origin{owner: i})
+			continue
+		}
+		for _, p := range docParts {
+			if !slices.Contains(op.Skip, p.name) {
+				expanded, from = append(expanded, p.op), append(from, origin{i, p.name})
+			}
+		}
+		v := DocFlatten
+		if op.Flatten != nil {
+			v = *op.Flatten
+		}
+		if v != 0 {
+			expanded, from = append(expanded, Op{Type: TypeFlatten, Flatten: &v}), append(from, origin{i, docFlattenPart})
 		}
 	}
-	return owner
+	return expanded, from
 }
 
-// foldDoc 把展开后各步的结果合回原来的操作：一键处理有一步做了（applied）就是 applied，都没做是 nothing（不带值）。
-func foldDoc(ops []Op, owner []int, results []Result) []Result {
-	if len(owner) == len(ops) {
+// foldDoc 把展开后各步的结果合回原来的操作（ops 是展开之前的，from 见 [expandDoc]）：一键处理有一步做了（applied）就是 applied，
+// 都没做是 nothing（不带值），Parts 是各步的结果。
+func foldDoc(ops []Op, from []origin, results []Result) []Result {
+	if !slices.ContainsFunc(ops, isDoc) {
 		return results
 	}
 	out := make([]Result, len(ops))
 	for i, op := range ops {
-		if op.Type == TypeDoc {
+		if isDoc(op) {
 			out[i] = nothing()
 		}
 	}
-	expanded := expandDoc(ops)
 	for j, r := range results {
-		i := owner[j]
-		if ops[i].Type != TypeDoc {
-			out[i] = r
+		f := from[j]
+		if f.part == "" {
+			out[f.owner] = r
 			continue
 		}
 		if r.Status == StatusApplied {
-			out[i].Status = StatusApplied
+			out[f.owner].Status = StatusApplied
 		}
-		out[i].Parts = append(out[i].Parts, Part{Name: partName(expanded[j].Type), Status: r.Status, Value: r.Value})
+		out[f.owner].Parts = append(out[f.owner].Parts, Part{Name: f.part, Status: r.Status, Value: r.Value})
 	}
 	return out
 }
@@ -528,8 +536,11 @@ func (g geoStep) deskew() (imageedit.Settings, Result, *Error) {
 	return g.skew(a, true), valued(StatusApplied, a), nil
 }
 
-// crop 自动裁剪、手画裁剪框：和原来的裁剪框取交集。
+// crop 自动裁剪、手画裁剪框（不是 whole 的）：和原来的裁剪框取交集；whole 的见 [geoStep.cropWhole]。
 func (g geoStep) crop(op Op) (imageedit.Settings, Result, *Error) {
+	if op.Whole {
+		return g.cropWhole(op)
+	}
 	st := g.st
 	var box raster.Box
 	auto := op.Type == TypeCropAuto
@@ -539,14 +550,6 @@ func (g geoStep) crop(op Op) (imageedit.Settings, Result, *Error) {
 			return st, nothing(), nil
 		}
 		box = raster.Box{X: found.X, Y: found.Y, W: found.W, H: found.H}
-	} else if op.Whole != nil && *op.Whole { // 调整裁边：裁之前的整页上的框，替换原来的
-		gw, gh := imageedit.GeometrySize(g.w, g.h, st.Rotate)
-		box = raster.Box{X: *op.X, Y: *op.Y, W: *op.W, H: *op.H}
-		if box.W > gw || box.H > gh || box.X > gw-box.W || box.Y > gh-box.H {
-			return st, Result{}, invalid("裁剪框超出了图")
-		}
-		st.Crop = &imageedit.Crop{X: box.X, Y: box.Y, W: box.W, H: box.H, Mode: op.Mode}
-		return st, applied(), nil
 	} else {
 		var ok bool
 		if box, ok = toSettings(raster.Box{X: *op.X, Y: *op.Y, W: *op.W, H: *op.H}, view(st, g.w, g.h)); !ok {
@@ -564,6 +567,14 @@ func (g geoStep) crop(op Op) (imageedit.Settings, Result, *Error) {
 		auto = auto && c.Auto
 	}
 	st.Crop = &imageedit.Crop{X: box.X, Y: box.Y, W: box.W, H: box.H, Mode: op.Mode, Auto: auto}
+	return st, applied(), nil
+}
+
+// cropWhole 是调整裁边（whole 的手画裁剪框）：框是裁之前的整页上的，替换原来的裁剪框（可以比原来的大）。框出了整页时
+// [Compose] 最后的 Settings.Check 报错。
+func (g geoStep) cropWhole(op Op) (imageedit.Settings, Result, *Error) {
+	st := g.st
+	st.Crop = &imageedit.Crop{X: *op.X, Y: *op.Y, W: *op.W, H: *op.H, Mode: op.Mode}
 	return st, applied(), nil
 }
 

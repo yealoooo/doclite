@@ -2,8 +2,6 @@ package ocr
 
 import (
 	"context"
-	"fmt"
-	"runtime/debug"
 
 	"doclite/imaging/imagehdr"
 	"doclite/imaging/imgdecode"
@@ -25,8 +23,8 @@ const (
 	fixedSlack = 16 << 20
 )
 
-// Memory 是识别一张 w×h、ch 个通道的图（[Engine.Recognize]，图已经在内存里）另占的内存的估算（字节）。
-func (e *Engine) Memory(w, h, ch int) int64 {
+// memory 是识别一张 w×h、ch 个通道的图（[Engine.Recognize]，图已经在内存里）另占的内存的估算（字节）。
+func (e *Engine) memory(w, h, ch int) int64 {
 	px := int64(w) * int64(h)
 	work := px * int64(ch) // 去章的副本
 	sc := e.detScale(w, h)
@@ -43,10 +41,10 @@ func (e *Engine) Memory(w, h, ch int) int64 {
 	return 2*goBytes + fixedSlack + det*detModelBytesPerPixel + batch*recModelBytesPerColumn/int64(recHeight)
 }
 
-// FileMemory 是 [Engine.RecognizeFile] 识别 info 这张图要的内存（解码 + [Engine.Memory]；调用方自己占预算时用它）。
+// FileMemory 是 [Engine.RecognizeFile] 识别 src 这张图要的内存（解码 + 识别另占的；调用方按它占预算）。
 func (e *Engine) FileMemory(src *imgdecode.Source) int64 {
 	ch := channels(src.Info)
-	return src.DecodeMemory() + 2*int64(src.Info.Width)*int64(src.Info.Height)*int64(ch) + e.Memory(src.Info.Width, src.Info.Height, ch)
+	return src.DecodeMemory() + 2*int64(src.Info.Width)*int64(src.Info.Height)*int64(ch) + e.memory(src.Info.Width, src.Info.Height, ch)
 }
 
 // channels 是解码成几个通道：灰度、黑白的图 1 个（不用去章），其余 3 个。
@@ -58,25 +56,11 @@ func channels(info imagehdr.Info) int {
 }
 
 // RecognizeFile 读 path 的图（同 imgdecode：JPEG、PNG、TIFF、BMP、GIF、WebP，像素不超过 [Options.MaxPixels]），按文件里的方向
-// 转正后识别（[Engine.Recognize]）。给了 [Options.Memory] 时先在里面按 [Engine.FileMemory] 等着占（超过整个预算的报错）。
-// 解不了时是 *imgdecode.Error。
+// 转正后识别（[Engine.Recognize]）。内存预算由调用方先按 [Engine.FileMemory] 占好。解不了时是 *imgdecode.Error。
 func (e *Engine) RecognizeFile(ctx context.Context, path string) (*Result, error) {
 	src, err := imgdecode.Open(path, e.opt.MaxPixels)
 	if err != nil {
 		return nil, err
-	}
-	if b := e.opt.Memory; b != nil {
-		need := e.FileMemory(src)
-		if need > b.Limit() {
-			return nil, fmt.Errorf("这张图太大（%d×%d），识别约要 %d MB 内存，超过上限 %d MB", src.Info.Width, src.Info.Height, need>>20, b.Limit()>>20)
-		}
-		if err := b.Acquire(ctx, need); err != nil {
-			return nil, err
-		}
-		defer func() {
-			debug.FreeOSMemory()
-			b.Release(need)
-		}()
 	}
 	img, err := src.Decode(ctx)
 	if err != nil {

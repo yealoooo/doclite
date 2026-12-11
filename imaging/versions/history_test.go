@@ -374,3 +374,11 @@ func TestHistoryDocIsOneStep(t *testing.T) {
 		t.Fatalf("几步：%v", got)
 	}
 }
+
+// 一键处理改到的几种参数从 imageops 的展开推出来，按固定的生效顺序（位置的先后照旧）。
+func TestDocGroups(t *testing.T) {
+	want := []string{groupRotate, groupDeskew, imageops.TypeHoles, groupCrop, imageops.TypeSpine, imageops.TypeEdge, imageops.TypeFlatten}
+	if !slices.Equal(docGroups, want) {
+		t.Fatalf("docGroups = %v，应为 %v", docGroups, want)
+	}
+}

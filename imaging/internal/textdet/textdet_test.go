@@ -1,4 +1,4 @@
-package textdb
+package textdet
 
 import (
 	"math"

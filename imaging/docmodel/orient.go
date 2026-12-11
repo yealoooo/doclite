@@ -15,6 +15,7 @@ import (
 	"math"
 
 	"doclite/imaging/internal/parallel"
+	"doclite/imaging/internal/textdet"
 	"doclite/imaging/raster"
 )
 
@@ -25,17 +26,12 @@ const (
 	orientMinSide = 64
 )
 
-var (
-	orientMean = [3]float32{0.485, 0.456, 0.406}
-	orientStd  = [3]float32{0.229, 0.224, 0.225}
-)
-
 // Orient 测 img 应该顺时针转多少度才正，conf 是把握（[imageedit.Models]）。模型不可用、图太小、出错时 ok 为 false。
 //
-// 先看中间一块（[orientInput]，照官方的预处理）：四个方向一起看（[Models.orientVote]），把握 ≥ orientSure 就是它。不够时（图纸、
-// 表格、字少的页：中间一块多是线条、空白）再多看几块（[Models.orientTiles]）：短边缩到 384、512 两档，各铺满 224×224 的块，
-// 跳过空白的，每块同样四个方向一起看；有把握（≥ orientTileSure）的块里，说得最多的方向至少 orientTileVotes 块、且至少是说别的
-// 方向的块数的 orientTileRatio 倍，才是它（把握是这几块的平均）；否则仍是中间那块的结果（没把握）。
+// 先看中间一块（[orientInput]，照官方的预处理）：四个方向一起看（[Models.orientVote]），把握 ≥ raster.OrientSure（调用方用模型
+// 结果的门槛）就是它。不够时（图纸、表格、字少的页：中间一块多是线条、空白）再多看几块（[Models.orientTiles]）：短边缩到 384、
+// 512 两档，各铺满 224×224 的块，跳过空白的，每块同样四个方向一起看；有把握（≥ orientTileSure）的块里，说得最多的方向至少
+// orientTileVotes 块、且至少是说别的方向的块数的 orientTileRatio 倍，才是它（把握是这几块的平均）；否则仍是中间那块的结果（没把握）。
 //
 // 真实扫描件（205 页各按四个方向转，820 次；M21-5a、M26-3）：只看中间一块时错的最高 0.65、测不出 85 次（A3 图纸 37、报告 33、
 // 大蓝图 12、其他 3）；多看几块后测不出 16 次（A3 图纸全测对，剩空白页、3 张大蓝图），没有转错。单独一块会很有把握地错（图纸上
@@ -50,7 +46,7 @@ func (m *Models) Orient(img *raster.Raster) (int, float64, bool) {
 		m.log.Warn("方向模型出错", "err", err)
 		return 0, 0, false
 	}
-	if conf >= orientSure {
+	if conf >= raster.OrientSure {
 		return deg, conf, true
 	}
 	if tdeg, tconf, ok := m.orientTiles(img); ok {
@@ -60,8 +56,6 @@ func (m *Models) Orient(img *raster.Raster) (int, float64, bool) {
 }
 
 const (
-	// orientSure：中间一块的把握到这么多就不再多看（同 imageedit 的 orientModelMin：调用方用模型结果的门槛）。
-	orientSure = 0.7
 	// orientTileMinStd：块的灰度（0～1）标准差不到这么多算空白，不跑（几乎空白的块会很有把握地说错）。
 	orientTileMinStd = 0.05
 	// orientTileSure、orientTileVotes、orientTileRatio：多看几块时，把握 ≥ orientTileSure 的块才算一票；说得最多的方向至少
@@ -204,7 +198,7 @@ func inputStd(in []float32) float64 {
 	plane := in[:orientCrop*orientCrop]
 	var s, ss float64
 	for _, x := range plane {
-		v := float64(x*orientStd[0] + orientMean[0])
+		v := float64(x*textdet.Std[0] + textdet.Mean[0])
 		s += v
 		ss += v * v
 	}
@@ -213,43 +207,8 @@ func inputStd(in []float32) float64 {
 	return math.Sqrt(max(0, ss/n-mean*mean))
 }
 
-// orientInput 是 img 预处理之后的一块输入（CHW）：img 缩到 w×h 之后 (x0, y0) 起的 224×224 块（只算这一块），每个输出像素是它在
-// 原图上覆盖的那块像素的平均（放大时就是最近的那个像素）。官方的预处理（短边缩到 256、中间裁）是 x0、y0 取居中。
+// orientInput 是 img 预处理之后的一块输入（CHW，通道按 R、G、B）：img 缩到 w×h 之后 (x0, y0) 起的 224×224 块（只算这一块），每个
+// 输出像素是它在原图上覆盖的那块像素的平均（textdet.Window）。官方的预处理（短边缩到 256、中间裁）是 x0、y0 取居中。
 func orientInput(img *raster.Raster, w, h, x0, y0 int) []float32 {
-	// span 是缩小后的第 i 个像素在原图上覆盖的范围 [a, b)（至少一个像素）。
-	span := func(i, src, dst int) (int, int) {
-		a := i * src / dst
-		return a, max(a+1, (i+1)*src/dst)
-	}
-	plane := orientCrop * orientCrop
-	out := make([]float32, 3*plane)
-	for y := 0; y < orientCrop; y++ {
-		sy0, sy1 := span(y0+y, img.H, h)
-		for x := 0; x < orientCrop; x++ {
-			sx0, sx1 := span(x0+x, img.W, w)
-			var sum [3]int
-			for sy := sy0; sy < sy1; sy++ {
-				row := img.Pix[(sy*img.W)*img.Ch:]
-				for sx := sx0; sx < sx1; sx++ {
-					if img.Ch == 1 {
-						v := int(row[sx])
-						sum[0] += v
-						sum[1] += v
-						sum[2] += v
-						continue
-					}
-					p := row[sx*3 : sx*3+3]
-					sum[0] += int(p[0])
-					sum[1] += int(p[1])
-					sum[2] += int(p[2])
-				}
-			}
-			n := float32((sy1 - sy0) * (sx1 - sx0))
-			for c := 0; c < 3; c++ {
-				v := float32(sum[c]) / n / 255
-				out[c*plane+y*orientCrop+x] = (v - orientMean[c]) / orientStd[c]
-			}
-		}
-	}
-	return out
+	return textdet.Window(img, w, h, x0, y0, orientCrop, orientCrop, false)
 }

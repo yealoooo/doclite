@@ -605,7 +605,8 @@ func (e *Env) textLines(r *raster.Raster, scale float64, info imagehdr.Info) ([]
 	}
 	small := r
 	if f := textModelScale(scale, info); f < 0.99 {
-		small = raster.Downscale(r, max(1, int(math.Round(float64(r.W)*f))), max(1, int(math.Round(float64(r.H)*f))))
+		tw, th := raster.ScaleSize(r.W, r.H, f)
+		small = raster.Downscale(r, tw, th)
 	}
 	if min(small.W, small.H) < textMinSide {
 		return nil, nil

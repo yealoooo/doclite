@@ -2,7 +2,7 @@ package imageedit
 
 import "doclite/imaging/raster"
 
-// 模型辅助的检测（requirements 5.14）：调用方建 [Env] 时给（imaging/docmodel，跑 ONNX 模型）；imageedit 自己不依赖
+// 模型辅助的检测（requirements 5.14）：调用方建 [Env] 时给（服务端给 imaging/docmodel，跑 ONNX 模型）；imageedit 自己不依赖
 // 推理库，测试里给假的。没给、模型不可用、把握不够时用原来的规则法，规则法也测不出就是测不出。
 
 // Models 是模型辅助的检测。实现可以并发调用。
@@ -18,14 +18,7 @@ type Models interface {
 	Available() (ok bool, reason string)
 }
 
-// orientModelMin：方向模型的把握（四个方向一起看的，见 docmodel 的 Orient）至少这么多才用它的结果。原来只看一个方向、
-// 门槛 0.8；真实扫描件（205 页各按四个方向转）上只看一个方向有把握 0.85 的错，四个方向一起看错的最高 0.63（一张图纸多的
-// 蓝图）、对的除了几张图纸都 ≥ 0.74，合成的竖排页约 0.73（测对）。门槛 0.7：820 次里转对 717 → 736 次，转错 2 → 0 次。
-// M26-3 起 docmodel 在中间一块的把握不到 0.7（同这个门槛）时多看几块，几块一致时给的把握 ≥ 0.8：转对 → 804 次（A3 图纸都测对），
-// 转错仍是 0。
-const orientModelMin = 0.7
-
-// detectOrientAuto 是自动摆正：方向模型可用、把握够（≥ orientModelMin）→ 用模型的结果；否则 → 规则法（[detectOrient]）；
+// detectOrientAuto 是自动摆正：方向模型可用、把握够（≥ raster.OrientSure）→ 用模型的结果；否则 → 规则法（[detectOrient]）；
 // 规则法也测不出 → 测不出。规则法照样跑一遍：两边都有结果但不一样时记一行日志（调门槛用），用模型的。
 func (e *Env) detectOrientAuto(r *raster.Raster) (int, bool) {
 	rot, ok := detectOrient(r)
@@ -33,7 +26,7 @@ func (e *Env) detectOrientAuto(r *raster.Raster) (int, bool) {
 		return rot, ok
 	}
 	mrot, conf, mok := e.models.Orient(r)
-	if !mok || conf < orientModelMin {
+	if !mok || conf < raster.OrientSure {
 		return rot, ok
 	}
 	if ok && mrot != rot && e.log != nil {

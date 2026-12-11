@@ -209,7 +209,7 @@ func TestOrientTiles(t *testing.T) {
 	for _, stored := range []int{0, 90, 180, 270} {
 		img := rotateCW(wide, stored)
 		w, h := orientScaled(img, orientShort)
-		if _, conf, err := m.orientVote(orientInput(img, w, h, (w-orientCrop)/2, (h-orientCrop)/2)); err != nil || conf >= orientSure {
+		if _, conf, err := m.orientVote(orientInput(img, w, h, (w-orientCrop)/2, (h-orientCrop)/2)); err != nil || conf >= raster.OrientSure {
 			t.Fatalf("转 %d°：中间一块的把握 %.3f（%v），这个样本应该没把握", stored, conf, err)
 		}
 		rot, conf, ok := m.Orient(img)

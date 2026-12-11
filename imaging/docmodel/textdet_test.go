@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"doclite/imaging/internal/testkit"
-	"doclite/imaging/internal/textdb"
+	"doclite/imaging/internal/textdet"
 	"doclite/imaging/raster"
 )
 
@@ -25,7 +25,7 @@ func detFixedInput() []float32 {
 				}
 			}
 			for c := 0; c < 3; c++ {
-				in[c*w*h+y*w+x] = (v - textdb.Mean[c]) / textdb.Std[c]
+				in[c*w*h+y*w+x] = (v - textdet.Mean[c]) / textdet.Std[c]
 			}
 		}
 	}
@@ -59,7 +59,7 @@ func TestTextDetFixedInput(t *testing.T) {
 		math.Abs(float64(out[43*96+48])-0.99987787) > 1e-4 || out[30*96+48] > 1e-3) {
 		t.Fatalf("输出和记录的不一样：和 %.3f，> 0.2 的 %d 个，%v %v %v", sum, n, out[21*96+48], out[43*96+48], out[30*96+48])
 	}
-	boxes := textdb.Boxes(out, 96, 64, dbParams)
+	boxes := textdet.Boxes(out, 96, 64, dbParams)
 	if len(boxes) != 2 {
 		t.Fatalf("应有两行：%+v", boxes)
 	}

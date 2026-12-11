@@ -96,9 +96,23 @@ func TestComposeDocSkipAndParts(t *testing.T) {
 	if n := len(res[0].Parts); n != 7 || res[0].Parts[1].Name != "deskew" || *res[0].Parts[1].Value != 2 {
 		t.Fatalf("不关的话七步都在：%+v", res[0].Parts)
 	}
-	for _, bad := range []string{`["nope"]`, `["crop","crop"]`} {
+	for _, bad := range []string{`["nope"]`, `["crop","crop"]`, `["flatten"]`} { // 背景平滑用 flatten 关，不在 skip 里
 		if _, err := Parse([]byte(`[{"type":"doc","skip":` + bad + `}]`)); err == nil {
 			t.Fatalf("skip %s 应当报错", bad)
 		}
+	}
+}
+
+// 一键处理只剩一步（别的都关掉、不平滑）时，结果照样合成一条（nothing / applied）、带 parts。
+func TestComposeDocOnePart(t *testing.T) {
+	_, res := compose(t, imageedit.Settings{}, `[{"type":"doc","skip":["orient","deskew","holes","spine","edge"],"flatten":0}]`,
+		true, imagehdr.ColorColor, &fakeDetector{})
+	if len(res) != 1 || res[0].Status != StatusNothing || len(res[0].Parts) != 1 || res[0].Parts[0] != (Part{Name: "crop", Status: StatusNothing}) {
+		t.Fatalf("只剩裁边：%+v", res)
+	}
+	_, res = compose(t, imageedit.Settings{}, `[{"type":"doc","skip":["orient","deskew","holes","spine","crop"],"flatten":0}]`,
+		true, imagehdr.ColorColor, &fakeDetector{})
+	if len(res) != 1 || res[0].Status != StatusApplied || len(res[0].Parts) != 1 || res[0].Parts[0].Name != "edge" {
+		t.Fatalf("只剩纸边：%+v", res)
 	}
 }

@@ -1,8 +1,7 @@
 package imageedit
 
-// 版面检测（找印章、照片）：调用方给的 [LayoutDetector]（服务端是版面模型，客户端带会话调服务端的检测接口）
-// 在预览的缩小图上找印章、照片，框换回原图转正后的全尺寸坐标（settings.seals、settings.photos 的坐标系）。同一张图上要找的几样
-// 一次找完：服务端只跑一次版面模型，客户端只发一个请求。
+// 版面检测（找印章、照片）：调用方给的 [LayoutDetector]（服务端的版面模型）在预览的缩小图上找印章、照片，框换回原图转正后的
+// 全尺寸坐标（settings.seals、settings.photos 的坐标系）。同一张图上要找的几样一次找完（只跑一次版面模型）。
 
 import (
 	"cmp"
@@ -53,8 +52,8 @@ type LayoutResult struct {
 	Seals, Photos FindResult
 }
 
-// LayoutDetector 找版面上的印章、照片：调用方建 [Env] 时给（服务端用版面模型，客户端带会话调服务端的检测接口；可为 nil：不找，
-// 印章增强按颜色、背景白化、二值化照旧）。它是单独的接口，不放进 [Models]（那是本机的模型）。实现可以并发调用。
+// LayoutDetector 找版面上的印章、照片：调用方建 [Env] 时给（服务端用版面模型；可为 nil：不找，印章增强按颜色、背景白化、
+// 二值化照旧）。它是单独的接口，不放进 [Models]（修图的模型）。实现可以并发调用。
 type LayoutDetector interface {
 	// DetectLayout 在 img 上找 want 里的几样。img 是预览的缩小图（长边不超过 PreviewLongEdge）按这一页的 settings.rotate 转过、
 	// 没纠斜的图（检测接口是只按文件里的方向转正的预览），是共用的，不能改。问了的每样各给一个结果：框是 img 的像素、带分数

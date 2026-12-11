@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"image"
-	"math"
 	"runtime"
 	"runtime/debug"
 	"time"
@@ -151,7 +150,7 @@ func (s *Source) downscaleExtra(ch int) int64 {
 // 4 字节，同 parallelFor 最多 8 段）、两个方向的权重（一共约 w + h + tw + th 个，每个 4 字节，按缩小后的像素分成小块，分配时按
 // 大小档向上取整，多算 1/8）和每个缩小后像素的记录。不用缩小时是 0。
 func downscaleBuffers(w, h, ch int) int64 {
-	tw, th := previewSize(w, h, PreviewLongEdge)
+	tw, th := raster.FitLongEdge(w, h, PreviewLongEdge)
 	return downscaleBuffersTo(w, h, ch, tw, th)
 }
 
@@ -305,7 +304,7 @@ func (e *Env) Generate(ctx context.Context, path string, st Settings, opt Genera
 	progress(PhaseRendering)
 	t = time.Now()
 	if opt.Prepare != nil {
-		tw, th := previewSize(r.W, r.H, PreviewLongEdge)
+		tw, th := raster.FitLongEdge(r.W, r.H, PreviewLongEdge)
 		next, err := opt.Prepare(&Preview{env: e, Img: raster.Downscale(r, tw, th), Info: s.Info})
 		if err != nil {
 			return nil, err
@@ -389,19 +388,9 @@ func (e *Env) loadPreview(ctx context.Context, path string, longEdge int, st Set
 	if err != nil {
 		return nil, err
 	}
-	tw, th := previewSize(r.W, r.H, longEdge)
+	tw, th := raster.FitLongEdge(r.W, r.H, longEdge)
 	r = raster.Downscale(r, tw, th)
 	return &Preview{env: e, Img: r, Info: s.Info, LoadMS: since(t)}, nil
-}
-
-// previewSize 是 w×h 缩到长边不超过 longEdge 的尺寸（四舍五入，至少 1；本来就不超过时不变）。
-func previewSize(w, h, longEdge int) (int, int) {
-	long := max(w, h)
-	if long <= longEdge {
-		return w, h
-	}
-	f := float64(longEdge) / float64(long)
-	return max(1, int(math.Round(float64(w)*f))), max(1, int(math.Round(float64(h)*f)))
 }
 
 // Render 在预览图上按参数算（裁剪框从全尺寸换算过来，清理的尺寸按缩小的比例换算；beforeCrop 时停在裁剪之前）。

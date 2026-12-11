@@ -1,7 +1,7 @@
 package raster
 
-// 版面检测器的约定（引擎 imageedit 的 LayoutDetector）：调用方给的检测器（服务端是 imaging/layout 的版面模型，客户端带会话调
-// 服务端的检测接口）在给它的图上找印章、照片，框是那张图的像素。引擎再换回原图的坐标（imageedit 的 FindResult）。
+// 版面检测器的约定（引擎 imageedit 的 LayoutDetector）：调用方给的检测器（服务端是 imaging/layout 的版面模型）在给它的图上找
+// 印章、照片，框是那张图的像素。引擎再换回原图的坐标（imageedit 的 FindResult）。
 
 // LayoutWant 是要找哪几样。
 type LayoutWant struct {

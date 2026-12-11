@@ -1,4 +1,4 @@
-// Package textdb 是 PP-OCR 文字检测模型（DB 系列）共用的前后处理（只给 imaging 自己用）：修图的 tiny 检测（docmodel）和识别的
+// Package textdet 是 PP-OCR 文字检测模型（DB 系列）共用的前后处理（只给 imaging 自己用）：修图的 tiny 检测（docmodel）和识别的
 // medium 检测（ocr）用同一套，只是参数不同。
 //
 // 预处理（[Input]，照模型的 inference.yml）：缩到 [Size] 定的尺寸（按面积取平均），通道按 BGR → 每个像素 ÷255、减均值、除标准差
@@ -6,7 +6,7 @@
 //
 // 后处理 DB（[Boxes]）：概率 > Thresh 的像素按 8 连通分块 → 每块取最小外接旋转矩形 → 矩形里的平均概率 ≥ BoxThresh 才算 →
 // 按 Unclip 往外扩（模型学的是缩进去的字芯）。自己写的，没引入代码。
-package textdb
+package textdet
 
 import (
 	"cmp"
@@ -17,7 +17,7 @@ import (
 	"doclite/imaging/raster"
 )
 
-// Mean、Std 是归一化用的均值、标准差（按 B、G、R）。
+// Mean、Std 是归一化用的均值、标准差（ImageNet 的；第 c 个输出通道用第 c 个：文字检测按 B、G、R 的次序用，方向模型按 R、G、B）。
 var (
 	Mean = [3]float32{0.485, 0.456, 0.406}
 	Std  = [3]float32{0.229, 0.224, 0.225}
@@ -35,20 +35,24 @@ func Size(w, h, longEdge int) (int, int) {
 	return round(w), round(h)
 }
 
-// Input 是 img（1 或 3 通道）缩到 w×h、预处理之后的输入（CHW，通道按 B、G、R）：每个输出像素是它在原图上覆盖的那块像素的平均
-// （放大时就是最近的那个像素）。按行并行，结果和分几段无关。
-func Input(img *raster.Raster, w, h int) []float32 {
+// Input 是 img（1 或 3 通道）缩到 w×h、预处理之后的输入（CHW，通道按 B、G、R；[Window] 的整张）。
+func Input(img *raster.Raster, w, h int) []float32 { return Window(img, w, h, 0, 0, w, h, true) }
+
+// Window 是 img（1 或 3 通道）缩到 w×h 之后 (x0, y0) 起的 cw×chh 一块（只算这一块）预处理之后的输入（CHW）：每个输出像素是它在
+// 原图上覆盖的那块像素的平均（放大时就是最近的那个像素），÷255、减 [Mean]、除 [Std]；bgr 时通道按 B、G、R（文字检测），否则按
+// R、G、B（方向模型，docmodel）。灰度图三个通道一样。按行并行，结果和分几段无关。
+func Window(img *raster.Raster, w, h, x0, y0, cw, chh int, bgr bool) []float32 {
 	span := func(i, src, dst int) (int, int) {
 		a := i * src / dst
 		return a, max(a+1, (i+1)*src/dst)
 	}
-	plane := w * h
+	plane := cw * chh
 	out := make([]float32, 3*plane)
-	parallel.For(h, 16, func(y0, y1 int) {
-		for y := y0; y < y1; y++ {
-			sy0, sy1 := span(y, img.H, h)
-			for x := 0; x < w; x++ {
-				sx0, sx1 := span(x, img.W, w)
+	parallel.For(chh, 16, func(r0, r1 int) {
+		for y := r0; y < r1; y++ {
+			sy0, sy1 := span(y0+y, img.H, h)
+			for x := 0; x < cw; x++ {
+				sx0, sx1 := span(x0+x, img.W, w)
 				var sum [3]int // R、G、B
 				for sy := sy0; sy < sy1; sy++ {
 					row := img.Pix[(sy*img.W)*img.Ch:]
@@ -68,8 +72,12 @@ func Input(img *raster.Raster, w, h int) []float32 {
 				}
 				n := float32((sy1 - sy0) * (sx1 - sx0))
 				for c := 0; c < 3; c++ {
-					v := float32(sum[2-c]) / n / 255 // 第 c 个通道是 B、G、R
-					out[c*plane+y*w+x] = (v - Mean[c]) / Std[c]
+					src := c
+					if bgr {
+						src = 2 - c
+					}
+					v := float32(sum[src]) / n / 255
+					out[c*plane+y*cw+x] = (v - Mean[c]) / Std[c]
 				}
 			}
 		}
@@ -272,25 +280,28 @@ func rectMean(prob []float32, w, h int, r rotRect) float64 {
 	return sum / float64(n)
 }
 
-// box 把矩形换成 [raster.TextBox]：四个角落在 [0, w]×[0, h] 里，按左上、右上、右下、左下排（同 PaddleOCR：按 x 分成
-// 左右两对，每对里 y 小的在上）。
+// box 把矩形换成 [raster.TextBox]：四个角落在 [0, w]×[0, h] 里，按左上、右上、右下、左下排（[OrderCorners]）。
 func (r rotRect) box(score, w, h float64) raster.TextBox {
 	c := r.corners()
 	for i := range c {
 		c[i][0] = min(w, max(0, c[i][0]))
 		c[i][1] = min(h, max(0, c[i][1]))
 	}
-	p := c[:]
-	slices.SortStableFunc(p, func(a, b [2]float64) int { return cmp.Compare(a[0], b[0]) })
-	tl, bl := p[0], p[1]
+	return raster.TextBox{Pts: OrderCorners(c), Score: score}
+}
+
+// OrderCorners 把四个点按左上、右上、右下、左下排（同 PaddleOCR：按 x 分成左右两对，每对里 y 小的在上）。
+func OrderCorners(q [4][2]float64) [4][2]float64 {
+	slices.SortStableFunc(q[:], func(a, b [2]float64) int { return cmp.Compare(a[0], b[0]) })
+	tl, bl := q[0], q[1]
 	if bl[1] < tl[1] {
 		tl, bl = bl, tl
 	}
-	tr, br := p[2], p[3]
+	tr, br := q[2], q[3]
 	if br[1] < tr[1] {
 		tr, br = br, tr
 	}
-	return raster.TextBox{Pts: [4][2]float64{tl, tr, br, bl}, Score: score}
+	return [4][2]float64{tl, tr, br, bl}
 }
 
 // Enclose 是点集的最小外接旋转矩形（四个角按左上、右上、右下、左下排，不夹到图里），Score 不填。点都在一条线上时 ok 为 false。

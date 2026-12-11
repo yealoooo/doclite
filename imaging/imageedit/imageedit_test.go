@@ -139,10 +139,10 @@ func TestGeometry(t *testing.T) {
 	}
 
 	// 预览：A4 300 DPI 缩到长边 2400；全尺寸的框按比例换算到预览图（左上下整、右下上整）。
-	if w, h := previewSize(2480, 3508, 2400); w != 1697 || h != 2400 {
+	if w, h := raster.FitLongEdge(2480, 3508, 2400); w != 1697 || h != 2400 {
 		t.Fatalf("PreviewSize = %d×%d", w, h)
 	}
-	if w, h := previewSize(800, 600, 2400); w != 800 || h != 600 {
+	if w, h := raster.FitLongEdge(800, 600, 2400); w != 800 || h != 600 {
 		t.Fatal("小图不放大")
 	}
 	x0, y0, x1, y1 := scaleRect(&Crop{X: 101, Y: 201, W: 300, H: 400}, 500, 1000, 1000, 2000)
@@ -309,7 +309,7 @@ func TestPreviewMemory(t *testing.T) {
 func TestDownscaleBuffers(t *testing.T) {
 	for _, c := range []struct{ w, h, ch int }{{2_000_000, 1, 1}, {1, 2_000_000, 1}, {1_000_000, 3, 3}, {4000, 6000, 3}} {
 		r := raster.New(c.w, c.h, c.ch)
-		tw, th := previewSize(c.w, c.h, PreviewLongEdge)
+		tw, th := raster.FitLongEdge(c.w, c.h, PreviewLongEdge)
 		var out *raster.Raster
 		got := testkit.Allocated(func() { out = raster.Downscale(r, tw, th) }) - int64(len(out.Pix))
 		want := downscaleBuffers(c.w, c.h, c.ch)

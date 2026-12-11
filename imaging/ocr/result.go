@@ -1,10 +1,6 @@
 package ocr
 
-import (
-	"strings"
-	"time"
-	"unicode/utf8"
-)
+import "unicode/utf8"
 
 // Result 是一页的识别结果（存表、写双层 PDF 用：docs/design-models-ocr.md 6.5、6.7）。
 type Result struct {
@@ -19,8 +15,6 @@ type Result struct {
 	RotationBy string
 	// Lines 按阅读顺序（转正后先上后左）。没有字时是空的。
 	Lines []Line
-	// Timing 是各阶段的耗时（日志、实测用）。
-	Timing Timing
 }
 
 // [Result.RotationBy] 的值。
@@ -46,46 +40,18 @@ type Line struct {
 	Vertical bool
 }
 
-// Timing 是一页各阶段的耗时。
-type Timing struct {
-	Prepare   time.Duration // 缩小、方向、找章、去章
-	Detect    time.Duration // 检测（含前后处理）
-	Recognize time.Duration // 裁行、识别、解码（含方向兜底多认的几行）
-	Total     time.Duration
-}
-
-// Text 是整页的字：按阅读顺序，行之间换行。
-func (r *Result) Text() string {
-	var b strings.Builder
-	for i, l := range r.Lines {
-		if i > 0 {
-			b.WriteByte('\n')
-		}
-		b.WriteString(l.Text)
-	}
-	return b.String()
-}
-
-// Chars 是字数。
-func (r *Result) Chars() int {
-	n := 0
-	for _, l := range r.Lines {
-		n += utf8.RuneCountInString(l.Text)
-	}
-	return n
-}
-
-// MeanScore 是行把握按字数加权的平均（没有字时是 0）。
-func (r *Result) MeanScore() float64 {
+// charMean 是把握按字数加权的平均（每个字算一份；方向兜底比几个方向用）：of 给一项的字和把握。没有字时 ok 为 false。
+func charMean[T any](items []T, of func(T) (text string, score float64)) (mean float64, ok bool) {
 	var sum float64
 	n := 0
-	for _, l := range r.Lines {
-		k := utf8.RuneCountInString(l.Text)
-		sum += l.Score * float64(k)
+	for _, it := range items {
+		text, score := of(it)
+		k := utf8.RuneCountInString(text)
+		sum += score * float64(k)
 		n += k
 	}
 	if n == 0 {
-		return 0
+		return 0, false
 	}
-	return sum / float64(n)
+	return sum / float64(n), true
 }

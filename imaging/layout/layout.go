@@ -6,41 +6,29 @@ package layout
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
 	"slices"
 
 	"doclite/imaging/infer"
+	"doclite/imaging/internal/modelfile"
 	"doclite/imaging/raster"
 )
 
 // Error 是 [Open] 的错误：Code 是原因的代码（[CodeMissing] 等；调用方按它换成给人看的话），Err 是详情（可能带路径，只写日志）。
-type Error struct {
-	Code string
-	Err  error
-}
+type Error = modelfile.Error
 
 // [Error] 的 Code。
 const (
-	CodeMissing   = "missing"    // 没有模型文件
-	CodeMismatch  = "mismatch"   // 模型文件的大小或校验值和记录的不一样
-	CodeNoRuntime = "no_runtime" // 没有推理库
-	CodeLoad      = "load"       // 加载不了（读文件、建会话、输入输出对不上）
+	CodeMissing   = modelfile.CodeMissing   // 没有模型文件
+	CodeMismatch  = modelfile.CodeMismatch  // 模型文件的大小或校验值和记录的不一样
+	CodeNoRuntime = modelfile.CodeNoRuntime // 没有推理库
+	CodeLoad      = modelfile.CodeLoad      // 加载不了（读文件、建会话、输入输出对不上）
 )
 
-func (e *Error) Error() string {
-	if e.Err == nil {
-		return "版面模型不可用（" + e.Code + "）"
-	}
-	return "版面模型不可用（" + e.Code + "）：" + e.Err.Error()
-}
-
-func (e *Error) Unwrap() error { return e.Err }
+// what 是错误里说的模型。
+const what = "版面模型"
 
 // Options 是 [Open] 的选项。
 type Options struct {
@@ -69,33 +57,20 @@ type Model struct {
 // Open 读 path 的模型文件，核对大小和 SHA-256（[modelSize]、[modelSHA256]），用 rt（可为 nil：报 [CodeNoRuntime]）建会话
 // （省内存的选项：infer.SessionOptions.LowMemory）。出错时是 [*Error]；文件不对时不用推理库，rt 为 nil 也照样核对。
 func Open(rt *infer.Runtime, path string, opt Options) (*Model, error) {
-	st, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, &Error{Code: CodeMissing, Err: err}
-	}
+	data, _, err := modelfile.Read(what, path, []modelfile.File{{Name: ModelName, Size: modelSize, SHA256: modelSHA256}})
 	if err != nil {
-		return nil, &Error{Code: CodeLoad, Err: err}
-	}
-	if st.Size() != modelSize {
-		return nil, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 是 %d 字节，%s 应为 %d 字节", path, st.Size(), ModelName, modelSize)}
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, &Error{Code: CodeLoad, Err: err}
-	}
-	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != modelSHA256 {
-		return nil, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 的 SHA-256 是 %x，%s 应为 %s", path, sum, ModelName, modelSHA256)}
+		return nil, err
 	}
 	if rt == nil {
-		return nil, &Error{Code: CodeNoRuntime}
+		return nil, &Error{What: what, Code: CodeNoRuntime}
 	}
 	sess, err := rt.NewSessionWith(data, infer.SessionOptions{Threads: opt.Threads, LowMemory: true})
 	if err != nil {
-		return nil, &Error{Code: CodeLoad, Err: err}
+		return nil, &Error{What: what, Code: CodeLoad, Err: err}
 	}
 	if err := checkIO(sess); err != nil {
 		sess.Close()
-		return nil, &Error{Code: CodeLoad, Err: err}
+		return nil, &Error{What: what, Code: CodeLoad, Err: err}
 	}
 	log := opt.Log
 	if log == nil {

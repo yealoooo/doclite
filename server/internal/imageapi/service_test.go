@@ -354,7 +354,7 @@ func TestOCRVersionSuffix(t *testing.T) {
 	}
 	// 识别一页：按估算在识别的预算里占，认完还回去。
 	res, err := s.Recognize(ctx, filepath.Join("..", "..", "testdata", "samples", "scans", "scan-stamp.jpg"))
-	if err != nil || res.Chars() < 100 {
+	if err != nil || len(res.Lines) < 10 {
 		t.Fatalf("识别：%v", err)
 	}
 	if !s.ocrBudget.TryAcquire(s.ocrBudget.Limit()) {

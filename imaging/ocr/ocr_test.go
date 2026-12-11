@@ -38,7 +38,7 @@ func TestOpenUnavailable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.Truncate(detModels[0].size); err != nil {
+	if err := f.Truncate(detModels[0].Size); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
@@ -82,23 +82,23 @@ func TestFrameRoundTrip(t *testing.T) {
 func TestReadingQuad(t *testing.T) {
 	const w, h = 1000, 1000
 	horiz := quad{{500, 100}, {100, 100}, {100, 150}, {500, 150}} // 乱序给
-	q, v := readingQuad(horiz, 0, w, h)
-	if v || q != (quad{{100, 100}, {500, 100}, {500, 150}, {100, 150}}) {
-		t.Errorf("横的：%v %v", q, v)
+	p := readingQuad(horiz, 0, w, h)
+	if p.vertical || p.quad != (quad{{100, 100}, {500, 100}, {500, 150}, {100, 150}}) || p.top != [2]float64{100, 100} || p.width != 400 || p.height != 50 {
+		t.Errorf("横的：%+v", p)
 	}
-	q, v = readingQuad(horiz, 180, w, h)
-	if v || q != (quad{{500, 150}, {100, 150}, {100, 100}, {500, 100}}) {
-		t.Errorf("倒着的页上横的行：%v %v", q, v)
+	p = readingQuad(horiz, 180, w, h)
+	if p.vertical || p.quad != (quad{{500, 150}, {100, 150}, {100, 100}, {500, 100}}) {
+		t.Errorf("倒着的页上横的行：%+v", p)
 	}
 	col := quad{{100, 100}, {150, 100}, {150, 600}, {100, 600}}
-	q, v = readingQuad(col, 0, w, h)
-	if !v || q != (quad{{150, 100}, {150, 600}, {100, 600}, {100, 100}}) {
-		t.Errorf("竖的：%v %v", q, v)
+	p = readingQuad(col, 0, w, h)
+	if !p.vertical || p.quad != (quad{{150, 100}, {150, 600}, {100, 600}, {100, 100}}) {
+		t.Errorf("竖的：%+v", p)
 	}
 	// 页面要顺时针转 90° 才正（内容被逆时针转过）：存着的图上竖的行，转正后是横的，从（存着的图上的）下往上读。
-	q, v = readingQuad(col, 90, w, h)
-	if v || !near(q[0], [2]float64{100, 600}) || !near(q[1], [2]float64{100, 100}) {
-		t.Errorf("转 90° 的页上的行：%v %v", q, v)
+	p = readingQuad(col, 90, w, h)
+	if p.vertical || !near(p.quad[0], [2]float64{100, 600}) || !near(p.quad[1], [2]float64{100, 100}) {
+		t.Errorf("转 90° 的页上的行：%+v", p)
 	}
 }
 

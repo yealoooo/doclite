@@ -3,10 +3,10 @@
 // 元素可以是 float32、int32、int64；每个会话自己定推理用几个线程）。不知道是什么模型；模型的前后处理在 imaging/docmodel（修图
 // 用的）、imaging/layout（服务端的版面模型）。
 //
-// 推理库用 purego 调它的 C 接口（不用 cgo，见 capi.go）。库文件按平台嵌进可执行文件（lib/，gzip 压缩；macOS arm64、
-// Windows x64、Linux x64（服务端）有，别的平台没有），第一次用时解到调用方给的目录（客户端是数据目录下的 runtime/，
-// 服务端是 RUNTIME_DIR）下的 onnxruntime-<版本>/，每次加载前核对 SHA-256，对不上就重新解。一个进程只加载一次。加载失败
-// （这个平台没有库、文件写不了、系统太旧、Windows 缺 VC++ 运行库、Linux 不是 glibc……）时 [Open] 返回错误，上层退回规则法。
+// 推理库用 purego 调它的 C 接口（不用 cgo，见 capi.go）。只有服务端用（M31 起客户端不跑模型）：库文件按平台嵌进可执行文件
+// （lib/，gzip 压缩；Linux x64（服务端的 Docker）、macOS arm64（开发机）有，别的平台没有），第一次用时解到调用方给的目录
+// （服务端是 RUNTIME_DIR）下的 onnxruntime-<版本>/，每次加载前核对 SHA-256，对不上就重新解。一个进程只加载一次。加载失败
+// （这个平台没有库、文件写不了、系统太旧、Linux 不是 glibc……）时 [Open] 返回错误，上层退回规则法。
 package infer
 
 import (
@@ -85,8 +85,6 @@ func open(dir string) (*Runtime, error) {
 		switch runtime.GOOS {
 		case "darwin":
 			reason += "（要 macOS 14 以上）"
-		case "windows":
-			reason += "（可能缺 VC++ 2015–2022 运行库）"
 		case "linux":
 			reason += "（要 glibc 2.28 以上，alpine 这类 musl 的系统不行）"
 		}
@@ -106,7 +104,7 @@ func open(dir string) (*Runtime, error) {
 	if err := rt.check(rt.call(fnCreateEnv, logLevelError, uintptr(unsafe.Pointer(&logID[0])), uintptr(unsafe.Pointer(&rt.env))), "CreateEnv"); err != nil {
 		return nil, fail(err)
 	}
-	// Windows 版默认往系统的事件跟踪里写使用统计：关掉（离线的档案系统，不需要）。
+	// 关掉使用统计（Windows 版默认往系统的事件跟踪里写；别的平台没有，调了也无妨）。
 	if err := rt.check(rt.call(fnDisableTelemetryEvents, rt.env), "DisableTelemetryEvents"); err != nil {
 		return nil, fail(err)
 	}

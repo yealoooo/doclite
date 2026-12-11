@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"math"
 	"slices"
+
+	"doclite/imaging/internal/textdet"
 )
 
 // 坐标：结果、行的四个角都是给的图（存着的图按 EXIF 转正后）的像素。识别时的"框架"是给的图顺时针转了 rot 度（0、90、180、270）
@@ -44,42 +46,38 @@ func fromFrame(p [2]float64, rot, w, h int) [2]float64 {
 // verticalRatio：框架里行的高 / 宽至少这么多算竖排（同 PaddleOCR：裁出来转 90° 再认）。
 const verticalRatio = 1.5
 
-// orderCorners 把四个点按左上、右上、右下、左下排（同 PaddleOCR：按 x 分成左右两对，每对里 y 小的在上）。
-func orderCorners(q quad) quad {
-	p := q
-	slices.SortStableFunc(p[:], func(a, b [2]float64) int { return cmp.Compare(a[0], b[0]) })
-	tl, bl := p[0], p[1]
-	if bl[1] < tl[1] {
-		tl, bl = bl, tl
-	}
-	tr, br := p[2], p[3]
-	if br[1] < tr[1] {
-		tr, br = br, tr
-	}
-	return quad{tl, tr, br, bl}
-}
-
 // quadSize 是按左上、右上、右下、左下排的四个点的宽（上下两边长的大的）、高（左右两边长的大的）。
 func quadSize(q quad) (float64, float64) {
 	d := func(a, b [2]float64) float64 { return math.Hypot(a[0]-b[0], a[1]-b[1]) }
 	return max(d(q[0], q[1]), d(q[3], q[2])), max(d(q[0], q[3]), d(q[1], q[2]))
 }
 
-// readingQuad 是给的图（w×h）上一行的四个点按框架 rot 的阅读方向排好（左上、右上、右下、左下，换回给的图的坐标），vertical 是
-// 这一行在框架里是竖的（从上往下读：框架里的右上、右下、左下、左上）。
-func readingQuad(pts quad, rot, w, h int) (q quad, vertical bool) {
+// placed 是一行按框架的阅读方向排好的样子（[readingQuad]）：quad 是给的图上的四个点（左上、右上、右下、左下）；vertical 是这一行
+// 在框架里是竖的；top 是框架里（按左上、右上、右下、左下排、竖排没转之前的）左上角，width、height 是框架里的宽高（[quadSize]）。
+type placed struct {
+	quad          quad
+	vertical      bool
+	top           [2]float64
+	width, height float64
+}
+
+// readingQuad 是给的图（w×h）上一行的四个点按框架 rot 的阅读方向排好（左上、右上、右下、左下，换回给的图的坐标）；竖的行（框架里
+// 高 ≥ verticalRatio 倍宽）从上往下读：框架里的右上、右下、左下、左上。
+func readingQuad(pts quad, rot, w, h int) placed {
 	var f quad
 	for i, p := range pts {
 		f[i] = toFrame(p, rot, w, h)
 	}
-	f = orderCorners(f)
-	if qw, qh := quadSize(f); qh >= verticalRatio*qw {
-		f, vertical = quad{f[1], f[2], f[3], f[0]}, true
+	f = textdet.OrderCorners(f)
+	p := placed{top: f[0]}
+	p.width, p.height = quadSize(f)
+	if p.height >= verticalRatio*p.width {
+		f, p.vertical = quad{f[1], f[2], f[3], f[0]}, true
 	}
-	for i, p := range f {
-		q[i] = fromFrame(p, rot, w, h)
+	for i, q := range f {
+		p.quad[i] = fromFrame(q, rot, w, h)
 	}
-	return q, vertical
+	return p
 }
 
 // sortReading 按框架里的阅读顺序排行（同 PaddleOCR：先按左上角的 y、x 排，再把上下差不到半个行高、在左边的往前挪）。

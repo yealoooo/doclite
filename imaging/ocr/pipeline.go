@@ -6,17 +6,14 @@ import (
 	"errors"
 	"math"
 	"slices"
-	"time"
-	"unicode/utf8"
 
+	"doclite/imaging/internal/textdet"
 	"doclite/imaging/raster"
 )
 
 const (
 	// previewLongEdge：方向模型、版面模型看的缩小图的长边（两个模型自己还要再缩：方向 224、版面 800）。
 	previewLongEdge = 1600
-	// orientMin：方向模型的把握至少这么多才直接用（同修图的自动摆正，imageedit 的 orientModelMin）。
-	orientMin = 0.7
 	// fallbackLines：方向兜底时每个方向认几行（挑面积最大的）。
 	fallbackLines = 12
 	// verticalPenalty：方向兜底时竖排的行占的比例每多 1，把握扣这么多（[Engine.guessRotation]）。按真实件上量的定：读出来几乎一样的
@@ -30,26 +27,18 @@ func (e *Engine) Recognize(ctx context.Context, img *raster.Raster) (*Result, er
 	if img == nil || img.W < 1 || img.H < 1 || (img.Ch != 1 && img.Ch != 3) || len(img.Pix) != img.W*img.H*img.Ch {
 		return nil, errors.New("图不对")
 	}
-	start := time.Now()
 	res := &Result{Engine: e.version, Width: img.W, Height: img.H, RotationBy: ByNone}
-	pv := downscaleTo(img, previewLongEdge)
+	tw, th := raster.FitLongEdge(img.W, img.H, previewLongEdge)
+	pv := raster.Downscale(img, tw, th)
 	rot, sure := e.orient(pv)
 	work := e.removeSeals(img, pv, rot)
-	res.Timing.Prepare = time.Since(start)
-
-	t := time.Now()
 	boxes, err := e.detect(work, rot)
 	if err != nil {
 		return nil, err
 	}
-	res.Timing.Detect = time.Since(t)
 	if len(boxes) == 0 {
-		res.Timing.Total = time.Since(start)
 		return res, nil
 	}
-
-	t = time.Now()
-	var redetect time.Duration
 	res.RotationBy = ByModel
 	if !sure {
 		res.RotationBy = ByFallback
@@ -58,41 +47,26 @@ func (e *Engine) Recognize(ctx context.Context, img *raster.Raster) (*Result, er
 			return nil, err
 		}
 		if (best-rot)%180 != 0 { // 横竖换了：在新的方向上重新检测（模型是在正的字上训练的）
-			td := time.Now()
 			if boxes, err = e.detect(work, best); err != nil {
 				return nil, err
 			}
-			redetect = time.Since(td)
-			res.Timing.Detect += redetect
 		}
 		rot = best
 	}
 	res.Rotation = rot
-	res.Lines, err = e.readLines(ctx, work, boxes, rot)
-	if err != nil {
+	if res.Lines, err = e.readLines(ctx, work, boxes, rot); err != nil {
 		return nil, err
 	}
-	res.Timing.Recognize = time.Since(t) - redetect
-	res.Timing.Total = time.Since(start)
 	return res, nil
 }
 
-// downscaleTo 是 img 按面积平均缩到长边不超过 edge（本来不大于时就是 img）。
-func downscaleTo(img *raster.Raster, edge int) *raster.Raster {
-	if max(img.W, img.H) <= edge {
-		return img
-	}
-	f := float64(edge) / float64(max(img.W, img.H))
-	return raster.Downscale(img, max(1, int(float64(img.W)*f+0.5)), max(1, int(float64(img.H)*f+0.5)))
-}
-
-// orient 用方向模型测 pv 要顺时针转多少度：sure 是有把握（≥ orientMin）。没有模型、测不出、没把握时是 0、false（由兜底定）。
+// orient 用方向模型测 pv 要顺时针转多少度：sure 是有把握（≥ raster.OrientSure，同修图的自动摆正）。没有模型、测不出、没把握时是 0、false（由兜底定）。
 func (e *Engine) orient(pv *raster.Raster) (rot int, sure bool) {
 	if e.opt.Orient == nil {
 		return 0, false
 	}
 	deg, conf, ok := e.opt.Orient.Orient(pv)
-	if !ok || conf < orientMin {
+	if !ok || conf < raster.OrientSure {
 		return 0, false
 	}
 	return deg, true
@@ -139,41 +113,33 @@ func redToGray(r *raster.Raster, x0, y0, x1, y1 int) {
 
 // readLines 按框架 rot 排好阅读顺序、认出每行；认不出的（没有字、把握不到 recMinScore）、太窄的不要。
 func (e *Engine) readLines(ctx context.Context, img *raster.Raster, boxes []quad, rot int) ([]Line, error) {
-	var quads []quad
-	var vertical []bool
+	var lines []placed
 	var tops [][2]float64
 	var heights []float64
 	for _, b := range boxes {
-		q, v := readingQuad(b, rot, img.W, img.H)
-		var f quad
-		for i, p := range b {
-			f[i] = toFrame(p, rot, img.W, img.H)
-		}
-		f = orderCorners(f)
-		fwid, fht := quadSize(f)
-		if min(fwid, fht) < minLineSide {
+		p := readingQuad(b, rot, img.W, img.H)
+		if min(p.width, p.height) < minLineSide {
 			continue
 		}
-		quads, vertical = append(quads, q), append(vertical, v)
-		tops, heights = append(tops, f[0]), append(heights, fht)
+		lines, tops, heights = append(lines, p), append(tops, p.top), append(heights, p.height)
 	}
 	order := sortReading(tops, heights)
 	sorted := make([]quad, len(order))
 	for i, k := range order {
-		sorted[i] = quads[k]
+		sorted[i] = lines[k].quad
 	}
 	recs, err := e.recognizeQuads(ctx, img, sorted)
 	if err != nil {
 		return nil, err
 	}
-	var lines []Line
+	var out []Line
 	for i, r := range recs {
 		if r.text == "" || r.score < recMinScore {
 			continue
 		}
-		lines = append(lines, Line{Quad: sorted[i], Text: r.text, Score: r.score, Bounds: r.bounds, Vertical: vertical[order[i]]})
+		out = append(out, Line{Quad: sorted[i], Text: r.text, Score: r.score, Bounds: r.bounds, Vertical: lines[order[i]].vertical})
 	}
-	return lines, nil
+	return out, nil
 }
 
 // guessRotation 是方向兜底（方向模型没把握、没有模型时）：挑面积最大的 fallbackLines 行，按四个方向（相对检测时的方向 detRot：0、180、
@@ -182,7 +148,7 @@ func (e *Engine) readLines(ctx context.Context, img *raster.Raster, boxes []quad
 // 对竖的行也一样；这时竖排的行少的那个是对的。几个方向读出来的框完全一样时只认一次。
 func (e *Engine) guessRotation(ctx context.Context, img *raster.Raster, boxes []quad, detRot int) (int, error) {
 	sample := slices.Clone(boxes)
-	area := func(q quad) float64 { w, h := quadSize(orderCorners(q)); return w * h }
+	area := func(q quad) float64 { w, h := quadSize(textdet.OrderCorners(q)); return w * h }
 	slices.SortStableFunc(sample, func(a, b quad) int { return cmp.Compare(area(b), area(a)) })
 	sample = sample[:min(len(sample), fallbackLines)]
 	type tried struct {
@@ -196,8 +162,8 @@ func (e *Engine) guessRotation(ctx context.Context, img *raster.Raster, boxes []
 		qs := make([]quad, len(sample))
 		vertical := 0
 		for i, b := range sample {
-			var v bool
-			if qs[i], v = readingQuad(b, rot, img.W, img.H); v {
+			p := readingQuad(b, rot, img.W, img.H)
+			if qs[i] = p.quad; p.vertical {
 				vertical++
 			}
 		}
@@ -209,15 +175,8 @@ func (e *Engine) guessRotation(ctx context.Context, img *raster.Raster, boxes []
 			if err != nil {
 				return 0, err
 			}
-			var sum float64
-			n := 0
-			for _, r := range recs {
-				k := utf8.RuneCountInString(r.text)
-				sum += r.score * float64(k)
-				n += k
-			}
-			if n > 0 {
-				score = sum / float64(n)
+			if m, ok := charMean(recs, func(r recLine) (string, float64) { return r.text, r.score }); ok {
+				score = m
 			}
 			done = append(done, tried{qs, score})
 		}

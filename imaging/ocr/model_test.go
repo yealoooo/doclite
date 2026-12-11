@@ -65,14 +65,19 @@ func TestRecognizePage(t *testing.T) {
 	if res.Rotation != 0 || res.RotationBy != ByModel || res.Engine != "pp-ocrv6-medium/1" || res.Width != img.W || res.Height != img.H {
 		t.Fatalf("方向 %d（%s），版本 %s，尺寸 %d×%d", res.Rotation, res.RotationBy, res.Engine, res.Width, res.Height)
 	}
-	text := res.Text()
+	text := pageText(res)
 	for _, want := range []string{"某某市档案局文件", "二〇二五年第一季度办公会议纪要", "合格率99.6%", "照归档范围和保管期限表的要求"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("没认出 %q：\n%s", want, text)
 		}
 	}
-	if res.MeanScore() < 0.9 || res.Chars() < 300 {
-		t.Errorf("把握 %.3f，%d 个字", res.MeanScore(), res.Chars())
+	score, _ := charMean(res.Lines, func(l Line) (string, float64) { return l.Text, l.Score })
+	chars := 0
+	for _, l := range res.Lines {
+		chars += utf8.RuneCountInString(l.Text)
+	}
+	if score < 0.9 || chars < 300 {
+		t.Errorf("把握 %.3f，%d 个字", score, chars)
 	}
 	prevY := -1.0
 	for _, l := range res.Lines {
@@ -118,7 +123,7 @@ func TestRecognizeRotated(t *testing.T) {
 			t.Errorf("转了 %d°：测出要转 %d°（%s），应为 %d°（%s）", tc.stored, res.Rotation, res.RotationBy, want, tc.by)
 			continue
 		}
-		if res.Lines[0].Text != upright.Lines[0].Text || !strings.Contains(res.Text(), "二〇二五年第一季度办公会议纪要") {
+		if res.Lines[0].Text != upright.Lines[0].Text || !strings.Contains(pageText(res), "二〇二五年第一季度办公会议纪要") {
 			t.Errorf("转了 %d°：第一行 %q，应为 %q", tc.stored, res.Lines[0].Text, upright.Lines[0].Text)
 		}
 		// 标题行的中心：换回正的页上，和正的页认出的差不到几个像素。
@@ -127,4 +132,13 @@ func TestRecognizeRotated(t *testing.T) {
 			t.Errorf("转了 %d°：标题行换回正的页在 %v，正的页上在 %v", tc.stored, c, want)
 		}
 	}
+}
+
+// pageText 是整页的字：按阅读顺序，行之间换行。
+func pageText(r *Result) string {
+	lines := make([]string, len(r.Lines))
+	for i, l := range r.Lines {
+		lines[i] = l.Text
+	}
+	return strings.Join(lines, "\n")
 }

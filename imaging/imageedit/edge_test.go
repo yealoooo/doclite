@@ -165,3 +165,30 @@ func TestFlattenEvensPaperToPageColor(t *testing.T) {
 		t.Fatal("开了背景白化时背景平滑不做")
 	}
 }
+
+// 纸边外（左边的黑边）里面贴着一条灰带（复印的灰边）：灰带往纸色提亮，越靠纸边越多，紧挨着补过的纸边外那一列提满，不留一道没提亮的细线。
+func TestEdgeCleanBrightensRightNextToFilledOutside(t *testing.T) {
+	const w, h = 600, 800
+	r := raster.New(w, h, 1)
+	for y := range h {
+		for x := range w {
+			v := byte(230)
+			switch {
+			case x < 20:
+				v = 15 // 黑边（纸边外）
+			case x < 40:
+				v = 205 // 灰带
+			}
+			r.Pix[y*w+x] = v
+		}
+	}
+	out := edgeClean(r, false, false)
+	for x := range 60 {
+		if v := out.Pix[400*w+x]; v < 215 {
+			t.Fatalf("x = %d 没提亮：%d", x, v)
+		}
+	}
+	if edgeWeight(0, 48) != 1<<16 || edgeWeight(48, 48) != 0 || edgeWeight(1, 48) >= 1<<16 {
+		t.Fatal("纸边上要提满、到页边一圈的里沿不动")
+	}
+}

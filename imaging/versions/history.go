@@ -323,8 +323,15 @@ func (pv *pageVersions) stepsOf(v *verInfo, depth int) (inferred bool, steps []s
 	return false, steps
 }
 
-// docGroups 是一键处理改到的几种参数：这一版记了一键处理时，它们的变化算在它上面（之后又记了同一种的，算在后面那一步上）。
-var docGroups = []string{groupRotate, groupDeskew, imageops.TypeHoles, groupCrop, imageops.TypeSpine, imageops.TypeEdge, imageops.TypeFlatten}
+// docGroups 是一键处理改到的几种参数（它展开成的操作的参数，imageops.DocTypes；按 groupOrder 的先后）：这一版记了一键处理时，
+// 它们的变化算在它上面（之后又记了同一种的，算在后面那一步上）。
+var docGroups = func() []string {
+	in := map[string]bool{}
+	for _, t := range imageops.DocTypes() {
+		in[groupOf(t)] = true
+	}
+	return slices.DeleteFunc(slices.Clone(groupOrder), func(g string) bool { return !in[g] })
+}()
 
 // docStep 是一键处理那一步（第 i 步）：算在它上面的几种参数里有变化的就是 changed，位置是它们的位置合起来。
 func docStep(diffOf func(string) groupResult, last map[string]int, i int, status *string) stepCalc {

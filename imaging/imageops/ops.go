@@ -1,7 +1,7 @@
 // Package imageops 是图像处理的"操作列表"（requirements 5.12"编辑器""图像处理页 /image"；约定见 client/BRIDGE.md 的
 // "图像处理的操作（能力 imageops）"）：界面给一串操作（用户在一张图上依次点的动作），这里把它们叠到一页当前的参数上
-// （[Compose]），自动的由检测器测，结果是一组普通的 imageedit.Settings。单页预览、单页保存、批量都用这一份。纯函数，不依赖
-// 调用方（在共用模块 imaging；按来源缓存检测结果的在客户端 client/internal/detectcache）。
+// （[Compose]），自动的由检测器测，结果是一组普通的 imageedit.Settings。预览、生成、处理流程（都在服务端，[Job]）都用这一份。
+// 纯函数，不依赖调用方（在共用模块 imaging）。
 package imageops
 
 import (
@@ -53,7 +53,7 @@ const (
 	TypePhotoBoxes  = "photo_boxes" // 手画、删照片框
 	TypeSealBoxes   = "seal_boxes"  // 手画、删章框
 	// TypeDoc 是一键处理（M29-1）：内置的一整套处理，合成时一次做完摆正、纠斜、去装订孔、去书脊阴影、去黑边和纸边
-	// （settings.edge）——不是用户的流程，记录里是一步（[docSteps]）。
+	// （settings.edge）、背景平滑——不是用户的流程，记录里是一步（展开成的几步见 [docParts]）。
 	TypeDoc = "doc"
 	// TypeFlatten 是一键处理里的背景平滑（settings.flatten，M29-3）：同 [TypeEdge]，只在展开时用。
 	TypeFlatten = "flatten"
@@ -73,12 +73,12 @@ type Op struct {
 	Mode string `json:"mode,omitempty"`
 	// X、Y、W、H：crop 的框。
 	// Whole：crop 的框是裁之前的整页上的（预览 beforeCrop 的图，旋转、纠斜之后的全尺寸），替换原来的裁剪框（可以比原来的大：
-	// 调整裁边，M29-2）；不写时框是现在看到的图上的，和原来的取交集。
-	Whole *bool `json:"whole,omitempty"`
-	X     *int  `json:"x,omitempty"`
-	Y     *int  `json:"y,omitempty"`
-	W     *int  `json:"w,omitempty"`
-	H     *int  `json:"h,omitempty"`
+	// 调整裁边，M29-2）；不写（false）时框是现在看到的图上的，和原来的取交集。
+	Whole bool `json:"whole,omitempty"`
+	X     *int `json:"x,omitempty"`
+	Y     *int `json:"y,omitempty"`
+	W     *int `json:"w,omitempty"`
+	H     *int `json:"h,omitempty"`
 	// Boxes：erase 的框；despeckle、text_enhance、sharpen、adjust 带它时是框选（只处理框里的）。
 	Boxes []raster.Box `json:"boxes,omitempty"`
 	// Add、Remove：photo_boxes、seal_boxes 这次画的框（看到的图上的像素）、要删的框（原图坐标，预览结果 boxes 里的 box 原样给）。
@@ -93,7 +93,7 @@ type Op struct {
 	Contrast   *int `json:"contrast,omitempty"`
 	// Flatten：doc 的背景平滑强度（0～100，0 不平滑；不写是 [DocFlatten]，M29-3：界面上是"背景保留" = 100 − 它）。
 	Flatten *int `json:"flatten,omitempty"`
-	// Skip：doc 里不做的几步（M31-1，界面上单独关掉的；[DocPartNames] 里的名字，不重复）。
+	// Skip：doc 里不做的几步（M31-1，界面上单独关掉的；[docParts] 里的名字，不重复；背景平滑用 Flatten 关，不在这里）。
 	Skip []string `json:"skip,omitempty"`
 }
 
@@ -170,8 +170,12 @@ func parseOp(raw json.RawMessage) (Op, *Error) {
 			err = invalid("doc 的 flatten 要在 0 到 %d 之间", imageedit.MaxFlatten)
 		}
 		for i, name := range op.Skip {
-			if !slices.Contains(DocPartNames, name) || slices.Index(op.Skip, name) != i {
-				err = invalid("doc 的 skip 只能是 %s 里的、不重复", strings.Join(DocPartNames, "、"))
+			if !slices.ContainsFunc(docParts, func(p docPart) bool { return p.name == name }) || slices.Index(op.Skip, name) != i {
+				names := make([]string, len(docParts))
+				for k, p := range docParts {
+					names[k] = p.name
+				}
+				err = invalid("doc 的 skip 只能是 %s 里的、不重复", strings.Join(names, "、"))
 			}
 		}
 	case TypeErase, TypePhotoBoxes, TypeSealBoxes:

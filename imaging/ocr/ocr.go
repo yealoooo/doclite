@@ -4,49 +4,34 @@
 // 数据库、存储。
 //
 // 一页的管线（pipeline.go）：给的图是存着的图按 EXIF 转正后的全尺寸（坐标都用它的，存着的图不动）→ 方向模型摆正（调用方给的
-// [Orienter]，把握 ≥ [orientMin] 才用；不够时兜底：几个方向各认几行、取把握高的）→ 调用方给版面检测时去章（章框里换成红通道
+// [Orienter]，把握 ≥ raster.OrientSure 才用；不够时兜底：几个方向各认几行、取把握高的）→ 调用方给版面检测时去章（章框里换成红通道
 // 的灰度，只改送去识别的那份）→ 检测（长边缩到 [DefaultDetLongEdge]，DB 后处理）→ 按先上后左排序 → 每行裁出来（竖的转 90°）
 // → 识别（高 48，按宽度排序后成批，CTC 贪心解码）→ 坐标换回给的图。
 package ocr
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
 	"fmt"
-	"io/fs"
 	"log/slog"
-	"os"
-	"slices"
 
 	"doclite/imaging/infer"
-	"doclite/imaging/membudget"
+	"doclite/imaging/internal/modelfile"
 	"doclite/imaging/raster"
 )
 
 // Error 是 [Open] 的错误：Code 是原因的代码（[CodeMissing] 等；调用方按它换成给人看的话），Err 是详情（可能带路径，只写日志）。
-type Error struct {
-	Code string
-	Err  error
-}
+// 和 imaging/layout 的是同一个类型。
+type Error = modelfile.Error
 
 // [Error] 的 Code（同 imaging/layout）。
 const (
-	CodeMissing   = "missing"    // 没有模型文件
-	CodeMismatch  = "mismatch"   // 模型文件的大小或校验值不是认识的
-	CodeNoRuntime = "no_runtime" // 没有推理库
-	CodeLoad      = "load"       // 加载不了（读文件、建会话、输入输出对不上）
+	CodeMissing   = modelfile.CodeMissing   // 没有模型文件
+	CodeMismatch  = modelfile.CodeMismatch  // 模型文件的大小或校验值不是认识的
+	CodeNoRuntime = modelfile.CodeNoRuntime // 没有推理库
+	CodeLoad      = modelfile.CodeLoad      // 加载不了（读文件、建会话、输入输出对不上）
 )
 
-func (e *Error) Error() string {
-	if e.Err == nil {
-		return "文字识别模型不可用（" + e.Code + "）"
-	}
-	return "文字识别模型不可用（" + e.Code + "）：" + e.Err.Error()
-}
-
-func (e *Error) Unwrap() error { return e.Err }
+// what 是错误里说的模型。
+const what = "文字识别模型"
 
 // Paths 是模型文件的路径。
 type Paths struct {
@@ -79,22 +64,17 @@ type Options struct {
 	// Orient 测方向（可为 nil：只靠兜底）；Layout 找印章（可为 nil：不去章）。
 	Orient Orienter
 	Layout LayoutDetector
-	// Memory（可为 nil）：[Engine.RecognizeFile] 按 [Engine.FileMemory] 在里面等着占；调用方自己占预算时不给。
-	Memory *membudget.Budget
-	// MaxPixels 是 [Engine.RecognizeFile] 的像素总数上限（<= 0 不限）。
+	// MaxPixels 是 [Engine.RecognizeFile] 的像素总数上限（<= 0 不限）。内存预算由调用方按 [Engine.FileMemory] 自己占。
 	MaxPixels int64
 	// Log 记推理出错（可为 nil）。
 	Log *slog.Logger
 
-	// 下面几项只给实测用（0 是推荐的默认）；改了结果会变，版本号不变，服务端不要配。
-	DetLongEdge int               // 检测的长边
-	RecBatch    int               // 识别一批最多几行
-	LowMemory   bool              // 推理库不用内存池（infer.SessionOptions.LowMemory）
-	GraphLevel  int               // TEMP
-	Config      map[string]string // TEMP
+	// 下面两项只给实测用（0 是推荐的默认）；改了结果会变，版本号不变，服务端不要配。
+	DetLongEdge int // 检测的长边
+	RecBatch    int // 识别一批最多几行
 }
 
-// Engine 是加载好的识别模型。可以并发用（每页另占的内存见 [Engine.Memory]，调用方自己限制同时识别几页）。
+// Engine 是加载好的识别模型。可以并发用（每页另占的内存见 [Engine.FileMemory]，调用方自己限制同时识别几页）。
 type Engine struct {
 	det, rec *infer.Session
 	dict     []string
@@ -115,7 +95,7 @@ func Open(rt *infer.Runtime, p Paths, opt Options) (*Engine, error) {
 		return nil, err
 	}
 	if rt == nil {
-		return nil, &Error{Code: CodeNoRuntime}
+		return nil, &Error{What: what, Code: CodeNoRuntime}
 	}
 	// 不用内存池（峰值少约 0.3 GB，速度一样）、线程不空转（CPU 时间少 10%～15%，速度一样）：docs/design-models-ocr.md 6.1。
 	so := infer.SessionOptions{Threads: opt.Threads, LowMemory: true, NoSpin: true}
@@ -130,15 +110,15 @@ func Open(rt *infer.Runtime, p Paths, opt Options) (*Engine, error) {
 		e.opt.RecBatch = DefaultRecBatch
 	}
 	if e.det, err = rt.NewSessionWith(detData, so); err != nil {
-		return nil, &Error{Code: CodeLoad, Err: err}
+		return nil, &Error{What: what, Code: CodeLoad, Err: err}
 	}
 	if e.rec, err = rt.NewSessionWith(recData, so); err != nil {
 		e.det.Close()
-		return nil, &Error{Code: CodeLoad, Err: err}
+		return nil, &Error{What: what, Code: CodeLoad, Err: err}
 	}
 	if err := e.checkIO(); err != nil {
 		e.Close()
-		return nil, &Error{Code: CodeLoad, Err: err}
+		return nil, &Error{What: what, Code: CodeLoad, Err: err}
 	}
 	e.version = versionOf(det, rec)
 	return e, nil
@@ -155,36 +135,15 @@ func versionOf(det, rec modelFile) string {
 
 // readModel 读 path，按大小和 SHA-256 认出是 known 里的哪个。
 func readModel(path string, known []modelFile) ([]byte, modelFile, error) {
-	st, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, modelFile{}, &Error{Code: CodeMissing, Err: err}
+	files := make([]modelfile.File, len(known))
+	for i, m := range known {
+		files[i] = m.File
 	}
+	data, k, err := modelfile.Read(what, path, files)
 	if err != nil {
-		return nil, modelFile{}, &Error{Code: CodeLoad, Err: err}
-	}
-	k := slices.IndexFunc(known, func(m modelFile) bool { return m.size == st.Size() })
-	if k < 0 {
-		return nil, modelFile{}, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 是 %d 字节，不是认识的模型（%s）", path, st.Size(), modelNames(known))}
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, modelFile{}, &Error{Code: CodeLoad, Err: err}
-	}
-	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != known[k].sha256 {
-		return nil, modelFile{}, &Error{Code: CodeMismatch, Err: fmt.Errorf("%s 的 SHA-256 是 %x，%s 应为 %s", path, sum, known[k].name, known[k].sha256)}
+		return nil, modelFile{}, err
 	}
 	return data, known[k], nil
-}
-
-func modelNames(ms []modelFile) string {
-	var b bytes.Buffer
-	for i, m := range ms {
-		if i > 0 {
-			b.WriteString("、")
-		}
-		b.WriteString(m.name)
-	}
-	return b.String()
 }
 
 // checkIO 核对两个模型的输入输出（防止对接层、模型文件出错）：各一个 float32 输入、一个 float32 输出，识别的类别数和字典对得上。

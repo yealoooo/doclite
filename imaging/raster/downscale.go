@@ -1,6 +1,24 @@
 package raster
 
-import "doclite/imaging/internal/parallel"
+import (
+	"math"
+
+	"doclite/imaging/internal/parallel"
+)
+
+// FitLongEdge 是 w×h 缩到长边不超过 longEdge 的尺寸（四舍五入，至少 1；本来就不超过时不变）。
+func FitLongEdge(w, h, longEdge int) (int, int) {
+	long := max(w, h)
+	if long <= longEdge {
+		return w, h
+	}
+	return ScaleSize(w, h, float64(longEdge)/float64(long))
+}
+
+// ScaleSize 是 w×h 乘 f 之后的尺寸（四舍五入，至少 1）。
+func ScaleSize(w, h int, f float64) (int, int) {
+	return max(1, int(math.Round(float64(w)*f))), max(1, int(math.Round(float64(h)*f)))
+}
 
 // Downscale 把 r 缩小到 tw×th（不大于 r），按面积取平均：输出的每个像素是它覆盖的原图区域的平均值，权重是整数的
 // 重叠长度，结果确定。先竖着把几行按权重累加，再横着累加。预览、比差异用。

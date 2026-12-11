@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"math"
 
-	"doclite/imaging/internal/textdb"
+	"doclite/imaging/internal/textdet"
 	"doclite/imaging/raster"
 )
 
@@ -13,7 +13,7 @@ import (
 // 切开的行再并起来（[mergeTiles]）。每块的大小有上限，所以检测的内存、一次推理的时间和图多大无关。
 
 // dbParams 是检测的 DB 后处理参数（同 PaddleOCR 3.x 的 OCR 管线默认：0.3 / 0.6 / 1.5；模型 yml 里的是 0.2 / 0.45 / 1.4）。
-var dbParams = textdb.Params{Thresh: 0.3, BoxThresh: 0.6, Unclip: 1.5, MaxBoxes: 3000}
+var dbParams = textdet.Params{Thresh: 0.3, BoxThresh: 0.6, Unclip: 1.5, MaxBoxes: 3000}
 
 const (
 	// detRefLongEdge：A4 按 300 dpi 扫的长边。缩小的比例不小于 DetLongEdge / detRefLongEdge（比 A4 大的图按 A4 的比例缩）。
@@ -113,15 +113,15 @@ func crop(r *raster.Raster, x, y span) *raster.Raster {
 
 // detectTile 跑一次检测模型：img 的宽高各取最近的 32 的倍数送进去，框是 img 的坐标。
 func (e *Engine) detectTile(img *raster.Raster) ([]raster.TextBox, error) {
-	dw, dh := textdb.Size(img.W, img.H, max(img.W, img.H))
-	prob, dims, err := e.det.Run(textdb.Input(img, dw, dh), []int64{1, 3, int64(dh), int64(dw)})
+	dw, dh := textdet.Size(img.W, img.H, max(img.W, img.H))
+	prob, dims, err := e.det.Run(textdet.Input(img, dw, dh), []int64{1, 3, int64(dh), int64(dw)})
 	if err != nil {
 		return nil, fmt.Errorf("检测模型：%w", err)
 	}
 	if len(dims) != 4 || dims[0] != 1 || dims[1] != 1 || dims[2] != int64(dh) || dims[3] != int64(dw) {
 		return nil, fmt.Errorf("检测模型的输出 %v 不对", dims)
 	}
-	boxes := textdb.Boxes(prob, dw, dh, dbParams)
+	boxes := textdet.Boxes(prob, dw, dh, dbParams)
 	for i := range boxes {
 		boxes[i] = boxes[i].Scale(float64(img.W)/float64(dw), float64(img.H)/float64(dh))
 	}
@@ -141,7 +141,7 @@ func mergeTiles(boxes []tileBox) []tileBox {
 				}
 				pts := make([][2]float64, 0, 8)
 				pts = append(append(pts, a.q[:]...), b.q[:]...)
-				box, ok := textdb.Enclose(pts)
+				box, ok := textdet.Enclose(pts)
 				if !ok {
 					continue
 				}

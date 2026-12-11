@@ -2,12 +2,12 @@
 
 `imaging/infer` 嵌进可执行文件的推理库（requirements 5.14，M18-1；用户 2026-11-22 同意加推理库，同日决定库文件放进仓库；
 M19-1 从 `client/internal/infer` 挪到共用模块 imaging，客户端引用它；M19-2 加了 Linux x64 的一份给服务端，server 也引用它）。
-Go 只嵌入目标平台的那一份（`lib_<系统>_<架构>.go` 按文件名选），客户端（macOS、Windows）的可执行文件不会带上 Linux 的。
+Go 只嵌入目标平台的那一份（`lib_<系统>_<架构>.go` 按文件名选）。M31 起客户端不跑模型、不引用 infer，M32-1 删了 Windows x64 的一份
+（服务端只在 Linux、开发机 macOS 上跑）。
 
 | 文件 | 内容 |
 |---|---|
 | `onnxruntime-darwin-arm64.dylib.gz` | `runtimes/osx-arm64/native/libonnxruntime.dylib`，`gzip -9 -n` 压缩 |
-| `onnxruntime-windows-amd64.dll.gz` | `runtimes/win-x64/native/onnxruntime.dll`，`gzip -9 -n` 压缩 |
 | `onnxruntime-linux-amd64.so.gz` | `runtimes/linux-x64/native/libonnxruntime.so`，`gzip -9 -n` 压缩（M19-2，服务端的 Docker；13,107,284 字节） |
 | `LICENSE` | 包里的 `LICENSE`（MIT，Microsoft） |
 | `ThirdPartyNotices.txt` | 包里的 `ThirdPartyNotices.txt`（推理库用到的第三方代码的许可证） |
@@ -26,7 +26,6 @@ Go 只嵌入目标平台的那一份（`lib_<系统>_<架构>.go` 按文件名�
 | 平台 | 文件 | 大小 | SHA-256 |
 |---|---|---|---|
 | macOS arm64 | `libonnxruntime.dylib` | 47,622,768 | `21ff304871400e846a30c8a1165d15173add56598afb45f98227e2dfc716a497` |
-| Windows x64 | `onnxruntime.dll` | 20,602,168 | `348c3d29d6995eee37e3451825eaddb7ea7400be3afda6ca2286b12bc775f042` |
 | Linux x64 | `libonnxruntime.so` | 34,824,680 | `4213d6d8c42ac4754865849cb139d31fc39127db6a326babf90bbc81a6eb52fc` |
 
 - Linux x64 的库是 M19-2 从同一个包取的（2026-11-23 重新核对了包的 SHA-512 和 NuGet 登记的一致、nuspec 的版本是 1.32.0；包里的
@@ -37,9 +36,7 @@ Go 只嵌入目标平台的那一份（`lib_<系统>_<架构>.go` 按文件名�
 
 ## 平台的限制
 
-- macOS 的库要 macOS 14 以上（库文件写的最低版本；客户端自己是 12 以上），更旧的系统上加载失败，自动摆正退回规则法。
-- Windows 的库依赖 VC++ 2015–2022 运行库（`MSVCP140.dll`、`MSVCP140_1.dll`、`VCRUNTIME140.dll`、`VCRUNTIME140_1.dll`）。
-  干净的 Windows 上可能没有：加载失败、退回规则法。安装包（M8）要带上（装运行库，或者把这四个文件放到解出来的库旁边）。
+- macOS 的库要 macOS 14 以上（库文件写的最低版本），更旧的系统上加载失败，自动摆正退回规则法。
 - Linux 的库按 ELF 里记的依赖要 glibc 2.28 以上（`GLIBC_2.28`）、libstdc++（`GLIBCXX_3.4.22`、`CXXABI_1.3.11`，GCC 7 以上）、
   libgcc_s、libm、libdl、librt、libpthread。alpine 这类 musl 的系统、静态的（scratch、distroless static）镜像加载不了；另外
   server 引用了 purego，Linux 上编出来的 server 本身就是动态链接的（要 `/lib64/ld-linux-x86-64.so.2`、libc、libdl、libpthread），
@@ -48,7 +45,7 @@ Go 只嵌入目标平台的那一份（`lib_<系统>_<架构>.go` 按文件名�
 ## 升级
 
 1. 从上面的地址换版本号下包，核对 NuGet 登记的 SHA-512（`https://api.nuget.org/v3/registration5-gz-semver2/microsoft.ml.onnxruntime/<版本>.json` → `catalogEntry` → `packageHash`）。
-2. 取出三个库文件，`gzip -9 -n` 压缩替换；换 `LICENSE`、`ThirdPartyNotices.txt`；更新本文件、`infer.go` 的 `Version`、`lib_*.go` 的 SHA-256。
+2. 取出两个库文件（macOS arm64、Linux x64），`gzip -9 -n` 压缩替换；换 `LICENSE`、`ThirdPartyNotices.txt`；更新本文件、`infer.go` 的 `Version`、`lib_*.go` 的 SHA-256。
 3. 照新的头文件核对 `capi.go` 里函数的位置和 `apiVersion`。
 4. 在 `imaging/` 下跑 `go test ./infer/ ./docmodel/`（固定输入 → 记录的输出），有版面模型时加上
    `LAYOUT_MODEL_PATH=… go test ./layout/`。
