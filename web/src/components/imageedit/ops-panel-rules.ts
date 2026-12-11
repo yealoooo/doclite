@@ -24,7 +24,6 @@ import {
   OP_CAUTION,
   type OpType,
   SEALS_CHECKING,
-  SEALS_LOCAL,
   SEALS_UNAVAILABLE,
   type SealsStatus,
   signedText,
@@ -283,7 +282,7 @@ export const GRAY_REASON = '灰度图做不了'
 /** 流程里有这个版本的界面没有按钮的操作（别人用更新的客户端存的流程）。 */
 export const CLIENT_OLD_REASON = '这个版本的客户端做不了'
 
-/** 按钮做不了要看的：原图的颜色、模型和找章能不能用（还没回来时为 null）、是不是本机图片。 */
+/** 按钮做不了要看的：原图的颜色、模型和找章能不能用（还没回来时为 null）。 */
 export interface ActionContext {
   /** 原图是 1 位黑白。 */
   bw: boolean
@@ -292,7 +291,6 @@ export interface ActionContext {
   colorMode: 'bw' | 'gray' | 'color' | null
   models: ModelsStatus | null
   seals: SealsStatus | null
-  local: boolean
 }
 
 /** 这个按钮为什么做不了（null：能做）。 */
@@ -304,7 +302,6 @@ export function actionOffReason(a: Action, c: ActionContext): string | null {
     if (!c.models.available) return c.models.reason || MODELS_UNAVAILABLE
   }
   if (a.seals) {
-    if (c.local) return SEALS_LOCAL
     if (!c.seals) return SEALS_CHECKING
     if (!c.seals.available) return c.seals.reason || SEALS_UNAVAILABLE
   }

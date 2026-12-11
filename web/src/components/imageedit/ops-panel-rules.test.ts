@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { SnapshotItem } from '@/api/types'
-import { type Op, OP_CAUTION, SEALS_LOCAL, signedText } from '@/lib/image-edit'
+import { type Op, OP_CAUTION, signedText } from '@/lib/image-edit'
 
 import {
   ACTION_GROUPS,
@@ -37,7 +37,7 @@ import { DOC_PART_UNAPPLIED } from './edit-texts'
 import type { OpRow } from './ops-rules'
 
 const action = (key: string): Action => ACTION_GROUPS.flatMap((g) => g.actions).find((a) => a.key === key)!
-const OK: ActionContext = { bw: false, nonColor: false, colorMode: 'color', models: { available: true }, seals: { available: true }, local: false } as ActionContext
+const OK: ActionContext = { bw: false, nonColor: false, colorMode: 'color', models: { available: true }, seals: { available: true } } as ActionContext
 
 describe('action buttons', () => {
   it.each([
@@ -46,7 +46,6 @@ describe('action buttons', () => {
     { key: 'seal_boxes', ctx: { nonColor: true, colorMode: 'bw' as const }, want: BW_REASON },
     { key: 'text_enhance', ctx: { models: null }, want: '正在检查文字检测模型…' },
     { key: 'text_enhance', ctx: { models: { available: false, reason: '缺模型' } }, want: '缺模型' },
-    { key: 'seal', ctx: { local: true }, want: SEALS_LOCAL },
     { key: 'seal', ctx: { seals: { available: false, reason: '服务器没有版面模型' } }, want: '服务器没有版面模型' },
     { key: 'grayscale', ctx: { bw: true, nonColor: true }, want: null },
   ])('$key with $ctx is off: $want', ({ key, ctx, want }) => {

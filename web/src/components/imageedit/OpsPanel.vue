@@ -145,8 +145,6 @@ const actionCtx = computed(() => ({
   colorMode: ed.original.value?.preview.color_mode ?? null,
   models: models.value,
   seals: seals.value,
-  // 正在修的是本机图片（不连服务器找印章）。
-  local: !!ed.source.value && 'localId' in ed.source.value,
 }))
 
 /** 这个按钮为什么做不了（null：能做）。 */

@@ -9,7 +9,7 @@
 // - 本机图片 `imageops_pick_local`、`imageops_local_clear`，输出文件夹 `imageops_pick_output_dir`（/image 用）。
 // - 框（裁剪、擦除）的坐标是做这个操作时看到的那张图上的全尺寸整数像素（预览给的 output_width × output_height）。
 // - 印章增强、文字增强：文字增强要文字检测模型，能不能用问 `imageops_models`（modelsStatus）。
-// - 印章增强只加深服务器找到的章：本机图片不连服务器找印章；项目里的页能不能找问 `imageops_seals`
+// - 印章增强只加深服务器找到的章（项目里的页、本机图片都一样）；能不能找问 `imageops_seals`
 //   （fetchSealsStatus，打开编辑器、进 /image 时现问）。测出没有章是 nothing（"这一页没找到章"），测不了是 unavailable（带原因）。
 // - 局部处理（BRIDGE"局部处理"）：文字增强、去噪、锐化、亮度对比度可以带 `boxes`（框选，只处理框里的）；
 //   `photo_boxes`、`seal_boxes` 手画、删照片框和章框（add 是看到的图上的像素，remove 是预览结果 `boxes` 里原样的原图坐标）。
@@ -243,8 +243,6 @@ export interface SealsStatus {
   reason: string | null
 }
 
-/** 本机图片做不了印章增强时说什么（同壳的说法）。 */
-export const SEALS_LOCAL = '本机图片不连服务器找印章'
 /** 还没问到能不能找印章时说什么。 */
 export const SEALS_CHECKING = '正在问服务器能不能找印章…'
 /** 不能找印章、又没说原因（或问不了）时说什么。 */
