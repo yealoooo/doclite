@@ -55,6 +55,8 @@ async function waitPreview(page, n) {
 async function openTools(page) {
   await click(page, '[data-testid=ops-tools]')
   await page.waitForSelector('[data-testid=ops-tools-board]', { visible: true, timeout: 5000 })
+  // 等弹出的动画播完（截图里是最终的样子）
+  await page.waitForFunction(() => !document.querySelector('[data-testid=ops-tools-board]').getAnimations().length, { timeout: 5000, polling: 50 })
 }
 
 /** 点"完成"，等编辑器关掉、server 上有这一版。 */
@@ -87,6 +89,7 @@ export default {
 
     await t.step('编辑器：自动纠斜、去黑边 → 完成，出 v2', async () => {
       await openEditor(page, files.p1)
+      await t.shot(page, 'empty')
       const ed = await page.$eval('[data-testid=image-editor]', (e) => ({ ...e.dataset }))
       assert(ed.version === '1' && !(await opRows(page)).length, `进编辑器：${JSON.stringify(ed)}`)
       for (const op of ['deskew', 'crop_auto']) {

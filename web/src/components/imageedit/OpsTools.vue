@@ -68,7 +68,7 @@ function manage() {
     <PopoverTrigger as-child>
       <button
         type="button"
-        class="mt-2.5 flex h-8 w-full items-center justify-center gap-1 rounded-[8px] border border-dashed border-black/20 font-medium text-primary hover:border-transparent hover:bg-primary/10 disabled:opacity-40 aria-expanded:border-transparent aria-expanded:bg-primary/10 dark:border-white/20"
+        class="mt-2.5 flex h-8 w-full items-center justify-center gap-1 rounded-[8px] border border-dashed border-black/20 font-medium text-primary hover:border-transparent hover:bg-primary/10 disabled:opacity-40 aria-expanded:border-transparent aria-expanded:bg-primary/10"
         :disabled="props.disabled"
         data-testid="ops-tools"
         :data-open="open ? 'true' : undefined"
@@ -79,7 +79,7 @@ function manage() {
       align="center"
       :side-offset="24"
       :collision-padding="8"
-      class="max-h-(--reka-popover-content-available-height) w-[300px] gap-0 overflow-y-auto px-3.5 pt-3 pb-3.5 text-[13px]"
+      class="max-h-(--reka-popover-content-available-height) w-[300px] bg-popover backdrop-blur-none gap-0 overflow-y-auto px-3.5 pt-3 pb-3.5 text-[13px]"
       data-bubble-zone
       data-testid="ops-tools-board"
       @open-auto-focus="focusBoard"
