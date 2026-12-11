@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -116,6 +117,9 @@ func TestBatchUndoRecheckFails(t *testing.T) {
 
 // 记录写不了：开始一批时第一次就写不了是 internal、不开始；之后写不了的标回 dirty，能写了照常写上。
 func TestBatchSaveFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows 上 chmod 不能让目录只读，模拟不了写不了")
+	}
 	t.Parallel()
 	f := newFakeServer(t)
 	id := fileID(1)
