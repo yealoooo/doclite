@@ -111,7 +111,7 @@ export function changesGeometry(op: Op): boolean {
   }
 }
 
-/** 一键处理（操作 doc）里能单独关掉的几步（imaging imageops.DocPartNames 的名字），清单上的先后。背景平滑不在这里：用"背景保留"调。 */
+/** 一键处理（操作 doc）里能单独关掉的几步（imaging imageops 一键处理里能用 skip 关掉的那几步的名字），清单上的先后。背景平滑不在这里：用"背景保留"调。 */
 export const DOC_PARTS = [
   { name: 'orient', label: '摆正' },
   { name: 'deskew', label: '纠斜' },

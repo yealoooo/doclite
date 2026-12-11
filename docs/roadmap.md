@@ -1845,3 +1845,28 @@
 - 验证：web build、单元测试（规则：skip 的先后、裁掉几 mm、每一步的字；编辑器：只记不算、应用才算、放弃回到上次应用的）；
   冒烟 image-edit（加：关掉纠斜只记不算、应用带 skip、对比）、review；客户端连真 server 的集成测试。
 
+
+## M32 M26–M31 新代码的审查和修正（用户 2026-12-11：命名、复杂度、臃肿、设计合理性）
+
+四个模块各一份独立审查（只读），真问题都直接修了；逐条记录在各提交说明里。检查：imaging、server（含全部 API 测试）、client、web（1005 个）全过；冒烟 5 条全过；客户端连真 server 的集成测试过。
+
+### [x] M32-1 imaging（2026-12-11）
+- bug：纸边的权重 32 位溢出（紧挨补色区的一格没提亮，细线）；一键处理只剩一步时结果没合并成一条；`skip` 写 `flatten` 以前悄悄忽略，现在 `invalid_ops`。
+- 去掉 Windows 的推理库（客户端 M31 起不链接 infer）、ocr 没人用的选项和计时；`internal/textdb` 改名 `textdet`；共用：`raster.EachBlob`（纸边的连通块）、`raster.FitLongEdge`、`raster.OrientSure`（方向模型的把握门槛只一份）、`textdet.Window`/`OrderCorners`、`internal/modelfile`（读模型文件）；一键处理的几步一张表（versions 也从它推）。
+- 逐字节比对（3b6f07b 和修后，约 6300 条）：只有纸边那几组图（溢出修正）、只剩一步的 doc 的 results、两种报错不同。
+### [x] M32-2 server（2026-12-11）
+- 编辑三条路（edit-ops、files:from-ops、文件夹自动处理）合用 `imageflow.Editor` 的 `loadSource`/`receiveProcessed`，交互接口不再挂在 `Auto` 上；原图快照行不在一律 500；"没变化"都用 `imageedit.Same`。
+- 接口：from-ops 请求去掉 `file_name`（服务端自己取名），响应 `copied` → `changed`（意思反过来）；edit-ops 响应去掉 `image`、`cover`（看 `version`）；`/api/imaging/process`、`/api/imaging/preview`、`preview-ops` 等着占名额（最多 5 分钟），不再立刻 503。
+- 导出的 OCR：取页、核对共用 `bundle.FetchPage`，`OCRService`、缓存不再写没人读的字段；`httpx.CodeModelUnavailable` 一份。
+- 迁移 0003（建 ocr_results）+ 0004（删掉）合起来等于什么都没做，**没合并**（要改开发库的迁移记录，等用户定）。
+### [x] M32-3 client（2026-12-11）
+- bug：本机图片的批量换服务器后永远暂停（继续时换到现在的服务器；没配置服务器开不了批）。
+- 删了 M31 留下的：`layoutdetect`（能力查询挪进 `editsvc/models.go`）、`editenv`（剩下的内存预算改名 `internal/sysmem`）、`serverapi/edit.go`、批量里没人用的字段和原因 `source_unavailable`；本机图片选的时候不再按客户端内存判太大。
+- 本机图片边读边发（`serverapi.PostFileMixed`），响应的 multipart/mixed 直接从响应体读，超上限明确报错；批量三种请求共用一套、一个时限（10 分钟）；预览结果原样转发服务端的 JSON。
+- 桥：`imageops_save` 的结果只剩 `{changed, result, error}`；`imageops_preview` 的 `fresh` 不再有。
+### [x] M32-4 web（2026-12-11）
+- 待应用：记"上次应用的"一份，`pending` 按和它比的差别数（改回去就不算）；算预览时又改的不会被悄悄应用；转圈只在真的在算时。有没应用的改动时 完成、保存…/批量、存为流程 不能点（Ctrl/⌘+S 提示"还有没应用的改动，先应用或放弃"）。
+- 对比：改了几何（裁、转、纠斜、一键处理）时原图和处理后并排，没改时照旧拖分隔线。调整裁边再调是替换不是加一行；流程编辑时一键处理的卡片能调；Enter 在按钮、开关、滑杆上不应用。
+- 拆出 `DocCard.vue`、`useDragReorder`（处理列表和流程管理共用）、`useHoverBubble`；开关用 `ui/switch`；背景保留存 `doclite.image.doc-keep`（旧的不迁）；导出页 OCR 的规则挪进 `new-export-rules.ts`、格式白名单一份；流程里关掉几步的一键处理写出关掉了哪几步。
+### [x] M32-5 本机图片也能用印章增强（2026-12-11）
+- M31 起本机图片也送服务端，服务端预览、生成时本来就找章；去掉界面上"本机图片不连服务器找印章"的限制，BRIDGE、requirements 里过时的本机处理说法改了。
