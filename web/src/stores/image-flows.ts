@@ -1,9 +1,9 @@
-// 处理流程的列表（requirements 5.14"处理流程"）：编辑器、/image 的操作栏最上面的流程按钮，/image 的"···"菜单（存、管理、改）
+// 处理流程的列表（requirements 5.14"处理流程"）：编辑器、/image 的操作栏最上面的流程按钮，/image 操作栏的"管理""存为流程"（存、管理、改）
 // 都从这里取。打开编辑器（或进 /image）时重取一次（load）；存、改、删、排序之后也重取。
 // - 实时：别人（或别的窗口）增、删、改、排序了流程，服务器发 `image_flows.changed`；当前页面的实时连接（useProjectStream）
 //   收到它、或者断线重连（resync）时，取到过（或正在取）的就重取（旁听 onProjectEvent，不另开连接）。
 // - 还没取到过时、取不到时（旧服务器没有流程接口 404、网络不通……）：只有内置的"清理背景"（lib/image-flow 的 BUILTIN_FLOW），
-//   state 为 'loading' / 'failed'，不能存、管理（"···"不显示）。
+//   state 为 'loading' / 'failed'，不能存、管理（"管理""存为流程"不显示）。
 // - 取到过以后再取时先照旧显示上一次的。
 
 import { defineStore } from 'pinia'

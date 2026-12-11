@@ -5,8 +5,7 @@
 // imageops 时进（入口先判断，lib/image-edit-bridge.ts 的 imageEditAvailable）。
 //
 // - 打开看到的是这一页现在的样子；操作只记在"本次操作"里，点"完成"（Ctrl/⌘+S）才存成新版本（imageops_save，expectedVersionNo
-//   是打开时读到的版本号）。没有操作时"完成"等于取消。完成、取消后发 close，回到进来的地方。还有改了没应用的参数时不能完成
-//   （按钮置灰，Ctrl/⌘+S 提示先应用或放弃）：存的要是预览过的。
+//   是打开时读到的版本号；服务端按操作列表生成，不用等预览算完）。没有操作时"完成"等于取消。完成、取消后发 close，回到进来的地方。
 // - 409 conflict："这一页已经有新版本（vN），请重新打开再修"，什么都不存，要"重新打开"才能接着修；too_large 等照常提示。
 // - files 不止一页时（/files）工具栏有 ‹ ›：换一页接着修；有没保存的操作先确认放弃。离开页面（点别的菜单）同样先确认。
 // - 历史版本里恢复了旧版本也发 saved（kind: restore），留在编辑器里。
@@ -31,12 +30,10 @@ import { useSnapshotCompare } from '@/composables/useSnapshotCompare'
 import { openOriginal } from '@/lib/original'
 import type { ViewerImageInfo } from '@/lib/viewer/load-original'
 import { EDIT_PHASE_LABEL, type EditPhase, editShellErrorText, type EditTarget } from '@/lib/image-edit'
-import { EDIT_NOTE } from '@/lib/edit-note'
 import { saveOps } from '@/lib/image-edit-bridge'
 import { useImageInfoStore } from '@/stores/image-info'
 
 import EditCanvas from './EditCanvas.vue'
-import { PENDING_BLOCKED } from './edit-texts'
 import OpsPanel from './OpsPanel.vue'
 import { useOpsEditor } from './useOpsEditor'
 
@@ -101,10 +98,6 @@ function apiErrorOf(fid: string, e: { status: number; code: string; message: str
 
 async function done() {
   if (save.state !== 'idle' || ed.busy.value || ed.frame.value) return
-  if (ed.pending.value) {
-    toast.info(PENDING_BLOCKED, EDIT_NOTE)
-    return
-  }
   if (!ed.dirty.value) {
     emit('close')
     return
@@ -254,8 +247,7 @@ ed.bindKeys({ enabled: () => !discard.open && save.state !== 'saving' && !cmp.ac
           @pointerleave="ed.hold(false)"
         >原图</Button>
         <Button
-          :disabled="save.state !== 'idle' || ed.state.value === 'loading' || ed.busy.value || ed.pending.value"
-          :title="ed.pending.value ? PENDING_BLOCKED : undefined"
+          :disabled="save.state !== 'idle' || ed.state.value === 'loading' || ed.busy.value"
           data-testid="edit-done"
           @click="done()"
         >完成</Button>

@@ -8,9 +8,10 @@ import {
   areaRoom,
   areaTargetOf,
   clampSlider,
-  diffCount,
   eraseRoom,
   type FlowStep,
+  toPageScope,
+  withAreaOp,
   flowReport,
   flowStepCount,
   frameReady,
@@ -109,22 +110,6 @@ describe('sliders', () => {
   })
 })
 
-describe('diffCount', () => {
-  const applied = [row(1, ORIENT), row(2, GRAY), row(3, HOLES)]
-  const DESPECKLE: Op = { type: 'despeckle', level: 'medium' }
-  it.each([
-    { name: 'nothing changed', to: applied, want: 0 },
-    { name: 'a row removed', to: [applied[0]!, applied[2]!], want: 1 },
-    { name: 'a row added', to: [...applied, row(4, DESPECKLE)], want: 1 },
-    { name: 'a row changed', to: [applied[0]!, applied[1]!, row(3, { type: 'despeckle', level: 'large' })], want: 1 },
-    { name: 'changed and changed back', to: [applied[0]!, { ...applied[1]! }, applied[2]!], want: 0 },
-    { name: 'two rows swapped', to: [applied[1]!, applied[0]!, applied[2]!], want: 1 },
-    { name: 'removed, added and changed', to: [row(1, { type: 'rotate', by: 90 }), applied[2]!, row(5, DESPECKLE)], want: 3 },
-  ])('$name: $want', ({ to, want }) => {
-    expect(diffCount(applied, to)).toBe(want)
-  })
-})
-
 describe('reorder', () => {
   const rows = [row(1, ORIENT), row(2, GRAY), row(3, HOLES)]
   it('moves only the listed rows into the given order', () => {
@@ -193,10 +178,24 @@ describe('frames', () => {
     expect(marksRoom('photos', [mark(false), mark(true)])).toBe(PHOTOS_MAX - 1)
   })
 
-  it('turn the slider row into one area row with both values', () => {
-    const t = areaTargetOf(row(4, { type: 'adjust', brightness: 30, contrast: 0 }, 'brightness'))
-    expect(t).toEqual({ key: 4, type: 'adjust', brightness: 30, contrast: 0 })
-    expect(areaOpOf(t, { type: 'adjust', brightness: 30, contrast: 0 }, [BOX])).toEqual({ type: 'adjust', brightness: 30, contrast: 0, boxes: [BOX] })
+  it('turn the page brightness and contrast rows into one area row with both values', () => {
+    const rows = [row(4, { type: 'adjust', brightness: 30, contrast: 0 }, 'brightness'), row(5, GRAY), row(6, { type: 'adjust', brightness: 0, contrast: -8 }, 'contrast')]
+    const t = areaTargetOf(rows[0]!, rows)
+    expect(t).toEqual({ key: 4, type: 'adjust', brightness: 30, contrast: -8, merge: [6] })
+    const op = areaOpOf(t, rows[0]!.op, [BOX])
+    expect(op).toEqual({ type: 'adjust', brightness: 30, contrast: -8, boxes: [BOX] })
+    expect(withAreaOp(rows, t, op)).toEqual([{ key: 4, op }, rows[1]])
+  })
+
+  it('go back to the whole page: level rows drop the boxes, area brightness and contrast go back to the sliders', () => {
+    let k = 10
+    const next = () => k++
+    const rows = [row(1, { type: 'despeckle', level: 'large', boxes: [BOX] }), row(2, { type: 'adjust', brightness: 5, contrast: 0, boxes: [BOX] })]
+    expect(toPageScope(rows, 1, next)![0]).toEqual(row(1, { type: 'despeckle', level: 'large' }))
+    const back = toPageScope(rows, 2, next)!
+    expect(back.map((r) => r.slot ?? r.op.type)).toEqual(['despeckle', 'brightness'])
+    expect(sliderValue(back, 'brightness')).toBe(5)
+    expect(toPageScope(rows, 3, next)).toBeNull()
   })
 
   it('keep the level of a level row', () => {

@@ -37,13 +37,17 @@ export type SliderKind = 'angle' | 'brightness' | 'contrast'
 /** 框选的方式：裁剪、擦除，框选（局部处理）、改照片框、改章框。 */
 export type FrameMode = 'crop' | 'erase' | 'area' | 'photos' | 'seals'
 
-/** 框选的那一行（frame 'area'）：哪一行、哪一种，档或亮度、对比度。 */
+/**
+ * 框选的那一行（frame 'area'）：哪一行、哪一种，档或亮度、对比度。整页的亮度、对比度是两行（各一个滑杆），框选时并成一行：
+ * merge 是并进来、"好了"后去掉的另一行。
+ */
 export interface AreaTarget {
   key: number
   type: AreaOpType
   level?: Level
   brightness?: number
   contrast?: number
+  merge?: number[]
 }
 
 /**
@@ -83,23 +87,6 @@ export function stable(v: unknown): string {
 /** 这一串操作的键（同一串操作同一个键：预览对不对得上）。 */
 export function keyOf(rows: readonly OpRow[]): string {
   return JSON.stringify(rows.map((r) => r.op))
-}
-
-/**
- * 从 from（上次应用的）到 to（现在的）改了几处（按行的 key）：加的行、删的行、参数变了的行各算一处，两边都有的行先后变了
- * 另算一处。改回去的不算。
- */
-export function diffCount(from: readonly OpRow[], to: readonly OpRow[]): number {
-  const before = new Map(from.map((r) => [r.key, JSON.stringify(r.op)]))
-  const after = new Set(to.map((r) => r.key))
-  let n = from.filter((r) => !after.has(r.key)).length
-  for (const r of to) {
-    const op = before.get(r.key)
-    if (op === undefined || op !== JSON.stringify(r.op)) n++
-  }
-  const order = (rows: readonly OpRow[], other: { has: (k: number) => boolean }) => rows.filter((r) => other.has(r.key)).map((r) => r.key).join()
-  if (order(from, after) !== order(to, before)) n++
-  return n
 }
 
 // ---------- 记不记 ----------
@@ -290,10 +277,11 @@ function areasCount(p: OpsPreview | null): number {
   return Object.values(a as Record<string, unknown>).reduce<number>((n, v) => n + (Array.isArray(v) ? v.length : 0), 0)
 }
 
-/** 还能画几个擦除框。 */
-export function eraseRoom(p: OpsPreview | null): number {
+/** 还能画几个擦除框（改一行擦除的范围时，这一行原来的框换成这次画的）。 */
+export function eraseRoom(p: OpsPreview | null, row?: OpRow): number {
   const cur = p?.settings_after.erase
-  return Math.max(0, ERASE_MAX - (Array.isArray(cur) ? cur.length : 0))
+  const own = row?.op.type === 'erase' ? row.op.boxes.length : 0
+  return Math.max(0, ERASE_MAX - ((Array.isArray(cur) ? cur.length : 0) - own))
 }
 
 /** 框选这一行还能画几个框（这一行原来的框换成这次画的）。 */
@@ -316,13 +304,45 @@ export function fullMessage(mode: FrameMode | null): string {
   return `擦除框最多 ${ERASE_MAX} 个，已经满了`
 }
 
-/** 切到框选的那一行：亮度对比度取原来的那个值、另一个 0（滑杆那一行）；别的取它的档（没有档的按中）。 */
-export function areaTargetOf(row: OpRow): AreaTarget {
+/**
+ * 切到框选的那一行：整页的亮度、对比度（滑杆的行）两个值一起拿过来（另一行并进来）；框选的亮度对比度取它的两个值；别的取它的档
+ * （没有档的按中）。rows 是现在的这一串。
+ */
+export function areaTargetOf(row: OpRow, rows: readonly OpRow[] = [row]): AreaTarget {
   const op = row.op
   if (op.type === 'adjust') {
-    return { key: row.key, type: 'adjust', brightness: row.slot === 'contrast' ? 0 : op.brightness, contrast: row.slot === 'brightness' ? 0 : op.contrast }
+    if (!row.slot) return { key: row.key, type: 'adjust', brightness: op.brightness, contrast: op.contrast }
+    const others = rows.filter((r) => r.slot && r.key !== row.key).map((r) => r.key)
+    return {
+      key: row.key,
+      type: 'adjust',
+      brightness: sliderValue(rows, 'brightness'),
+      contrast: sliderValue(rows, 'contrast'),
+      ...(others.length ? { merge: others } : {}),
+    }
   }
   return { key: row.key, type: op.type as AreaOpType, level: isLevelOp(op) ? op.level : 'medium' }
+}
+
+/** 框选"好了"后的这一串：这一行换成带框的，并进来的另一行（整页的亮度或对比度）去掉。 */
+export function withAreaOp(rows: readonly OpRow[], t: AreaTarget, op: Op): OpRow[] {
+  const drop = new Set(t.merge ?? [])
+  // 滑杆的那一行不再是滑杆的（slot 去掉）。
+  return rows.filter((r) => !drop.has(r.key)).map((r) => (r.key === t.key ? { key: r.key, op } : r))
+}
+
+/**
+ * 框选的那一行改回整页：带档的去掉框；框选的亮度对比度去掉这一行、两个值写到整页的滑杆上（已经有整页的亮度、对比度时换掉它的值）。
+ * 不是框选的行时为 null。
+ */
+export function toPageScope(rows: readonly OpRow[], key: number, newKey: () => number): OpRow[] | null {
+  const op = rows.find((r) => r.key === key)?.op
+  if (!op || !isAreaOp(op)) return null
+  if (op.type !== 'adjust') return rows.map((r) => (r.key === key ? { key, op: { type: op.type, level: op.level } as Op } : r))
+  let next = rows.filter((r) => r.key !== key)
+  if (op.brightness) next = withSlider(next, 'brightness', op.brightness, newKey)
+  if (op.contrast) next = withSlider(next, 'contrast', op.contrast, newKey)
+  return next
 }
 
 /** 框选"好了"后这一行的操作（带上画的框）。cur 是这一行现在的操作（档以它为准）。 */

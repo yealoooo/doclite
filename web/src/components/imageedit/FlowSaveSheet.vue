@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// "把本次操作存为流程…"（requirements 5.14"处理流程"，Mockup doclite-image-flows.html）：名字、会存的几步（先校正、按点的
+// 操作栏底部的"存为流程"（requirements 5.14"处理流程"，Mockup doclite-image-flows.html）：名字、会存的几步（先校正、按点的
 // 先后，再清理和调颜色、按引擎的固定顺序；见 lib/image-flow 的 flowSteps）、哪几行不存（要在每页上画的）、"显示为按钮"开关（默认开）。
 // "存"发 POST image-flows：重名（409）、名字或步骤不对（400）写在面板里；存好后重取流程列表（显示为按钮的马上出现在操作栏上）。
 // 截图脚本用的属性：data-testid=flow-save-sheet；flow-save-name、flow-save-error（data-field）、flow-save-geo、flow-save-color

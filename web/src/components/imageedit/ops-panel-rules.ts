@@ -1,5 +1,5 @@
-// 操作栏（OpsPanel）的规则（纯函数和常量，从 OpsPanel 抽出来的，组件只接线；requirements 5.12"编辑器"）：动作按钮和它们
-// 做不了的原因、流程的几步、改流程时行的先后和拖动、行上写的字、保存后果那一句。
+// 操作栏（OpsPanel）的规则（纯函数和常量，从 OpsPanel 抽出来的，组件只接线；requirements 5.12"编辑器"）：工具板的按钮和它们
+// 做不了的原因、流程的几步、"这页做了"清单的各项（改流程时行的先后）、行上写的字、说明气泡、保存后果那一句。
 
 import type { CatalogPlacement, SnapshotItem } from '@/api/types'
 import {
@@ -32,7 +32,6 @@ import {
 } from '@/lib/image-edit'
 import { COLOR_ORDER, isGeoOp, stepRows } from '@/lib/image-flow'
 
-import { DOC_PART_UNAPPLIED } from './edit-texts'
 import type { FlowStep, OpRow, SliderKind } from './ops-rules'
 
 // ---------- 动作按钮 ----------
@@ -40,9 +39,10 @@ import type { FlowStep, OpRow, SliderKind } from './ops-rules'
 export interface Action {
   key: string
   label: string
-  /** 点了做什么：一个操作，或进框选。 */
+  /** 点了做什么：一个操作，或进框选，或清单里出现那一行的滑杆（值为 0 时不算操作）。 */
   op?: Op
   frame?: 'crop' | 'erase' | 'photos' | 'seals'
+  slider?: SliderTool
   /** 说明气泡：做什么（一句）、可以调什么或别的说明、会改变原貌或有风险的提醒（没给时用 OP_CAUTION）。 */
   what: string
   more?: string
@@ -57,7 +57,11 @@ export interface Action {
   seals?: boolean
 }
 
-export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderKind[] }[] = [
+/** 工具板里的滑杆两项：微调角度、亮度对比度。 */
+export type SliderTool = 'angle' | 'adjust'
+
+/** 工具板的三组（Mockup doclite-image-panel-slim.html，一行三个）。 */
+export const ACTION_GROUPS: { title: string; actions: Action[] }[] = [
   {
     title: '校正',
     actions: [
@@ -75,7 +79,14 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         label: '自动纠斜',
         op: { type: 'deskew' },
         what: '纸扫歪了一点（几度以内）时，把字行拉成水平。',
-        more: '只管歪了几度；页倒着、横着用"自动摆正"。不准就用下面的"角度"手动调。',
+        more: '只管歪了几度；页倒着、横着用"自动摆正"。不准就用"微调角度"手动调。',
+      },
+      {
+        key: 'angle',
+        label: '微调角度',
+        slider: 'angle',
+        what: '手动转一个小角度（−15°～15°）。',
+        more: '自动纠斜不准时用。拖滑杆、松手算；键盘 ← → 每次 0.1°。',
       },
       {
         key: 'crop_auto',
@@ -88,21 +99,12 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
       { key: 'dewarp', label: '展平书页', op: { type: 'dewarp' }, what: '书本扫描时弯成弧形的字行拉直。', caution: '测错了会把字拉变形，存之前看一眼' },
       { key: 'spine', label: '去书脊阴影', op: { type: 'spine' }, noBw: true, what: '书页靠装订那边的一道暗影提亮。' },
     ],
-    slider: ['angle'],
   },
   {
     title: '清理',
     actions: [
       { key: 'holes', label: '去装订孔', op: { type: 'holes' }, what: '找出装订孔，涂成纸的颜色。' },
       { key: 'erase', label: '擦除…', frame: 'erase', what: '在图上框出污渍、黑线，涂成纸的颜色。' },
-      {
-        key: 'photo_boxes',
-        label: '照片框…',
-        frame: 'photos',
-        noBw: true,
-        what: '画、删照片框：去底色时框里不变白，黑白时框里用网点。',
-        more: '照片会自动找，找错了才需要改。',
-      },
       {
         key: 'despeckle',
         label: '去噪',
@@ -118,11 +120,26 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         what: '发黄、发灰的纸底变白，字不动。',
         more: '加上后可以改轻 / 中 / 重。照片框里不变白。',
       },
+      {
+        key: 'photo_boxes',
+        label: '照片框…',
+        frame: 'photos',
+        noBw: true,
+        what: '画、删照片框：去底色时框里不变白，黑白时框里用网点。',
+        more: '照片会自动找，找错了才需要改。',
+      },
     ],
   },
   {
     title: '颜色',
     actions: [
+      {
+        key: 'adjust',
+        label: '亮度对比度',
+        slider: 'adjust',
+        what: '整页调亮、调暗，加大、减小反差。',
+        more: '拖滑杆、松手算。调了以后可以改成只调一块。',
+      },
       { key: 'grayscale', label: '灰度', op: { type: 'grayscale' }, what: '去掉颜色，转成灰度。' },
       {
         key: 'binarize',
@@ -166,13 +183,12 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
         more: '加上后可以改轻 / 中 / 重，或者只框一块。',
       },
     ],
-    slider: ['brightness', 'contrast'],
   },
 ]
 
 /**
- * 一键处理（M29-2，操作 doc）：内置的一整套处理，操作栏最上面的一张卡片（DocCard，不在细调的几组里）：没加时是一个大按钮，
- * 下面写 what；加上了展开成清单，"去掉"去掉。
+ * 一键处理（M29-2，操作 doc）：内置的一整套处理，不在工具板里：没处理时是操作栏最上面的大按钮，处理过后清单的标题右边有
+ * "一键处理"（还没加时）；加上了是清单里的一行（OpsRow）。气泡写 what。
  */
 export const DOC_ACTION: Action = {
   key: 'doc',
@@ -197,30 +213,11 @@ export function docKeep(op: Op | undefined): number {
 
 const ALL_ACTIONS = [DOC_ACTION, ...ACTION_GROUPS.flatMap((g) => g.actions)]
 
-// ---------- 一键处理的清单（M31-4，Mockup doclite-image-oneclick.html） ----------
+// ---------- 一键处理那一行（M33：只露裁边、背景保留，做了什么在气泡里） ----------
 
-/** "背景保留"的四档（100 是原样）。 */
-export const KEEP_PRESETS = [
-  { label: '原样', keep: 100 },
-  { label: '轻', keep: 70 },
-  { label: '中', keep: 40 },
-  { label: '重', keep: 10 },
-] as const
-
-/** 一键处理关掉的几步。 */
+/** 一键处理关掉的几步（流程里可能带着 skip，界面不再改它）。 */
 export function docSkip(op: Op | undefined): string[] {
   return op?.type === 'doc' ? (op.skip ?? []) : []
-}
-
-/** 一键处理开、关其中一步（skip 按清单的先后、不重复；都开着时不写 skip）。 */
-export function withDocPart(op: Op, name: DocPartName, on: boolean): Op {
-  if (op.type !== 'doc') return op
-  const skip = new Set(docSkip(op))
-  if (on) skip.delete(name)
-  else skip.add(name)
-  const list = DOC_PARTS.map((p) => p.name).filter((n) => skip.has(n))
-  const { skip: _old, ...rest } = op
-  return list.length ? { ...rest, skip: list } : rest
 }
 
 /** 一键处理的"背景保留"改成 keep（0～100）。 */
@@ -246,12 +243,9 @@ export function cropText(crop: Box | undefined, p: EditPreview): string {
   return `裁掉${parts.map(([n, v]) => `${n} ${v}`).join('、')} ${p.dpi ? 'mm' : '像素'}`
 }
 
-/**
- * 清单上一步写的字：关掉了、做了什么、没测出东西是"没有"（none：灰色）。on：这一步开着；part 是上次应用的结果（没有：还没算过）。
- */
-export function docPartText(name: DocPartName, on: boolean, part: DocPart | undefined, crop: () => string): { text: string; none: boolean } {
-  if (!on) return { text: '已关掉，这一步不做', none: true }
-  if (!part) return { text: DOC_PART_UNAPPLIED, none: true }
+/** 一键处理的一步做了什么（none：没做、没测出东西）。part 是预览结果里这一步的（没有：结果里没这一步）。 */
+export function docPartText(name: DocPartName, part: DocPart | undefined, crop: () => string): { text: string; none: boolean } {
+  if (!part) return { text: '没有结果', none: true }
   if (part.status === 'unavailable') return { text: '这次测不了', none: true }
   const done = part.status === 'applied'
   switch (name) {
@@ -270,11 +264,31 @@ export function docPartText(name: DocPartName, on: boolean, part: DocPart | unde
   }
 }
 
-/** 背景平滑这次做没做（part：一键处理结果里的 flatten）。 */
-export function flattenText(keep: number, part: DocPart | undefined): string {
-  if (keep >= 100) return '原样，不拉平'
-  if (!part) return ''
-  return part.status === 'applied' ? '' : '这一页底色太深或照片多，没有拉平'
+/**
+ * 一键处理那一行的气泡：做了哪几步、没做哪几步和原因（流程里关掉的写"关掉了"），背景保留没拉平的也写上。result 是最近的预览里
+ * 这一行的结果（还没算完时为 null：写它做什么）。
+ */
+export function docBubble(op: Op, result: OpResult | null, crop: () => string): Bubble {
+  if (!result?.parts) return { title: DOC_ACTION.label, what: DOC_ACTION.what }
+  const skip = docSkip(op)
+  const done: string[] = []
+  const not: string[] = []
+  for (const p of DOC_PARTS) {
+    if (skip.includes(p.name)) {
+      not.push(`${p.label}（关掉了）`)
+      continue
+    }
+    const t = docPartText(p.name, result.parts.find((x) => x.name === p.name), crop)
+    if (t.none) not.push(`${p.label}（${t.text}）`)
+    else done.push(`${p.label}：${t.text}`)
+  }
+  const flatten = result.parts.find((x) => x.name === 'flatten')
+  if (docKeep(op) < 100 && flatten && flatten.status !== 'applied') not.push('背景平滑（这一页底色太深或照片多，没有拉平）')
+  return {
+    title: DOC_ACTION.label,
+    what: done.length ? `做了：${done.join('；')}` : '这一页没有要处理的',
+    more: not.length ? `没做：${not.join('、')}` : undefined,
+  }
 }
 
 export const BW_REASON = '黑白图做不了'
@@ -324,13 +338,14 @@ export interface Bubble {
 
 const FRAME_TYPE: Record<NonNullable<Action['frame']>, OpType> = { crop: 'crop', erase: 'erase', photos: 'photo_boxes', seals: 'seal_boxes' }
 
-/** 按钮加上了（记下的行里有这一种）：按钮变蓝。左转、右转能点几次，不算。 */
-export function actionOn(a: Action, rows: readonly OpRow[]): boolean {
+/** 按钮加上了（记下的行里有这一种）：按钮变蓝。左转、右转能点几次，不算。滑杆的两项另看清单里有没有它那一行（drafts）。 */
+export function actionOn(a: Action, rows: readonly OpRow[], drafts: ReadonlySet<SliderTool> = new Set()): boolean {
+  if (a.slider) return drafts.has(a.slider) || rows.some((r) => (a.slider === 'angle' ? r.op.type === 'deskew_by' : !!r.slot))
   const type = a.op ? a.op.type : FRAME_TYPE[a.frame!]
   return type !== 'rotate' && rows.some((r) => r.op.type === type)
 }
 
-export const ON_NOTE = '已经加上了；在下面改参数、去掉。'
+export const ON_NOTE = '已经加上了；在"这页做了"里改参数、去掉。'
 
 /** 动作按钮的气泡：reason 是做不了的原因，on 是已经加上了。 */
 export function actionBubble(a: Action, reason: string | null, on: boolean): Bubble {
@@ -346,27 +361,10 @@ export function actionBubble(a: Action, reason: string | null, on: boolean): Bub
   }
 }
 
-const SLIDER_HELP: Record<SliderKind, { what: string; more?: string }> = {
-  angle: { what: '手动转一个小角度，两头的 − / + 每次转 0.1°。', more: '自动纠斜不准时用。' },
-  brightness: { what: '整页调亮、调暗。', more: '调了以后可以改成只调一块。' },
-  contrast: { what: '整页调反差：字更黑、纸更白，或者反过来。', more: '调了以后可以改成只调一块。' },
-}
-
-export function sliderBubble(k: SliderKind): Bubble {
-  return { title: SLIDERS[k].label, ...SLIDER_HELP[k] }
-}
-
 /** 处理流程按钮的气泡：做哪几步（flowTip 的两行）。 */
 export function flowBubble(name: string, tip: string, editing: boolean): Bubble {
   const [what = '', more] = tip.split('\n')
   return { title: name, tag: '一键加几步', what, more, off: editing ? '正在改流程' : undefined }
-}
-
-/** 因为原图的颜色做不了的按钮，操作栏底下写一句（照片框…、章框… 跟着去底色、印章增强，不另写）。 */
-export function colorNote(bw: boolean, nonColor: boolean): string {
-  if (!bw && !nonColor) return ''
-  const names = ALL_ACTIONS.filter((a) => !a.frame && ((a.noBw && bw) || (a.colorOnly && nonColor)))
-  return `${bw ? '黑白图' : '灰度图'}：${names.map((a) => a.label).join('、')}做不了`
 }
 
 // ---------- 处理流程 ----------
@@ -412,6 +410,82 @@ export function listRowsOf(rows: readonly OpRow[], editing: boolean): { r: OpRow
   return [...geo, ...rest]
 }
 
+// ---------- "这页做了"的清单 ----------
+
+/**
+ * 清单的一项：一行操作（op）；微调角度（angle：deskew_by 那一行，还没拖过时 r 为 null）；整页的亮度对比度（adjust：亮度、对比度
+ * 两行并成一项、在第一行的位置，还没拖过时 parts 是空的）。i 是这一行在 rows 里的下标（预览的结果按下标对应）。
+ */
+export type PanelItem =
+  | { kind: 'op'; key: string; r: OpRow; i: number }
+  | { kind: 'angle'; key: string; r: OpRow | null; i: number }
+  | { kind: 'adjust'; key: string; parts: OpRow[] }
+
+/** 清单的各项：按 listRowsOf 的先后；drafts 是工具板里选了、还没拖过的滑杆（值为 0 不算操作，只在界面上），排在最后。 */
+export function panelItems(rows: readonly OpRow[], editing: boolean, drafts: ReadonlySet<SliderTool>): PanelItem[] {
+  const out: PanelItem[] = []
+  const parts: OpRow[] = []
+  let adjustAt = -1
+  let angle = false
+  for (const { r, i } of listRowsOf(rows, editing)) {
+    if (r.op.type === 'deskew_by' && !angle) {
+      angle = true
+      out.push({ kind: 'angle', key: 'angle', r, i })
+    } else if (r.slot) {
+      parts.push(r)
+      if (adjustAt < 0) {
+        adjustAt = out.length
+        out.push({ kind: 'adjust', key: 'adjust', parts })
+      }
+    } else out.push({ kind: 'op', key: `r${r.key}`, r, i })
+  }
+  if (adjustAt < 0 && drafts.has('adjust')) out.push({ kind: 'adjust', key: 'adjust', parts: [] })
+  if (!angle && drafts.has('angle')) out.push({ kind: 'angle', key: 'angle', r: null, i: -1 })
+  return out
+}
+
+/** 这一行的结果是"没起作用"（这一页没有、用不上、测不了）：名字是灰的。 */
+export function rowDim(status: OpStatus | null): boolean {
+  return status === 'nothing' || status === 'not_applicable' || status === 'unavailable'
+}
+
+/** 这一种操作的按钮（气泡写它做什么）。 */
+function actionOf(op: Op): Action | undefined {
+  if (op.type === 'deskew_by') return ALL_ACTIONS.find((a) => a.slider === 'angle')
+  if (op.type === 'adjust') return ALL_ACTIONS.find((a) => a.slider === 'adjust')
+  if (op.type === 'crop' && op.whole) return undefined
+  return ALL_ACTIONS.find((a) => (a.op ? a.op.type === op.type : a.frame && FRAME_TYPE[a.frame] === op.type))
+}
+
+/** 这一行的提醒（会改变原貌、有风险）：名字旁边一个橙色小点，字在气泡里。 */
+export function rowCaution(op: Op): string | undefined {
+  return actionOf(op)?.caution ?? OP_CAUTION[op.type]
+}
+
+const RECROP_WHAT = '调整过的裁剪框（裁之前的整页上拖的）。在一键处理那一行点"调整"再改。'
+
+/** 拖动把手的气泡（改流程时）。 */
+export const DRAG_BUBBLE: Bubble = { title: '排先后', what: '校正几步按住 ⋮⋮ 拖动（或按 ↑ ↓）排先后；清理和调颜色按固定顺序做。' }
+
+/** 微调角度、亮度对比度那一项还没拖过时的气泡（同工具板里那一项）。 */
+export function sliderToolBubble(tool: SliderTool): Bubble {
+  const a = ALL_ACTIONS.find((x) => x.slider === tool)!
+  return { title: a.label, what: a.what, more: a.more }
+}
+
+/**
+ * 清单里一行的气泡：做什么，这一行在这一页上的结果（note：rowNote 的字）和别的说明（extra：照片框、章框几个），提醒。
+ */
+export function rowBubble(r: OpRow, note: string, extra = ''): Bubble {
+  const a = actionOf(r.op)
+  return {
+    title: rowLabel(r),
+    what: a?.what ?? RECROP_WHAT,
+    more: [note, extra].filter(Boolean).join('\n') || undefined,
+    caution: rowCaution(r.op),
+  }
+}
+
 // ---------- 滑杆、行上的字 ----------
 
 export const SLIDERS: Record<SliderKind, { label: string; max: number; step: number }> = {
@@ -432,16 +506,15 @@ export const MODES: { key: CropMode; label: string }[] = [
 export const ADJUST_KINDS = ['brightness', 'contrast'] as const
 
 export function rowLabel(r: OpRow): string {
-  if (r.op.type === 'adjust') return 'boxes' in r.op ? '亮度对比度 · 框选' : r.slot === 'contrast' ? '对比度' : '亮度'
+  if (r.op.type === 'adjust') return 'boxes' in r.op ? '亮度对比度' : r.slot === 'contrast' ? '对比度' : '亮度'
+  if (r.op.type === 'deskew_by') return '微调角度'
+  if (r.op.type === 'crop' && r.op.whole) return '调整裁边'
   return opLabel(r.op)
 }
 
-/** 行名后面的值（角度、亮度、擦了几处、加删了几个框）。 */
+/** 行名后面的值（照片框、章框加删了几个；角度、亮度对比度的值在滑杆上，擦了几处在第二行）。 */
 export function rowValue(r: OpRow): string {
   const op = r.op
-  if (op.type === 'deskew_by') return angleText(op.angle)
-  if (op.type === 'adjust') return 'boxes' in op ? '' : signedText(r.slot === 'contrast' ? op.contrast : op.brightness)
-  if (op.type === 'erase') return `${op.boxes.length} 处`
   if (op.type === 'photo_boxes' || op.type === 'seal_boxes') {
     return [op.add?.length ? `加 ${op.add.length} 个` : '', op.remove?.length ? `删 ${op.remove.length} 个` : ''].filter(Boolean).join('、')
   }

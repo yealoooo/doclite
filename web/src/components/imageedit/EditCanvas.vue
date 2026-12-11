@@ -10,8 +10,8 @@
 // 编辑器的提示（"清理背景：做了 4 步"等）出在这块区域的底部中间、缩放条上面（lib/edit-note）：在的时候把自己的位置写进 editNoteSpot。
 // 对比（M31-4，Mockup doclite-image-oneclick.html）：左上角"处理后 / 对比"。图上的操作没改几何时，处理前的图（打开时的样子）盖在
 // 左边，拖中间的竖线看任意位置；改了几何（裁了、转了、纠斜、展平、一键处理）时两张叠不齐，左右并排各自缩到半边里（原图 / 处理后）。
-// 按住空格照旧看整张原图。改了参数还没应用时顶上一条提示（ed.pending）；右下角的转圈只在真的在算时转（ed.stale：应用的那一串还没算完）。
-// 截图脚本另用：edit-view（data-view：single、split）、edit-view-btn（data-view）、edit-compare-side（并排的对比）、edit-pending-note。
+// 按住空格照旧看整张原图。正在算（改了参数马上算，ed.stale；点了按钮在测，ed.busy）时顶上中间"处理中"，右下角也转圈。
+// 截图脚本另用：edit-view（data-view：single、split）、edit-view-btn（data-view）、edit-compare-side（并排的对比）、edit-busy-note。
 import { LoaderCircleIcon, MinusIcon, PlusIcon } from '@lucide/vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 
@@ -177,10 +177,10 @@ watch(
       <span v-if="under" class="rounded-md bg-background/90 px-1.5 text-xs text-muted-foreground">左边处理前、右边处理后，拖中间的竖线</span>
     </div>
     <div
-      v-if="ed.pending.value && !ed.frame.value"
-      class="absolute top-3 left-1/2 -translate-x-1/2 rounded-[8px] bg-warn-soft px-2.5 py-1 text-xs text-warn shadow-[0_0_0_0.5px_rgba(0,0,0,0.1)]"
-      data-testid="edit-pending-note"
-    >图上还是改之前的效果，点"应用"（或回车）看新的</div>
+      v-if="ed.ready.value && previewState === 'loading' && !ed.frame.value && !ed.versionView.value"
+      class="pointer-events-none absolute top-3.5 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-background/90 px-3 py-1 text-xs text-muted-foreground shadow-[0_1px_6px_rgba(0,0,0,0.15)] backdrop-blur"
+      data-testid="edit-busy-note"
+    ><LoaderCircleIcon class="size-3 animate-spin" />处理中</div>
 
     <div v-if="ed.state.value === 'loading'" class="pointer-events-none absolute inset-0 flex items-center justify-center text-muted-foreground">
       <LoaderCircleIcon class="size-5 animate-spin" />

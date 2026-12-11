@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { SnapshotItem } from '@/api/types'
-import { type Op, OP_CAUTION, signedText } from '@/lib/image-edit'
+import { type Op, OP_CAUTION, type OpResult } from '@/lib/image-edit'
 
 import {
   ACTION_GROUPS,
@@ -9,9 +9,13 @@ import {
   DOC_FLATTEN,
   docKeep,
   cropText,
+  docBubble,
   docPartText,
+  panelItems,
+  rowBubble,
+  rowCaution,
+  rowDim,
   withDocKeep,
-  withDocPart,
   type Action,
   type ActionContext,
   actionBubble,
@@ -20,7 +24,6 @@ import {
   BW_REASON,
   CLIENT_OLD_REASON,
   clientOldSteps,
-  colorNote,
   flowBubble,
   flowStepsOf,
   GRAY_REASON,
@@ -33,7 +36,6 @@ import {
   rowValue,
   saveAfterText,
 } from './ops-panel-rules'
-import { DOC_PART_UNAPPLIED } from './edit-texts'
 import type { OpRow } from './ops-rules'
 
 const action = (key: string): Action => ACTION_GROUPS.flatMap((g) => g.actions).find((a) => a.key === key)!
@@ -80,10 +82,18 @@ describe('action buttons', () => {
     expect(flowBubble('清理背景', '一次做：去噪', true).off).toBe('正在改流程')
   })
 
-  it('lists the buttons the original colors rule out, without the frame tools', () => {
-    expect(colorNote(false, false)).toBe('')
-    expect(colorNote(true, true)).toBe('黑白图：去书脊阴影、去底色、锐化、印章增强、文字增强做不了')
-    expect(colorNote(false, true)).toBe('灰度图：印章增强做不了')
+  it('the slider tools are on once their row is in the list, even before it is dragged', () => {
+    const rows: OpRow[] = [{ key: 1, op: { type: 'adjust', brightness: 0, contrast: 4 }, slot: 'contrast' }]
+    expect(actionOn(action('adjust'), rows)).toBe(true)
+    expect(actionOn(action('angle'), rows)).toBe(false)
+    expect(actionOn(action('angle'), rows, new Set(['angle']))).toBe(true)
+  })
+
+  it('the board has three per row of every tool, the sliders included', () => {
+    const keys = ACTION_GROUPS.flatMap((g) => g.actions.map((a) => a.key))
+    expect(keys).toContain('angle')
+    expect(keys).toContain('adjust')
+    expect(new Set(keys).size).toBe(keys.length)
   })
 })
 
@@ -131,9 +141,39 @@ describe('row text', () => {
     expect(rowNote(op, status, '断网', editing)).toBe(want)
   })
 
-  it('values show the slider value and box counts', () => {
-    expect(rowValue({ key: 1, op: { type: 'adjust', brightness: 5, contrast: -3 }, slot: 'contrast' })).toBe(signedText(-3))
+  it('values show photo and seal box edits; slider values are on the sliders', () => {
+    expect(rowValue({ key: 1, op: { type: 'adjust', brightness: 5, contrast: -3 }, slot: 'contrast' })).toBe('')
     expect(rowValue({ key: 1, op: { type: 'photo_boxes', add: [{ x: 0, y: 0, w: 1, h: 1 }], remove: [] } })).toBe('加 1 个')
+  })
+
+  it('cautions are dots with the text in the bubble; rows that did nothing are grey', () => {
+    expect(rowCaution({ type: 'dewarp' })).toContain('变形')
+    expect(rowCaution({ type: 'sharpen', level: 'medium' })).toBe(OP_CAUTION.sharpen)
+    expect(rowCaution({ type: 'holes' })).toBeUndefined()
+    expect(rowDim('nothing')).toBe(true)
+    expect(rowDim('applied')).toBe(false)
+    const b = rowBubble({ key: 1, op: { type: 'seal', level: 'medium' } }, '这一页没找到章', '章框 0 个')
+    expect(b).toMatchObject({ title: '印章增强', more: '这一页没找到章\n章框 0 个', caution: OP_CAUTION.seal })
+  })
+})
+
+describe('the list of what this page had done', () => {
+  const B = (key: number, v: number): OpRow => ({ key, op: { type: 'adjust', brightness: v, contrast: 0 }, slot: 'brightness' })
+  const C = (key: number, v: number): OpRow => ({ key, op: { type: 'adjust', brightness: 0, contrast: v }, slot: 'contrast' })
+
+  it('merges page brightness and contrast into one item where the first one was', () => {
+    const rows: OpRow[] = [B(1, 5), { key: 2, op: { type: 'grayscale' } }, C(3, 4), { key: 4, op: { type: 'deskew_by', angle: 1 } }]
+    const items = panelItems(rows, false, new Set())
+    expect(items.map((x) => x.kind)).toEqual(['adjust', 'op', 'angle'])
+    expect(items[0]).toMatchObject({ kind: 'adjust', parts: [rows[0], rows[2]] })
+    expect(items[2]).toMatchObject({ kind: 'angle', r: rows[3], i: 3 })
+  })
+
+  it('shows the chosen sliders that were not dragged yet at the end', () => {
+    const rows: OpRow[] = [{ key: 2, op: { type: 'grayscale' } }]
+    expect(panelItems(rows, false, new Set(['angle', 'adjust'])).map((x) => x.kind)).toEqual(['op', 'adjust', 'angle'])
+    expect(panelItems([B(1, 5)], false, new Set(['adjust'])).map((x) => x.kind)).toEqual(['adjust'])
+    expect(panelItems([], false, new Set())).toEqual([])
   })
 })
 
@@ -159,14 +199,9 @@ describe('save consequences and versions', () => {
   })
 })
 
-describe('one-click and fine adjust', () => {
-  it('turning a one-click step off and on keeps the skip list in checklist order', () => {
-    let op: Op = { type: 'doc', flatten: 30 }
-    op = withDocPart(op, 'crop', false)
-    op = withDocPart(op, 'orient', false)
-    expect(op).toEqual({ type: 'doc', flatten: 30, skip: ['orient', 'crop'] })
-    op = withDocPart(withDocPart(op, 'orient', true), 'crop', true)
-    expect(op).toEqual({ type: 'doc', flatten: 30 })
+describe('one-click', () => {
+  it('changes the background keep', () => {
+    const op: Op = { type: 'doc', flatten: 30 }
     expect(withDocKeep(op, 70)).toEqual({ type: 'doc', flatten: 30 })
     expect(withDocKeep(op, 100)).toEqual({ type: 'doc', flatten: 0 })
   })
@@ -178,14 +213,32 @@ describe('one-click and fine adjust', () => {
     expect(cropText({ x: 0, y: 0, w: 2480, h: 3508 }, p)).toBe('纸边就是图边，没裁')
   })
 
-  it('writes what each one-click step did, greyed when it found nothing', () => {
+  it('writes what each one-click step did, none when it found nothing', () => {
     const crop = () => '裁掉上 3 mm'
-    expect(docPartText('orient', true, { name: 'orient', status: 'applied', value: 90 }, crop)).toEqual({ text: '转了 90°', none: false })
-    expect(docPartText('orient', true, { name: 'orient', status: 'nothing', value: null }, crop).none).toBe(true)
-    expect(docPartText('deskew', true, { name: 'deskew', status: 'applied', value: -1.24 }, crop).text).toBe('纠了 1.2°')
-    expect(docPartText('crop', true, { name: 'crop', status: 'applied', value: null }, crop).text).toBe('裁掉上 3 mm')
-    expect(docPartText('holes', true, undefined, crop)).toEqual({ text: DOC_PART_UNAPPLIED, none: true })
-    expect(docPartText('deskew', false, { name: 'deskew', status: 'applied', value: 1 }, crop)).toEqual({ text: '已关掉，这一步不做', none: true })
+    expect(docPartText('orient', { name: 'orient', status: 'applied', value: 90 }, crop)).toEqual({ text: '转了 90°', none: false })
+    expect(docPartText('orient', { name: 'orient', status: 'nothing', value: null }, crop).none).toBe(true)
+    expect(docPartText('deskew', { name: 'deskew', status: 'applied', value: -1.24 }, crop).text).toBe('纠了 1.2°')
+    expect(docPartText('crop', { name: 'crop', status: 'applied', value: null }, crop).text).toBe('裁掉上 3 mm')
+    expect(docPartText('holes', undefined, crop).none).toBe(true)
+  })
+
+  it('the one-click bubble lists what was done and what was not', () => {
+    const crop = () => '裁掉上 3 mm'
+    const parts = [
+      { name: 'orient', status: 'applied', value: 90 },
+      { name: 'deskew', status: 'applied', value: 1.2 },
+      { name: 'crop', status: 'applied', value: null },
+      { name: 'edge', status: 'nothing', value: null },
+      { name: 'holes', status: 'nothing', value: null },
+      { name: 'spine', status: 'applied', value: null },
+      { name: 'flatten', status: 'nothing', value: null },
+    ] as NonNullable<OpResult['parts']>
+    const b = docBubble({ type: 'doc', skip: ['spine'] }, { status: 'applied', value: null, parts }, crop)
+    expect(b.what).toBe('做了：摆正：转了 90°；纠斜：纠了 1.2°；裁边：裁掉上 3 mm')
+    expect(b.more).toContain('去装订孔（没有）')
+    expect(b.more).toContain('去书脊阴影（关掉了）')
+    expect(b.more).toContain('背景平滑')
+    expect(docBubble({ type: 'doc' }, null, crop).what).toBe(DOC_ACTION.what)
   })
 
   it.each([

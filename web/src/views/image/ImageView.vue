@@ -8,9 +8,8 @@
 //   imageops_pick_local），读不了的列出来写原因。栏底是保存到原位置的最近一次批量和"撤销"。
 // - 中：大图（EditCanvas）和下面一排缩略图（FilmStrip）。点一页 = 看它、对它做操作；Ctrl/⌘、Shift 多选，"全选"。操作只在
 //   当前这一页上预览；换一页时这一串操作留着（在新的一页上预览），手画的框和手拖的角度只用于画它的那一页，换页前先确认去掉。
-// - 右：编辑器的操作栏（OpsPanel，和原地编辑器同一个）。有菜单 image.flows 时操作栏有"···"（存为流程、管理流程）；
-//   改流程时大图顶上一条（FlowEditBanner），工具栏的"保存…"不能点；有改了还没应用的参数时"保存…"也不能点（Ctrl/⌘+S 提示先应用
-//   或放弃：批量做的要是预览过的参数）。
+// - 右：编辑器的操作栏（OpsPanel，和原地编辑器同一个）。有菜单 image.flows 时操作栏有流程的"管理"和底部的"存为流程"；
+//   改流程时大图顶上一条（FlowEditBanner），工具栏的"保存…"不能点。
 // - 工具栏：收起来源、标题、来源名和页数、撤销、重做、原图、"保存…"（落下 SaveSheet：范围、保存到）。保存 = 开始一批
 //   （imageops_batch_start，状态在 useImageBatch）：按钮变成"12 / 38"，可以暂停、继续；缩略图上打 ✓、失败的标红；做完后
 //   一排缩略图上面写完成、跳过、失败各几页，失败的可以重试，"详情"里列出跳过的原因和失败的错误；某页找不了印章时
@@ -47,7 +46,6 @@ import type { FolderFlowMode } from '@/api/image-flows'
 import type { EditResponse, FolderItem, ProjectEvent } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import FolderTree from '@/components/files/FolderTree.vue'
-import { PENDING_BLOCKED } from '@/components/imageedit/edit-texts'
 import EditCanvas from '@/components/imageedit/EditCanvas.vue'
 import FlowEditBanner from '@/components/imageedit/FlowEditBanner.vue'
 import OpsPanel from '@/components/imageedit/OpsPanel.vue'
@@ -429,13 +427,11 @@ const saveOpen = ref(false)
 const scopes = computed(() => saveScopes(current.value, selectedItems.value, items.value, unit.value))
 const hasManual = computed(() => ed.rows.value.some((r) => isManualOp(r.op)))
 const canSave = computed(
-  () => !!current.value && ed.ready.value && !ed.busy.value && !ed.frame.value && !liveActive.value && !opsUsed.value && !ed.flowEdit.value && !ed.pending.value,
+  () => !!current.value && ed.ready.value && !ed.busy.value && !ed.frame.value && !liveActive.value && !opsUsed.value && !ed.flowEdit.value,
 )
 
 function openSave() {
-  // 存、批量的要是预览过的参数（按钮置灰，Ctrl/⌘+S 在这里说一句）。
-  if (ed.pending.value) toast.info(PENDING_BLOCKED, EDIT_NOTE)
-  else if (canSave.value) saveOpen.value = true
+  if (canSave.value) saveOpen.value = true
 }
 
 async function startBatch(choice: { scope: ScopeKey; dest: Dest }) {
@@ -693,7 +689,7 @@ onBeforeUnmount(() => {
   dropLocal()
 })
 
-// 开着对话框、菜单时编辑器的键不管（操作栏里存为流程、管理流程的面板和删除确认、"···"菜单也是：空格是点开关、按钮）。
+// 开着对话框、菜单时编辑器的键不管（操作栏里存为流程、管理流程的面板和删除确认、工具板也是：空格是点开关、按钮）。
 function modalOpen(): boolean {
   return !!document.querySelector('[role=dialog], [role=alertdialog], [role=menu]')
 }
@@ -748,7 +744,7 @@ ed.bindKeys({ enabled: () => mode === 'shell' && !ask.open && !saveOpen.value &&
             <LoaderCircleIcon v-if="live?.state === 'running'" class="animate-spin" />{{ liveProgress }}
           </Button>
         </template>
-        <Button v-else :disabled="!canSave" :title="ed.pending.value ? PENDING_BLOCKED : undefined" data-testid="image-save" @click="openSave()">保存…</Button>
+        <Button v-else :disabled="!canSave" data-testid="image-save" @click="openSave()">保存…</Button>
       </template>
     </header>
 

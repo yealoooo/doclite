@@ -1,112 +1,73 @@
 <script setup lang="ts">
-// 编辑器右边的操作栏（requirements 5.12"编辑器"，M31-4 起按 Mockup doclite-image-oneclick.html）：从上到下
-//   - 一键处理（DocCard）：没加时是一个大按钮和"背景保留"；加上了展开成清单，每一步能单独关掉；
-//   - 处理流程的按钮（服务器上显示为按钮的流程，预置的"清理背景"在第一个；取不到时只有内置的清理背景。一次加上几步，见
-//     useOpsEditor 的 applyFlow；做不了的那几步按各自按钮的规则跳过，客户端太旧做不了的也跳过）；
-//   - 细调（默认收起；进改流程时展开，展开后照样能收起）：几何、清理、颜色几组按钮和滑杆，下面是按先后的处理列表（每一步一行，
-//     哪一步都能删、改参数；一键处理在列表里是一行"见上面"）；
-//   - 改了参数还没应用时底部一条"改了 n 处，还没应用 [放弃] [应用]"（回车也是应用；见 useOpsEditor 的 pending）；这时不能存为流程；
-//   - 底部"全部还原""历史版本"。
-// 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor；按钮、行上的字等规则在 ops-panel-rules，这一页的版本
+// 编辑器右边的操作栏（requirements 5.12"编辑器"，M33 起按 Mockup doclite-image-panel-slim.html；272px，说明全在气泡里）：
+//   - 没处理时（没有操作、没在改流程）：一键处理大按钮（点了马上算，按记住的背景保留）；"流程"（标题右边"管理"= 管理流程…，
+//     能管理流程时才有）和流程按钮（FlowButtons）；"+ 单项处理"弹出工具板（OpsTools）。
+//   - 处理过以后："这页做了"的清单（改流程时是"流程的步骤"），一行一项、按执行的先后（OpsRow；整页的亮度、对比度并成一项），
+//     参数在各自那一行上，改了马上算（useOpsEditor）；没有一键处理时标题右边有"一键处理"（点了加上）；清单下面"+ 添加处理"弹出
+//     工具板（最上面另有流程）。工具板里选了"微调角度""亮度对比度"时清单里先出现那一项的滑杆（drafts，只在界面上；值为 0 不算
+//     操作），× 去掉；换了图、全部还原时清掉。
+//   - 底部：保存后的后果一行（ⓘ，已驳回的回去再审、锁定的件会标记；整句也在气泡里）；"全部还原 · 存为流程（能管理流程时；没有
+//     能存的行、正在改流程时置灰）· 历史版本"。
+// 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor；按钮、行上的字、气泡等规则在 ops-panel-rules，这一页的版本
 // （历史版本、恢复、保存的后果）在 useEditVersions。
 //
-// - 处理流程（Mockup doclite-image-flows.html）：manageFlows（/image、有菜单 image.flows）且取到了服务器的流程时，流程按钮
-//   右边有"···"：把本次操作存为流程…（FlowSaveSheet；没有能存的行、正在改流程、有没应用的改动时置灰）、管理流程…
-//   （FlowManageSheet：开关显示为按钮、改、删除）。"改"在这一页上进入改流程（顶上的一条在 /image 的 FlowEditBanner）：操作行就是
-//   流程的几步，校正几步排在前面、按住 ⋮⋮ 拖动排先后（useDragReorder；把手能聚焦，按 ↑ ↓ 上移、下移；拖到一半被打断不改），
-//   清理和调颜色的几步按引擎的固定顺序排、不能拖；要在图上画的行标"不存进流程"。改流程时流程按钮、历史版本、"管理流程…"不能点（免得和自己正在改的撞上）。
-// - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句（已驳回的回去再审、锁定的件会标记）：
-//   这里取它的 snapshots 和归类信息。历史版本里点一版在中间看它（imageedit_preview），"恢复为当前"调 restore 接口。
-// - 有没保存的操作时进历史版本先确认放弃。
+// - 处理流程（Mockup doclite-image-flows.html）：manageFlows（/image、有菜单 image.flows）且取到了服务器的流程时，"流程"标题右边
+//   有"管理"（FlowManageSheet：开关显示为按钮、改、删除），底部有"存为流程"（FlowSaveSheet）。"改"在这一页上进入改流程（顶上的一条
+//   在 /image 的 FlowEditBanner）：操作行就是流程的几步，校正几步排在前面、按住 ⋮⋮ 拖动排先后（useDragReorder；把手能聚焦，按 ↑ ↓
+//   上移、下移；拖到一半被打断不改），清理和调颜色的几步按引擎的固定顺序排、不能拖；要在图上画的行气泡里写"不存进流程"。改流程时
+//   流程按钮、一键处理、历史版本、"管理"不能点（免得和自己正在改的撞上）。
+// - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句：这里取它的 snapshots 和归类信息。
+//   历史版本里点一版在中间看它（imageedit_preview），"恢复为当前"调 restore 接口；有没保存的操作时进历史版本先确认放弃。
 // - 历史版本：每版的几步（imageops_history）；中间正在看的那一版一步一行，指着一步在图上亮出位置
 //   （imageops_compare(上一版, 这一版) 的 right marks，按版本记住），点一下放大过去；每版的"对比"发 compare（它和它的上一版），
 //   编辑器里打开对比。
-// - 说明气泡（OpsBubble，Mockup doclite-image-panel.html；什么时候弹出见 useHoverBubble）：鼠标停在流程按钮、动作按钮、滑杆上，
-//   在操作栏左边弹出，写做什么、可以调什么、提醒、做不了的原因；键盘聚焦时也弹。加上了的动作按钮（本次操作里有这一种的行）变蓝。
-// - 做不了的按钮置灰，气泡写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
-//   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。
-//   印章增强只加深服务器找到的章：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
-//   说不能时置灰、写原因；能点时气泡写它只加深找到的红章。文字增强照常能点。行上：印章增强没找到章标"这一页没找到章"，测不了标原因；
-//   去书脊阴影没找到标"这一页没找到书脊阴影"。
-// - 局部处理：文字增强、去噪、锐化和亮度、对比度的滑杆那一行下面有"整页 / 框选"，
-//   选框选在图上拖框（useOpsEditor 的 startAreaFrame），框选的行写"n 处"和"改范围"；亮度、对比度那一行框选后变成"亮度对比度 · 框选"
-//   一行，两个值都在这一行上改（不能都是 0）。去底色、黑白那一行写"照片框 n 个"和"改照片框"，印章增强那一行写"章框 n 个"和"改章框"
-//   （n 是最近的预览的 boxes）；页上已经开着去底色、印章增强时点按钮是"已经是这样了"、没有那一行，所以工具里另有"照片框…"（1 位黑白的
-//   原图做不了）、"章框…"（只对彩色的原图），进同一个框选。
-// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy；data-flow-edit：正在改的流程名）；ops-flow（流程按钮：
-// data-name、data-preset、data-flow-id）、ops-flow-more（"···"）、flow-menu-save、flow-menu-manage、flow-edit-note、op-drag（拖动的把手）；op-btn（data-op；照片框…、章框… 是 photo_boxes、
-// seal_boxes）；op-slider（data-kind）、slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status、
-// data-area：框选的行是 true）、op-level（data-level）、op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、
-// op-nothing（这一页没有 / 用不上）、op-caution；局部处理的 op-scope（data-scope：page、area；data-on）、op-area-count、op-area-edit、
-// op-adjust-value（data-kind）、op-photos、op-photos-edit、op-seals、op-seals-edit；ops-color-note；ops-fine（data-open）；
-// ops-pending（data-count）、ops-discard、ops-apply；ops-after；ops-reset、ops-versions、versions-back；一键处理的见 DocCard，
-// 历史版本里的见 EditVersions。
-import { ChevronLeftIcon, ChevronRightIcon, EllipsisIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
-import { computed, reactive, ref, shallowRef, watch } from 'vue'
+// - 说明气泡（OpsBubble，什么时候弹出见 useHoverBubble；这里把 enter、leave 提供给里面的组件）：指着按钮、流程、清单的一行、
+//   保存后果那一行时弹出，写做什么、这一行的结果、提醒、做不了的原因；键盘聚焦时也弹。
+// - 做不了的工具置灰，气泡写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
+//   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。印章增强只加深服务器找到的章：本机图片做不了；
+//   进来时问一次 imageops_seals，还没回答、说不能时置灰、写原因。
+// 截图脚本用的属性：data-testid=ops-panel（data-pane：ops、versions；data-busy；data-flow-edit：正在改的流程名；data-ops：各行的
+// type:status）；ops-doc（没处理时的一键处理大按钮）、ops-doc-link（清单标题右边的一键处理）、ops-flow-manage（流程的"管理"）、
+// ops-heading、ops-list；ops-after；ops-reset、ops-save-flow、ops-versions、versions-back；工具板见 OpsTools，流程按钮见 FlowButtons，
+// 清单的行见 OpsRow，历史版本里的见 EditVersions。
+import { ChevronLeftIcon, InfoIcon } from '@lucide/vue'
+import { useLocalStorage } from '@vueuse/core'
+import { computed, provide, reactive, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import type { ImageFlow } from '@/api/image-flows'
 import type { EditResponse, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { useDragReorder } from '@/composables/useDragReorder'
 import { EDIT_NOTE } from '@/lib/edit-note'
-import {
-  ADJUST_MAX,
-  type CropMode,
-  type EditTarget,
-  isAreaOp,
-  isAreaType,
-  isLevelOp,
-  type Level,
-  LEVEL_LABEL,
-  LEVELS,
-  type ModelsStatus,
-  type Op,
-  OP_CAUTION,
-  opLabel,
-  type SealsStatus,
-  THRESHOLD_MAX,
-  THRESHOLD_MIN,
-} from '@/lib/image-edit'
+import { type EditTarget, type ModelsStatus, opLabel, type SealsStatus } from '@/lib/image-edit'
 import { fetchSealsStatus, modelsStatus } from '@/lib/image-edit-bridge'
-import { flowSteps, flowTip, isGeoOp, stepRows } from '@/lib/image-flow'
+import { flowSteps, isGeoOp, stepRows } from '@/lib/image-flow'
 import { useImageFlowsStore } from '@/stores/image-flows'
 
-import DocCard from './DocCard.vue'
-import DragHandle from './DragHandle.vue'
 import EditVersions from './EditVersions.vue'
+import FlowButtons from './FlowButtons.vue'
 import FlowManageSheet from './FlowManageSheet.vue'
 import FlowSaveSheet from './FlowSaveSheet.vue'
 import OpsBubble from './OpsBubble.vue'
 import {
-  ACTION_GROUPS as GROUPS,
   type Action,
   actionBubble,
   actionOffReason,
   actionOn,
-  ADJUST_KINDS,
   type Bubble,
-  clampThreshold,
   clientOldSteps,
-  colorNote as colorNoteOf,
-  flowBubble,
+  DOC_ACTION,
+  docKeep,
   flowStepsOf,
-  flowWide as isFlowWide,
-  listRowsOf,
-  MODES,
-  photoText as photoTextOf,
-  rowLabel,
-  rowNote as rowNoteOf,
-  rowValue,
-  sealText as sealTextOf,
-  sliderBubble,
-  SLIDERS,
-  sliderText as sliderTextOf,
+  panelItems,
+  parseKeep,
+  type SliderTool,
 } from './ops-panel-rules'
-import type { OpRow, SliderKind } from './ops-rules'
+import OpsRow from './OpsRow.vue'
+import OpsTools from './OpsTools.vue'
 import { useEditVersions } from './useEditVersions'
-import { useHoverBubble } from './useHoverBubble'
+import { BUBBLE_HOST, bubbleHint, useHoverBubble } from './useHoverBubble'
 import type { OpsEditor } from './useOpsEditor'
 
 const props = defineProps<{
@@ -129,7 +90,7 @@ const ed = props.ed
 
 const off = computed(() => !ed.ready.value || ed.busy.value || !!ed.frame.value || !!props.disabled)
 
-// ---------- 动作按钮 ----------
+// ---------- 工具 ----------
 
 /** 修图用的模型能不能用（文字增强要它）：进来时问一次，还没回来时为 null。 */
 const models = shallowRef<ModelsStatus | null>(null)
@@ -152,34 +113,47 @@ function offReason(a: Action): string | null {
   return actionOffReason(a, actionCtx.value)
 }
 
+/** 工具板里选了、还没拖过的滑杆（微调角度、亮度对比度）：清单里先出现那一项。换了图时清掉。 */
+const drafts = ref(new Set<SliderTool>())
+watch(
+  () => ed.source.value,
+  () => (drafts.value = new Set()),
+)
+function dropDraft(t: SliderTool) {
+  const next = new Set(drafts.value)
+  next.delete(t)
+  drafts.value = next
+}
+
 function isOn(a: Action): boolean {
-  return actionOn(a, ed.rows.value)
+  return actionOn(a, ed.rows.value, drafts.value)
+}
+
+/** 工具板里选了一项：滑杆的两项在清单里出现，别的同原来的动作按钮（要在图上画的进框选）。 */
+function pick(a: Action) {
+  if (a.slider) drafts.value = new Set(drafts.value).add(a.slider)
+  else if (a.frame) void ed.startFrame(a.frame)
+  else if (a.op) void ed.act({ ...a.op })
 }
 
 // ---------- 说明气泡 ----------
 
-type HoverTarget = { kind: 'action'; a: Action } | { kind: 'flow'; f: ImageFlow } | { kind: 'slider'; k: SliderKind }
-
 const panelEl = ref<HTMLElement>()
-const { hover, shown: bubbleShown, enter, leave, hide: hideBubble } = useHoverBubble<HoverTarget>()
+const { hover, shown: bubbleShown, enter, leave, hide: hideBubble } = useHoverBubble<() => Bubble>()
+const host = { enter, leave }
+provide(BUBBLE_HOST, host)
+const hint = bubbleHint(host)
+const bubble = computed<Bubble | null>(() => hover.value?.target() ?? null)
 
-const bubble = computed<Bubble | null>(() => {
-  const t = hover.value?.target
-  if (!t) return null
-  if (t.kind === 'flow') return flowBubble(t.f.flow_name, flowTip(t.f.steps), editing.value)
-  if (t.kind === 'slider') return sliderBubble(t.k)
-  return actionBubble(t.a, offReason(t.a), isOn(t.a))
-})
+// ---------- 一键处理 ----------
 
-const colorNote = computed(() => colorNoteOf(ed.bwOriginal.value, ed.nonColorOriginal.value))
+/** 背景保留（M29-3、M30-4）：记住上次设的（本机），点一键处理时按它；一键处理那一行上改了也记成它。 */
+const savedKeep = useLocalStorage('doclite.image.doc-keep', docKeep(undefined), { serializer: { read: parseKeep, write: String } })
+const hasDoc = computed(() => ed.rows.value.some((r) => r.op.type === 'doc'))
 
-function run(a: Action) {
-  if (a.frame) ed.startFrame(a.frame)
-  else if (a.op) void ed.act({ ...a.op })
+function runDoc() {
+  void ed.act({ type: 'doc', flatten: 100 - savedKeep.value })
 }
-
-/** 细调展开着（默认收起；进改流程时展开）。 */
-const fineOpen = ref(false)
 
 // ---------- 处理流程 ----------
 
@@ -187,19 +161,15 @@ const flows = useImageFlowsStore()
 // 打开编辑器、进 /image 时取一次（取不到时只有内置的清理背景）。
 void flows.load()
 
-function flowWide(k: number): boolean {
-  return isFlowWide(k, flows.buttons.length)
-}
-
 const editing = computed(() => !!ed.flowEdit.value)
 
 function runFlow(f: ImageFlow) {
   void ed.applyFlow(f.flow_name, flowStepsOf(f.steps, offReason))
 }
 
-/** "···"：/image、有权限、取到了服务器的流程（旧服务器只有内置的清理背景，不能存、管理）。 */
+/** 管理、存为流程：/image、有权限、取到了服务器的流程（旧服务器只有内置的清理背景，不能存、管理）。 */
 const canManage = computed(() => !!props.manageFlows && flows.ready)
-const canSaveFlow = computed(() => ed.ready.value && !editing.value && !ed.pending.value && flowSteps(ed.ops.value).steps.length > 0)
+const canSaveFlow = computed(() => ed.ready.value && !editing.value && flowSteps(ed.ops.value).steps.length > 0)
 const flowSaveOpen = ref(false)
 const flowManageOpen = ref(false)
 
@@ -222,96 +192,23 @@ function editFlow(f: ImageFlow) {
   flowManageOpen.value = false
 }
 
-/** 现在能进改流程：有一页打开着、没在算、没在框选、没在保存，也没在改别的流程（改流程时"管理流程…"本身不能点）。 */
+/** 现在能进改流程：有一页打开着、没在算、没在框选、没在保存，也没在改别的流程（改流程时"管理"本身不能点）。 */
 const canEditFlow = computed(() => ed.ready.value && !ed.busy.value && !ed.frame.value && !props.disabled && !editing.value)
 
-// ---------- 改流程时的行：校正几步在前（能拖），清理和调颜色按固定顺序 ----------
+// ---------- 这页做了 ----------
 
-/** 处理列表的行和它在 ed.rows 里的下标（预览的结果按下标对应）。 */
-const listRows = computed(() => listRowsOf(ed.rows.value, editing.value))
-watch(editing, (on) => {
-  if (on) fineOpen.value = true
-})
+/** 清单的各项（改流程时校正的在前）。 */
+const items = computed(() => panelItems(ed.rows.value, editing.value, drafts.value))
+/** 有清单（处理过、改流程、工具板里选了滑杆）；没有时是没处理的样子。 */
+const listed = computed(() => editing.value || items.value.length > 0)
 
 /** 校正几行的先后（显示的先后，就是 ed.rows 里的先后）：按住把手拖动、按 ↑ ↓ 排。 */
-const geoKeys = computed(() => listRows.value.filter((x) => isGeoOp(x.r.op)).map((x) => x.r.key))
+const geoKeys = computed(() => items.value.flatMap((x) => (x.kind === 'op' && isGeoOp(x.r.op) ? [x.r.key] : [])))
 const dnd = useDragReorder({ keys: () => geoKeys.value, rows: '[data-geo]', disabled: () => off.value, reorder: (keys) => ed.reorderRows(keys) })
 
-/** 滑杆两头的 − / +：每点一下走一格（角度 0.1°，亮度、对比度 1），连着点算一步（鼠标移出这一行后再点是新的一步）。 */
-function nudge(kind: SliderKind, dir: -1 | 1) {
-  ed.setSlider(kind, ed.sliderValue(kind) + dir * SLIDERS[kind].step)
-}
-const NUDGE_CLASS =
-  'flex size-5 shrink-0 items-center justify-center rounded-[6px] bg-fill text-muted-foreground hover:bg-fill-strong hover:text-foreground active:bg-black/15 disabled:pointer-events-none disabled:opacity-40'
-function sliderText(kind: SliderKind): string {
-  return sliderTextOf(kind, ed.sliderValue(kind))
-}
-
-// ---------- 本次操作 ----------
-
-function rowNote(r: OpRow, index: number): string {
-  return rowNoteOf(r.op, ed.rowStatus(index), ed.rowReason(index), editing.value)
-}
-
-// ---------- 局部处理 ----------
-
-/** 这一行下面有"整页 / 框选"或框选的范围：文字增强、去噪、锐化，亮度、对比度（滑杆的那一行，或框选的亮度对比度）。 */
-function areaLine(r: OpRow): boolean {
-  return isAreaType(r.op.type)
-}
-/** 框选的亮度对比度那一行（两个值都在行上改，没有"整页"）。 */
-function areaAdjust(r: OpRow): boolean {
-  return isAreaOp(r.op) && r.op.type === 'adjust'
-}
-function areaCount(r: OpRow): number {
-  return isAreaOp(r.op) ? r.op.boxes.length : 0
-}
-/** 整页 ↔ 框选：切到框选在图上拖框（"好了"后这一行才带上框），切回整页去掉框。 */
-function setScope(r: OpRow, area: boolean) {
-  if (area) {
-    if (!isAreaOp(r.op)) void ed.startAreaFrame(r.key)
-    return
-  }
-  const op = r.op
-  if (isAreaOp(op) && isLevelOp(op)) ed.updateRow(r.key, { type: op.type, level: op.level } as Op)
-}
-function adjustValue(r: OpRow, kind: 'brightness' | 'contrast'): number {
-  return r.op.type === 'adjust' ? r.op[kind] : 0
-}
-function setAdjust(r: OpRow, kind: 'brightness' | 'contrast', el: HTMLInputElement) {
-  ed.setAreaAdjust(r.key, kind, Number(el.value))
-  // 改不了（两个都是 0）、夹到范围里的：框里写回这一行现在的值。
-  const now = ed.rows.value.find((x) => x.key === r.key)
-  el.value = String(now ? adjustValue(now, kind) : 0)
-}
-
-/** 去底色、黑白那一行写照片框（1 位黑白的原图没有照片框）。 */
-function photoLine(r: OpRow): boolean {
-  return (r.op.type === 'whiten' || r.op.type === 'binarize') && !ed.bwOriginal.value
-}
-/** 照片框、章框的个数（最近的预览；客户端没给 boxes 时为 null）。 */
-function photoText(r: OpRow): string {
-  return photoTextOf(r.op.type, ed.shown.value?.boxes?.photos.length ?? null)
-}
-function sealText(): string {
-  return sealTextOf(ed.shown.value?.boxes?.seals.length ?? null)
-}
-function setLevel(r: OpRow, level: Level) {
-  if (isLevelOp(r.op)) ed.updateRow(r.key, { ...r.op, level })
-}
-function setMode(r: OpRow, mode: CropMode) {
-  if (r.op.type === 'crop' || r.op.type === 'crop_auto') ed.updateRow(r.key, { ...r.op, mode })
-}
-/** 黑白：自动 ↔ 手动（手动从这次预览的阈值起：自动时是整页一个阈值的等价值，实际按局部定）。 */
-function setThresholdMode(r: OpRow, index: number, manual: boolean) {
-  if (r.op.type !== 'binarize' || r.op.threshold > 0 === manual) return
-  const used = ed.rowResult(index)?.value
-  ed.updateRow(r.key, { type: 'binarize', threshold: manual ? clampThreshold(used ?? 128) : 0 })
-}
-function setThreshold(r: OpRow, raw: string) {
-  const v = Math.round(Number(raw))
-  if (r.op.type !== 'binarize' || !Number.isFinite(v)) return
-  ed.updateRow(r.key, { type: 'binarize', threshold: clampThreshold(v) })
+function resetAll() {
+  drafts.value = new Set()
+  ed.resetAll()
 }
 
 // ---------- 确认框 ----------
@@ -372,314 +269,103 @@ const {
     :data-ops="ed.rows.value.map((r, i) => `${r.op.type}:${ed.rowStatus(i) ?? ''}`).join()"
   >
     <template v-if="pane === 'ops'">
-      <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5" @scroll="hideBubble()">
-        <h4 class="mt-0!">一键处理</h4>
-        <DocCard :ed="ed" :disabled="off" :editing="editing" />
-        <h4>处理流程</h4>
-        <div class="flex gap-[5px]">
-          <div class="grid min-w-0 flex-1 grid-cols-2 gap-[5px]">
-            <span
-              v-for="(f, k) in flows.buttons"
-              :key="f.id"
-              class="flex min-w-0"
-              :class="{ 'col-span-2': flowWide(k) }"
-              @pointerenter="enter({ kind: 'flow', f }, $event)"
-              @pointerleave="leave()"
-              @focusin="enter({ kind: 'flow', f }, $event, true)"
-              @focusout="leave()"
-            >
-              <button
-                type="button"
-                class="h-[27px] w-full min-w-0 truncate rounded-[7px] bg-fill px-1.5 font-medium text-primary enabled:hover:bg-fill-strong enabled:active:bg-black/15 disabled:pointer-events-none disabled:opacity-40"
-                :disabled="off || editing"
-                data-testid="ops-flow"
-                :data-name="f.flow_name"
-                :data-preset="f.is_preset ? 'true' : undefined"
-                :data-flow-id="f.id"
-                @click="runFlow(f)"
-              >{{ f.flow_name }}</button>
-            </span>
+      <div class="min-h-0 flex-1 overflow-y-auto px-4 pt-3.5 pb-4" @scroll="hideBubble()">
+        <template v-if="!listed">
+          <button
+            type="button"
+            class="h-[38px] w-full rounded-[9px] bg-primary text-[14px] font-semibold text-primary-foreground enabled:hover:opacity-90 disabled:opacity-40"
+            :disabled="off"
+            data-testid="ops-doc"
+            v-bind="hint(() => actionBubble(DOC_ACTION, null, false))"
+            @click="runDoc()"
+          >{{ DOC_ACTION.label }}</button>
+          <div class="mt-[18px] mb-1.5 flex h-[22px] items-center text-xs font-semibold text-muted-foreground">
+            流程<span class="flex-1" />
+            <button
+              v-if="canManage"
+              type="button"
+              class="text-xs font-medium text-primary hover:opacity-70 disabled:opacity-40"
+              :disabled="!!props.disabled"
+              data-testid="ops-flow-manage"
+              @click="flowManageOpen = true"
+            >管理</button>
           </div>
-          <DropdownMenu v-if="canManage">
-            <DropdownMenuTrigger as-child>
-              <button
-                type="button"
-                class="flex h-[27px] w-[30px] shrink-0 items-center justify-center rounded-[7px] bg-fill text-muted-foreground enabled:hover:bg-fill-strong enabled:hover:text-foreground disabled:opacity-40"
-                :disabled="!!props.disabled"
-                title="处理流程"
-                aria-label="处理流程"
-                data-testid="ops-flow-more"
-              ><EllipsisIcon class="size-4" /></button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" class="min-w-52">
-              <DropdownMenuItem :disabled="!canSaveFlow" data-testid="flow-menu-save" @select="flowSaveOpen = true">把本次操作存为流程…</DropdownMenuItem>
-              <DropdownMenuItem :disabled="editing" data-testid="flow-menu-manage" @select="flowManageOpen = true">管理流程…</DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-        <button
-          type="button"
-          class="mt-3.5 flex h-7 w-full items-center gap-1.5 border-t pt-2 text-left"
-          data-testid="ops-fine"
-          :data-open="fineOpen ? 'true' : undefined"
-          @click="fineOpen = !fineOpen"
-        >
-          <span class="font-semibold">细调</span>
-          <span class="text-xs text-faint">{{ ed.rows.value.length ? `${ed.rows.value.length} 步` : '一项项基础处理' }}</span>
-          <span class="flex-1" />
-          <ChevronRightIcon class="size-4 text-faint transition-transform" :class="{ 'rotate-90': fineOpen }" />
-        </button>
-        <template v-if="fineOpen">
-          <template v-for="g in GROUPS" :key="g.title">
-            <h4>{{ g.title }}</h4>
-            <div class="mb-1 grid grid-cols-2 gap-[5px]">
-              <span
-                v-for="a in g.actions"
-                :key="a.key"
-                class="flex min-w-0"
-                @pointerenter="enter({ kind: 'action', a }, $event)"
-                @pointerleave="leave()"
-                @focusin="enter({ kind: 'action', a }, $event, true)"
-                @focusout="leave()"
-              >
-                <button
-                  type="button"
-                  class="h-[27px] w-full min-w-0 truncate rounded-[7px] px-1.5 enabled:active:bg-black/15 disabled:pointer-events-none disabled:opacity-40"
-                  :class="isOn(a) ? 'bg-primary/10 font-medium text-primary enabled:hover:bg-primary/15' : 'bg-fill text-foreground enabled:hover:bg-fill-strong'"
-                  :disabled="off || !!offReason(a)"
-                  data-testid="op-btn"
-                  :data-op="a.key"
-                  :data-on="isOn(a) ? 'true' : undefined"
-                  @click="run(a)"
-                >{{ a.label }}</button>
-              </span>
-            </div>
-            <div
-              v-for="k in g.slider ?? []"
-              :key="k"
-              class="flex min-h-[30px] items-center gap-1.5"
-              @pointerenter="enter({ kind: 'slider', k }, $event)"
-              @pointerleave="ed.endSlider(); leave()"
-              @focusin="enter({ kind: 'slider', k }, $event, true)"
-              @focusout="leave()"
-            >
-              <span class="w-12 shrink-0">{{ SLIDERS[k].label }}</span>
-              <button
-                type="button"
-                :class="NUDGE_CLASS"
-                :disabled="off || ed.sliderValue(k) <= -SLIDERS[k].max"
-                :aria-label="`${SLIDERS[k].label}减小`"
-                data-testid="slider-minus"
-                :data-kind="k"
-                @click="nudge(k, -1)"
-              ><MinusIcon class="size-3" /></button>
-              <input
-                type="range"
-                :aria-label="SLIDERS[k].label"
-                class="h-[3px] min-w-0 flex-1 accent-primary"
-                :min="-SLIDERS[k].max"
-                :max="SLIDERS[k].max"
-                :step="SLIDERS[k].step"
-                :value="ed.sliderValue(k)"
-                :disabled="off"
-                data-testid="op-slider"
-                :data-kind="k"
-                @input="ed.setSlider(k, Number(($event.target as HTMLInputElement).value))"
-                @change="ed.endSlider()"
-              />
-              <button
-                type="button"
-                :class="NUDGE_CLASS"
-                :disabled="off || ed.sliderValue(k) >= SLIDERS[k].max"
-                :aria-label="`${SLIDERS[k].label}增大`"
-                data-testid="slider-plus"
-                :data-kind="k"
-                @click="nudge(k, 1)"
-              ><PlusIcon class="size-3" /></button>
-              <span class="w-10 text-right text-xs text-muted-foreground tabular-nums" data-testid="slider-value" :data-kind="k">{{ sliderText(k) }}</span>
-            </div>
-          </template>
-          <p v-if="colorNote" class="mt-1 text-xs text-faint" data-testid="ops-color-note">{{ colorNote }}</p>
-
-          <h4>{{ editing ? '流程的步骤' : '处理列表（按先后）' }}</h4>
-          <p v-if="editing" class="-mt-0.5 mb-1 text-xs text-faint" data-testid="flow-edit-note">校正几步按住 ⋮⋮ 拖动（或按 ↑ ↓）排先后；清理和调颜色按固定顺序做</p>
-          <div v-if="!listRows.length" class="py-1.5 text-faint" data-testid="ops-empty">还没有操作</div>
-          <div v-else :ref="dnd.listEl" data-testid="ops-list">
-            <div
-              v-for="{ r, i } in listRows"
-              :key="r.key"
-              class="border-b last:border-b-0"
-              :class="{
-                'opacity-50': dnd.dragging.value === r.key,
-                'shadow-[inset_0_2px_0_var(--primary)]': dnd.lineOf(r.key) === 'top',
-                'shadow-[inset_0_-2px_0_var(--primary)]': dnd.lineOf(r.key) === 'bottom',
-              }"
-              data-testid="op-row"
-              :data-type="r.op.type"
-              :data-index="i"
-              :data-status="ed.rowStatus(i) ?? undefined"
-              :data-area="isAreaOp(r.op) ? 'true' : undefined"
-              :data-geo="editing && isGeoOp(r.op) ? 'true' : undefined"
-            >
-              <div class="flex min-h-[30px] items-center gap-2">
-                <DragHandle
-                  v-if="editing && isGeoOp(r.op)"
-                  :dnd="dnd"
-                  :item="r.key"
-                  class="-ml-1.5"
-                  :disabled="off"
-                  title="拖动排先后（或按 ↑ ↓）"
-                  data-testid="op-drag"
-                  :data-key="r.key"
-                />
-                <span class="shrink-0">{{ rowLabel(r) }}</span>
-                <span v-if="r.op.type === 'doc'" class="text-xs text-faint">见上面</span>
-                <span v-if="rowValue(r)" class="text-muted-foreground tabular-nums" data-testid="op-value">{{ rowValue(r) }}</span>
-                <span class="flex-1" />
-                <span v-if="isLevelOp(r.op)" class="ui-seg sm">
-                  <button
-                    v-for="l in LEVELS"
-                    :key="l"
-                    type="button"
-                    :class="{ on: r.op.level === l }"
-                    :disabled="off"
-                    data-testid="op-level"
-                    :data-level="l"
-                    @click="setLevel(r, l)"
-                  >{{ LEVEL_LABEL[l] }}</button>
-                </span>
-                <span v-else-if="r.op.type === 'crop' || r.op.type === 'crop_auto'" class="ui-seg sm">
-                  <button
-                    v-for="m in MODES"
-                    :key="m.key"
-                    type="button"
-                    :class="{ on: r.op.mode === m.key }"
-                    :disabled="off"
-                    data-testid="op-mode"
-                    :data-mode="m.key"
-                    @click="setMode(r, m.key)"
-                  >{{ m.label }}</button>
-                </span>
-                <template v-else-if="r.op.type === 'binarize'">
-                  <input
-                    v-if="r.op.threshold > 0"
-                    type="number"
-                    class="h-6 w-12 rounded-md bg-fill px-1.5 text-right text-xs tabular-nums outline-none"
-                    :min="THRESHOLD_MIN"
-                    :max="THRESHOLD_MAX"
-                    :value="r.op.threshold"
-                    :disabled="off"
-                    data-testid="op-threshold"
-                    @change="setThreshold(r, ($event.target as HTMLInputElement).value)"
-                  />
-                  <span class="ui-seg sm">
-                    <button type="button" :class="{ on: r.op.threshold === 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="auto" @click="setThresholdMode(r, i, false)">自动</button>
-                    <button type="button" :class="{ on: r.op.threshold > 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="manual" @click="setThresholdMode(r, i, true)">手动</button>
-                  </span>
-                </template>
-                <button
-                  type="button"
-                  class="-mr-1 shrink-0 rounded p-1 text-faint hover:text-foreground disabled:opacity-40"
-                  :disabled="off"
-                  title="删掉这一步"
-                  aria-label="删掉这一步"
-                  data-testid="op-remove"
-                  @click="ed.removeRow(r.key)"
-                ><XIcon class="size-3.5" /></button>
-              </div>
-              <div v-if="areaAdjust(r)" class="flex min-h-[28px] items-center gap-1.5 text-xs text-muted-foreground">
-                <template v-for="k in ADJUST_KINDS" :key="k">
-                  <span :class="k === 'contrast' ? 'ml-2' : ''">{{ SLIDERS[k].label }}</span>
-                  <input
-                    type="number"
-                    class="h-6 w-14 rounded-md bg-fill px-1.5 text-right text-foreground tabular-nums outline-none"
-                    :min="-ADJUST_MAX"
-                    :max="ADJUST_MAX"
-                    :value="adjustValue(r, k)"
-                    :disabled="off"
-                    :aria-label="`框里的${SLIDERS[k].label}`"
-                    data-testid="op-adjust-value"
-                    :data-kind="k"
-                    @change="setAdjust(r, k, $event.target as HTMLInputElement)"
-                  />
-                </template>
-              </div>
-              <div v-if="areaLine(r)" class="flex min-h-[28px] items-center gap-2 pb-1 text-xs">
-                <span v-if="!areaAdjust(r)" class="ui-seg sm">
-                  <button
-                    type="button"
-                    :data-on="!isAreaOp(r.op) ? 'true' : undefined"
-                    :disabled="off"
-                    data-testid="op-scope"
-                    data-scope="page"
-                    @click="setScope(r, false)"
-                  >整页</button>
-                  <button
-                    type="button"
-                    :data-on="isAreaOp(r.op) ? 'true' : undefined"
-                    :disabled="off"
-                    data-testid="op-scope"
-                    data-scope="area"
-                    @click="setScope(r, true)"
-                  >框选</button>
-                </span>
-                <span v-if="isAreaOp(r.op)" class="text-muted-foreground tabular-nums" data-testid="op-area-count">{{ areaCount(r) }} 处</span>
-                <span class="flex-1" />
-                <button
-                  v-if="isAreaOp(r.op)"
-                  type="button"
-                  class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
-                  :disabled="off"
-                  data-testid="op-area-edit"
-                  @click="ed.startAreaFrame(r.key)"
-                >改范围</button>
-              </div>
-              <div v-else-if="photoLine(r)" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
-                <span class="text-muted-foreground" data-testid="op-photos">{{ photoText(r) }}</span>
-                <span class="flex-1" />
-                <button
-                  type="button"
-                  class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
-                  :disabled="off"
-                  data-testid="op-photos-edit"
-                  @click="ed.startFrame('photos')"
-                >改照片框</button>
-              </div>
-              <div v-else-if="r.op.type === 'seal'" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
-                <span class="text-muted-foreground" data-testid="op-seals">{{ sealText() }}</span>
-                <span class="flex-1" />
-                <button
-                  type="button"
-                  class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
-                  :disabled="off"
-                  data-testid="op-seals-edit"
-                  @click="ed.startFrame('seals')"
-                >改章框</button>
-              </div>
-              <p v-if="rowNote(r, i) || OP_CAUTION[r.op.type]" class="-mt-0.5 flex gap-2 pb-1.5 text-xs">
-                <span v-if="rowNote(r, i)" class="text-faint" data-testid="op-nothing">{{ rowNote(r, i) }}</span>
-                <span v-if="OP_CAUTION[r.op.type]" class="text-warn" data-testid="op-caution">{{ OP_CAUTION[r.op.type] }}</span>
-              </p>
-            </div>
+          <FlowButtons :disabled="off" :editing="editing" @run="runFlow" />
+          <div class="mt-2">
+            <OpsTools
+              label="单项处理"
+              :with-flows="false"
+              :can-manage="canManage"
+              :editing="editing"
+              :disabled="off"
+              :off-reason="offReason"
+              :is-on="isOn"
+              @pick="pick"
+              @closed="hideBubble()"
+            />
           </div>
+        </template>
+        <template v-else>
+          <div class="mb-1 flex h-[22px] items-center text-xs font-semibold text-muted-foreground" data-testid="ops-heading">
+            {{ editing ? '流程的步骤' : '这页做了' }}<span class="flex-1" />
+            <button
+              v-if="!hasDoc"
+              type="button"
+              class="text-xs font-medium text-primary hover:opacity-70 disabled:opacity-40"
+              :disabled="off || editing"
+              data-testid="ops-doc-link"
+              v-bind="hint(() => actionBubble(DOC_ACTION, null, false))"
+              @click="runDoc()"
+            >{{ DOC_ACTION.label }}</button>
+          </div>
+          <div :ref="dnd.listEl" data-testid="ops-list">
+            <OpsRow
+              v-for="it in items"
+              :key="it.key"
+              :ed="ed"
+              :item="it"
+              :off="off"
+              :editing="editing"
+              :dnd="dnd"
+              @drop-draft="dropDraft"
+              @keep="(v) => (savedKeep = v)"
+            />
+          </div>
+          <OpsTools
+            label="添加处理"
+            with-flows
+            :can-manage="canManage"
+            :editing="editing"
+            :disabled="off"
+            :off-reason="offReason"
+            :is-on="isOn"
+            @pick="pick"
+            @flow="runFlow"
+            @manage="flowManageOpen = true"
+            @closed="hideBubble()"
+          />
         </template>
       </div>
       <div
-        v-if="ed.pending.value"
-        class="flex shrink-0 items-center gap-1.5 border-t bg-warn/10 px-3 py-2 text-[12.5px]"
-        data-testid="ops-pending"
-        :data-count="ed.pendingCount.value"
+        v-if="afterText.length"
+        class="flex shrink-0 items-center gap-1.5 border-t px-4 py-[7px] text-xs text-muted-foreground"
+        tabindex="0"
+        data-testid="ops-after"
+        v-bind="hint(() => ({ title: '保存以后', what: afterText.join('；') }))"
       >
-        <span>改了 {{ ed.pendingCount.value }} 处，还没应用</span>
-        <span class="flex-1" />
-        <button type="button" class="h-7 rounded-[7px] bg-fill px-3 font-medium hover:bg-fill-strong disabled:opacity-40" :disabled="ed.busy.value" data-testid="ops-discard" @click="ed.discard()">放弃</button>
-        <button type="button" class="h-7 rounded-[7px] bg-primary px-3 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40" :disabled="ed.busy.value" title="回车" data-testid="ops-apply" @click="ed.apply()">应用</button>
+        <InfoIcon class="size-3.5 shrink-0" />
+        <span class="truncate">{{ afterText.join('；') }}</span>
       </div>
-      <p v-if="afterText.length" class="border-t px-4 py-2 text-xs text-muted-foreground" data-testid="ops-after">
-        <template v-for="(t, i) in afterText" :key="i"><br v-if="i" />{{ t }}</template>
-      </p>
-      <div class="flex shrink-0 items-center border-t px-4 py-2.5">
-        <button type="button" class="font-medium text-primary hover:opacity-70 disabled:opacity-40" :disabled="off || !ed.dirty.value" data-testid="ops-reset" @click="ed.resetAll()">全部还原</button>
+      <div class="flex shrink-0 items-center gap-3.5 border-t px-4 py-2.5">
+        <button type="button" class="font-medium text-primary hover:opacity-70 disabled:opacity-40" :disabled="off || !ed.dirty.value" data-testid="ops-reset" @click="resetAll()">全部还原</button>
+        <button
+          v-if="canManage"
+          type="button"
+          class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
+          :disabled="!canSaveFlow || !!props.disabled"
+          data-testid="ops-save-flow"
+          @click="flowSaveOpen = true"
+        >存为流程</button>
         <span class="flex-1" />
         <button
           v-if="props.file"

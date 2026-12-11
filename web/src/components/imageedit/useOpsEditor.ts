@@ -13,24 +13,23 @@
 //   这一步的参数没变的不记；记下的提交成一步。去掉了的行之后再取一次预览（去掉的都没改参数，图不变，先照样显示这一张）。一个 toast
 //   说做了（/image：加了）几步、哪几步没做和原因，开头是流程的名字。
 // - 改流程（/image）：startFlowEdit(flow, rows) 把这一页的操作换成流程的几步（一行不少，测不出、用不上的照样是行，行上标出来），
-//   原来的操作、撤销重做先收起来；reorderRows 拖校正几步的先后（按新的这一串再取预览）；endFlowEdit 回到原来的操作。
+//   原来的操作、撤销重做先收起来；reorderRows 拖校正几步的先后；endFlowEdit 回到原来的操作。
 //   换页（switchSource）时还在改；重新打开（open）、clearOps 就不改了（收起来的也不要了）。
-// - 滑杆（角度、亮度、对比度）：各自只记一行，值变回 0 这一行消失；一次拖动只算一步撤销。
-// - 改参数手动应用（M31-4，用户 2026-12-11"不要自动算，手动确认"）：改一行上的参数（轻中重、裁掉涂白、阈值、一键处理关掉其中一步、
-//   背景保留）、删一行、拖滑杆、全部还原、撤销、重做、改流程时排先后，都只记下来，图上还是上次应用的。applied 是用户上次确认的
-//   那一串，图上画的只是它（pump），从不直接画 rows；pending：rows 和 applied 不一样，pendingCount 是差几处（diffCount，改回去的
-//   不算）。apply()（"应用"、回车）把 applied 换成现在这一串，discard()（"放弃"）把 rows 回到 applied（也是一步，撤销得回来）。
-//   点按钮加一步（act、applyFlow，要先算才知道记不记）、框选"好了"、打开、换页、进出改流程是确认动作，照旧马上算（连同还没应用的
-//   改动）。还有没应用的改动时不能保存、批量、存为流程（PENDING_BLOCKED）。
-//   stale：applied 的预览还没到（正在算）。行上的结果（rowResult）取最近的预览里同一行（key 相同、参数没改）的，改了的行没有结果。
+// - 滑杆（角度、亮度、对比度）：各自只记一行，值变回 0 这一行消失；松手时调 setSlider，一次松手一步撤销。
+// - 改了马上算（M33，用户 2026-12-11，取代 M31-4 的手动应用）：改一行上的参数（轻中重、裁掉涂白、阈值、整页 / 框选、背景保留）、
+//   删行、滑杆松手、全部还原、撤销、重做、改流程时排先后，都马上按现在的这一串取预览（pump）。连着改只算最后一次：算的时候又改了，
+//   回来的那张不用、接着算新的这一串。stale：现在这一串的预览还没到（正在算），changing 是正在算的那一行（改了它的参数、滑杆；删行、
+//   撤销等没有）。行上的结果（rowResult）取最近的预览里同一行（key 相同、参数没改）的，改了的行算完之前没有结果。
 //   这一页上测不出东西的自动行（前面的行删了，或 /image 换了一页）留着，行上标"这一页没有"；框对不上现在的图（invalid_ops）就退回
 //   上一步。
 // - 预览请求一个接一个发（壳只保证最后一个，这里不让它们互相顶掉）。
-// - 框选（裁剪…、擦除…）：在看到的这张图上拖框，坐标按 output_width / width 换算成全尺寸像素，确认后走 act。
+// - 框选（裁剪…、擦除…）：在看到的这张图上拖框，坐标按 output_width / width 换算成全尺寸像素，确认后走 act。还在算时先等这一串
+//   算完，在新的效果上画。
 // - 局部处理：
-//   - 框选（frame 'area'）：文字增强、去噪、锐化、亮度对比度那一行切到"框选"（startAreaFrame），在图上拖框（可以多个），"好了"后
-//     这一行的 op 带 boxes（亮度、对比度的滑杆那一行变成一行带两个值的"亮度对比度 · 框选"，滑杆回到 0）。框的坐标系是做这一步时
-//     看到的图：这一行后面有改几何的操作（转角、纠斜、展平、裁掉）时先取前面几行的预览，在它上面画；
+//   - 框选（frame 'area'）：文字增强、去噪、锐化、亮度对比度那一行切到"只框一块"（startAreaFrame），在图上拖框（可以多个），"好了"后
+//     这一行的 op 带 boxes（整页的亮度、对比度两行并成一行带两个值的"亮度对比度"，滑杆回到 0）。框的坐标系是做这一步时
+//     看到的图：这一行后面有改几何的操作（转角、纠斜、展平、裁掉）时先取前面几行的预览，在它上面画；擦除那一行"改范围"同样
+//     （startEraseEdit：原来的框画出来，"好了"换掉这一行的框）；
 //   - 改照片框、章框（frame 'photos'、'seals'）：现有的框（预览结果的 boxes，换到这张预览上）画出来，✕ 删、拖角改大小（删掉原来的、
 //     加一个新的横平竖直的框）、空白处拖出新的；"好了"记一行 photo_boxes / seal_boxes（add：新画的，看到的图上的全尺寸像素；
 //     remove：删掉的，参数里的原图坐标），没改就不记。
@@ -79,7 +78,6 @@ import {
   flowStepCount,
   type FrameMode,
   frameReady as isFrameReady,
-  diffCount,
   fullMessage,
   keyOf,
   marksEditOp,
@@ -92,6 +90,8 @@ import {
   reorder,
   type SliderKind,
   sliderValue as sliderValueOf,
+  toPageScope,
+  withAreaOp,
   withSlider,
 } from './ops-rules'
 import { markCorners, type StageMark, type StageRect, toFull, toStage, wholeOf } from './stage-geometry'
@@ -112,8 +112,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   const shownKey = ref('[]')
   /** shown 对应的那一串。 */
   const shownRows = shallowRef<OpRow[]>([])
-  /** 用户上次确认（应用）的那一串：图上画的是它。 */
-  const applied = shallowRef<OpRow[]>([])
+  /** 正在算的那一行（改了它的参数、滑杆）：行上转圈；删行、撤销等是整串在算，为 null。 */
+  const changing = ref<number | null>(null)
   const previewError = ref<string | null>(null)
   /** 动作按钮正在测、正在算。 */
   const busy = ref(false)
@@ -130,7 +130,6 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   let gen = 0
   let nextKey = 1
   const newKey = () => nextKey++
-  let sliderSession: SliderKind | null = null
   let timer: ReturnType<typeof setTimeout> | null = null
   /** 下一次打开要让壳重读当前版本。 */
   let freshNext = false
@@ -147,12 +146,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   const ready = computed(() => state.value === 'ready')
   /** 有没保存的东西：有操作，或者正在改流程（一行都没有也算，收起来的操作还在）。 */
   const dirty = computed(() => rows.value.length > 0 || !!flowEdit.value)
-  /** 上次应用的那一串的预览还没到（正在算）。 */
-  const stale = computed(() => ready.value && keyOf(applied.value) !== shownKey.value)
-  /** 改了参数还没应用（图上还是上次应用的）。 */
-  const pending = computed(() => ready.value && keyOf(rows.value) !== keyOf(applied.value))
-  /** 改了几处还没应用。 */
-  const pendingCount = computed(() => (pending.value ? diffCount(applied.value, rows.value) : 0))
+  /** 现在这一串的预览还没到（正在算）。 */
+  const stale = computed(() => ready.value && keyOf(rows.value) !== shownKey.value)
   const canUndo = computed(() => past.value.length > 0)
   const canRedo = computed(() => future.value.length > 0)
   const ops = computed(() => rows.value.map((r) => r.op))
@@ -170,11 +165,6 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     if (!o || o.preview.color_mode === 'color' || o.settings_before.binarize) return false
     return !o.settings_before.grayscale
   })
-  /** 上次应用的预览里 type 这一种操作（第一个）的结果：一键处理的清单用。 */
-  function shownResult(type: Op['type']): OpResult | null {
-    const i = shownRows.value.findIndex((r) => r.op.type === type)
-    return i < 0 ? null : (shown.value?.results[i] ?? null)
-  }
   /** 眼前的预览是不是正好是现在这一串（加一步时看参数变没变）。 */
   function showsRows(): boolean {
     return !!shown.value && keyOf(rows.value) === shownKey.value
@@ -210,48 +200,51 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     return p
   }
 
-  let pumping = false
-  async function pump() {
-    if (pumping) return
-    pumping = true
-    try {
-      while (ready.value && stale.value && !busy.value) {
-        const my = gen
-        const src = source.value
-        const list = applied.value
-        const key = keyOf(list)
-        if (!src) break
-        try {
-          const p = await serial(() => previewOps(src, list.map((r) => r.op)))
-          if (my !== gen) break
-          // 算的时候又确认了一串：算新的那一串。
-          if (keyOf(applied.value) !== key) continue
-          shown.value = p
-          shownKey.value = key
-          shownRows.value = list
-          previewError.value = null
-        } catch (e) {
-          if (my !== gen) break
-          if (shellErrorCode(e) === 'superseded') continue
-          if (shellErrorCode(e) === 'invalid_ops') {
-            // 框对不上现在的图（前面的行删了、改了）：退回上一步（之后又改了的，只退回到上次画出来的那一串）。
-            toast.error(editShellErrorText(e), NOTE)
-            const back = keyOf(rows.value) === key ? rollbackStep(history()) : null
-            if (back) setHistory(back)
-            applied.value = back ? back.rows : shownRows.value
+  let pumping: Promise<void> | null = null
+  /** 按现在的这一串取预览，直到图上是它（算的时候又改了就接着算新的；连着改只算最后一次）。正在取时返回同一个。 */
+  function pump(): Promise<void> {
+    pumping ??= pumpLoop().finally(() => (pumping = null))
+    return pumping
+  }
+
+  async function pumpLoop() {
+    while (ready.value && stale.value && !busy.value) {
+      const my = gen
+      const src = source.value
+      const list = rows.value
+      const key = keyOf(list)
+      if (!src) break
+      try {
+        const p = await serial(() => previewOps(src, list.map((r) => r.op)))
+        if (my !== gen) break
+        // 算的时候又改了：算新的那一串。
+        if (keyOf(rows.value) !== key) continue
+        shown.value = p
+        shownKey.value = key
+        shownRows.value = list
+        previewError.value = null
+      } catch (e) {
+        if (my !== gen) break
+        if (shellErrorCode(e) === 'superseded') continue
+        if (shellErrorCode(e) === 'invalid_ops' && keyOf(rows.value) === key) {
+          // 框对不上现在的图（前面的行删了、改了）：退回上一步（之后又改了的，接着算改了的）。
+          toast.error(editShellErrorText(e), NOTE)
+          const back = rollbackStep(history())
+          if (back) {
+            setHistory(back)
             continue
           }
-          previewError.value = editShellErrorText(e)
-          break
         }
+        if (keyOf(rows.value) !== key) continue
+        previewError.value = editShellErrorText(e)
+        break
       }
-    } finally {
-      pumping = false
     }
   }
 
-  /** 下一轮取 applied 的预览（已经是它时什么都不做）。 */
+  /** 下一轮按现在的这一串取预览（已经是它时什么都不做）；出过错的也重试。 */
   function kick() {
+    previewError.value = null
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
       timer = null
@@ -259,24 +252,11 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     }, 0)
   }
 
-  /** 现在这一串算应用了，取它的预览。 */
-  function applyRows() {
-    applied.value = rows.value
-    kick()
-  }
-
-  /** "应用"（回车）：按现在这一串取预览（上次出错时也是重试）。 */
-  function apply() {
-    if (!ready.value || busy.value) return
-    sliderSession = null
-    applyRows()
-  }
-
-  /** "放弃"：回到上次应用的那一串（一步，撤销得回来）。 */
-  function discard() {
-    if (!ready.value || busy.value || !pending.value) return
-    setHistory(pushStep(history(), applied.value, false))
-    sliderSession = null
+  /** 等现在这一串算完（框选要在新的效果上画）。算完、图上是它时为 true；换了图、出错、在测按钮时为 false。 */
+  async function settle(): Promise<boolean> {
+    const my = gen
+    while (my === gen && ready.value && stale.value && !busy.value && !previewError.value) await pump()
+    return my === gen && ready.value && !stale.value
   }
 
   // ---------- 打开 ----------
@@ -285,7 +265,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     rows.value = []
     past.value = []
     future.value = []
-    sliderSession = null
+    changing.value = null
     frame.value = null
     frameBase.value = null
     holding.value = false
@@ -312,7 +292,6 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     shown.value = null
     shownKey.value = '[]'
     shownRows.value = []
-    applied.value = []
     error.value = null
     if (!src) {
       state.value = 'idle'
@@ -373,23 +352,20 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
 
   // ---------- 改这一串操作 ----------
 
-  /** 记一步。now：确认动作，马上算；不然只记下（pending，等"应用"）。同一次拖滑杆算一步撤销。 */
-  function commit(next: OpRow[], o: { session?: SliderKind; now?: boolean } = {}) {
-    const same = !!o.session && o.session === sliderSession
-    setHistory(pushStep(history(), next, same))
-    sliderSession = o.session ?? null
+  /** 记一步，马上按新的这一串取预览。row：改的是哪一行（行上转圈）。 */
+  function commit(next: OpRow[], row: number | null = null) {
+    setHistory(pushStep(history(), next))
+    changing.value = row
     versionView.value = null
-    if (o.now) applyRows()
+    kick()
   }
 
-  /** 加了几行、预览已经取回来了（next 的）：记下留下的 kept，算应用了；预览先是这一张。 */
+  /** 加了几行、预览已经取回来了（next 的）：记下留下的 kept；预览先是这一张（去掉了行时接着按 kept 再取）。 */
   function commitShown(next: OpRow[], kept: OpRow[], p: OpsPreview) {
-    commit(kept)
-    applied.value = kept
     shown.value = p
     shownKey.value = keyOf(next)
     shownRows.value = next
-    previewError.value = null
+    commit(kept)
   }
 
   /**
@@ -468,28 +444,37 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     return sliderValueOf(rows.value, kind)
   }
 
-  /** 拖滑杆：只记一行，变回 0 这一行消失。 */
+  /** 滑杆松手：只记一行，变回 0 这一行消失。 */
   function setSlider(kind: SliderKind, raw: number) {
     if (!ready.value || busy.value) return
     const v = clampSlider(kind, raw)
     if (v === sliderValue(kind)) return
-    commit(withSlider(rows.value, kind, v, newKey), { session: kind })
+    const next = withSlider(rows.value, kind, v, newKey)
+    const row = next.find((r) => (kind === 'angle' ? r.op.type === 'deskew_by' : r.slot === kind))
+    commit(next, row?.key ?? null)
   }
 
-  /** 滑杆松手：下一次拖是新的一步。 */
-  function endSlider() {
-    sliderSession = null
-  }
-
-  /** 改一行上的参数（只记下，等"应用"）。 */
+  /** 改一行上的参数。 */
   function updateRow(key: number, op: Op) {
     if (!ready.value || busy.value) return
-    commit(rows.value.map((r) => (r.key === key ? { ...r, op } : r)))
+    commit(
+      rows.value.map((r) => (r.key === key ? { ...r, op } : r)),
+      key,
+    )
   }
 
-  function removeRow(key: number) {
+  /** 删几行（整页的亮度对比度是两行，一起删）。 */
+  function removeRows(keys: readonly number[]) {
     if (!ready.value || busy.value) return
-    commit(rows.value.filter((r) => r.key !== key))
+    const next = rows.value.filter((r) => !keys.includes(r.key))
+    if (next.length !== rows.value.length) commit(next)
+  }
+
+  /** 框选的那一行改回整页。 */
+  function setPageScope(key: number) {
+    if (!ready.value || busy.value) return
+    const next = toPageScope(rows.value, key, newKey)
+    if (next) commit(next, rows.value.find((r) => r.key === key)?.op.type === 'adjust' ? null : key)
   }
 
   function resetAll() {
@@ -502,8 +487,9 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     const h = to(history())
     if (!h) return
     setHistory(h)
-    sliderSession = null
+    changing.value = null
     versionView.value = null
+    kick()
   }
 
   function undo() {
@@ -537,7 +523,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       flowSaved = keep.saved
     }
     await p
-    if (source.value === src && ready.value) applyRows()
+    if (source.value === src && ready.value) kick()
   }
 
   // ---------- 改流程 ----------
@@ -553,9 +539,9 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     if (!flowEdit.value) flowSaved = history()
     flowEdit.value = target
     setHistory({ rows: list.map((x) => ({ key: newKey(), op: { ...x.op }, ...(x.slot ? { slot: x.slot } : {}) })), past: [], future: [] })
-    sliderSession = null
+    changing.value = null
     versionView.value = null
-    applyRows()
+    kick()
     return true
   }
 
@@ -567,8 +553,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     flowSaved = null
     frame.value = null
     setHistory(saved ?? { rows: [], past: [], future: [] })
-    sliderSession = null
-    if (ready.value) applyRows()
+    changing.value = null
+    if (ready.value) kick()
   }
 
   /** 按 keys 的先后重排这几行（拖动；没列的行不动）。顺序变了就是新的一步（撤销得回来），按新的这一串取预览。 */
@@ -593,12 +579,17 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   const frameMarks = shallowRef<StageMark[]>([])
   /** 框选的那一行。 */
   const areaTarget = shallowRef<AreaTarget | null>(null)
+  /** 改范围的那一行擦除（没有：新加一行擦除）。 */
+  const eraseKey = ref<number | null>(null)
 
   /** 这次还能新画几个框。 */
   const frameRoom = computed(() => {
     switch (frame.value) {
       case 'erase':
-        return eraseRoom(shown.value)
+        return eraseRoom(
+          shown.value,
+          rows.value.find((r) => r.key === eraseKey.value),
+        )
       case 'area':
         return areaRoom(
           shown.value,
@@ -612,13 +603,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     }
   })
 
-  /** 进框选之前的检查；能进时清掉上一次的框。 */
-  function beginFrame(): boolean {
-    if (pending.value) {
-      toast.info('改的参数还没应用：先点"应用"，在新的效果上画', NOTE)
-      return false
-    }
-    if (!ready.value || busy.value || stale.value || !shown.value) return false
+  /** 进框选之前：等现在这一串算完（在新的效果上画）；能进时清掉上一次的框。 */
+  async function beginFrame(): Promise<boolean> {
+    if (!ready.value || busy.value || frame.value) return false
+    if (!(await settle()) || busy.value || frame.value || !shown.value) return false
     versionView.value = null
     holding.value = false
     cropRect.value = null
@@ -627,17 +615,18 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     frameMarks.value = []
     selectedBox.value = null
     areaTarget.value = null
+    eraseKey.value = null
     frameBase.value = shown.value.preview
     return true
   }
 
   /** 工具按钮的框选：裁剪…、擦除…，照片框…、章框…（现有的框从最近的预览来）。 */
-  function startFrame(mode: 'crop' | 'erase' | 'photos' | 'seals') {
+  async function startFrame(mode: 'crop' | 'erase' | 'photos' | 'seals') {
     if (mode === 'erase' && eraseRoom(shown.value) <= 0) {
       toast.info(fullMessage('erase'), NOTE)
       return
     }
-    if (!beginFrame()) return
+    if (!(await beginFrame())) return
     if (mode === 'photos' || mode === 'seals') {
       const p = shown.value!.preview
       const list = (mode === 'photos' ? shown.value!.boxes?.photos : shown.value!.boxes?.seals) ?? []
@@ -647,39 +636,58 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   }
 
   /**
-   * 文字增强、去噪、锐化、亮度对比度那一行切到框选、改范围。这一行后面有改几何的操作时，框画在前面几行的预览上（做这一步时
-   * 看到的图）。
+   * 第 i 行画框时看到的图：一般是最近的预览；这一行后面有改几何的操作时是前面几行的预览（做这一步时看到的图）。换了图、行变了、
+   * 出错时为 null。
    */
-  async function startAreaFrame(key: number) {
+  async function rowBase(i: number): Promise<EditPreview | null> {
     const src = source.value
+    const list = rows.value
+    if (!src || !list.slice(i + 1).some((r) => changesGeometry(r.op))) return shown.value!.preview
+    const my = gen
+    busy.value = true
+    try {
+      const p = await serial(() => previewOps(src, list.slice(0, i).map((r) => r.op)))
+      return my === gen && rows.value === list ? p.preview : null
+    } catch (e) {
+      if (my === gen && shellErrorCode(e) !== 'superseded') toast.error(editShellErrorText(e), NOTE)
+      return null
+    } finally {
+      if (my === gen) busy.value = false
+    }
+  }
+
+  /** 文字增强、去噪、锐化、亮度对比度那一行切到框选、改范围（框画在做这一步时看到的图上）。 */
+  async function startAreaFrame(key: number) {
+    const row0 = rows.value.find((r) => r.key === key)
+    if (!row0 || !isAreaType(row0.op.type) || !(await beginFrame())) return
     const i = rows.value.findIndex((r) => r.key === key)
     const row = rows.value[i]
-    if (!src || !row || !isAreaType(row.op.type) || !beginFrame()) return
+    if (!row) return
     if (areaRoom(shown.value, row) <= 0) {
       toast.info(fullMessage('area'), NOTE)
       return
     }
-    let base = shown.value!.preview
-    if (rows.value.slice(i + 1).some((r) => changesGeometry(r.op))) {
-      const my = gen
-      const list = rows.value
-      busy.value = true
-      try {
-        const p = await serial(() => previewOps(src, list.slice(0, i).map((r) => r.op)))
-        if (my !== gen || rows.value !== list) return
-        base = p.preview
-      } catch (e) {
-        if (my === gen && shellErrorCode(e) !== 'superseded') toast.error(editShellErrorText(e), NOTE)
-        return
-      } finally {
-        if (my === gen) busy.value = false
-      }
-    }
+    const base = await rowBase(i)
+    if (!base) return
     const op = row.op
     frameBase.value = base
     frameBoxes.value = isAreaOp(op) ? op.boxes.map((b) => toStage(b, base)) : []
-    areaTarget.value = areaTargetOf(row)
+    areaTarget.value = areaTargetOf(row, rows.value)
     frame.value = 'area'
+  }
+
+  /** 擦除那一行改范围：原来的框画出来（做这一步时看到的图上），可以删、改、加；"好了"换掉这一行的框。 */
+  async function startEraseEdit(key: number) {
+    if (!(await beginFrame())) return
+    const i = rows.value.findIndex((r) => r.key === key)
+    const op = rows.value[i]?.op
+    if (op?.type !== 'erase') return
+    const base = await rowBase(i)
+    if (!base) return
+    frameBase.value = base
+    frameBoxes.value = op.boxes.map((b) => toStage(b, base))
+    eraseKey.value = key
+    frame.value = 'erase'
   }
 
   /**
@@ -688,7 +696,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
    */
   async function startRecrop() {
     const src = source.value
-    if (!src || !beginFrame()) return
+    if (!src || !(await beginFrame())) return
     const my = gen
     const list = rows.value
     busy.value = true
@@ -714,6 +722,16 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
 
   const frameReady = computed(() => isFrameReady(frame.value, { crop: !!cropRect.value, boxes: frameBoxes.value.length, area: areaTarget.value }))
 
+  /** 换掉 key 那一行的操作（框选"好了"）；参数没变时不记。 */
+  function replaceRow(key: number, op: Op) {
+    const old = rows.value.find((r) => r.key === key)
+    if (!old || !ready.value || busy.value || JSON.stringify(op) === JSON.stringify(old.op)) return
+    commit(
+      rows.value.map((r) => (r.key === key ? { ...r, op } : r)),
+      key,
+    )
+  }
+
   async function confirmFrame() {
     const p = frameBase.value
     const mode = frame.value
@@ -724,28 +742,16 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       const box = toFull(cropRect.value!, p)
       // 调整裁边：已经有调整过的裁剪框就换掉它（裁掉 / 涂白照旧），没有才加一行。
       const old = recrop.value ? rows.value.find((r) => r.op.type === 'crop' && !!r.op.whole) : undefined
-      if (old?.op.type !== 'crop') {
-        await act({ type: 'crop', ...box, mode: 'cut', ...(recrop.value ? { whole: true as const } : {}) })
-        return
-      }
-      const op: Op = { ...old.op, ...box }
-      if (!ready.value || busy.value || JSON.stringify(op) === JSON.stringify(old.op)) return
-      commit(
-        rows.value.map((r) => (r.key === old.key ? { ...r, op } : r)),
-        { now: true },
-      )
+      if (old?.op.type !== 'crop') await act({ type: 'crop', ...box, mode: 'cut', ...(recrop.value ? { whole: true as const } : {}) })
+      else replaceRow(old.key, { ...old.op, ...box })
     } else if (mode === 'erase') {
-      await act({ type: 'erase', boxes: drawn })
+      if (eraseKey.value === null) await act({ type: 'erase', boxes: drawn })
+      else replaceRow(eraseKey.value, { type: 'erase', boxes: drawn })
     } else if (mode === 'area') {
       const t = areaTarget.value!
       const row = rows.value.find((r) => r.key === t.key)
       if (!row || !ready.value || busy.value) return
-      const op = areaOpOf(t, row.op, drawn)
-      // 滑杆的那一行不再是滑杆的（slot 去掉）：整页的滑杆回到 0。
-      commit(
-        rows.value.map((r) => (r.key === t.key ? { key: r.key, op } : r)),
-        { now: true },
-      )
+      commit(withAreaOp(rows.value, t, areaOpOf(t, row.op, drawn)), t.key)
     } else {
       const op = marksEditOp(
         mode,
@@ -838,13 +844,6 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
         return
       }
       if (isEditable(e.target) || mod || e.altKey) return
-      if (e.key === 'Enter' && !frame.value && pending.value) {
-        // 焦点在按钮、开关、滑杆上时回车是点它自己。
-        if ((e.target as Element | null)?.closest?.('button, [role=switch], input[type=range]')) return
-        e.preventDefault()
-        apply()
-        return
-      }
       if (e.code === 'Space') {
         e.preventDefault()
         if (!e.repeat) hold(true)
@@ -877,12 +876,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     ops,
     dirty,
     stale,
-    pending,
-    pendingCount,
+    changing,
     shownRows,
-    apply,
-    discard,
-    shownResult,
     rowResult,
     busy,
     canUndo,
@@ -925,14 +920,15 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     reorderRows,
     sliderValue,
     setSlider,
-    endSlider,
     updateRow,
-    removeRow,
+    removeRows,
+    setPageScope,
     resetAll,
     undo,
     redo,
     startFrame,
     startAreaFrame,
+    startEraseEdit,
     cancelFrame,
     confirmFrame,
     addBox,
