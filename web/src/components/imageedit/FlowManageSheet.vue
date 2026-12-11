@@ -8,8 +8,7 @@
 // 别人改了流程时列表跟着刷新（stores/image-flows 收到实时事件后重取）。
 // 截图脚本用的属性：data-testid=flow-manage-sheet；flow-row（data-name、data-preset、data-flow-id）、flow-drag（把手）、flow-in-use（data-count）、
 // flow-switch、flow-edit、flow-delete；flow-in-use-folders（flow-in-use-folder）；flow-manage-done。
-import { GripVerticalIcon } from '@lucide/vue'
-import { computed, nextTick, reactive, ref } from 'vue'
+import { computed, reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { errorMessage, HANDLE_ALL, handledGlobally, isApiError } from '@/api/http'
@@ -18,11 +17,12 @@ import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
+import { useDragReorder } from '@/composables/useDragReorder'
 import { EDIT_NOTE } from '@/lib/edit-note'
 import { flowTip } from '@/lib/image-flow'
 import { useImageFlowsStore } from '@/stores/image-flows'
 
-import { dropIndex, dropLine as dropLineOf, moveKey } from './ops-panel-rules'
+import DragHandle from './DragHandle.vue'
 
 const props = defineProps<{
   /** 现在能进改流程（有一页打开着、没在保存）。 */
@@ -56,61 +56,13 @@ async function setButton(f: ImageFlow, on: boolean) {
 
 // ---------- 排先后：按住把手拖动，或在把手上按 ↑ ↓ ----------
 
-const drag = reactive({ id: null as string | null, before: -1 })
-const listEl = ref<HTMLElement | null>(null)
 const ordering = ref(false)
 const ids = computed(() => list.value.map((f) => f.id))
+const dnd = useDragReorder({ keys: () => ids.value, rows: '[data-testid=flow-row]', disabled: () => ordering.value, reorder: saveOrder })
 
-function dragStart(e: PointerEvent, id: string) {
-  if (ordering.value || e.button !== 0) return
-  e.preventDefault()
-  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-  drag.id = id
-  drag.before = ids.value.indexOf(id)
-}
-/** 拖到一半被打断（pointercancel、丢了指针捕获）：不改。 */
-function dragAbort() {
-  drag.id = null
-  drag.before = -1
-}
-function dragMove(e: PointerEvent) {
-  if (drag.id === null || !listEl.value) return
-  const rows = [...listEl.value.querySelectorAll<HTMLElement>('[data-testid=flow-row]')]
-  let before = rows.length
-  for (let k = 0; k < rows.length; k++) {
-    const b = rows[k]!.getBoundingClientRect()
-    if (e.clientY < b.top + b.height / 2) {
-      before = k
-      break
-    }
-  }
-  drag.before = before
-}
-function dragEnd() {
-  const id = drag.id
-  const before = drag.before
-  dragAbort()
-  if (id === null) return
-  const from = ids.value.indexOf(id)
-  if (from >= 0) void moveTo(id, dropIndex(from, before))
-}
-/** 键盘：把手上按 ↑ ↓ 上移、下移一格（焦点留在这个把手上）。 */
-async function dragKey(e: KeyboardEvent, id: string) {
-  const dir = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
-  if (!dir || ordering.value) return
-  e.preventDefault()
-  await moveTo(id, ids.value.indexOf(id) + dir)
-  await nextTick()
-  listEl.value?.querySelector<HTMLElement>(`[data-testid=flow-drag][data-flow-id="${id}"]`)?.focus()
-}
-function dropLine(id: string): 'top' | 'bottom' | null {
-  return dropLineOf(ids.value, id, drag.id, drag.before)
-}
-
-/** 把一个流程挪到第 to 个：先按挪好的显示，再存；没成时提示、重取。 */
-async function moveTo(id: string, to: number) {
-  const next = moveKey(ids.value, id, to)
-  if (!next || ordering.value) return
+/** 按新的先后：先按挪好的显示，再存；没成时提示、重取。 */
+async function saveOrder(next: string[]) {
+  if (ordering.value) return
   const byId = new Map(list.value.map((f) => [f.id, f]))
   flows.setItems(next.map((k) => byId.get(k)!))
   ordering.value = true
@@ -183,36 +135,30 @@ async function doDelete() {
         <DialogTitle>处理流程</DialogTitle>
         <DialogDescription class="sr-only">显示为按钮、改、删除</DialogDescription>
       </DialogHeader>
-      <ul ref="listEl" class="max-h-[55vh] overflow-y-auto">
+      <ul :ref="dnd.listEl" class="max-h-[55vh] overflow-y-auto">
         <li
           v-for="f in list"
           :key="f.id"
           class="ui-row min-h-10! gap-2!"
           :class="{
-            'opacity-50': drag.id === f.id,
-            'shadow-[inset_0_2px_0_var(--primary)]': dropLine(f.id) === 'top',
-            'shadow-[inset_0_-2px_0_var(--primary)]': dropLine(f.id) === 'bottom',
+            'opacity-50': dnd.dragging.value === f.id,
+            'shadow-[inset_0_2px_0_var(--primary)]': dnd.lineOf(f.id) === 'top',
+            'shadow-[inset_0_-2px_0_var(--primary)]': dnd.lineOf(f.id) === 'bottom',
           }"
           data-testid="flow-row"
           :data-name="f.flow_name"
           :data-preset="f.is_preset ? 'true' : undefined"
           :data-flow-id="f.id"
         >
-          <button
-            type="button"
-            class="-ml-1 flex shrink-0 cursor-grab touch-none items-center rounded text-faint hover:text-foreground active:cursor-grabbing disabled:opacity-40"
+          <DragHandle
+            :dnd="dnd"
+            :item="f.id"
+            class="-ml-1"
             :disabled="ordering || list.length < 2"
             title="拖动排按钮的先后（或按 ↑ ↓）"
-            aria-label="排先后：按 ↑ ↓ 上移、下移"
             data-testid="flow-drag"
             :data-flow-id="f.id"
-            @pointerdown="dragStart($event, f.id)"
-            @pointermove="dragMove"
-            @pointerup="dragEnd"
-            @pointercancel="dragAbort"
-            @lostpointercapture="dragAbort"
-            @keydown="dragKey($event, f.id)"
-          ><GripVerticalIcon class="size-3.5" /></button>
+          />
           <span class="min-w-0 truncate" :title="flowTip(f.steps)">{{ f.flow_name }}</span>
           <span v-if="f.is_preset" class="shrink-0 text-xs text-faint">预置</span>
           <span v-if="f.folder_count" class="shrink-0 text-xs text-faint" data-testid="flow-in-use" :data-count="f.folder_count">{{ f.folder_count }} 个文件夹在用</span>

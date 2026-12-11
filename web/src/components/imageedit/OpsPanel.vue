@@ -1,31 +1,28 @@
 <script setup lang="ts">
 // 编辑器右边的操作栏（requirements 5.12"编辑器"，M31-4 起按 Mockup doclite-image-oneclick.html）：从上到下
-//   - 一键处理：没加时是一个大按钮（点了马上算）和"背景保留"（四档 + 滑杆，点之前就能设，记住上次的）；加上了展开成清单：
-//     摆正、纠斜、裁边、纸边外补纸色和页边清理、去装订孔、去书脊阴影，每一步写这次做了什么（上次应用的预览里一键处理的 parts；
-//     没测出东西是灰的"没有"），各有开关（关掉 = 操作 doc 的 skip），裁边那一行有"调整"（调整裁边，useOpsEditor 的 startRecrop），
-//     最下面是背景保留；"去掉"去掉一键处理；
+//   - 一键处理（DocCard）：没加时是一个大按钮和"背景保留"；加上了展开成清单，每一步能单独关掉；
 //   - 处理流程的按钮（服务器上显示为按钮的流程，预置的"清理背景"在第一个；取不到时只有内置的清理背景。一次加上几步，见
 //     useOpsEditor 的 applyFlow；做不了的那几步按各自按钮的规则跳过，客户端太旧做不了的也跳过）；
-//   - 细调（默认收起；改流程时展开）：几何、清理、颜色几组按钮和滑杆，下面是按先后的处理列表（每一步一行，哪一步都能删、改参数；
-//     一键处理在列表里是一行"见上面"）；
-//   - 改了参数还没应用时底部一条"改了 n 处，还没应用 [放弃] [应用]"（回车也是应用；见 useOpsEditor 的 pending）；
+//   - 细调（默认收起；进改流程时展开，展开后照样能收起）：几何、清理、颜色几组按钮和滑杆，下面是按先后的处理列表（每一步一行，
+//     哪一步都能删、改参数；一键处理在列表里是一行"见上面"）；
+//   - 改了参数还没应用时底部一条"改了 n 处，还没应用 [放弃] [应用]"（回车也是应用；见 useOpsEditor 的 pending）；这时不能存为流程；
 //   - 底部"全部还原""历史版本"。
 // 原地编辑器（ImageEditor）和 /image 用同一个，状态在 useOpsEditor；按钮、行上的字等规则在 ops-panel-rules，这一页的版本
 // （历史版本、恢复、保存的后果）在 useEditVersions。
 //
 // - 处理流程（Mockup doclite-image-flows.html）：manageFlows（/image、有菜单 image.flows）且取到了服务器的流程时，流程按钮
-//   右边有"···"：把本次操作存为流程…（FlowSaveSheet；没有能存的行、正在改流程时置灰）、管理流程…（FlowManageSheet：开关显示为按钮、
-//   改、删除）。"改"在这一页上进入改流程（顶上的一条在 /image 的 FlowEditBanner）：操作行就是流程的几步，校正几步排在前面、按住
-//   ⋮⋮ 拖动排先后（把手能聚焦，按 ↑ ↓ 上移、下移；拖到一半被打断不改），清理和调颜色的几步按引擎的固定顺序排、不能拖；要在图上画的行标
-//   "不存进流程"。改流程时流程按钮、历史版本、"管理流程…"不能点（免得和自己正在改的撞上）。
+//   右边有"···"：把本次操作存为流程…（FlowSaveSheet；没有能存的行、正在改流程、有没应用的改动时置灰）、管理流程…
+//   （FlowManageSheet：开关显示为按钮、改、删除）。"改"在这一页上进入改流程（顶上的一条在 /image 的 FlowEditBanner）：操作行就是
+//   流程的几步，校正几步排在前面、按住 ⋮⋮ 拖动排先后（useDragReorder；把手能聚焦，按 ↑ ↓ 上移、下移；拖到一半被打断不改），
+//   清理和调颜色的几步按引擎的固定顺序排、不能拖；要在图上画的行标"不存进流程"。改流程时流程按钮、历史版本、"管理流程…"不能点（免得和自己正在改的撞上）。
 // - file：正在修的是项目里的哪一页（本机图片不给）。给了才有"历史版本"和保存后果那一句（已驳回的回去再审、锁定的件会标记）：
 //   这里取它的 snapshots 和归类信息。历史版本里点一版在中间看它（imageedit_preview），"恢复为当前"调 restore 接口。
 // - 有没保存的操作时进历史版本先确认放弃。
 // - 历史版本：每版的几步（imageops_history）；中间正在看的那一版一步一行，指着一步在图上亮出位置
 //   （imageops_compare(上一版, 这一版) 的 right marks，按版本记住），点一下放大过去；每版的"对比"发 compare（它和它的上一版），
 //   编辑器里打开对比。
-// - 说明气泡（OpsBubble，Mockup doclite-image-panel.html）：鼠标停在流程按钮、动作按钮、滑杆上约 0.3 秒，在操作栏左边弹出（已经弹着时
-//   换一个立刻换），写做什么、可以调什么、提醒、做不了的原因；键盘聚焦时也弹。加上了的动作按钮（本次操作里有这一种的行）变蓝。
+// - 说明气泡（OpsBubble，Mockup doclite-image-panel.html；什么时候弹出见 useHoverBubble）：鼠标停在流程按钮、动作按钮、滑杆上，
+//   在操作栏左边弹出，写做什么、可以调什么、提醒、做不了的原因；键盘聚焦时也弹。加上了的动作按钮（本次操作里有这一种的行）变蓝。
 // - 做不了的按钮置灰，气泡写原因：1 位黑白的图不能去书脊阴影、去底色、锐化、文字增强；不是彩色的图不能印章增强；
 //   文字增强另要文字检测模型（imageops_models 说用不了时写它给的原因）。
 //   印章增强只加深服务器找到的章：本机图片做不了；项目里的页进来时问一次 imageops_seals，还没回答、
@@ -41,20 +38,21 @@
 // seal_boxes）；op-slider（data-kind）、slider-value（data-kind）；ops-list、ops-empty、op-row（data-type、data-index、data-status、
 // data-area：框选的行是 true）、op-level（data-level）、op-mode（data-mode）、op-threshold-mode（data-mode）、op-threshold、op-remove、
 // op-nothing（这一页没有 / 用不上）、op-caution；局部处理的 op-scope（data-scope：page、area；data-on）、op-area-count、op-area-edit、
-// op-adjust-value（data-kind）、op-photos、op-photos-edit、op-seals、op-seals-edit；ops-color-note；ops-after；ops-reset、ops-versions、
-// versions-back；历史版本里的见 EditVersions。
-import { ChevronLeftIcon, ChevronRightIcon, EllipsisIcon, GripVerticalIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+// op-adjust-value（data-kind）、op-photos、op-photos-edit、op-seals、op-seals-edit；ops-color-note；ops-fine（data-open）；
+// ops-pending（data-count）、ops-discard、ops-apply；ops-after；ops-reset、ops-versions、versions-back；一键处理的见 DocCard，
+// 历史版本里的见 EditVersions。
+import { ChevronLeftIcon, ChevronRightIcon, EllipsisIcon, MinusIcon, PlusIcon, XIcon } from '@lucide/vue'
+import { computed, reactive, ref, shallowRef, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import type { ImageFlow } from '@/api/image-flows'
 import type { EditResponse, SnapshotItem } from '@/api/types'
 import ConfirmDialog from '@/components/app/ConfirmDialog.vue'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
+import { useDragReorder } from '@/composables/useDragReorder'
 import { EDIT_NOTE } from '@/lib/edit-note'
 import {
   ADJUST_MAX,
-  type Box,
   type CropMode,
   type EditTarget,
   isAreaOp,
@@ -75,6 +73,8 @@ import { fetchSealsStatus, modelsStatus } from '@/lib/image-edit-bridge'
 import { flowSteps, flowTip, isGeoOp, stepRows } from '@/lib/image-flow'
 import { useImageFlowsStore } from '@/stores/image-flows'
 
+import DocCard from './DocCard.vue'
+import DragHandle from './DragHandle.vue'
 import EditVersions from './EditVersions.vue'
 import FlowManageSheet from './FlowManageSheet.vue'
 import FlowSaveSheet from './FlowSaveSheet.vue'
@@ -85,30 +85,16 @@ import {
   actionBubble,
   actionOffReason,
   actionOn,
-  cropText,
-  DOC_ACTION,
-  DOC_PARTS,
-  docKeep,
-  type DocPartName,
-  docPartText,
-  docSkip,
-  flattenText,
-  KEEP_PRESETS,
-  withDocKeep,
-  withDocPart,
   ADJUST_KINDS,
   type Bubble,
   clampThreshold,
   clientOldSteps,
   colorNote as colorNoteOf,
-  dropIndex,
-  dropLine as dropLineOf,
   flowBubble,
   flowStepsOf,
   flowWide as isFlowWide,
   listRowsOf,
   MODES,
-  moveKey,
   photoText as photoTextOf,
   rowLabel,
   rowNote as rowNoteOf,
@@ -120,6 +106,7 @@ import {
 } from './ops-panel-rules'
 import type { OpRow, SliderKind } from './ops-rules'
 import { useEditVersions } from './useEditVersions'
+import { useHoverBubble } from './useHoverBubble'
 import type { OpsEditor } from './useOpsEditor'
 
 const props = defineProps<{
@@ -175,40 +162,8 @@ function isOn(a: Action): boolean {
 
 type HoverTarget = { kind: 'action'; a: Action } | { kind: 'flow'; f: ImageFlow } | { kind: 'slider'; k: SliderKind }
 
-const BUBBLE_DELAY = 300
 const panelEl = ref<HTMLElement>()
-/** 指着的按钮（还在等 BUBBLE_DELAY 时也有）；bubbleShown：气泡弹出来了。 */
-const hover = shallowRef<{ target: HoverTarget; el: HTMLElement } | null>(null)
-const bubbleShown = ref(false)
-let showTimer: ReturnType<typeof setTimeout> | undefined
-let hideTimer: ReturnType<typeof setTimeout> | undefined
-
-/** 鼠标进来：等一会儿弹出；已经弹着时立刻换成这一个。focus：键盘聚焦，立刻弹。 */
-function enter(target: HoverTarget, e: Event, focus = false) {
-  clearTimeout(showTimer)
-  clearTimeout(hideTimer)
-  hover.value = { target, el: e.currentTarget as HTMLElement }
-  if (bubbleShown.value || focus) bubbleShown.value = true
-  else showTimer = setTimeout(() => (bubbleShown.value = true), BUBBLE_DELAY)
-}
-
-/** 鼠标出去：稍等一下再收（从一个按钮移到旁边的按钮时不闪）。 */
-function leave() {
-  clearTimeout(showTimer)
-  clearTimeout(hideTimer)
-  hideTimer = setTimeout(hideBubble, 80)
-}
-
-function hideBubble() {
-  clearTimeout(showTimer)
-  bubbleShown.value = false
-  hover.value = null
-}
-
-onBeforeUnmount(() => {
-  clearTimeout(showTimer)
-  clearTimeout(hideTimer)
-})
+const { hover, shown: bubbleShown, enter, leave, hide: hideBubble } = useHoverBubble<HoverTarget>()
 
 const bubble = computed<Bubble | null>(() => {
   const t = hover.value?.target
@@ -225,67 +180,7 @@ function run(a: Action) {
   else if (a.op) void ed.act({ ...a.op })
 }
 
-// ---------- 一键处理（M31-4，Mockup doclite-image-oneclick.html） ----------
-
-/** 一键处理那一行（加上了时）。 */
-const docRow = computed(() => ed.rows.value.find((r) => r.op.type === 'doc') ?? null)
-/** 点"一键处理"：按现在的背景保留加上（确认动作，马上算）。 */
-function runDoc() {
-  void ed.act({ type: 'doc', flatten: 100 - keep.value })
-}
-/** "去掉"：去掉一键处理那一行（等"应用"）。 */
-function removeDoc() {
-  if (docRow.value) ed.removeRow(docRow.value.key)
-}
-/** 清单上一步开着（没在 skip 里）。 */
-function partOn(name: DocPartName): boolean {
-  return !docSkip(docRow.value?.op).includes(name)
-}
-function togglePart(name: DocPartName) {
-  const r = docRow.value
-  if (r) ed.updateRow(r.key, withDocPart(r.op, name, !partOn(name)))
-}
-/** 上次应用的预览里一键处理的结果（每一步的 parts）。 */
-const docResult = computed(() => ed.shownResult('doc'))
-function partOf(name: string) {
-  return docResult.value?.parts?.find((p) => p.name === name)
-}
-function partText(name: DocPartName) {
-  if (!partOn(name)) return { text: '已关掉，这一步不做', none: true }
-  return docPartText(name, partOf(name), () => {
-    const s = ed.shown.value
-    return s ? cropText(s.settings_after.crop as Box | undefined, s.preview) : '裁好了'
-  })
-}
-/** 做了几步（上次应用的结果里 applied 的）。 */
-const docDone = computed(() => docResult.value?.parts?.filter((p) => p.status === 'applied').length ?? 0)
-
-/**
- * "背景保留"（M29-3；M30-4 起点一键处理之前就能设；M31-4 加四档）：没加一键处理时是点它时用的值，记住上次设的（存在本机
- * localStorage）；加上了时改它是改那一行（等"应用"），那一行的值跟着显示。
- */
-const KEEP_KEY = 'doclite.image.docKeep'
-const keep = ref(savedKeep())
-function savedKeep(): number {
-  const raw = localStorage.getItem(KEEP_KEY)
-  const v = Number(raw)
-  return raw !== null && Number.isInteger(v) && v >= 0 && v <= 100 ? v : docKeep(undefined)
-}
-watch(
-  () => docRow.value?.op,
-  (op) => {
-    if (op) keep.value = docKeep(op)
-  },
-)
-function setKeep(v: number) {
-  keep.value = v
-  localStorage.setItem(KEEP_KEY, String(v))
-  const r = docRow.value
-  if (r && docKeep(r.op) !== v) ed.updateRow(r.key, withDocKeep(r.op, v))
-}
-const flattenNote = computed(() => flattenText(keep.value, docRow.value ? partOf('flatten') : undefined))
-
-/** 细调展开着（默认收起；改流程时展开）。 */
+/** 细调展开着（默认收起；进改流程时展开）。 */
 const fineOpen = ref(false)
 
 // ---------- 处理流程 ----------
@@ -306,7 +201,7 @@ function runFlow(f: ImageFlow) {
 
 /** "···"：/image、有权限、取到了服务器的流程（旧服务器只有内置的清理背景，不能存、管理）。 */
 const canManage = computed(() => !!props.manageFlows && flows.ready)
-const canSaveFlow = computed(() => ed.ready.value && !editing.value && flowSteps(ed.ops.value).steps.length > 0)
+const canSaveFlow = computed(() => ed.ready.value && !editing.value && !ed.pending.value && flowSteps(ed.ops.value).steps.length > 0)
 const flowSaveOpen = ref(false)
 const flowManageOpen = ref(false)
 
@@ -340,63 +235,9 @@ watch(editing, (on) => {
   if (on) fineOpen.value = true
 })
 
-const drag = reactive({ key: null as number | null, before: -1 })
-const listEl = ref<HTMLElement | null>(null)
-
-/** 校正几行的先后（显示的先后，就是 ed.rows 里的先后）。 */
+/** 校正几行的先后（显示的先后，就是 ed.rows 里的先后）：按住把手拖动、按 ↑ ↓ 排。 */
 const geoKeys = computed(() => listRows.value.filter((x) => isGeoOp(x.r.op)).map((x) => x.r.key))
-function dragStart(e: PointerEvent, key: number) {
-  if (off.value || e.button !== 0) return
-  e.preventDefault()
-  ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
-  drag.key = key
-  drag.before = geoKeys.value.indexOf(key)
-}
-/** 拖到一半被打断（pointercancel、丢了指针捕获）：不改。 */
-function dragAbort() {
-  drag.key = null
-  drag.before = -1
-}
-function dragMove(e: PointerEvent) {
-  if (drag.key === null || !listEl.value) return
-  const els = [...listEl.value.querySelectorAll<HTMLElement>('[data-geo]')]
-  let before = els.length
-  for (let k = 0; k < els.length; k++) {
-    const b = els[k]!.getBoundingClientRect()
-    if (e.clientY < b.top + b.height / 2) {
-      before = k
-      break
-    }
-  }
-  drag.before = before
-}
-function dragEnd() {
-  const key = drag.key
-  const before = drag.before
-  drag.key = null
-  drag.before = -1
-  if (key === null) return
-  const from = geoKeys.value.indexOf(key)
-  if (from < 0) return
-  moveGeo(key, dropIndex(from, before))
-}
-/** 把校正的一行挪到第 to 个（校正几行里）。 */
-function moveGeo(key: number, to: number) {
-  const keys = moveKey(geoKeys.value, key, to)
-  if (keys) ed.reorderRows(keys)
-}
-/** 键盘：把手上按 ↑ ↓ 上移、下移一格（焦点留在这个把手上）。 */
-async function dragKey(e: KeyboardEvent, key: number) {
-  const dir = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0
-  if (!dir || off.value) return
-  e.preventDefault()
-  moveGeo(key, geoKeys.value.indexOf(key) + dir)
-  await nextTick()
-  listEl.value?.querySelector<HTMLElement>(`[data-testid=op-drag][data-key="${key}"]`)?.focus()
-}
-function dropLine(key: number): 'top' | 'bottom' | null {
-  return dropLineOf(geoKeys.value, key, drag.key, drag.before)
-}
+const dnd = useDragReorder({ keys: () => geoKeys.value, rows: '[data-geo]', disabled: () => off.value, reorder: (keys) => ed.reorderRows(keys) })
 
 /** 滑杆两头的 − / +：每点一下走一格（角度 0.1°，亮度、对比度 1），连着点算一步（鼠标移出这一行后再点是新的一步）。 */
 function nudge(kind: SliderKind, dir: -1 | 1) {
@@ -466,7 +307,7 @@ function setMode(r: OpRow, mode: CropMode) {
 /** 黑白：自动 ↔ 手动（手动从这次预览的阈值起：自动时是整页一个阈值的等价值，实际按局部定）。 */
 function setThresholdMode(r: OpRow, index: number, manual: boolean) {
   if (r.op.type !== 'binarize' || r.op.threshold > 0 === manual) return
-  const used = ed.shown.value?.results[index]?.value
+  const used = ed.rowResult(index)?.value
   ed.updateRow(r.key, { type: 'binarize', threshold: manual ? clampThreshold(used ?? 128) : 0 })
 }
 function setThreshold(r: OpRow, raw: string) {
@@ -535,125 +376,7 @@ const {
     <template v-if="pane === 'ops'">
       <div class="min-h-0 flex-1 overflow-y-auto px-4 py-3.5" @scroll="hideBubble()">
         <h4 class="mt-0!">一键处理</h4>
-        <div v-if="docRow" class="rounded-[10px] shadow-[inset_0_0_0_1px_var(--border)]" data-testid="ops-doc-card">
-          <div class="flex items-center gap-1.5 border-b px-2.5 py-2">
-            <span class="font-semibold">{{ DOC_ACTION.label }}</span>
-            <span v-if="docResult" class="text-xs text-muted-foreground" data-testid="ops-doc-done">做了 {{ docDone }} 步</span>
-            <span class="flex-1" />
-            <button type="button" class="text-xs font-medium text-primary hover:opacity-70 disabled:opacity-40" :disabled="off || editing" data-testid="ops-doc-remove" @click="removeDoc()">去掉</button>
-          </div>
-          <div
-            v-for="p in DOC_PARTS"
-            :key="p.name"
-            class="flex min-h-[34px] items-center gap-2 border-b px-2.5 py-1.5"
-            data-testid="doc-part"
-            :data-name="p.name"
-            :data-on="partOn(p.name) ? 'true' : undefined"
-          >
-            <div class="min-w-0 flex-1" :class="{ 'opacity-45': !partOn(p.name) }">
-              <div>{{ p.label }}</div>
-              <div class="text-xs" :class="partText(p.name).none ? 'text-faint' : 'text-muted-foreground'" data-testid="doc-part-text">{{ partText(p.name).text }}</div>
-            </div>
-            <button
-              v-if="p.name === 'crop' && partOn('crop')"
-              type="button"
-              class="shrink-0 text-xs font-medium text-primary hover:opacity-70 disabled:opacity-40"
-              :disabled="off || editing"
-              title="中间显示裁之前的整页，拖边、拖角改裁的范围"
-              data-testid="ops-recrop"
-              @click="ed.startRecrop()"
-            >调整</button>
-            <button
-              type="button"
-              role="switch"
-              class="relative h-[19px] w-8 shrink-0 rounded-full transition-colors disabled:opacity-40"
-              :class="partOn(p.name) ? 'bg-primary' : 'bg-black/15'"
-              :aria-checked="partOn(p.name)"
-              :aria-label="p.label"
-              :disabled="off || editing"
-              data-testid="doc-part-switch"
-              :data-name="p.name"
-              @click="togglePart(p.name)"
-            ><span class="absolute top-0.5 left-0.5 size-[15px] rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,0.25)] transition-transform" :class="{ 'translate-x-[13px]': partOn(p.name) }" /></button>
-          </div>
-          <div class="px-2.5 pt-2 pb-2.5" data-testid="ops-doc-keep">
-            <div class="flex items-center gap-2">
-              <span>背景平滑 · 背景保留</span>
-              <span class="flex-1" />
-              <span class="font-semibold tabular-nums" data-testid="ops-doc-keep-value">{{ keep }}%</span>
-            </div>
-            <div class="mt-1.5 grid grid-cols-4 gap-1">
-              <button
-                v-for="k in KEEP_PRESETS"
-                :key="k.keep"
-                type="button"
-                class="h-6 rounded-[6px] text-xs disabled:opacity-40"
-                :class="keep === k.keep ? 'bg-primary text-primary-foreground' : 'bg-fill hover:bg-fill-strong'"
-                :disabled="off || editing"
-                data-testid="ops-doc-keep-preset"
-                :data-keep="k.keep"
-                @click="setKeep(k.keep)"
-              >{{ k.label }}</button>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              step="5"
-              aria-label="背景保留"
-              class="mt-2 h-[3px] w-full accent-primary"
-              :value="keep"
-              :disabled="off || editing"
-              data-testid="ops-doc-keep-slider"
-              @input="keep = Number(($event.target as HTMLInputElement).value)"
-              @change="setKeep(Number(($event.target as HTMLInputElement).value))"
-            />
-            <p class="mt-1 text-xs text-faint">{{ flattenNote || '100% 是原样；越往左，阴影、底灰越往这页纸的颜色拉平（不刷白）' }}</p>
-          </div>
-        </div>
-        <template v-else>
-          <button
-            type="button"
-            class="h-9 w-full rounded-[9px] bg-primary text-[14px] font-semibold text-primary-foreground enabled:hover:opacity-90 disabled:opacity-40"
-            :disabled="off || editing"
-            data-testid="ops-doc"
-            @click="runDoc()"
-          >{{ DOC_ACTION.label }}</button>
-          <p class="mt-1.5 text-xs leading-snug text-muted-foreground">{{ DOC_ACTION.what }}做完列出每一步，不要的可以单独关掉。</p>
-          <div class="mt-2" data-testid="ops-doc-keep">
-            <div class="flex items-center gap-2 text-xs">
-              <span class="text-muted-foreground">背景保留</span>
-              <span class="flex-1" />
-              <span class="text-muted-foreground tabular-nums" data-testid="ops-doc-keep-value">{{ keep }}%</span>
-            </div>
-            <div class="mt-1 grid grid-cols-4 gap-1">
-              <button
-                v-for="k in KEEP_PRESETS"
-                :key="k.keep"
-                type="button"
-                class="h-6 rounded-[6px] text-xs disabled:opacity-40"
-                :class="keep === k.keep ? 'bg-primary text-primary-foreground' : 'bg-fill hover:bg-fill-strong'"
-                :disabled="off || editing"
-                data-testid="ops-doc-keep-preset"
-                :data-keep="k.keep"
-                @click="setKeep(k.keep)"
-              >{{ k.label }}</button>
-            </div>
-            <input
-              type="range"
-              min="0"
-              max="100"
-              step="5"
-              aria-label="背景保留"
-              class="mt-2 h-[3px] w-full accent-primary"
-              :value="keep"
-              :disabled="off || editing"
-              data-testid="ops-doc-keep-slider"
-              @input="keep = Number(($event.target as HTMLInputElement).value)"
-              @change="setKeep(Number(($event.target as HTMLInputElement).value))"
-            />
-          </div>
-        </template>
+        <DocCard :ed="ed" :disabled="off" :editing="editing" />
         <h4>处理流程</h4>
         <div class="flex gap-[5px]">
           <div class="grid min-w-0 flex-1 grid-cols-2 gap-[5px]">
@@ -700,15 +423,15 @@ const {
           type="button"
           class="mt-3.5 flex h-7 w-full items-center gap-1.5 border-t pt-2 text-left"
           data-testid="ops-fine"
-          :data-open="fineOpen || editing ? 'true' : undefined"
+          :data-open="fineOpen ? 'true' : undefined"
           @click="fineOpen = !fineOpen"
         >
           <span class="font-semibold">细调</span>
           <span class="text-xs text-faint">{{ ed.rows.value.length ? `${ed.rows.value.length} 步` : '一项项基础处理' }}</span>
           <span class="flex-1" />
-          <ChevronRightIcon class="size-4 text-faint transition-transform" :class="{ 'rotate-90': fineOpen || editing }" />
+          <ChevronRightIcon class="size-4 text-faint transition-transform" :class="{ 'rotate-90': fineOpen }" />
         </button>
-        <template v-if="fineOpen || editing">
+        <template v-if="fineOpen">
           <template v-for="g in GROUPS" :key="g.title">
             <h4>{{ g.title }}</h4>
             <div class="mb-1 grid grid-cols-2 gap-[5px]">
@@ -783,170 +506,164 @@ const {
           <h4>{{ editing ? '流程的步骤' : '处理列表（按先后）' }}</h4>
           <p v-if="editing" class="-mt-0.5 mb-1 text-xs text-faint" data-testid="flow-edit-note">校正几步按住 ⋮⋮ 拖动（或按 ↑ ↓）排先后；清理和调颜色按固定顺序做</p>
           <div v-if="!listRows.length" class="py-1.5 text-faint" data-testid="ops-empty">还没有操作</div>
-        <div v-else ref="listEl" data-testid="ops-list">
-          <div
-            v-for="{ r, i } in listRows"
-            :key="r.key"
-            class="border-b last:border-b-0"
-            :class="{
-              'opacity-50': drag.key === r.key,
-              'shadow-[inset_0_2px_0_var(--primary)]': dropLine(r.key) === 'top',
-              'shadow-[inset_0_-2px_0_var(--primary)]': dropLine(r.key) === 'bottom',
-            }"
-            data-testid="op-row"
-            :data-type="r.op.type"
-            :data-index="i"
-            :data-status="ed.rowStatus(i) ?? undefined"
-            :data-area="isAreaOp(r.op) ? 'true' : undefined"
-            :data-geo="editing && isGeoOp(r.op) ? 'true' : undefined"
-          >
-            <div class="flex min-h-[30px] items-center gap-2">
-              <button
-                v-if="editing && isGeoOp(r.op)"
-                type="button"
-                class="-ml-1.5 flex shrink-0 cursor-grab touch-none items-center rounded text-faint hover:text-foreground active:cursor-grabbing disabled:opacity-40"
-                :disabled="off"
-                title="拖动排先后（或按 ↑ ↓）"
-                aria-label="排先后：按 ↑ ↓ 上移、下移"
-                data-testid="op-drag"
-                :data-key="r.key"
-                @pointerdown="dragStart($event, r.key)"
-                @pointermove="dragMove"
-                @pointerup="dragEnd"
-                @pointercancel="dragAbort"
-                @lostpointercapture="dragAbort"
-                @keydown="dragKey($event, r.key)"
-              ><GripVerticalIcon class="size-3.5" /></button>
-              <span class="shrink-0">{{ rowLabel(r) }}</span>
-              <span v-if="r.op.type === 'doc'" class="text-xs text-faint">见上面</span>
-              <span v-if="rowValue(r)" class="text-muted-foreground tabular-nums" data-testid="op-value">{{ rowValue(r) }}</span>
-              <span class="flex-1" />
-              <span v-if="isLevelOp(r.op)" class="ui-seg sm">
-                <button
-                  v-for="l in LEVELS"
-                  :key="l"
-                  type="button"
-                  :class="{ on: r.op.level === l }"
+          <div v-else :ref="dnd.listEl" data-testid="ops-list">
+            <div
+              v-for="{ r, i } in listRows"
+              :key="r.key"
+              class="border-b last:border-b-0"
+              :class="{
+                'opacity-50': dnd.dragging.value === r.key,
+                'shadow-[inset_0_2px_0_var(--primary)]': dnd.lineOf(r.key) === 'top',
+                'shadow-[inset_0_-2px_0_var(--primary)]': dnd.lineOf(r.key) === 'bottom',
+              }"
+              data-testid="op-row"
+              :data-type="r.op.type"
+              :data-index="i"
+              :data-status="ed.rowStatus(i) ?? undefined"
+              :data-area="isAreaOp(r.op) ? 'true' : undefined"
+              :data-geo="editing && isGeoOp(r.op) ? 'true' : undefined"
+            >
+              <div class="flex min-h-[30px] items-center gap-2">
+                <DragHandle
+                  v-if="editing && isGeoOp(r.op)"
+                  :dnd="dnd"
+                  :item="r.key"
+                  class="-ml-1.5"
                   :disabled="off"
-                  data-testid="op-level"
-                  :data-level="l"
-                  @click="setLevel(r, l)"
-                >{{ LEVEL_LABEL[l] }}</button>
-              </span>
-              <span v-else-if="r.op.type === 'crop' || r.op.type === 'crop_auto'" class="ui-seg sm">
-                <button
-                  v-for="m in MODES"
-                  :key="m.key"
-                  type="button"
-                  :class="{ on: r.op.mode === m.key }"
-                  :disabled="off"
-                  data-testid="op-mode"
-                  :data-mode="m.key"
-                  @click="setMode(r, m.key)"
-                >{{ m.label }}</button>
-              </span>
-              <template v-else-if="r.op.type === 'binarize'">
-                <input
-                  v-if="r.op.threshold > 0"
-                  type="number"
-                  class="h-6 w-12 rounded-md bg-fill px-1.5 text-right text-xs tabular-nums outline-none"
-                  :min="THRESHOLD_MIN"
-                  :max="THRESHOLD_MAX"
-                  :value="r.op.threshold"
-                  :disabled="off"
-                  data-testid="op-threshold"
-                  @change="setThreshold(r, ($event.target as HTMLInputElement).value)"
+                  title="拖动排先后（或按 ↑ ↓）"
+                  data-testid="op-drag"
+                  :data-key="r.key"
                 />
-                <span class="ui-seg sm">
-                  <button type="button" :class="{ on: r.op.threshold === 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="auto" @click="setThresholdMode(r, i, false)">自动</button>
-                  <button type="button" :class="{ on: r.op.threshold > 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="manual" @click="setThresholdMode(r, i, true)">手动</button>
+                <span class="shrink-0">{{ rowLabel(r) }}</span>
+                <span v-if="r.op.type === 'doc'" class="text-xs text-faint">见上面</span>
+                <span v-if="rowValue(r)" class="text-muted-foreground tabular-nums" data-testid="op-value">{{ rowValue(r) }}</span>
+                <span class="flex-1" />
+                <span v-if="isLevelOp(r.op)" class="ui-seg sm">
+                  <button
+                    v-for="l in LEVELS"
+                    :key="l"
+                    type="button"
+                    :class="{ on: r.op.level === l }"
+                    :disabled="off"
+                    data-testid="op-level"
+                    :data-level="l"
+                    @click="setLevel(r, l)"
+                  >{{ LEVEL_LABEL[l] }}</button>
                 </span>
-              </template>
-              <button
-                type="button"
-                class="-mr-1 shrink-0 rounded p-1 text-faint hover:text-foreground disabled:opacity-40"
-                :disabled="off"
-                title="删掉这一步"
-                aria-label="删掉这一步"
-                data-testid="op-remove"
-                @click="ed.removeRow(r.key)"
-              ><XIcon class="size-3.5" /></button>
-            </div>
-            <div v-if="areaAdjust(r)" class="flex min-h-[28px] items-center gap-1.5 text-xs text-muted-foreground">
-              <template v-for="k in ADJUST_KINDS" :key="k">
-                <span :class="k === 'contrast' ? 'ml-2' : ''">{{ SLIDERS[k].label }}</span>
-                <input
-                  type="number"
-                  class="h-6 w-14 rounded-md bg-fill px-1.5 text-right text-foreground tabular-nums outline-none"
-                  :min="-ADJUST_MAX"
-                  :max="ADJUST_MAX"
-                  :value="adjustValue(r, k)"
-                  :disabled="off"
-                  :aria-label="`框里的${SLIDERS[k].label}`"
-                  data-testid="op-adjust-value"
-                  :data-kind="k"
-                  @change="setAdjust(r, k, $event.target as HTMLInputElement)"
-                />
-              </template>
-            </div>
-            <div v-if="areaLine(r)" class="flex min-h-[28px] items-center gap-2 pb-1 text-xs">
-              <span v-if="!areaAdjust(r)" class="ui-seg sm">
+                <span v-else-if="r.op.type === 'crop' || r.op.type === 'crop_auto'" class="ui-seg sm">
+                  <button
+                    v-for="m in MODES"
+                    :key="m.key"
+                    type="button"
+                    :class="{ on: r.op.mode === m.key }"
+                    :disabled="off"
+                    data-testid="op-mode"
+                    :data-mode="m.key"
+                    @click="setMode(r, m.key)"
+                  >{{ m.label }}</button>
+                </span>
+                <template v-else-if="r.op.type === 'binarize'">
+                  <input
+                    v-if="r.op.threshold > 0"
+                    type="number"
+                    class="h-6 w-12 rounded-md bg-fill px-1.5 text-right text-xs tabular-nums outline-none"
+                    :min="THRESHOLD_MIN"
+                    :max="THRESHOLD_MAX"
+                    :value="r.op.threshold"
+                    :disabled="off"
+                    data-testid="op-threshold"
+                    @change="setThreshold(r, ($event.target as HTMLInputElement).value)"
+                  />
+                  <span class="ui-seg sm">
+                    <button type="button" :class="{ on: r.op.threshold === 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="auto" @click="setThresholdMode(r, i, false)">自动</button>
+                    <button type="button" :class="{ on: r.op.threshold > 0 }" :disabled="off" data-testid="op-threshold-mode" data-mode="manual" @click="setThresholdMode(r, i, true)">手动</button>
+                  </span>
+                </template>
                 <button
                   type="button"
-                  :data-on="!isAreaOp(r.op) ? 'true' : undefined"
+                  class="-mr-1 shrink-0 rounded p-1 text-faint hover:text-foreground disabled:opacity-40"
                   :disabled="off"
-                  data-testid="op-scope"
-                  data-scope="page"
-                  @click="setScope(r, false)"
-                >整页</button>
+                  title="删掉这一步"
+                  aria-label="删掉这一步"
+                  data-testid="op-remove"
+                  @click="ed.removeRow(r.key)"
+                ><XIcon class="size-3.5" /></button>
+              </div>
+              <div v-if="areaAdjust(r)" class="flex min-h-[28px] items-center gap-1.5 text-xs text-muted-foreground">
+                <template v-for="k in ADJUST_KINDS" :key="k">
+                  <span :class="k === 'contrast' ? 'ml-2' : ''">{{ SLIDERS[k].label }}</span>
+                  <input
+                    type="number"
+                    class="h-6 w-14 rounded-md bg-fill px-1.5 text-right text-foreground tabular-nums outline-none"
+                    :min="-ADJUST_MAX"
+                    :max="ADJUST_MAX"
+                    :value="adjustValue(r, k)"
+                    :disabled="off"
+                    :aria-label="`框里的${SLIDERS[k].label}`"
+                    data-testid="op-adjust-value"
+                    :data-kind="k"
+                    @change="setAdjust(r, k, $event.target as HTMLInputElement)"
+                  />
+                </template>
+              </div>
+              <div v-if="areaLine(r)" class="flex min-h-[28px] items-center gap-2 pb-1 text-xs">
+                <span v-if="!areaAdjust(r)" class="ui-seg sm">
+                  <button
+                    type="button"
+                    :data-on="!isAreaOp(r.op) ? 'true' : undefined"
+                    :disabled="off"
+                    data-testid="op-scope"
+                    data-scope="page"
+                    @click="setScope(r, false)"
+                  >整页</button>
+                  <button
+                    type="button"
+                    :data-on="isAreaOp(r.op) ? 'true' : undefined"
+                    :disabled="off"
+                    data-testid="op-scope"
+                    data-scope="area"
+                    @click="setScope(r, true)"
+                  >框选</button>
+                </span>
+                <span v-if="isAreaOp(r.op)" class="text-muted-foreground tabular-nums" data-testid="op-area-count">{{ areaCount(r) }} 处</span>
+                <span class="flex-1" />
+                <button
+                  v-if="isAreaOp(r.op)"
+                  type="button"
+                  class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
+                  :disabled="off"
+                  data-testid="op-area-edit"
+                  @click="ed.startAreaFrame(r.key)"
+                >改范围</button>
+              </div>
+              <div v-else-if="photoLine(r)" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
+                <span class="text-muted-foreground" data-testid="op-photos">{{ photoText(r) }}</span>
+                <span class="flex-1" />
                 <button
                   type="button"
-                  :data-on="isAreaOp(r.op) ? 'true' : undefined"
+                  class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
                   :disabled="off"
-                  data-testid="op-scope"
-                  data-scope="area"
-                  @click="setScope(r, true)"
-                >框选</button>
-              </span>
-              <span v-if="isAreaOp(r.op)" class="text-muted-foreground tabular-nums" data-testid="op-area-count">{{ areaCount(r) }} 处</span>
-              <span class="flex-1" />
-              <button
-                v-if="isAreaOp(r.op)"
-                type="button"
-                class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
-                :disabled="off"
-                data-testid="op-area-edit"
-                @click="ed.startAreaFrame(r.key)"
-              >改范围</button>
+                  data-testid="op-photos-edit"
+                  @click="ed.startFrame('photos')"
+                >改照片框</button>
+              </div>
+              <div v-else-if="r.op.type === 'seal'" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
+                <span class="text-muted-foreground" data-testid="op-seals">{{ sealText() }}</span>
+                <span class="flex-1" />
+                <button
+                  type="button"
+                  class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
+                  :disabled="off"
+                  data-testid="op-seals-edit"
+                  @click="ed.startFrame('seals')"
+                >改章框</button>
+              </div>
+              <p v-if="rowNote(r, i) || OP_CAUTION[r.op.type]" class="-mt-0.5 flex gap-2 pb-1.5 text-xs">
+                <span v-if="rowNote(r, i)" class="text-faint" data-testid="op-nothing">{{ rowNote(r, i) }}</span>
+                <span v-if="OP_CAUTION[r.op.type]" class="text-warn" data-testid="op-caution">{{ OP_CAUTION[r.op.type] }}</span>
+              </p>
             </div>
-            <div v-else-if="photoLine(r)" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
-              <span class="text-muted-foreground" data-testid="op-photos">{{ photoText(r) }}</span>
-              <span class="flex-1" />
-              <button
-                type="button"
-                class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
-                :disabled="off"
-                data-testid="op-photos-edit"
-                @click="ed.startFrame('photos')"
-              >改照片框</button>
-            </div>
-            <div v-else-if="r.op.type === 'seal'" class="flex min-h-[26px] items-center gap-2 pb-1 text-xs">
-              <span class="text-muted-foreground" data-testid="op-seals">{{ sealText() }}</span>
-              <span class="flex-1" />
-              <button
-                type="button"
-                class="font-medium text-primary hover:opacity-70 disabled:opacity-40"
-                :disabled="off"
-                data-testid="op-seals-edit"
-                @click="ed.startFrame('seals')"
-              >改章框</button>
-            </div>
-            <p v-if="rowNote(r, i) || OP_CAUTION[r.op.type]" class="-mt-0.5 flex gap-2 pb-1.5 text-xs">
-              <span v-if="rowNote(r, i)" class="text-faint" data-testid="op-nothing">{{ rowNote(r, i) }}</span>
-              <span v-if="OP_CAUTION[r.op.type]" class="text-warn" data-testid="op-caution">{{ OP_CAUTION[r.op.type] }}</span>
-            </p>
           </div>
-        </div>
         </template>
       </div>
       <div

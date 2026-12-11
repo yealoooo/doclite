@@ -194,7 +194,7 @@
  */
 @layer components {
   /* 分段控件：容器写 class="ui-seg"（小一号加 sm），里面是 <button>；选中的那一格带 aria-checked="true"、
-     aria-selected="true"、data-on="true" 或 class="on" 之一；置灰带说明气泡的一格外面可以包一层 span。组件版是 components/ui/segmented。 */
+     aria-selected="true"、data-on="true" 或 class="on" 之一；每一格外面可以包一层 span（置灰时带说明气泡）。组件版是 components/ui/segmented。 */
   .ui-seg {
     display: inline-flex;
     flex-shrink: 0;
@@ -217,11 +217,13 @@
     line-height: 18px;
     white-space: nowrap;
   }
-  .ui-seg.sm > button {
+  .ui-seg.sm > button,
+  .ui-seg.sm > span > button {
     padding: 2px 10px;
     font-size: 12px;
   }
-  .ui-seg > button:is([aria-checked='true'], [aria-selected='true'], [data-on='true'], .on) {
+  .ui-seg > button:is([aria-checked='true'], [aria-selected='true'], [data-on='true'], .on),
+  .ui-seg > span > button:is([aria-checked='true'], [aria-selected='true'], [data-on='true'], .on) {
     background: #fff;
     box-shadow: var(--shadow-seg);
   }

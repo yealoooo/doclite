@@ -85,6 +85,23 @@ export function keyOf(rows: readonly OpRow[]): string {
   return JSON.stringify(rows.map((r) => r.op))
 }
 
+/**
+ * 从 from（上次应用的）到 to（现在的）改了几处（按行的 key）：加的行、删的行、参数变了的行各算一处，两边都有的行先后变了
+ * 另算一处。改回去的不算。
+ */
+export function diffCount(from: readonly OpRow[], to: readonly OpRow[]): number {
+  const before = new Map(from.map((r) => [r.key, JSON.stringify(r.op)]))
+  const after = new Set(to.map((r) => r.key))
+  let n = from.filter((r) => !after.has(r.key)).length
+  for (const r of to) {
+    const op = before.get(r.key)
+    if (op === undefined || op !== JSON.stringify(r.op)) n++
+  }
+  const order = (rows: readonly OpRow[], other: { has: (k: number) => boolean }) => rows.filter((r) => other.has(r.key)).map((r) => r.key).join()
+  if (order(from, after) !== order(to, before)) n++
+  return n
+}
+
 // ---------- 记不记 ----------
 
 /**

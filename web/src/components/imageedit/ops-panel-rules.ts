@@ -11,6 +11,8 @@ import {
   type CropMode,
   DESKEW_MAX,
   DESKEW_STEP,
+  DOC_PARTS,
+  type DocPartName,
   type EditTarget,
   isManualOp,
   MODELS_UNAVAILABLE,
@@ -31,6 +33,7 @@ import {
 } from '@/lib/image-edit'
 import { COLOR_ORDER, isGeoOp, stepRows } from '@/lib/image-flow'
 
+import { DOC_PART_UNAPPLIED } from './edit-texts'
 import type { FlowStep, OpRow, SliderKind } from './ops-rules'
 
 // ---------- 动作按钮 ----------
@@ -169,18 +172,24 @@ export const ACTION_GROUPS: { title: string; actions: Action[]; slider?: SliderK
 ]
 
 /**
- * 一键处理（M29-2，操作 doc）：内置的一整套处理，操作栏最上面的一张卡片（不在细调的几组里）。点一下加上、再点去掉。
+ * 一键处理（M29-2，操作 doc）：内置的一整套处理，操作栏最上面的一张卡片（DocCard，不在细调的几组里）：没加时是一个大按钮，
+ * 下面写 what；加上了展开成清单，"去掉"去掉。
  */
 export const DOC_ACTION: Action = {
   key: 'doc',
   label: '一键处理',
   op: { type: 'doc' },
   what: '找到纸边裁好，纸边外剩下的黑边补成纸的颜色；摆正、纠斜，去装订孔、书脊阴影，页边的脏淡掉；阴影、复印的底灰往这页纸的颜色拉平（不刷白）。',
-  more: '拉平多少看下面的"背景保留"（100% 是原样）；裁得不对时点"调整裁边"拖一下。',
 }
 
 /** 一键处理不写 flatten 时引擎用的背景平滑强度（imaging imageops.DocFlatten）；界面上"背景保留" = 100 − 它。 */
 export const DOC_FLATTEN = 30
+
+/** 本机记着的"背景保留"（localStorage 里的字）：0～100 的整数，读不懂的按默认的。 */
+export function parseKeep(raw: string | null): number {
+  const v = Number(raw)
+  return raw !== null && raw.trim() !== '' && Number.isInteger(v) && v >= 0 && v <= 100 ? v : docKeep(undefined)
+}
 
 /** 一键处理这一步的"背景保留"（0～100，100 是原样）。 */
 export function docKeep(op: Op | undefined): number {
@@ -190,18 +199,6 @@ export function docKeep(op: Op | undefined): number {
 const ALL_ACTIONS = [DOC_ACTION, ...ACTION_GROUPS.flatMap((g) => g.actions)]
 
 // ---------- 一键处理的清单（M31-4，Mockup doclite-image-oneclick.html） ----------
-
-/** 一键处理里能单独关掉的几步（imaging imageops.DocPartNames 的名字），清单上的先后。背景平滑不在这里：用"背景保留"调。 */
-export const DOC_PARTS = [
-  { name: 'orient', label: '摆正' },
-  { name: 'deskew', label: '纠斜' },
-  { name: 'crop', label: '裁边' },
-  { name: 'edge', label: '纸边外补纸色、页边清理' },
-  { name: 'holes', label: '去装订孔' },
-  { name: 'spine', label: '去书脊阴影' },
-] as const
-
-export type DocPartName = (typeof DOC_PARTS)[number]['name']
 
 /** "背景保留"的四档（100 是原样）。 */
 export const KEEP_PRESETS = [
@@ -250,9 +247,12 @@ export function cropText(crop: Box | undefined, p: EditPreview): string {
   return `裁掉${parts.map(([n, v]) => `${n} ${v}`).join('、')} ${p.dpi ? 'mm' : '像素'}`
 }
 
-/** 清单上一步写的字：做了什么、没测出东西是"没有"（none：灰色）。part 是这次应用的结果（没有：还没算过）。 */
-export function docPartText(name: DocPartName, part: DocPart | undefined, crop: () => string): { text: string; none: boolean } {
-  if (!part) return { text: '点"应用"后显示', none: true }
+/**
+ * 清单上一步写的字：关掉了、做了什么、没测出东西是"没有"（none：灰色）。on：这一步开着；part 是上次应用的结果（没有：还没算过）。
+ */
+export function docPartText(name: DocPartName, on: boolean, part: DocPart | undefined, crop: () => string): { text: string; none: boolean } {
+  if (!on) return { text: '已关掉，这一步不做', none: true }
+  if (!part) return { text: DOC_PART_UNAPPLIED, none: true }
   if (part.status === 'unavailable') return { text: '这次测不了', none: true }
   const done = part.status === 'applied'
   switch (name) {
@@ -413,32 +413,6 @@ export function listRowsOf(rows: readonly OpRow[], editing: boolean): { r: OpRow
   const geo = all.filter((x) => isGeoOp(x.r.op))
   const rest = all.filter((x) => !isGeoOp(x.r.op)).sort((a, b) => rank(a.r.op) - rank(b.r.op))
   return [...geo, ...rest]
-}
-
-/** 把一行挪到第 to 个：新的先后（挪不了、没动时为 null）。改流程时的校正几行、管理流程里的流程都用。 */
-export function moveKey<K>(keys: readonly K[], key: K, to: number): K[] | null {
-  const from = keys.indexOf(key)
-  if (from < 0 || to < 0 || to >= keys.length || to === from) return null
-  const next = [...keys]
-  next.splice(from, 1)
-  next.splice(to, 0, key)
-  return next
-}
-
-/** 拖到第 before 个的上面放下：挪到第几个（拿走它自己以后）。 */
-export function dropIndex(from: number, before: number): number {
-  return before > from ? before - 1 : before
-}
-
-/** 拖动时放下去的位置画一条线：在第几行的上面（最后一个时画在它下面）；放下不动的位置不画。 */
-export function dropLine<K>(keys: readonly K[], key: K, dragKey: K | null, before: number): 'top' | 'bottom' | null {
-  if (dragKey === null) return null
-  const k = keys.indexOf(key)
-  const from = keys.indexOf(dragKey)
-  if (before === from || before === from + 1) return null
-  if (k === before) return 'top'
-  if (before === keys.length && k === keys.length - 1) return 'bottom'
-  return null
 }
 
 // ---------- 滑杆、行上的字 ----------

@@ -101,7 +101,6 @@ export function changesGeometry(op: Op): boolean {
     case 'deskew':
     case 'deskew_by':
     case 'dewarp':
-      return true
     case 'doc':
       return true
     case 'crop':
@@ -111,6 +110,18 @@ export function changesGeometry(op: Op): boolean {
       return false
   }
 }
+
+/** 一键处理（操作 doc）里能单独关掉的几步（imaging imageops.DocPartNames 的名字），清单上的先后。背景平滑不在这里：用"背景保留"调。 */
+export const DOC_PARTS = [
+  { name: 'orient', label: '摆正' },
+  { name: 'deskew', label: '纠斜' },
+  { name: 'crop', label: '裁边' },
+  { name: 'edge', label: '纸边外补纸色、页边清理' },
+  { name: 'holes', label: '去装订孔' },
+  { name: 'spine', label: '去书脊阴影' },
+] as const
+
+export type DocPartName = (typeof DOC_PARTS)[number]['name']
 
 /** 一批最多几个操作（壳同样限制）。 */
 export const MAX_OPS = 50

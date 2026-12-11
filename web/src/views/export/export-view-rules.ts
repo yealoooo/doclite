@@ -2,8 +2,8 @@
 // 进行中和排队的个数、取消时怎么说。
 
 import { MAX_SCOPE_IDS } from '@/api/export'
-import type { ExportFormat, ExportTask } from '@/api/types'
-import type { NewExportDraft } from '@/lib/export'
+import type { ExportTask } from '@/api/types'
+import { exportFormatOf, type NewExportDraft } from '@/lib/export'
 
 /**
  * 可视区里的行该登记什么：done 的任务要"交付后变更 n"（want），不再可见、不再是 done、不在列表里的放掉（release）；
@@ -32,11 +32,6 @@ export function rowWants(
   return { release, want, labels }
 }
 
-/** 任务的格式（重新导出、补交沿用它；认不得的当 PDF）。 */
-function formatOf(t: ExportTask): ExportFormat {
-  return t.export_format === 'images' || t.export_format === 'pdf_ocr' ? t.export_format : 'pdf'
-}
-
 /**
  * 按原来的范围重新导出（过期、失败、取消的）：节点范围带上名称链。超过手选范围上限的（只有补交的任务会超过，server 按
  * 交付后变更算）不能重新导出，返回说明。
@@ -48,7 +43,7 @@ export function reexportDraft(t: ExportTask): { draft: NewExportDraft; labels?: 
       hint: '请在原任务的交付后变更里点"只补交有变更的"重新补交。',
     }
   }
-  const base = { ids: t.scope_ids, resubmitOf: null, format: formatOf(t), onlyApproved: t.only_approved }
+  const base = { ids: t.scope_ids, resubmitOf: null, format: exportFormatOf(t.export_format), onlyApproved: t.only_approved }
   if (t.scope_type !== 'category') return { draft: { mode: 'item', ...base } }
   const labels: Record<string, string> = {}
   for (const c of t.scope_categories) labels[c.id] = c.category_names.length ? c.category_names.join(' / ') : '整个项目（全部）'
@@ -57,12 +52,12 @@ export function reexportDraft(t: ExportTask): { draft: NewExportDraft; labels?: 
 
 /** 补交这个任务的交付后变更（格式和"只导出审核通过的"沿用它）。 */
 export function resubmitDraft(t: ExportTask): NewExportDraft {
-  return { mode: 'resubmit', ids: [], resubmitOf: t.id, format: formatOf(t), onlyApproved: t.only_approved }
+  return { mode: 'resubmit', ids: [], resubmitOf: t.id, format: exportFormatOf(t.export_format), onlyApproved: t.only_approved }
 }
 
 /** 地址栏 `?resubmit=<任务>` 进来时沿用源任务的格式和"只导出审核通过的"。 */
 export function withSourceOptions(draft: NewExportDraft, src: ExportTask): NewExportDraft {
-  return { ...draft, format: formatOf(src), onlyApproved: src.only_approved }
+  return { ...draft, format: exportFormatOf(src.export_format), onlyApproved: src.only_approved }
 }
 
 export function taskCounts(tasks: ExportTask[]): { running: number; queued: number } {

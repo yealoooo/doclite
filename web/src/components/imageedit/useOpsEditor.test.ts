@@ -152,6 +152,61 @@ describe('sliders', () => {
   })
 })
 
+describe('manual apply', () => {
+  it('does not apply edits made while an apply is being computed', async () => {
+    const ed = await opened()
+    ed.setSlider('brightness', 10)
+    ed.apply()
+    ed.endSlider()
+    ed.setSlider('contrast', 5)
+    await settle()
+    expect(lastPreviewTypes()).toEqual(['adjust'])
+    expect(ed.stale.value).toBe(false)
+    expect(ed.pending.value).toBe(true)
+    expect(ed.pendingCount.value).toBe(1)
+  })
+
+  it('counts differences from what was applied, not edits', async () => {
+    const ed = await opened()
+    await ed.act({ type: 'despeckle', level: 'medium' })
+    const key = ed.rows.value[0]!.key
+    ed.updateRow(key, { type: 'despeckle', level: 'large' })
+    ed.updateRow(key, { type: 'despeckle', level: 'medium' })
+    expect(ed.pending.value).toBe(false)
+    ed.updateRow(key, { type: 'despeckle', level: 'small' })
+    expect(ed.pendingCount.value).toBe(1)
+  })
+
+  it('keeps the results of unchanged rows while an edit is pending', async () => {
+    const ed = await opened({ keepNothing: true })
+    outcome = { orient: 'nothing' }
+    await ed.act(ORIENT)
+    await ed.act(HOLES)
+    ed.updateRow(ed.rows.value[1]!.key, GRAY)
+    expect(ed.pending.value).toBe(true)
+    expect(ed.stale.value).toBe(false)
+    expect(ed.rowStatus(0)).toBe('nothing')
+    expect(ed.rowStatus(1)).toBeNull()
+  })
+})
+
+describe('adjust crop', () => {
+  it('replaces the adjusted crop instead of adding another', async () => {
+    const ed = await opened()
+    await ed.startRecrop()
+    expect(ed.frame.value).toBe('crop')
+    await ed.confirmFrame()
+    expect(types(ed)).toEqual(['crop'])
+    await ed.startRecrop()
+    ed.cropRect.value = { x: 10, y: 10, w: 50, h: 50 }
+    await ed.confirmFrame()
+    await settle()
+    expect(types(ed)).toEqual(['crop'])
+    expect(ed.rows.value[0]!.op).toMatchObject({ type: 'crop', whole: true, x: 100, w: 500 })
+    expect(ed.pending.value).toBe(false)
+  })
+})
+
 describe('undo and redo', () => {
   it('walk the history and a new change clears redo', async () => {
     const ed = await opened()

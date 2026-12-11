@@ -6,8 +6,8 @@ import {
   isExpired,
   isWaitingRetry,
   type NewExportDraft,
+  exportFormatOf,
   newExportQuery,
-  ocrBlockedReason,
   parseNewExportQuery,
   progressPercent,
   progressText,
@@ -103,15 +103,18 @@ describe('new export query', () => {
   })
 })
 
-describe('double-layer pdf', () => {
-  it('can be picked only when the server says it can recognize text', () => {
-    expect(ocrBlockedReason({ state: 'ready', available: true })).toBeNull()
-    expect(ocrBlockedReason({ state: 'ready', available: false, reason: '没有文字识别模型文件' })).toContain('没有文字识别模型文件')
-    expect(ocrBlockedReason({ state: 'ready', available: false })).toContain('版本太旧')
-    expect(ocrBlockedReason({ state: 'loading' })).toBeNull()
-    expect(ocrBlockedReason({ state: 'error', message: '网络断了' })).toContain('网络断了')
-  })
+it.each([
+  ['images', 'images'],
+  ['pdf_ocr', 'pdf_ocr'],
+  ['pdf', 'pdf'],
+  ['ofd', 'pdf'],
+  [undefined, 'pdf'],
+  [['images'], 'pdf'],
+])('export format of %j is %s', (v, want) => {
+  expect(exportFormatOf(v)).toBe(want)
+})
 
+describe('double-layer pdf', () => {
   it('shows the recognizing stage in front of the page progress', () => {
     expect(progressText({ progress_done: 3, progress_total: 10, progress_stage: 'ocr' })).toBe('识别文字 3 / 10 页')
     expect(progressText({ progress_done: 3, progress_total: 10, progress_stage: null })).toBe('3 / 10 页')

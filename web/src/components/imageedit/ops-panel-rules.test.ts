@@ -21,20 +21,19 @@ import {
   CLIENT_OLD_REASON,
   clientOldSteps,
   colorNote,
-  dropIndex,
-  dropLine,
   flowBubble,
   flowStepsOf,
   GRAY_REASON,
   lastRejecter,
   listRowsOf,
-  moveKey,
   ON_NOTE,
+  parseKeep,
   previousOf,
   rowNote,
   rowValue,
   saveAfterText,
 } from './ops-panel-rules'
+import { DOC_PART_UNAPPLIED } from './edit-texts'
 import type { OpRow } from './ops-rules'
 
 const action = (key: string): Action => ACTION_GROUPS.flatMap((g) => g.actions).find((a) => a.key === key)!
@@ -120,29 +119,6 @@ describe('rows while editing a flow', () => {
     expect(listRowsOf(rows, true).map((x) => x.r.key)).toEqual([2, 5, 4, 1, 3])
     expect(listRowsOf(rows, false).map((x) => x.i)).toEqual([0, 1, 2, 3, 4])
   })
-
-  it.each([
-    { name: 'down one', key: 1, to: 1, want: [2, 1, 3] },
-    { name: 'to the top', key: 3, to: 0, want: [3, 1, 2] },
-    { name: 'out of range', key: 1, to: 3, want: null },
-    { name: 'in place', key: 2, to: 1, want: null },
-  ])('move a key $name', ({ key, to, want }) => {
-    expect(moveKey([1, 2, 3], key, to)).toEqual(want)
-  })
-
-  it('drop below itself lands one place earlier', () => {
-    expect(dropIndex(0, 2)).toBe(1)
-    expect(dropIndex(2, 0)).toBe(0)
-  })
-
-  it.each([
-    { name: 'no drag', drag: null, before: 0, key: 1, want: null },
-    { name: 'in place', drag: 1, before: 1, key: 2, want: null },
-    { name: 'above a row', drag: 3, before: 0, key: 1, want: 'top' },
-    { name: 'after the last', drag: 1, before: 3, key: 3, want: 'bottom' },
-  ])('drop line: $name', ({ drag, before, key, want }) => {
-    expect(dropLine([1, 2, 3], key, drag, before)).toBe(want)
-  })
 })
 
 describe('row text', () => {
@@ -205,11 +181,26 @@ describe('one-click and fine adjust', () => {
 
   it('writes what each one-click step did, greyed when it found nothing', () => {
     const crop = () => '裁掉上 3 mm'
-    expect(docPartText('orient', { name: 'orient', status: 'applied', value: 90 }, crop)).toEqual({ text: '转了 90°', none: false })
-    expect(docPartText('orient', { name: 'orient', status: 'nothing', value: null }, crop).none).toBe(true)
-    expect(docPartText('deskew', { name: 'deskew', status: 'applied', value: -1.24 }, crop).text).toBe('纠了 1.2°')
-    expect(docPartText('crop', { name: 'crop', status: 'applied', value: null }, crop).text).toBe('裁掉上 3 mm')
-    expect(docPartText('holes', undefined, crop)).toEqual({ text: '点"应用"后显示', none: true })
+    expect(docPartText('orient', true, { name: 'orient', status: 'applied', value: 90 }, crop)).toEqual({ text: '转了 90°', none: false })
+    expect(docPartText('orient', true, { name: 'orient', status: 'nothing', value: null }, crop).none).toBe(true)
+    expect(docPartText('deskew', true, { name: 'deskew', status: 'applied', value: -1.24 }, crop).text).toBe('纠了 1.2°')
+    expect(docPartText('crop', true, { name: 'crop', status: 'applied', value: null }, crop).text).toBe('裁掉上 3 mm')
+    expect(docPartText('holes', true, undefined, crop)).toEqual({ text: DOC_PART_UNAPPLIED, none: true })
+    expect(docPartText('deskew', false, { name: 'deskew', status: 'applied', value: 1 }, crop)).toEqual({ text: '已关掉，这一步不做', none: true })
+  })
+
+  it.each([
+    { raw: '40', want: 40 },
+    { raw: '0', want: 0 },
+    { raw: '100', want: 100 },
+    { raw: '101', want: 100 - DOC_FLATTEN },
+    { raw: '-5', want: 100 - DOC_FLATTEN },
+    { raw: '12.5', want: 100 - DOC_FLATTEN },
+    { raw: '', want: 100 - DOC_FLATTEN },
+    { raw: 'abc', want: 100 - DOC_FLATTEN },
+    { raw: null, want: 100 - DOC_FLATTEN },
+  ])('remembered background keep $raw reads as $want', ({ raw, want }) => {
+    expect(parseKeep(raw)).toBe(want)
   })
 
   it('background keep is 100 minus the flatten strength, default from the engine', () => {

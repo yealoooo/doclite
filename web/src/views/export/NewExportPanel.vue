@@ -34,7 +34,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useCategoryTree } from '@/composables/useCategoryTree'
-import { FORMAT_OPTIONS, itemName, type NewExportDraft, OCR_CHECKING, type OcrCapability, ocrBlockedReason } from '@/lib/export'
+import { FORMAT_OPTIONS, itemName, type NewExportDraft } from '@/lib/export'
 import { latestOnly } from '@/lib/latest-only'
 
 import ExportItemPicker, { type PickedItem } from './ExportItemPicker.vue'
@@ -42,6 +42,8 @@ import {
   addItems,
   looksLikePrecheck,
   manualScopeFrom,
+  ocrBlockedReason,
+  type OcrCapability,
   precheckBody,
   reasonSummary as summarizeReasons,
   type ScopeEntry,
@@ -256,13 +258,7 @@ onMounted(async () => {
 
 // ---------- 建任务 ----------
 
-const submit = computed(() => {
-  const s = submitState(precheck.value, fresh.value, precheckState.value === 'loading')
-  if (format.value !== 'pdf_ocr') return s
-  // 双层 PDF：还在问时按钮写状态、等问完；用不了时禁用（格式会改回 PDF，格子置灰写原因）。
-  if (ocr.value.state === 'loading') return { ...s, disabled: true, label: OCR_CHECKING }
-  return ocrBlocked.value ? { ...s, disabled: true } : s
-})
+const submit = computed(() => submitState(precheck.value, fresh.value, precheckState.value === 'loading', format.value === 'pdf_ocr' ? ocr.value : null))
 
 async function create() {
   const b = body.value
@@ -388,35 +384,30 @@ const formatNote = computed(() => FORMAT_OPTIONS.find((f) => f.value === format.
         <section>
           <div class="flex items-center gap-3">
             <div class="ui-seg" role="radiogroup" aria-label="格式">
-              <template v-for="f in realFormats" :key="f.value">
-                <!-- 不能选的（双层 PDF：服务器不能识别文字）：置灰，说明气泡写原因（禁用的按钮收不到鼠标事件，外面包一层 span）。 -->
-                <Tooltip v-if="formatBlocked(f.value)">
-                  <TooltipTrigger as-child>
-                    <span tabindex="0" class="inline-flex cursor-not-allowed" :data-blocked="formatBlocked(f.value)">
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked="false"
-                        disabled
-                        data-testid="export-format"
-                        :data-value="f.value"
-                        data-disabled="true"
-                      >{{ f.label }}</button>
-                    </span>
-                  </TooltipTrigger>
-                  <TooltipContent side="top">{{ formatBlocked(f.value) }}</TooltipContent>
-                </Tooltip>
-                <button
-                  v-else
-                  type="button"
-                  role="radio"
-                  :aria-checked="format === f.value"
-                  data-testid="export-format"
-                  :data-value="f.value"
-                  :data-selected="format === f.value ? 'true' : undefined"
-                  @click="format = f.value as ExportFormat"
-                >{{ f.label }}</button>
-              </template>
+              <!-- 不能选的（双层 PDF：服务器不能识别文字）：置灰，说明气泡写原因（禁用的按钮收不到鼠标事件，外面包一层 span）。 -->
+              <Tooltip v-for="f in realFormats" :key="f.value" :disabled="!formatBlocked(f.value)">
+                <TooltipTrigger as-child>
+                  <span
+                    :tabindex="formatBlocked(f.value) ? 0 : undefined"
+                    class="inline-flex"
+                    :class="{ 'cursor-not-allowed': formatBlocked(f.value) }"
+                    :data-blocked="formatBlocked(f.value) ?? undefined"
+                  >
+                    <button
+                      type="button"
+                      role="radio"
+                      :aria-checked="format === f.value"
+                      :disabled="!!formatBlocked(f.value)"
+                      data-testid="export-format"
+                      :data-value="f.value"
+                      :data-selected="format === f.value ? 'true' : undefined"
+                      :data-disabled="formatBlocked(f.value) ? 'true' : undefined"
+                      @click="format = f.value as ExportFormat"
+                    >{{ f.label }}</button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent side="top">{{ formatBlocked(f.value) }}</TooltipContent>
+              </Tooltip>
             </div>
             <span class="min-w-0 truncate text-xs text-faint">
               <template v-for="(f, i) in futureFormats" :key="f.value"><template v-if="i">、</template><span data-testid="export-format" :data-value="f.value" data-future="true" :title="f.description">{{ f.label }}</span></template>：以后的版本

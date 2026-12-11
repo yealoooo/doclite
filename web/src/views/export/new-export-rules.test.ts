@@ -8,6 +8,8 @@ import {
   looksLikePrecheck,
   manualScopeFrom,
   MAX_LABEL_LOOKUPS,
+  OCR_CHECKING,
+  ocrBlockedReason,
   precheckBody,
   reasonSummary,
   shortIssue,
@@ -67,6 +69,22 @@ describe('submitState', () => {
   ])('%s', (_name, p, fresh, loading, want) => {
     expect(submitState(p, fresh, loading)).toEqual(want)
   })
+
+  it('waits for the text recognition check and stays off when the server cannot recognize text', () => {
+    const ready = { label: '导出 3 件 · 30 页', disabled: false, onlyReady: false }
+    expect(submitState(pre(), true, false, { state: 'ready', available: true })).toEqual(ready)
+    expect(submitState(pre(), true, false, { state: 'loading' })).toEqual({ ...ready, label: OCR_CHECKING, disabled: true })
+    expect(submitState(pre(), true, false, { state: 'ready', available: false })).toEqual({ ...ready, disabled: true })
+    expect(submitState(pre(), true, false, { state: 'error', message: '网络断了' })).toEqual({ ...ready, disabled: true })
+  })
+})
+
+it('double-layer pdf can be picked only when the server says it can recognize text', () => {
+  expect(ocrBlockedReason({ state: 'ready', available: true })).toBeNull()
+  expect(ocrBlockedReason({ state: 'ready', available: false, reason: '没有文字识别模型文件' })).toContain('没有文字识别模型文件')
+  expect(ocrBlockedReason({ state: 'ready', available: false })).toContain('版本太旧')
+  expect(ocrBlockedReason({ state: 'loading' })).toBeNull()
+  expect(ocrBlockedReason({ state: 'error', message: '网络断了' })).toContain('网络断了')
 })
 
 it('summarizes reasons in a fixed order and skips empty ones', () => {

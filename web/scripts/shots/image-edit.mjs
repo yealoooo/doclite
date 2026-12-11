@@ -1,13 +1,15 @@
 // 冒烟：修图一条主路（原 m12-image-edit 的主流程）。demo_scanner 在壳模式里（修图命令经 devshell 走客户端的真实现：合成、
 // 检测、预览、保存，上传真的发到 server）：
-// 1. 接口传两页扫歪了、带黑边的页（P_01、P_02）；
-// 2. /files 右键 P_01 →"修图…"原地进编辑器 → 展开细调，点自动纠斜、去黑边，在下面"加上"，各记一行（两块变蓝）→ 完成：server 生成、
-//    存出 v2（edit，参数是服务端合成的，M30-1），保存进度是壳发的事件；再打开是 v2、操作是空的；
+// 1. 接口传三页扫歪了、带黑边的页（P_01、P_02、P_03）；
+// 2. /files 右键 P_01 →"修图…"原地进编辑器 → 展开细调，点自动纠斜、去黑边，各记一行（两个按钮变蓝，处理列表里两行）→ 完成：
+//    server 生成、存出 v2（edit，参数是服务端合成的，M30-1），保存进度是壳发的事件；再打开是 v2、操作是空的；
 // 3. P_02 点"清理背景"（预置的流程按钮）：一次记下测得出的几步 → 完成：v2 的处理记录和记下的行一一对应；
-// 4. P_03 背景保留先拖到 50%（M30-4）→ 点"一键处理"（M29-2）→ 调整裁边（中间是裁之前的整页、现在的裁剪框）→ 好了 → 完成：处理记录是一键处理、裁剪两步。
+// 4. P_03 背景保留先拖到 50%（M30-4）→ 点"一键处理"（M29-2）→ 关掉纠斜（只记下，"完成"不能点）→ 应用 → 对比（裁了，两张并排）→
+//    调整裁边（中间是裁之前的整页、现在的裁剪框）→ 好了 → 完成：处理记录是一键处理、裁剪两步。
 
 import { ADMIN, assert, click, openFolder, opsCalls, skewedBytes, snapshotsOf, stamp, uploadPage } from '../lib/harness.mjs'
 import { resetDevshellBridge } from '../lib/wails-mock.mjs'
+import { DOC_PART_UNAPPLIED } from '../../src/components/imageedit/edit-texts.ts'
 
 const SCANNER = 'demo_scanner'
 
@@ -63,7 +65,7 @@ export default {
   async run(t) {
     const scanner = await t.api(SCANNER)
     const admin = await t.api(ADMIN)
-    const files = await t.step('接口建文件夹、传两页扫歪了的页', async () => {
+    const files = await t.step('接口建文件夹、传三页扫歪了的页', async () => {
       await resetDevshellBridge(t.base)
       const top = await scanner('POST', '/api/folders', { parent_id: t.project.root_folder_id, folder_name: `冒烟 修图 ${stamp()}` })
       t.defer(() => admin('DELETE', `/api/folders/${top.id}`, undefined, { allow: [404] }))
@@ -145,25 +147,26 @@ export default {
       assert(doc.length === 1 && doc[0].type === 'doc' && doc[0].status === 'applied', `一键处理：${JSON.stringify(doc)}`)
       // 点了以后展开成清单：每一步写做了什么。
       const parts = await page.$$eval('[data-testid=doc-part]', (els) => els.map((el) => `${el.dataset.name}:${el.querySelector('[data-testid=doc-part-text]').textContent}`))
-      assert(parts.length === 6 && !parts.some((x) => x.includes('点"应用"后显示')), `清单：${parts}`)
+      assert(parts.length === 6 && !parts.some((x) => x.includes(DOC_PART_UNAPPLIED)), `清单：${parts}`)
       const last = (await opsCalls(page, 'imageops_preview')).at(-1)
       assert(last.args?.ops?.[0]?.flatten === 50, `背景保留：${JSON.stringify(last.args?.ops)}`)
-      // 关掉纠斜：只记下（底部"改了 1 处"、图上提示），不取预览；点"应用"才取，ops 带 skip。
+      // 关掉纠斜：只记下（底部"改了 1 处"、图上提示，"完成"不能点），不取预览；点"应用"才取（只取这一次），ops 带 skip。
       before = (await opsCalls(page, 'imageops_preview')).length
       await click(page, '[data-testid=doc-part-switch][data-name=deskew]')
       await page.waitForSelector('[data-testid=ops-pending][data-count="1"]', { timeout: 5000 })
       assert(await page.$('[data-testid=edit-pending-note]'), '图上要提示还没应用')
-      await new Promise((r) => setTimeout(r, 300))
-      assert((await opsCalls(page, 'imageops_preview')).length === before, '没点应用不该取预览')
+      assert(await page.$eval('[data-testid=edit-done]', (b) => b.disabled), '还没应用时"完成"不能点')
       await t.shot(page, 'pending')
       await click(page, '[data-testid=ops-apply]')
       await waitPreview(page, before)
       await waitEditor(page, files.p3)
-      const applied = (await opsCalls(page, 'imageops_preview')).at(-1)
+      const sinceToggle = (await opsCalls(page, 'imageops_preview')).slice(before)
+      assert(sinceToggle.length === 1, `关掉纠斜到应用之间只该取一次预览：${sinceToggle.length} 次`)
+      const applied = sinceToggle[0]
       assert(applied.args?.ops?.[0]?.skip?.join() === 'deskew' && !(await page.$('[data-testid=ops-pending]')), `应用：${JSON.stringify(applied.args?.ops)}`)
-      // 对比：处理前的图盖在左边，中间一条竖线。
+      // 对比：一键处理裁了边（改了几何），原图和处理后左右并排。
       await click(page, '[data-testid=edit-view-btn][data-view=split]')
-      await page.waitForSelector('[data-testid=edit-compare-under]', { timeout: 5000 })
+      await page.waitForSelector('[data-testid=edit-compare-side]', { timeout: 5000 })
       await t.shot(page, 'compare')
       await click(page, '[data-testid=edit-view-btn][data-view=single]')
       // 调整裁边：中间是裁之前的整页（预览带 beforeCrop），现在的裁剪框画在上面。

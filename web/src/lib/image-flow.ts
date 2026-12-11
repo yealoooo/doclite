@@ -10,6 +10,7 @@ import { isApiError } from '@/api/http'
 import type { FlowRunItem, FlowRunMissing, FolderFlowRuns, ImageFlow } from '@/api/image-flows'
 import {
   ADJUST_MAX,
+  DOC_PARTS,
   isAreaOp,
   isLevelOp,
   isManualOp,
@@ -56,9 +57,14 @@ export const BUILTIN_FLOW: ImageFlow = {
   updated_at: '',
 }
 
-/** 一步后面写的参数：轻 / 中 / 重、裁掉 / 涂白、黑白的阈值、亮度对比度的值（没有的为空）。 */
+/**
+ * 一步后面写的参数：轻 / 中 / 重、裁掉 / 涂白、黑白的阈值、亮度对比度的值、一键处理的背景保留和关掉的几步（没有的为空）。
+ */
 export function stepValue(op: Op): string {
-  if (op.type === 'doc') return op.flatten === undefined ? '' : `背景保留 ${100 - op.flatten}%`
+  if (op.type === 'doc') {
+    const off = DOC_PARTS.filter((p) => op.skip?.includes(p.name)).map((p) => p.label)
+    return [op.flatten === undefined ? '' : `背景保留 ${100 - op.flatten}%`, off.length ? `不做${off.join('、')}` : ''].filter(Boolean).join('，')
+  }
   if ('level' in op) return LEVEL_LABEL[op.level as Level]
   if (op.type === 'crop_auto') return op.mode === 'fill' ? '涂白' : '裁掉'
   if (op.type === 'binarize') return op.threshold > 0 ? `阈值 ${op.threshold}` : '自动'

@@ -1,5 +1,5 @@
 // 新建导出面板的规则（从 NewExportPanel 抽出来，组件只接线）：范围怎么写进预检、名称的占位、按钮写什么能不能点、
-// 不就绪的原因怎么汇总、补交改手选时带上哪些。
+// 双层 PDF 能不能选、不就绪的原因怎么汇总、补交改手选时带上哪些。
 
 import { MAX_SCOPE_IDS } from '@/api/export'
 import type { ExportFormat, ExportNotReadyItem, ExportPrecheck, ExportPrecheckBody } from '@/api/types'
@@ -47,8 +47,41 @@ export interface SubmitState {
   onlyReady: boolean
 }
 
-/** "开始导出"按钮：预检结果和现在的输入对得上才能点；有不就绪的是"只导出就绪的 n 件"。 */
-export function submitState(p: ExportPrecheck | null, fresh: boolean, loading: boolean): SubmitState {
+// ---------- 双层 PDF ----------
+
+/** 服务器能不能识别文字（能力查询的 `ocr`）：还在问、问到了（旧服务端没有这一项时 `available` 是 false）、问不了。 */
+export type OcrCapability =
+  | { state: 'loading' }
+  | { state: 'ready'; available: boolean; reason?: string }
+  | { state: 'error'; message: string }
+
+/** "双层 PDF"不能选的原因（说明气泡里写）；能选、还在问时 null（还在问时能选，导出按钮等问完，见 [OCR_CHECKING]）。 */
+export function ocrBlockedReason(c: OcrCapability): string | null {
+  switch (c.state) {
+    case 'loading':
+      return null
+    case 'error':
+      return `问不到服务器能不能识别文字：${c.message}`
+  }
+  if (c.available) return null
+  return `服务器上的文字识别用不了：${c.reason || '服务器版本太旧'}`
+}
+
+/** 选了双层 PDF、还在问服务器能不能识别文字时导出按钮上的字（状态，不是操作说明）。 */
+export const OCR_CHECKING = '正在确认服务器能否识别文字…'
+
+/**
+ * "开始导出"按钮：预检结果和现在的输入对得上才能点；有不就绪的是"只导出就绪的 n 件"。ocr：选了双层 PDF 时服务器能不能
+ * 识别文字（别的格式 null）——还在问时按钮写状态、等问完；用不了时禁用（格式会改回 PDF，格子置灰写原因）。
+ */
+export function submitState(p: ExportPrecheck | null, fresh: boolean, loading: boolean, ocr: OcrCapability | null = null): SubmitState {
+  const s = precheckSubmit(p, fresh, loading)
+  if (!ocr) return s
+  if (ocr.state === 'loading') return { ...s, disabled: true, label: OCR_CHECKING }
+  return ocrBlockedReason(ocr) ? { ...s, disabled: true } : s
+}
+
+function precheckSubmit(p: ExportPrecheck | null, fresh: boolean, loading: boolean): SubmitState {
   if (!fresh || !p) return { label: loading ? '正在预检…' : '导出', disabled: true, onlyReady: false }
   if (p.item_count === 0) return { label: '范围里没有条目', disabled: true, onlyReady: false }
   if (p.ready_item_count === 0) return { label: '没有可以导出的条目', disabled: true, onlyReady: false }

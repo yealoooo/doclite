@@ -8,6 +8,7 @@ import {
   areaRoom,
   areaTargetOf,
   clampSlider,
+  diffCount,
   eraseRoom,
   type FlowStep,
   flowReport,
@@ -105,6 +106,22 @@ describe('sliders', () => {
     rows = withSlider(rows, 'brightness', 0, key)
     expect(rows.map((r) => r.slot)).toEqual(['contrast'])
     expect(sliderValue(withSlider(rows, 'angle', -2.5, key), 'angle')).toBe(-2.5)
+  })
+})
+
+describe('diffCount', () => {
+  const applied = [row(1, ORIENT), row(2, GRAY), row(3, HOLES)]
+  const DESPECKLE: Op = { type: 'despeckle', level: 'medium' }
+  it.each([
+    { name: 'nothing changed', to: applied, want: 0 },
+    { name: 'a row removed', to: [applied[0]!, applied[2]!], want: 1 },
+    { name: 'a row added', to: [...applied, row(4, DESPECKLE)], want: 1 },
+    { name: 'a row changed', to: [applied[0]!, applied[1]!, row(3, { type: 'despeckle', level: 'large' })], want: 1 },
+    { name: 'changed and changed back', to: [applied[0]!, { ...applied[1]! }, applied[2]!], want: 0 },
+    { name: 'two rows swapped', to: [applied[1]!, applied[0]!, applied[2]!], want: 1 },
+    { name: 'removed, added and changed', to: [row(1, { type: 'rotate', by: 90 }), applied[2]!, row(5, DESPECKLE)], want: 3 },
+  ])('$name: $want', ({ to, want }) => {
+    expect(diffCount(applied, to)).toBe(want)
   })
 })
 

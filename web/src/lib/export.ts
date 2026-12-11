@@ -157,10 +157,14 @@ function str(v: unknown): string | null {
   return typeof v === 'string' ? v : null
 }
 
+/** 格式（地址栏、任务上的）：认不得的当 PDF。 */
+export function exportFormatOf(v: unknown): ExportFormat {
+  return v === 'images' || v === 'pdf_ocr' ? v : 'pdf'
+}
+
 /** 地址栏 → 新建导出的初始值；不是新建导出时返回 null。 */
 export function parseNewExportQuery(query: Record<string, unknown>): NewExportDraft | null {
-  const f = str(query.format)
-  const format: ExportFormat = f === 'images' || f === 'pdf_ocr' ? f : 'pdf'
+  const format = exportFormatOf(query.format)
   const onlyApproved = str(query.approved) !== '0'
   const resubmit = str(query.resubmit)
   if (resubmit && UUID.test(resubmit)) return { mode: 'resubmit', ids: [], resubmitOf: resubmit, format, onlyApproved }
@@ -183,29 +187,6 @@ export function newExportQuery(draft: Partial<NewExportDraft> & Pick<NewExportDr
   if (draft.onlyApproved === false) q.approved = '0'
   return q
 }
-
-// ---------- 双层 PDF ----------
-
-/** 服务器能不能识别文字（能力查询的 `ocr`）：还在问、问到了（旧服务端没有这一项时 `available` 是 false）、问不了。 */
-export type OcrCapability =
-  | { state: 'loading' }
-  | { state: 'ready'; available: boolean; reason?: string }
-  | { state: 'error'; message: string }
-
-/** "双层 PDF"不能选的原因（说明气泡里写）；能选、还在问时 null（还在问时能选，导出按钮等问完，见 [OCR_CHECKING]）。 */
-export function ocrBlockedReason(c: OcrCapability): string | null {
-  switch (c.state) {
-    case 'loading':
-      return null
-    case 'error':
-      return `问不到服务器能不能识别文字：${c.message}`
-  }
-  if (c.available) return null
-  return `服务器上的文字识别用不了：${c.reason || '服务器版本太旧'}`
-}
-
-/** 选了双层 PDF、还在问服务器能不能识别文字时导出按钮上的字（状态，不是操作说明）。 */
-export const OCR_CHECKING = '正在确认服务器能否识别文字…'
 
 /** 执行中的进度文字："12 / 30 页"，双层 PDF 还有页在识别时"识别文字 12 / 30 页"。 */
 export function progressText(task: Pick<ExportTask, 'progress_done' | 'progress_total' | 'progress_stage'>): string {

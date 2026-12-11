@@ -17,11 +17,14 @@
 //   换页（switchSource）时还在改；重新打开（open）、clearOps 就不改了（收起来的也不要了）。
 // - 滑杆（角度、亮度、对比度）：各自只记一行，值变回 0 这一行消失；一次拖动只算一步撤销。
 // - 改参数手动应用（M31-4，用户 2026-12-11"不要自动算，手动确认"）：改一行上的参数（轻中重、裁掉涂白、阈值、一键处理关掉其中一步、
-//   背景保留）、删一行、拖滑杆、全部还原、撤销、重做、改流程时排先后，都只记下来（pending：改了几处还没应用），图上还是上次应用的；
-//   apply()（"应用"、回车）按现在这一串取预览，discard()（"放弃"）回到上次应用的那一串（也是一步，撤销得回来）。点按钮加一步
-//   （act、applyFlow，要先算才知道记不记）、框选"好了"、打开、换页、进出改流程是确认动作，照旧马上算（连同还没应用的改动）。
-//   这一页上测不出东西的自动行（前面的行删了，或 /image 换了一页）留着，行上标"这一页没有"（rowStatus）；框对不上现在的图
-//   （invalid_ops）就退回上一步。
+//   背景保留）、删一行、拖滑杆、全部还原、撤销、重做、改流程时排先后，都只记下来，图上还是上次应用的。applied 是用户上次确认的
+//   那一串，图上画的只是它（pump），从不直接画 rows；pending：rows 和 applied 不一样，pendingCount 是差几处（diffCount，改回去的
+//   不算）。apply()（"应用"、回车）把 applied 换成现在这一串，discard()（"放弃"）把 rows 回到 applied（也是一步，撤销得回来）。
+//   点按钮加一步（act、applyFlow，要先算才知道记不记）、框选"好了"、打开、换页、进出改流程是确认动作，照旧马上算（连同还没应用的
+//   改动）。还有没应用的改动时不能保存、批量、存为流程（PENDING_BLOCKED）。
+//   stale：applied 的预览还没到（正在算）。行上的结果（rowResult）取最近的预览里同一行（key 相同、参数没改）的，改了的行没有结果。
+//   这一页上测不出东西的自动行（前面的行删了，或 /image 换了一页）留着，行上标"这一页没有"；框对不上现在的图（invalid_ops）就退回
+//   上一步。
 // - 预览请求一个接一个发（壳只保证最后一个，这里不让它们互相顶掉）。
 // - 框选（裁剪…、擦除…）：在看到的这张图上拖框，坐标按 output_width / width 换算成全尺寸像素，确认后走 act。
 // - 局部处理：
@@ -35,7 +38,7 @@
 // - 历史版本里指着一步：versionMarks 是它在看到的这一版上的位置，requestFocus 放大过去（全尺寸的像素，EditCanvas 画、放大）。
 
 import { useEventListener } from '@vueuse/core'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
 import { toast } from 'vue-sonner'
 
 import type { Shape } from '@/lib/compare'
@@ -76,6 +79,7 @@ import {
   flowStepCount,
   type FrameMode,
   frameReady as isFrameReady,
+  diffCount,
   fullMessage,
   keyOf,
   marksEditOp,
@@ -106,10 +110,10 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   /** 最近到的预览和它对应的那一串操作。 */
   const shown = shallowRef<OpsPreview | null>(null)
   const shownKey = ref('[]')
-  /** shown 对应的那一串（上次应用的）。 */
+  /** shown 对应的那一串。 */
   const shownRows = shallowRef<OpRow[]>([])
-  /** 改了几处还没应用（只在和上次应用的不一样时算，见 pending）。 */
-  const pendingCount = ref(0)
+  /** 用户上次确认（应用）的那一串：图上画的是它。 */
+  const applied = shallowRef<OpRow[]>([])
   const previewError = ref<string | null>(null)
   /** 动作按钮正在测、正在算。 */
   const busy = ref(false)
@@ -143,9 +147,12 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   const ready = computed(() => state.value === 'ready')
   /** 有没保存的东西：有操作，或者正在改流程（一行都没有也算，收起来的操作还在）。 */
   const dirty = computed(() => rows.value.length > 0 || !!flowEdit.value)
-  const stale = computed(() => ready.value && keyOf(rows.value) !== shownKey.value)
+  /** 上次应用的那一串的预览还没到（正在算）。 */
+  const stale = computed(() => ready.value && keyOf(applied.value) !== shownKey.value)
   /** 改了参数还没应用（图上还是上次应用的）。 */
-  const pending = computed(() => stale.value && pendingCount.value > 0)
+  const pending = computed(() => ready.value && keyOf(rows.value) !== keyOf(applied.value))
+  /** 改了几处还没应用。 */
+  const pendingCount = computed(() => (pending.value ? diffCount(applied.value, rows.value) : 0))
   const canUndo = computed(() => past.value.length > 0)
   const canRedo = computed(() => future.value.length > 0)
   const ops = computed(() => rows.value.map((r) => r.op))
@@ -168,13 +175,23 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     const i = shownRows.value.findIndex((r) => r.op.type === type)
     return i < 0 ? null : (shown.value?.results[i] ?? null)
   }
-  /** 这一行在眼前这张图上的结果（预览还没到时为 null）。 */
-  function rowStatus(index: number) {
-    return stale.value ? null : (shown.value?.results[index]?.status ?? null)
+  /** 眼前的预览是不是正好是现在这一串（加一步时看参数变没变）。 */
+  function showsRows(): boolean {
+    return !!shown.value && keyOf(rows.value) === shownKey.value
   }
-  /** 这一行在眼前这张图上测不了的原因（unavailable 时）。 */
+  /** rows 里第 index 行在最近的预览上的结果：同一行（key 相同）、参数没改过的才有；改了的、新加的还没算过，为 null。 */
+  function rowResult(index: number): OpResult | null {
+    const r = rows.value[index]
+    const j = r ? shownRows.value.findIndex((x) => x.key === r.key) : -1
+    if (j < 0 || JSON.stringify(shownRows.value[j]!.op) !== JSON.stringify(r!.op)) return null
+    return shown.value?.results[j] ?? null
+  }
+  function rowStatus(index: number) {
+    return rowResult(index)?.status ?? null
+  }
+  /** 这一行测不了的原因（unavailable 时）。 */
   function rowReason(index: number): string | null {
-    return stale.value ? null : (shown.value?.results[index]?.reason ?? null)
+    return rowResult(index)?.reason ?? null
   }
   /** 中间显示哪一张。 */
   const display = computed<EditPreview | null>(() => {
@@ -201,13 +218,14 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       while (ready.value && stale.value && !busy.value) {
         const my = gen
         const src = source.value
-        const list = rows.value
+        const list = applied.value
         const key = keyOf(list)
         if (!src) break
         try {
           const p = await serial(() => previewOps(src, list.map((r) => r.op)))
           if (my !== gen) break
-          if (keyOf(rows.value) !== key) continue
+          // 算的时候又确认了一串：算新的那一串。
+          if (keyOf(applied.value) !== key) continue
           shown.value = p
           shownKey.value = key
           shownRows.value = list
@@ -215,11 +233,12 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
         } catch (e) {
           if (my !== gen) break
           if (shellErrorCode(e) === 'superseded') continue
-          const back = shellErrorCode(e) === 'invalid_ops' ? rollbackStep(history()) : null
-          if (back) {
-            // 框对不上现在的图（前面的行删了、改了）：退回上一步。
+          if (shellErrorCode(e) === 'invalid_ops') {
+            // 框对不上现在的图（前面的行删了、改了）：退回上一步（之后又改了的，只退回到上次画出来的那一串）。
             toast.error(editShellErrorText(e), NOTE)
-            setHistory(back)
+            const back = keyOf(rows.value) === key ? rollbackStep(history()) : null
+            if (back) setHistory(back)
+            applied.value = back ? back.rows : shownRows.value
             continue
           }
           previewError.value = editShellErrorText(e)
@@ -231,9 +250,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     }
   }
 
-  /** 按现在这一串取预览（下一轮）：改了的都算应用了。 */
-  function schedule() {
-    pendingCount.value = 0
+  /** 下一轮取 applied 的预览（已经是它时什么都不做）。 */
+  function kick() {
     if (timer) clearTimeout(timer)
     timer = setTimeout(() => {
       timer = null
@@ -241,19 +259,24 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     }, 0)
   }
 
-  /** "应用"（回车）：按现在这一串取预览。 */
+  /** 现在这一串算应用了，取它的预览。 */
+  function applyRows() {
+    applied.value = rows.value
+    kick()
+  }
+
+  /** "应用"（回车）：按现在这一串取预览（上次出错时也是重试）。 */
   function apply() {
-    if (!ready.value || busy.value || !stale.value) return
+    if (!ready.value || busy.value) return
     sliderSession = null
-    schedule()
+    applyRows()
   }
 
   /** "放弃"：回到上次应用的那一串（一步，撤销得回来）。 */
   function discard() {
     if (!ready.value || busy.value || !pending.value) return
-    setHistory(pushStep(history(), shownRows.value, false))
+    setHistory(pushStep(history(), applied.value, false))
     sliderSession = null
-    pendingCount.value = 0
   }
 
   // ---------- 打开 ----------
@@ -289,7 +312,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     shown.value = null
     shownKey.value = '[]'
     shownRows.value = []
-    pendingCount.value = 0
+    applied.value = []
     error.value = null
     if (!src) {
       state.value = 'idle'
@@ -304,9 +327,9 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       })
       if (my !== gen) return
       shown.value = p
-      original.value = await pinned(p)
-      if (my !== gen) return
+      original.value = p
       state.value = 'ready'
+      void pin(p, my)
     } catch (e) {
       if (my !== gen) return
       if (shellErrorCode(e) === 'superseded') return
@@ -316,21 +339,32 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
   }
 
   /**
-   * 打开时的样子（"原图"、对比的左边）留在页面里：壳只留最近 4 张预览图，应用几次以后原来的地址就取不到了。取成 Blob 地址（上一张的
-   * 放掉）；取不到时照用原来的地址。
+   * 打开时的样子（"原图"、对比的左边）留在页面里：壳只留最近 4 张预览图，应用几次以后原来的地址就取不到了。打开后在后台取成 Blob
+   * 地址（马上就取，这时原来的地址还在；上一张的放掉，关掉编辑器时也放掉）；取到之前、取不到时照用原来的地址。
    */
   let pinnedUrl: string | null = null
-  async function pinned(p: OpsPreview): Promise<OpsPreview> {
-    if (pinnedUrl) URL.revokeObjectURL(pinnedUrl)
-    pinnedUrl = null
+  async function pin(p: OpsPreview, my: number) {
+    let url: string
     try {
       const res = await fetch(p.preview.url)
-      if (!res.ok) return p
-      pinnedUrl = URL.createObjectURL(await res.blob())
-      return { ...p, preview: { ...p.preview, url: pinnedUrl } }
+      if (!res.ok) return
+      url = URL.createObjectURL(await res.blob())
     } catch {
-      return p
+      return
     }
+    if (my !== gen) {
+      URL.revokeObjectURL(url)
+      return
+    }
+    if (pinnedUrl) URL.revokeObjectURL(pinnedUrl)
+    pinnedUrl = url
+    original.value = { ...p, preview: { ...p.preview, url } }
+  }
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      if (pinnedUrl) URL.revokeObjectURL(pinnedUrl)
+      pinnedUrl = null
+    })
   }
 
   function reload(o: { fresh?: boolean } = {}) {
@@ -339,20 +373,19 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
 
   // ---------- 改这一串操作 ----------
 
-  /** 记一步。now：确认动作，马上算；不然只记下（pending，等"应用"）。同一次拖滑杆算一处。 */
+  /** 记一步。now：确认动作，马上算；不然只记下（pending，等"应用"）。同一次拖滑杆算一步撤销。 */
   function commit(next: OpRow[], o: { session?: SliderKind; now?: boolean } = {}) {
     const same = !!o.session && o.session === sliderSession
     setHistory(pushStep(history(), next, same))
     sliderSession = o.session ?? null
     versionView.value = null
-    if (o.now) schedule()
-    else if (!same) pendingCount.value++
+    if (o.now) applyRows()
   }
 
-  /** 加了几行、预览已经取回来了：记下，预览就是这一张。 */
+  /** 加了几行、预览已经取回来了（next 的）：记下留下的 kept，算应用了；预览先是这一张。 */
   function commitShown(next: OpRow[], kept: OpRow[], p: OpsPreview) {
     commit(kept)
-    pendingCount.value = 0
+    applied.value = kept
     shown.value = p
     shownKey.value = keyOf(next)
     shownRows.value = next
@@ -377,7 +410,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     } finally {
       if (my === gen) {
         busy.value = false
-        if (stale.value && !pendingCount.value) schedule()
+        kick()
       }
     }
   }
@@ -393,7 +426,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     const base = rows.value
     const next = [...base, { key: newKey(), op }]
     return withPreview(src, next, base, (p) => {
-      const before = !stale.value && shown.value ? shown.value.settings_after : null
+      const before = showsRows() ? shown.value!.settings_after : null
       const why = actSkip(op, p.results[p.results.length - 1], { keepNothing, base, before, after: p.settings_after })
       if (why) {
         toast.info(`${opLabel(op)}：${why}`, NOTE)
@@ -420,7 +453,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     }
     const next = [...base, ...plan.added]
     return withPreview(src, next, base, (p) => {
-      const before = !stale.value && shown.value ? shown.value.settings_after : null
+      const before = showsRows() ? shown.value!.settings_after : null
       const { kept, skipped } = pickFlowRows(plan, p.results, base.length, { keepNothing, before, after: p.settings_after })
       // 按流程的步数算（亮度对比度一步记成两行）。
       toast.info(flowReport(name, flowStepCount(kept, plan.groupOf), skipped, plan.existed, keepNothing), NOTE)
@@ -471,7 +504,6 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     setHistory(h)
     sliderSession = null
     versionView.value = null
-    pendingCount.value++
   }
 
   function undo() {
@@ -505,7 +537,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       flowSaved = keep.saved
     }
     await p
-    if (source.value === src && ready.value && stale.value) schedule()
+    if (source.value === src && ready.value) applyRows()
   }
 
   // ---------- 改流程 ----------
@@ -523,7 +555,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     setHistory({ rows: list.map((x) => ({ key: newKey(), op: { ...x.op }, ...(x.slot ? { slot: x.slot } : {}) })), past: [], future: [] })
     sliderSession = null
     versionView.value = null
-    schedule()
+    applyRows()
     return true
   }
 
@@ -536,7 +568,7 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     frame.value = null
     setHistory(saved ?? { rows: [], past: [], future: [] })
     sliderSession = null
-    if (ready.value) schedule()
+    if (ready.value) applyRows()
   }
 
   /** 按 keys 的先后重排这几行（拖动；没列的行不动）。顺序变了就是新的一步（撤销得回来），按新的这一串取预览。 */
@@ -689,7 +721,19 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     const drawn = frameBoxes.value.map((b) => toFull(b, p))
     frame.value = null
     if (mode === 'crop') {
-      await act({ type: 'crop', ...toFull(cropRect.value!, p), mode: 'cut', ...(recrop.value ? { whole: true as const } : {}) })
+      const box = toFull(cropRect.value!, p)
+      // 调整裁边：已经有调整过的裁剪框就换掉它（裁掉 / 涂白照旧），没有才加一行。
+      const old = recrop.value ? rows.value.find((r) => r.op.type === 'crop' && !!r.op.whole) : undefined
+      if (old?.op.type !== 'crop') {
+        await act({ type: 'crop', ...box, mode: 'cut', ...(recrop.value ? { whole: true as const } : {}) })
+        return
+      }
+      const op: Op = { ...old.op, ...box }
+      if (!ready.value || busy.value || JSON.stringify(op) === JSON.stringify(old.op)) return
+      commit(
+        rows.value.map((r) => (r.key === old.key ? { ...r, op } : r)),
+        { now: true },
+      )
     } else if (mode === 'erase') {
       await act({ type: 'erase', boxes: drawn })
     } else if (mode === 'area') {
@@ -795,6 +839,8 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
       }
       if (isEditable(e.target) || mod || e.altKey) return
       if (e.key === 'Enter' && !frame.value && pending.value) {
+        // 焦点在按钮、开关、滑杆上时回车是点它自己。
+        if ((e.target as Element | null)?.closest?.('button, [role=switch], input[type=range]')) return
         e.preventDefault()
         apply()
         return
@@ -833,9 +879,11 @@ export function useOpsEditor(opts: { keepNothing?: boolean } = {}) {
     stale,
     pending,
     pendingCount,
+    shownRows,
     apply,
     discard,
     shownResult,
+    rowResult,
     busy,
     canUndo,
     canRedo,
